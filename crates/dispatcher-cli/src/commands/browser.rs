@@ -1,0 +1,295 @@
+//! `dispatch browser`: the browser bridge (ARCHITECTURE.md §8c).
+//!
+//! - `status`, `domains`: what is connected and allowed;
+//! - `cookies list|allow|revoke|sync`, `in-page allow|revoke`,
+//!   `agents allow|revoke`: per-domain consent (`browser.*` actions);
+//! - `capture ...` ([`super::browser_capture`]);
+//! - `install`, `uninstall`, `native-host` ([`super::browser_host`]).
+//!
+//! Actions run in the daemon when one is running (so the extension hears
+//! about consent changes at once), else in this process: consent is a file,
+//! but capture and cookie sync need the daemon the extension talks to.
+
+use clap::{Args, Subcommand};
+use serde_json::{Value, json};
+
+use crate::cli::GlobalArgs;
+use crate::commands::{
+    block_on, browser_capture, browser_host, code_for, invoke, open, stdout_is_tty, to_json,
+};
+use crate::exit::{Code, Exit};
+
+#[derive(Debug, Args)]
+pub struct BrowserArgs {
+    #[command(subcommand)]
+    pub command: BrowserCommand,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BrowserCommand {
+    /// Whether the extension is connected, the capture state and the
+    /// per-domain settings.
+    Status(JsonArgs),
+    /// The per-domain settings in browser.toml.
+    Domains(JsonArgs),
+    /// Cookie sync into the OS keychain, per domain.
+    #[command(subcommand)]
+    Cookies(CookiesCommand),
+    /// In-page requests (`mode = "in_page"`), per domain.
+    #[command(name = "in-page", subcommand)]
+    InPage(ConsentCommand),
+    /// Whether agents and MCP clients may use the browser on a domain
+    /// without asking.
+    #[command(subcommand)]
+    Agents(ConsentCommand),
+    /// Record the requests the browser makes, and save them as requests.
+    #[command(subcommand)]
+    Capture(browser_capture::CaptureCommand),
+    /// Install the native-messaging host for Chrome, Chromium, Brave and
+    /// Edge, so the extension can reach Dispatcher.
+    Install(browser_host::InstallArgs),
+    /// Remove the native-messaging host.
+    Uninstall(browser_host::UninstallArgs),
+    /// The native-messaging host Chrome starts (not for interactive use).
+    #[command(name = "native-host", hide = true)]
+    NativeHost(browser_host::NativeHostArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct JsonArgs {
+    /// Print JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct DomainArg {
+    /// A domain such as example.com (covers its subdomains); a URL works too.
+    pub domain: String,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CookiesCommand {
+    /// Domains whose cookies are synced (counts only, never values).
+    List(JsonArgs),
+    /// Sync this domain's cookies into the keychain.
+    Allow(DomainArg),
+    /// Stop syncing and delete the stored cookies.
+    Revoke(DomainArg),
+    /// Sync now (one domain, or every allowed one). Needs the daemon.
+    Sync(SyncArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    pub domain: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConsentCommand {
+    Allow(DomainArg),
+    Revoke(DomainArg),
+}
+
+pub fn run(global: &GlobalArgs, args: &BrowserArgs) -> anyhow::Result<Code> {
+    use BrowserCommand as C;
+    match &args.command {
+        C::Status(a) => block_on(global, status(global, a.json)),
+        C::Domains(a) => block_on(
+            global,
+            call_print(global, "browser.domains", json!({}), a.json, print_domains),
+        ),
+        C::Cookies(CookiesCommand::List(a)) => block_on(
+            global,
+            call_print(
+                global,
+                "browser.cookies.list",
+                json!({}),
+                a.json,
+                print_cookie_list,
+            ),
+        ),
+        C::Cookies(CookiesCommand::Allow(d)) => consent(global, "browser.cookies.allow", d),
+        C::Cookies(CookiesCommand::Revoke(d)) => consent(global, "browser.cookies.revoke", d),
+        C::Cookies(CookiesCommand::Sync(a)) => {
+            let input = match &a.domain {
+                Some(d) => json!({ "domain": d }),
+                None => json!({}),
+            };
+            block_on(
+                global,
+                call_print(global, "browser.cookies.sync", input, false, print_synced),
+            )
+        }
+        C::InPage(ConsentCommand::Allow(d)) => consent(global, "browser.in_page.allow", d),
+        C::InPage(ConsentCommand::Revoke(d)) => consent(global, "browser.in_page.revoke", d),
+        C::Agents(ConsentCommand::Allow(d)) => consent(global, "browser.agents.allow", d),
+        C::Agents(ConsentCommand::Revoke(d)) => consent(global, "browser.agents.revoke", d),
+        C::Capture(c) => browser_capture::run(global, c),
+        C::Install(a) => browser_host::install(global, a),
+        C::Uninstall(a) => browser_host::uninstall(a),
+        C::NativeHost(a) => browser_host::native_host(global, a),
+    }
+}
+
+/// Invokes `action` and prints its output as JSON or with `human`.
+pub(crate) async fn call_print(
+    global: &GlobalArgs,
+    action: &str,
+    input: Value,
+    json: bool,
+    human: fn(&Value),
+) -> anyhow::Result<Code> {
+    let output = call(global, action, input).await?;
+    if json {
+        println!("{}", to_json(&output, stdout_is_tty())?);
+    } else {
+        human(&output);
+    }
+    Ok(Code::OK)
+}
+
+/// Invokes `action` on the default backend; an action error becomes the
+/// matching exit code, with the error's message.
+pub(crate) async fn call(global: &GlobalArgs, action: &str, input: Value) -> anyhow::Result<Value> {
+    let opened = open(global).await?;
+    invoke(&*opened.backend, action, input).await.map_err(|e| {
+        let kind = e
+            .details
+            .as_ref()
+            .and_then(|d| d.get("kind"))
+            .and_then(Value::as_str);
+        let message = if kind == Some("not_connected") && !opened.kind.is_daemon() {
+            format!(
+                "{}\n(no daemon is running: start it with `dispatch daemon start`)",
+                e.message
+            )
+        } else {
+            e.message.clone()
+        };
+        Exit::new(code_for(e.code), message).into()
+    })
+}
+
+fn consent(global: &GlobalArgs, action: &str, domain: &DomainArg) -> anyhow::Result<Code> {
+    block_on(global, async {
+        let output = call(global, action, json!({ "domain": domain.domain })).await?;
+        let d = output["domain"].as_str().unwrap_or_default();
+        let s = &output["settings"];
+        println!("{d}: {}", describe(s));
+        if output["deleted"] == true {
+            println!("deleted the stored cookies of {d}");
+        }
+        Ok(Code::OK)
+    })
+}
+
+/// `cookies, in-page, agents: allow` or `nothing allowed`.
+fn describe(settings: &Value) -> String {
+    let mut parts = Vec::new();
+    if settings["cookies"] == true {
+        parts.push("cookie sync");
+    }
+    if settings["in_page"] == true {
+        parts.push("in-page requests");
+    }
+    if settings["agents"] == "allow" {
+        parts.push("agents without approval");
+    }
+    if parts.is_empty() {
+        "nothing allowed".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
+async fn status(global: &GlobalArgs, json: bool) -> anyhow::Result<Code> {
+    let output = call(global, "browser.status", json!({})).await?;
+    if json {
+        println!("{}", to_json(&output, stdout_is_tty())?);
+        return Ok(Code::OK);
+    }
+    let peers = output["peers"].as_array().cloned().unwrap_or_default();
+    if peers.is_empty() {
+        println!("extension  not connected");
+    } else {
+        for p in &peers {
+            println!(
+                "extension  connected: {} {} (native host {})",
+                p["extension_id"].as_str().unwrap_or("?"),
+                p["version"].as_str().unwrap_or("?"),
+                p["native_host_version"].as_str().unwrap_or("?"),
+            );
+        }
+    }
+    match output["bridge_socket"].as_str() {
+        Some(socket) => println!("bridge     {socket}"),
+        None => println!("bridge     not served (the daemon serves it)"),
+    }
+    let capture = &output["capture"];
+    if capture["active"] == true {
+        let domains: Vec<&str> = capture["domains"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let filter = if domains.is_empty() {
+            "every site".to_owned()
+        } else {
+            domains.join(", ")
+        };
+        println!("capture    on ({filter}), {} captured", capture["count"]);
+    } else {
+        println!("capture    off, {} captured", capture["count"]);
+    }
+    print_domains(&output);
+    if let Some(hint) = output["hint"].as_str() {
+        eprintln!("hint: {hint}");
+    }
+    Ok(Code::OK)
+}
+
+fn print_domains(output: &Value) {
+    let domains = output["domains"].as_array().cloned().unwrap_or_default();
+    if domains.is_empty() {
+        println!(
+            "domains    none allowed (`dispatch browser cookies allow <domain>`, `in-page allow <domain>`)"
+        );
+        return;
+    }
+    for (i, d) in domains.iter().enumerate() {
+        let label = if i == 0 { "domains" } else { "" };
+        println!(
+            "{label:<10} {}: {}",
+            d["domain"].as_str().unwrap_or("?"),
+            describe(d)
+        );
+    }
+}
+
+fn print_cookie_list(output: &Value) {
+    let domains = output["domains"].as_array().cloned().unwrap_or_default();
+    if domains.is_empty() {
+        println!("no domain allows cookie sync");
+        return;
+    }
+    for d in domains {
+        let synced = match d["synced"].as_object() {
+            Some(s) => format!(
+                "{} cookies synced",
+                s.get("count").cloned().unwrap_or_default()
+            ),
+            None => "not synced since the daemon started".into(),
+        };
+        println!("{}  {synced}", d["domain"].as_str().unwrap_or("?"));
+    }
+}
+
+fn print_synced(output: &Value) {
+    for d in output["domains"].as_array().cloned().unwrap_or_default() {
+        println!(
+            "{}: {} cookies stored in the keychain",
+            d["domain"].as_str().unwrap_or("?"),
+            d["count"]
+        );
+    }
+}

@@ -1,0 +1,21 @@
+{
+  "name": "dispatcher-extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dispatcher's Chrome extension: capture, cookie sync and in-page requests through the local daemon",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node scripts/build.mjs",
+    "test": "node --test \"src/**/*.test.ts\""
+  },
+  "engines": {
+    "node": ">=23.6"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.10",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}

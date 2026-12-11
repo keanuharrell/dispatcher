@@ -339,6 +339,88 @@ fn agent_actions_are_registered_and_can_be_disabled() {
     assert!(!has_agent(&memory_host().agent(false).build().unwrap()));
 }
 
+fn call(host: &Host, action: &str, input: Value) -> Result<Value, ActionError> {
+    futures::executor::block_on(host.invoke(Invocation::new(action, input, caller())))
+}
+
+#[test]
+fn browser_module_is_installed_and_can_be_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = memory_host()
+        .browser_config(dir.path().join("browser.toml"))
+        .build()
+        .unwrap();
+    assert!(
+        host.specs()
+            .iter()
+            .any(|s| s.id.as_str() == "browser.status")
+    );
+    let transports = host.registry().services().get::<Transports>().unwrap();
+    assert!(transports.get(SendMode::InPage).is_ok());
+    // Embedded: no bridge socket, so the status says to start the daemon.
+    let status = call(&host, "browser.status", json!({})).unwrap();
+    assert_eq!(status["connected"], false);
+    assert!(status["hint"].as_str().unwrap().contains("daemon"));
+    // Consent goes to the given file.
+    call(
+        &host,
+        "browser.cookies.allow",
+        json!({"domain": "example.com"}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(dir.path().join("browser.toml")).unwrap();
+    assert!(text.contains("[domains.\"example.com\"]"), "{text}");
+
+    let host = memory_host().browser(false).build().unwrap();
+    assert!(
+        !host
+            .specs()
+            .iter()
+            .any(|s| s.id.as_str().starts_with("browser."))
+    );
+}
+
+#[test]
+fn browser_sessions_need_approval_despite_user_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    // A user rule allowing every action for every agent.
+    let policy = InteractivePolicy::from_toml(
+        "[[rule]]\ncaller = \"*\"\naction = \"*\"\ndecision = \"allow\"\n",
+    )
+    .unwrap();
+    let host = memory_host()
+        .browser_config(dir.path().join("browser.toml"))
+        .policy(policy)
+        .build()
+        .unwrap();
+    let agent = Caller::Agent {
+        session: "s".into(),
+    };
+    let invoke = |action: &str| {
+        futures::executor::block_on(host.invoke(Invocation::new(
+            action,
+            json!({"domain": "example.com"}),
+            agent.clone(),
+        )))
+    };
+    // Still asked (and denied at once: no responder in an embedded host).
+    let err = invoke("browser.cookies.sync").unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(err.message.contains("approve"), "{}", err.message);
+    // Consent is the user's alone.
+    let err = invoke("browser.cookies.allow").unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(
+        err.message.contains("only you can grant"),
+        "{}",
+        err.message
+    );
+    // Everything else follows the user's rule.
+    invoke("browser.status").map(|_| ()).unwrap_or_else(|e| {
+        assert_ne!(e.code, ErrorCode::Denied, "{e:?}");
+    });
+}
+
 #[test]
 fn specs_list_the_core_actions() {
     let host = memory_host().build().unwrap();

@@ -13,6 +13,7 @@ keywords = ["daemon", "json-rpc", "file-watcher", "ipc"]
 categories = ["development-tools"]
 
 [dependencies]
+dispatcher-browser = { path = "../dispatcher-browser" }
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-host = { path = "../dispatcher-host" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }

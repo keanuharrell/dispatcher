@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it has releases.
 
+## [Unreleased] — M3
+
+Milestone 3: the browser bridge and cURL/HAR import.
+
+### Added
+
+- **Browser bridge.** A Chrome MV3 extension (`extension/`) and the
+  `dispatcher-browser` crate. The extension reaches the daemon through Chrome
+  native messaging (`dispatch browser install` registers the host for
+  Chrome, Chromium, Brave and Edge on macOS and Linux). It captures XHR/fetch
+  requests (credentials masked on arrival; `browser.capture.save` turns one
+  into a workspace request), syncs the cookies of domains you allow into the
+  OS keychain only, and runs `request.send` with `mode = "in_page"` as a
+  `fetch` inside an open tab of the site. Per-domain consent lives in
+  `browser.toml` and only you can grant it; agents and MCP clients always need
+  approval for browser actions unless a domain allows them, and every
+  browser action is audited. New actions: `browser.status`,
+  `browser.domains`, `browser.cookies.list|allow|revoke|sync`,
+  `browser.in_page.allow|revoke`, `browser.agents.allow|revoke`,
+  `browser.capture.start|stop|clear|save` and `browser.captures`. New CLI:
+  `dispatch browser status|domains|cookies|in-page|agents|capture|install|uninstall`.
+- **cURL and HAR import, cURL export.** `import.curl` parses a cURL
+  command (Chrome/Firefox "Copy as cURL", docs snippets: quoting, `$'...'`,
+  line continuations, `-X -H -d --data-* --data-urlencode --json -G -I -u -b`
+  and more; unsupported options are warnings) and `request.from_curl` saves
+  it. `request.to_curl` renders a saved request, keeping `{{variables}}` or
+  resolving them with secrets masked. `import.har` turns a HAR file into
+  requests, skipping static assets and duplicates, with host, method and
+  content-type filters. Credentials in imports (`Authorization`, `Cookie`,
+  API keys) become `{{variables}}` instead of landing in workspace files, and
+  can be stored as environment secrets. CLI: `dispatch import curl`,
+  `dispatch import har` and `dispatch export curl`. App: "Copy as cURL"
+  and "Import cURL from Clipboard" in the command palette.
+
 ## [Unreleased] — M1
 
 Milestone 1: the headless core, the `dispatch` CLI, the daemon and the desktop
@@ -45,18 +79,6 @@ app. Nothing is published yet; build from source.
   viewer (pretty JSON, raw, headers), environment select, command palette
   over every action, keybindings, and live updates from other clients through
   the daemon.
-- **cURL and HAR import, cURL export (M3).** `import.curl` parses a cURL
-  command (Chrome/Firefox "Copy as cURL", docs snippets: quoting, `$'...'`,
-  line continuations, `-X -H -d --data-* --data-urlencode --json -G -I -u -b`
-  and more; unsupported options are warnings) and `request.from_curl` saves
-  it. `request.to_curl` renders a saved request, keeping `{{variables}}` or
-  resolving them with secrets masked. `import.har` turns a HAR file into
-  requests, skipping static assets and duplicates, with host, method and
-  content-type filters. Credentials in imports (`Authorization`, `Cookie`,
-  API keys) become `{{variables}}` instead of landing in workspace files, and
-  can be stored as environment secrets. CLI: `dispatch import curl`,
-  `dispatch import har` and `dispatch export curl`. App: "Copy as cURL"
-  and "Import cURL from Clipboard" in the command palette.
 - Contributor docs: `CONTRIBUTING.md`, `SECURITY.md`, issue forms and a pull
   request template.
 

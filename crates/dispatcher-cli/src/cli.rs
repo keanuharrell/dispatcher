@@ -11,6 +11,7 @@ use crate::backend::BackendMode;
 use crate::commands::actions::ActionsArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::approvals::ApprovalsArgs;
+use crate::commands::browser::BrowserArgs;
 use crate::commands::call::CallArgs;
 use crate::commands::daemon::DaemonArgs;
 use crate::commands::export::ExportArgs;
@@ -105,4 +106,7 @@ pub enum Command {
     /// Answer approvals agents and MCP clients are waiting for (needs the
     /// daemon).
     Approvals(ApprovalsArgs),
+    /// The Chrome extension bridge: status, per-domain consent, capture,
+    /// and installing the native-messaging host.
+    Browser(BrowserArgs),
 }

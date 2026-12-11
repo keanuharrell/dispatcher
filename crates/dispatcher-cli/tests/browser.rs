@@ -1,0 +1,214 @@
+//! `dispatch browser`: install/uninstall into a temp HOME, consent in a
+//! temp browser.toml, and the native host speaking native messaging on
+//! stdio. No browser, no daemon, no keychain.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use serde_json::Value;
+
+const EXTENSION_ID: &str = "iomjdcjlfinnfpgcgbhglkopkcahgiok";
+
+fn env(cmd: &mut std::process::Command, dir: &Path) {
+    cmd.current_dir(dir)
+        .env_remove("DISPATCHER_SOCKET")
+        .env_remove("RUST_LOG")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env("HOME", dir.join("home"))
+        .env("NO_COLOR", "1")
+        .env("DISPATCHER_SECRETS", "memory")
+        .env("DISPATCHER_BROWSER_CONFIG", dir.join("browser.toml"))
+        .env("DISPATCHER_MCP_CONFIG", dir.join("mcp.toml"));
+}
+
+fn dispatch(dir: &Path, args: &[&str]) -> Command {
+    let mut std_cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("dispatch"));
+    env(&mut std_cmd, dir);
+    std_cmd
+        .arg("--no-daemon")
+        .arg("--socket")
+        .arg(dir.join("d.sock"))
+        .args(args);
+    let mut cmd = Command::from_std(std_cmd);
+    cmd.timeout(Duration::from_secs(60));
+    cmd
+}
+
+fn chrome_manifest(home: &Path) -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        home.join("Library/Application Support/Google/Chrome/NativeMessagingHosts/rs.dispatche.dispatcher.json")
+    } else {
+        home.join(".config/google-chrome/NativeMessagingHosts/rs.dispatche.dispatcher.json")
+    }
+}
+
+#[test]
+fn install_writes_the_host_manifest_and_uninstall_removes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let extra = "abcdefghijklmnopabcdefghijklmnop";
+    dispatch(
+        dir.path(),
+        &[
+            "browser",
+            "install",
+            "--browser",
+            "chrome",
+            "--extension-id",
+            extra,
+        ],
+    )
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("chrome"))
+    .stderr(predicate::str::contains("Load unpacked"));
+
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(chrome_manifest(&home)).unwrap()).unwrap();
+    assert_eq!(manifest["name"], "rs.dispatche.dispatcher");
+    assert_eq!(manifest["type"], "stdio");
+    assert_eq!(
+        manifest["allowed_origins"],
+        serde_json::json!([
+            format!("chrome-extension://{EXTENSION_ID}/"),
+            format!("chrome-extension://{extra}/")
+        ])
+    );
+    let wrapper = Path::new(manifest["path"].as_str().unwrap());
+    let script = std::fs::read_to_string(wrapper).unwrap();
+    assert!(script.contains("browser native-host"), "{script}");
+    assert!(
+        script.contains(&dir.path().join("d.sock").display().to_string()),
+        "{script}"
+    );
+    // The extra id is trusted by the daemon too.
+    let config = std::fs::read_to_string(dir.path().join("browser.toml")).unwrap();
+    assert!(config.contains(extra), "{config}");
+
+    dispatch(dir.path(), &["browser", "install", "--print"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("exec '"));
+
+    dispatch(dir.path(), &["browser", "uninstall"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("removed"));
+    assert!(!chrome_manifest(&home).exists());
+    assert!(!wrapper.exists());
+
+    dispatch(
+        dir.path(),
+        &["browser", "install", "--extension-id", "nope"],
+    )
+    .assert()
+    .code(2);
+}
+
+#[test]
+fn consent_is_written_to_browser_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    dispatch(
+        dir.path(),
+        &["browser", "cookies", "allow", "https://Example.com/x"],
+    )
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("example.com: cookie sync"));
+    dispatch(dir.path(), &["browser", "in-page", "allow", "example.com"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("cookie sync, in-page requests"));
+    let out = dispatch(dir.path(), &["browser", "domains", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let domains: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(domains["domains"][0]["domain"], "example.com");
+    assert_eq!(domains["domains"][0]["in_page"], true);
+
+    dispatch(dir.path(), &["browser", "cookies", "revoke", "example.com"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("deleted the stored cookies"));
+    dispatch(dir.path(), &["browser", "cookies", "allow", "not a domain"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn status_and_capture_without_a_daemon_explain_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    dispatch(dir.path(), &["browser", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("extension  not connected"))
+        .stderr(predicate::str::contains("dispatch daemon start"));
+    dispatch(dir.path(), &["browser", "capture", "start"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("not connected"))
+        .stderr(predicate::str::contains("dispatch daemon start"));
+    dispatch(dir.path(), &["browser", "native-host"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("dispatch browser install"));
+}
+
+#[test]
+fn native_host_speaks_native_messaging_and_waits_for_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("dispatch"));
+    env(&mut cmd, dir.path());
+    let mut child = cmd
+        .arg("--socket")
+        .arg(dir.path().join("d.sock"))
+        .args([
+            "browser",
+            "native-host",
+            &format!("chrome-extension://{EXTENSION_ID}/"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut len = [0u8; 4];
+        stdout.read_exact(&mut len).unwrap();
+        let mut body = vec![0u8; u32::from_ne_bytes(len) as usize];
+        stdout.read_exact(&mut body).unwrap();
+        tx.send(body).unwrap();
+    });
+    let frame = rx.recv_timeout(Duration::from_secs(30)).expect("a frame");
+    let message: Value = serde_json::from_slice(&frame).unwrap();
+    assert_eq!(message["type"], "bridge");
+    assert_eq!(message["state"], "waiting");
+    assert!(message["detail"].as_str().unwrap().contains("not running"));
+
+    // A frame from "Chrome", then Chrome closes the port: the host exits.
+    let mut stdin = child.stdin.take().unwrap();
+    let body = br#"{"type":"hello","protocol":1}"#;
+    stdin.write_all(&(body.len() as u32).to_ne_bytes()).unwrap();
+    stdin.write_all(body).unwrap();
+    drop(stdin);
+    let (done_tx, done_rx) = mpsc::channel();
+    std::thread::spawn(move || done_tx.send(child.wait()).unwrap());
+    let status = done_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the native host exits when Chrome closes stdin")
+        .unwrap();
+    assert!(status.success(), "{status:?}");
+}

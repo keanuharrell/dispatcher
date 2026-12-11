@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::action::CancellationToken;
+use crate::action::{Caller, CancellationToken};
 use crate::model::{Method, SendMode};
 
 /// One header or form field after interpolation. Order and duplicates are kept.
@@ -186,6 +186,20 @@ pub trait Transport: Send + Sync + 'static {
         request: PreparedRequest,
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<TransportResponse, TransportError>>;
+
+    /// [`send`](Self::send) on behalf of `caller`. `request.send` calls this.
+    /// Transports that act inside the user's own session (the in-page
+    /// transport, ARCHITECTURE.md §8c) override it to audit the caller and
+    /// apply per-caller rules; the default ignores the caller.
+    fn send_as(
+        &self,
+        request: PreparedRequest,
+        caller: Caller,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<TransportResponse, TransportError>> {
+        let _ = caller;
+        self.send(request, cancel)
+    }
 }
 
 /// Registry service: the installed transports, by mode.

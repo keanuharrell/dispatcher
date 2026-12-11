@@ -261,13 +261,44 @@ Rules in `policy.toml` can allow trusted actions up front
 ([ARCHITECTURE.md §8b](ARCHITECTURE.md#8b-agents-approvals-and-mcp-m2)).
 Agents and MCP clients can never answer approvals or write stored secrets.
 
+## Browser extension
+
+The Chrome extension connects your browser to Dispatcher (Chrome, Chromium,
+Brave and Edge on macOS and Linux):
+
+- **Capture** the XHR/fetch requests a page makes and save them as workspace
+  requests. Cookies, tokens and other credentials are masked before they are
+  stored.
+- **Cookie sync** for sites you allow: their cookies go into your OS keychain,
+  never into workspace files or logs.
+- **In-page requests**: `mode = "in_page"` sends a request with `fetch` from
+  inside an open tab of the site, with that tab's session.
+
+```sh
+cd extension && pnpm install && pnpm build   # then chrome://extensions → Developer mode → Load unpacked → extension/dist
+dispatch browser install                     # register the native-messaging host
+dispatch daemon start                        # the extension talks to the daemon
+dispatch browser status
+
+dispatch browser in-page allow app.example.com     # or use the extension's popup
+dispatch browser cookies allow example.com
+dispatch browser capture start --domain api.example.com
+dispatch browser capture list
+dispatch browser capture save c3 --folder captured
+```
+
+Only you can allow a site; agents and MCP clients ask for approval before they
+capture, sync cookies or send in-page requests, unless you allow them on a site
+with `dispatch browser agents allow <domain>`. Everything they do in the browser
+is audited. See [ARCHITECTURE.md §8c](ARCHITECTURE.md#8c-browser-bridge-m3).
+
 ## Roadmap
 
 | Milestone | Scope |
 |-----------|-------|
 | **M1** ✅ | Workspace format, action registry, HTTP direct mode, `dispatch` CLI and daemon, desktop app with editor, response viewer and command palette |
 | M2 | Agent panel; MCP server (expose actions) and client (consume tools) |
-| M3 | cURL/HAR import, Chrome extension: capture, cookie sync, in-page requests |
+| **M3** ✅ | cURL/HAR import, Chrome extension: capture, cookie sync, in-page requests |
 | M4 | Impersonated mode (browser TLS/HTTP2 fingerprints), CDP agent-driven browsing |
 | M5 | AI module: prompt playground, model comparison, tool-call inspection, evals, MCP inspector |
 | M6 | Containers module (Docker/Podman) |

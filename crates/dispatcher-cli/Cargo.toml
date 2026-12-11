@@ -25,6 +25,8 @@ anstream.workspace = true
 anstyle.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+dirs.workspace = true
+dispatcher-browser = { path = "../dispatcher-browser" }
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-agent = { path = "../dispatcher-agent" }
 dispatcher-daemon = { path = "../dispatcher-daemon" }

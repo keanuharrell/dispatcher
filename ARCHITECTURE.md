@@ -52,14 +52,14 @@ crates/
   dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
   dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
   dispatcher-mcp/       M2: rmcp server (any Backend's actions as MCP tools; stdio helper, the daemon's HTTP router) and MCP client (external servers' tools as mcp.<server>.<tool> runtime actions; installed by host). Depends on core + protocol.
+  dispatcher-agent/     M2: LLM providers, tool loop over the registry (`agent.*`). Depends on core + protocol.
+  dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport. Depends on core only. (CDP: M4)
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
-  dispatcher-agent/     M2: LLM providers, tool loop over the registry, approval policies
-  dispatcher-browser/   M3/M4: native-messaging host, CDP, in-page transport
   dispatcher-containers M6: bollard
   dispatcher-plugin-api M7: WIT + wasmtime host
-extension/              M3: Chrome MV3 extension
+extension/              M3: Chrome MV3 extension (TypeScript; §8c)
 ```
 
 **Deviation from the brief: `dispatcher-host`.** The CLI and the app both need
@@ -74,9 +74,10 @@ Dependency direction (arrows point at dependencies):
 ```
 cli ─┐
 app ─┼─> host ─> http ─> core
-     │        └─> agent, mcp (client) ─> core
-cli ───> daemon ─> host, protocol, mcp
+     │        └─> agent, mcp (client), browser ─> core
+cli ───> daemon ─> host, protocol, mcp, browser
 cli ───> mcp ─> protocol, core
+cli ───> browser ─> core
 cli, app ─> protocol ─> core
 ```
 
@@ -809,7 +810,8 @@ How the host does it (`dispatcher-host`, `keychain.rs`):
   (`builder.insert_service::<Arc<dyn SecretStore>>(..)`); `request.send`
   reads it with `cx.service::<Arc<dyn SecretStore>>()`.
 
-Browser cookies (M3) go in the same store, scoped per domain.
+Browser cookies (M3) go in the same store, scoped per domain (service
+`dispatcher:browser`, account `cookies/<domain>`; §8c).
 
 ### Responses
 
@@ -883,8 +885,8 @@ pub trait Transport: Send + Sync {
   - Cookies come from the keychain-backed, per-domain-consented jar.
   - Use wreq-util 0.2, never 0.1 (0.1 was GPL-3.0).
 - **In-page** (M3) is implemented by `dispatcher-browser`, which registers a
-  transport. It sends `PreparedRequest` to the extension or to CDP and runs
-  `fetch` inside the page.
+  transport. It sends `PreparedRequest` to the extension (CDP in M4) and runs
+  `fetch` inside a tab of the target site; see §8c.
 
 ## 7. Desktop app (GPUI)
 
@@ -973,7 +975,8 @@ pub trait Transport: Send + Sync {
     UI actions (Open Workspace, Toggle Sidebar, Focus URL), with our own
     fuzzy filter (gpui-component's `Command` with local filtering off). A
     chosen registry action gets `workspace`, `id` (for `request.*`),
-    `request_id`, `env` and `path` from context. If required fields are
+    `request_id`, `env`, `path` and, for `browser.*`, `domain` (the open
+    request's host, when its URL is literal) from context. If required fields are
     still missing it opens a JSON input pre-filled with a skeleton of the
     schema's required properties. The result or error is a notification.
     Two entries act on the clipboard (M3): "Copy as cURL" (the
@@ -995,6 +998,13 @@ pub trait Transport: Send + Sync {
     answered (another window, `dispatch approvals`, expiry); a `not_found`
     answer means someone was first and just drops the card. A status-bar
     badge shows the pending count and focuses the oldest card.
+  - **Browser indicator** (M3, `browser_status.rs`): a status-bar dot and
+    `browser` label (green when the extension is connected, grey when not,
+    red with `rec N` while capturing), with a tooltip saying what to do
+    next. It comes from `browser.status` at startup and after lagged
+    events, then from `BrowserChanged`; a daemon without the browser
+    module (`not_found`) shows none. Every `browser.*` action is in the
+    palette. A captures panel and domain toggles are deferred (§8c).
   - `AgentPanel` (M2, `agent_panel.rs`): a right-side resizable panel,
     toggled with ⌘I or the palette.
     - Header: a session select (`agent.sessions`, titles made unique),
@@ -1074,6 +1084,13 @@ dispatch import har FILE|- [--folder F] [--host H]... [--method M]... [--content
 #   both: [--credentials variable|drop|keep] [--secret-env ENV] [--dry-run] [--json] [--workspace DIR]
 #   (`import curl --dry-run` is import.curl: nothing is saved)
 dispatch export curl <ID> [--resolve [--env E] [--var k=v]... [--reveal-secrets]] [--json]   # request.to_curl
+dispatch browser status [--json] | domains [--json]
+dispatch browser cookies list [--json] | allow <DOMAIN> | revoke <DOMAIN> | sync [DOMAIN]
+dispatch browser in-page allow|revoke <DOMAIN>    # also: agents allow|revoke <DOMAIN>
+dispatch browser capture start [--domain D]... [--max N] | stop | list [--limit N] [--domain D] [--json]
+                         | save <ID> [--folder F] [--name N] [--workspace DIR] | clear
+dispatch browser install [--browser chrome|chromium|brave|edge]... [--extension-id ID]... [--print]
+dispatch browser uninstall [--browser B]...
 # global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
@@ -1204,6 +1221,18 @@ dispatch export curl <ID> [--resolve [--env E] [--var k=v]... [--reveal-secrets]
   inline prompt until Ctrl-C (130), dropping prompts answered elsewhere: a
   terminal approval console for Claude Code using Dispatcher over MCP.
   `not_found` from `approval.respond` means already answered or expired.
+
+- **`dispatch browser`** (`commands/browser.rs`, `browser_capture.rs`,
+  `browser_host.rs`, M3; §8c). The action subcommands use the default
+  backend selection: through a running daemon, consent changes reach the
+  extension at once; embedded, they only edit `browser.toml`, and capture
+  and cookie sync fail with "not connected" plus a hint to start the
+  daemon. `install` writes the wrapper script and host manifests (and adds
+  `--extension-id`s to `browser.toml`'s trusted ids), then prints the next
+  steps; `--print` shows the files instead. `native-host` (hidden) is what
+  Chrome runs: it takes the origin from its arguments (exit 2 without
+  one), logs to stderr only, relays until Chrome closes stdin, and starts
+  the daemon with `spawn_daemon` when the popup asks.
 
 ## 8b. Agents, approvals and MCP (M2)
 
@@ -1576,6 +1605,333 @@ depends on core only; the host installs it.
   `CARGO_BIN_EXE_dispatcher-mcp-test-server` is set; normal builds skip the
   binary. HTTP tests serve the same handler in-process on `127.0.0.1:0`.
 
+## 8c. Browser bridge (M3)
+
+The Chrome extension (`extension/`, MV3) connects the user's browser to the
+daemon. It does three things: **capture** the requests a page makes (to turn
+them into workspace requests), **sync cookies** of domains the user allowed
+into the keychain, and run **in-page requests** (`mode = "in_page"`): a
+`fetch` inside a tab of the target site, with that tab's session.
+
+### Transport: native messaging, relayed to a bridge socket
+
+```
+ Chrome ── extension service worker
+             │ chrome.runtime.connectNative("rs.dispatche.dispatcher")
+             ▼ stdio: u32 length (native byte order) + UTF-8 JSON
+ `dispatch browser native-host`  (Chrome starts it; a relay, no state)
+             │ newline-delimited JSON over a Unix socket
+             ▼ <daemon socket>.browser.sock (`daemon.browser.sock`), 0600
+ daemon: BrowserBridge service (dispatcher-browser) ── browser.* actions, InPage transport
+```
+
+- **Why native messaging.** It is the only channel Chrome offers to a local
+  process that needs no open port, and Chrome itself enforces which
+  extensions may start the host (`allowed_origins` in the host manifest).
+  The alternatives were a WebSocket on `127.0.0.1` (any local page and any
+  local process could connect; it needs a token the extension can't get
+  without a pairing UI, and Chrome may block private network access) and
+  CDP (`--remote-debugging-port`, which hands over the whole browser and
+  needs Chrome restarted with a flag; it is M4's job, not a replacement).
+- **Why a separate bridge socket, not the daemon's JSON-RPC socket.** The
+  daemon has to *call into* the extension (in-page fetch, cookie reads,
+  capture on/off), while the JSON-RPC protocol only has client → server
+  requests and broadcast events. Events would leak in-page requests (with
+  their secrets) to every subscriber, and invoking actions as the native
+  host would make it a policy-checked caller. A private point-to-point
+  socket keeps the wire protocol unchanged and the bridge self-contained.
+- **The native host is a dumb relay.** `dispatch browser native-host`
+  (launched by Chrome through a wrapper script, see "Install") reads
+  native-messaging frames on stdin and writes them to the bridge socket as
+  JSON lines, and the reverse. It never interprets `fetch` or cookie
+  messages. It only:
+  - sends its own `native_hello` first (origin from Chrome's argv, its
+    version and pid), then relays;
+  - drops any message to Chrome over 1 MiB (Chrome's limit for host →
+    extension messages; it would disconnect the port) and answers the
+    daemon with an error for that message's `id`;
+  - tells the extension the bridge state: `{"type":"bridge","state":"connected"}`
+    or `{"type":"bridge","state":"waiting","detail":"…"}` (daemon not running);
+  - while waiting, retries the bridge socket every 2 s, so starting the
+    daemon later connects without restarting Chrome;
+  - on `{"type":"start_daemon"}` from the extension (the popup's button)
+    starts the daemon like `dispatch daemon start`;
+  - exits when Chrome closes stdin. Its logs go to stderr (Chrome discards
+    them unless started with `--enable-logging`), never stdout.
+- **The daemon serves the bridge.** `dispatcher_daemon::run` asks the
+  host's `BrowserBridge` service to listen next to its own socket, in the
+  same 0700 directory (mode 0600, removed on exit). Embedded hosts have the
+  service and the actions but no listener, so `browser.status` says
+  `connected: false` with a hint to start the daemon, and in-page sends fail
+  with `transport` / `kind: connect`. A browser being connected does not
+  keep an idle daemon alive; a running capture does (it counts as work).
+- **Several peers.** Each Chrome profile with the extension runs its own
+  native host, so the bridge keeps a list of peers. Configuration is pushed
+  to all of them; capture and cookie messages are accepted from any;
+  commands go to the newest peer first, and an in-page fetch moves on to
+  the next peer when one answers `no_tab`.
+
+### Message protocol (version 1)
+
+Every message is one JSON object with a `type`. Requests from the daemon
+carry an `id` (a string) and are answered by a `result` with the same `id`.
+Unknown `type`s are ignored (additive changes don't bump the version).
+
+| direction | type | fields |
+|---|---|---|
+| host → daemon | `native_hello` | `protocol`, `origin` (`chrome-extension://<id>/`), `native_host: {version, pid}` |
+| ext → daemon | `hello` | `protocol`, `extension: {id, version, user_agent}` |
+| daemon → ext | `welcome` | `protocol`, `daemon: {version}`, `config` (below) |
+| daemon → ext | `config` | `domains: [{domain, cookies, in_page}]`, `capture: {active, domains, max_body_bytes}` |
+| ext → daemon | `captured` | `requests: [{request_id, ts_ms, method, url, tab_url?, resource_type, request_headers: [{name,value}], request_body?, body_encoding?: "utf8"\|"base64", status?, response_headers?, error?, duration_ms?}]` |
+| ext → daemon | `cookies` | `domain`, `cookies: [{name, value, domain, path, secure, http_only, same_site, expires?}]` (pushed on change for allowed domains) |
+| daemon → ext | `fetch` | `id`, `url`, `method`, `headers`, `body_base64?`, `timeout_ms?`, `redirect: "follow"\|"manual"` |
+| daemon → ext | `cookies.get` | `id`, `domain` |
+| ext → daemon | `result` | `id`, `ok`, `result?`, `error?: {code, message}` |
+| ext → daemon | `action` | `id`, `action`, `input`: the popup runs one of `browser.cookies.allow/revoke`, `browser.in_page.allow/revoke`, `browser.capture.start/stop`; answered with a `result` |
+| daemon → ext | `result` | the answer to an `action` |
+| host → ext | `bridge` | `state: "connected"\|"waiting"`, `detail?` |
+| ext → host | `start_daemon` | (none) |
+
+- **Handshake.** The daemon expects `native_hello` then `hello`; anything
+  else first closes the connection. A different `protocol` major gets
+  `{"type":"error","code":"protocol_mismatch"}` and a close. The extension
+  sends `hello` when its port opens and again on every `bridge: connected`
+  (the native host may have connected to a daemon started later).
+- **Pairing and trust.** The trust root is Chrome: it starts the native
+  host only for origins in the host manifest's `allowed_origins`, and
+  passes the real origin as `argv[1]`. The daemon then checks that the
+  extension id in `hello` equals the origin the native host reported, and
+  that it is trusted: the published extension id
+  `iomjdcjlfinnfpgcgbhglkopkcahgiok` (pinned by the `key` in
+  `extension/manifest.json`, so an unpacked load gets it too) or one listed
+  in `browser.toml`'s `extension_ids`. The bridge socket is reachable only by
+  the same OS user, the same boundary as the daemon socket; a same-user
+  process could impersonate the extension, but it could already drive the
+  daemon as the CLI. There is no extra pairing code: it would add a step and
+  no protection against that same user.
+- **Limits.** Daemon → extension messages are refused over 1 MiB before
+  they are sent (an in-page request body over ~700 KB fails with
+  `invalid_request`). Extension → daemon messages are capped at 64 MiB by
+  Chrome, and the bridge reads lines of at most 64 MiB. In-page response
+  bodies are capped at 32 MiB by the extension.
+
+### Consent: `browser.toml`
+
+`<config dir>/dispatcher/browser.toml` (`$DISPATCHER_BROWSER_CONFIG`
+overrides it), written through `toml_edit` so hand edits and comments stay:
+
+```toml
+extension_ids = []                 # extra trusted extension ids (forks, dev builds)
+
+[domains."example.com"]            # covers example.com and its subdomains
+cookies = true                     # sync this domain's cookies into the keychain
+in_page = true                     # allow request.send with mode = "in_page" here
+agents = "allow"                   # "ask" (default) | "allow": see Policy
+```
+
+- Domains are host names (lowercased, no scheme, port or path; a leading
+  `.` is dropped). An entry covers the host and its subdomains; the most
+  specific matching entry wins.
+- Only the user grants consent: the `browser.*.allow` actions are denied to
+  agents and MCP clients (like `secret.*`). Revoking is allowed (with
+  approval). The popup's toggles are `action` messages that the daemon
+  runs as `Caller::Ui { client: "browser-extension:<id>" }` (a click in the
+  browser's own UI, which pages can't reach), only for the actions listed
+  above.
+- The daemon re-reads the file when an action changes it and pushes the
+  new `config` to every peer. Hand edits apply on the next daemon start (or
+  the next `browser.*.allow`/`revoke`).
+
+### Cookies
+
+- Cookies go only into the `SecretStore`, one entry per allowed domain:
+  `SecretKey::new("browser", "cookies", <domain>)`, i.e. keychain service
+  `dispatcher:browser`, account `cookies/<domain>`; the value is the JSON
+  list of that domain's cookies, wrapped in `Secret`. They are never in
+  workspace files, `browser.toml`, logs, events, action outputs or `Debug`
+  output. `browser.cookies.list` reports counts and sync times, never names
+  or values.
+- The extension reads cookies with `chrome.cookies` only for allowed
+  domains: once when a domain is allowed, then on `chrome.cookies.onChanged`
+  (debounced 1 s, whole-domain snapshot). `browser.cookies.sync` asks for a
+  snapshot now. Cookies the extension sends for a domain that isn't allowed
+  are dropped and logged (domain only).
+- Revoking deletes the keychain entry.
+- **Use.** In M3 nothing sends synced cookies yet: in-page requests use the
+  tab's own cookies. `BrowserCookies::cookie_header(url)` is the API the
+  M4 impersonated transport (and an opt-in for direct sends) will use.
+
+### Capture
+
+- `browser.capture.start { domains?, max? }` turns capture on in every
+  peer. The extension listens with `chrome.webRequest` (no debugger, no
+  content scripts): `onBeforeRequest` (body), `onSendHeaders`,
+  `onCompleted` / `onErrorOccurred`, for the `xmlhttprequest` resource type
+  (which includes `fetch`) on the listed domains (all sites when empty),
+  skipping extension traffic. Request bodies over 256 KB, and file
+  uploads, are left out; non-UTF-8 bodies are sent as base64. Captures are
+  batched every 500 ms.
+- The daemon keeps the last `max` (default 500, at most 5 000) in memory,
+  with sensitive header values (`Cookie`, `Authorization`, `Set-Cookie`,
+  and any name `redact` considers sensitive) replaced by `••••` **on
+  arrival**: the raw values are never stored. Captures are lost when the
+  daemon exits.
+- `browser.capture.save { capture_id, workspace?, folder?, name? }` turns a
+  capture into a workspace request: it runs core's `request.create` and
+  `request.update` handlers in-process (one approval for the save, one
+  audit record, the usual `RequestChanged` events). Masked and
+  browser-controlled headers (`Cookie`, `Authorization`, `Host`,
+  `Content-Length`, `Sec-*`, …) are left out; a JSON body becomes a `json`
+  body, any other text body a `text` body with its content type.
+
+### In-page transport
+
+`InPageTransport` is installed into `Transports` for `SendMode::InPage`.
+For a send it:
+
+1. checks that the URL's host has `in_page = true` (else `invalid_request`,
+   naming `dispatch browser in-page allow <domain>`);
+2. records an audit entry (below) with the real caller;
+3. sends `fetch` to the newest peer, which runs it with
+   `chrome.scripting.executeScript` in the first tab whose origin matches
+   the URL (in the extension's isolated world, so the page can't patch
+   `fetch`; it is still same-origin with the page and sends its cookies).
+   No matching tab is `no_tab`, a `connect` error naming the origin;
+4. maps the `result` to a `TransportResponse` (status, final URL, headers
+   readable by the page, body, total time; `http_version` is `in-page`).
+
+`Transport::send_as(request, caller, cancel)` (core, default: `send`) is how
+`request.send` passes the caller to transports; only the in-page transport
+uses it. Browser rules apply: forbidden headers (`Cookie`, `Host`, `Origin`,
+…) are dropped by `fetch`, CORS applies to cross-origin URLs, `Set-Cookie`
+isn't readable, and redirects can be followed or returned opaque.
+Cancelling drops the pending call; the extension's late answer is ignored.
+
+### Policy and audit (§9)
+
+- **Policy.** `BrowserPolicy` wraps the host's policy (only for agents and
+  MCP clients; `Ui` and `Cli` stay allowed):
+  - `browser.cookies.allow`, `browser.in_page.allow` and
+    `browser.agents.allow` are denied: consent is the user's;
+  - the actions that touch the browser session (`browser.capture.start`,
+    `browser.captures`, `browser.capture.save`, `browser.cookies.sync`) are
+    **always asked**, even when a user rule in `policy.toml` would allow
+    them, unless every domain they involve (`domain`, `domains`, or the
+    capture's host; none named means every site) has `agents = "allow"`,
+    which allows them outright. A `deny` from the inner policy still wins;
+  - the rest follow the inner policy: `browser.status`, `browser.domains`
+    and `browser.cookies.list` are reads (allowed), revokes and
+    `capture.stop`/`clear` are writes (asked by default);
+  - `request.send` of a request whose mode (after `overrides`) is
+    `in_page` is asked the same way, by the host of its URL when the URL
+    is literal; a templated host can't be checked, so it is asked.
+- **Audit.** The daemon's `FileAudit` records every `browser.*` invocation
+  from any caller (not only agents and MCP), and the in-page transport
+  records each in-page fetch as `browser.in_page.fetch` with its caller,
+  method, redacted URL and outcome.
+
+### Actions
+
+| id | effect | input → output |
+|---|---|---|
+| `browser.status` | read | `{}` → `{ connected, peers: [{extension_id, version, user_agent, connected_ms}], bridge_socket, capture: {active, domains, count}, domains: [DomainSettings], hint? }` |
+| `browser.domains` | read | `{}` → `{ config_path, domains: [{domain, cookies, in_page, agents}] }` |
+| `browser.cookies.list` | read | `{}` → `{ domains: [{domain, stored_count?, synced_ms?}] }` (no names, no values) |
+| `browser.cookies.allow` | write | `{ domain }` → `{ domain, settings }`; the extension syncs at once |
+| `browser.cookies.revoke` | write | `{ domain }` → `{ domain, settings, deleted }` |
+| `browser.cookies.sync` | external | `{ domain? }` → `{ domains: [{domain, count}] }` |
+| `browser.in_page.allow` / `.revoke` | write | `{ domain }` → `{ domain, settings }` |
+| `browser.agents.allow` / `.revoke` | write | `{ domain }` → `{ domain, settings }` |
+| `browser.capture.start` | external | `{ domains?, max? }` → `{ active, domains, count, peers }`; `failed` (`details.kind: not_connected`) without an extension |
+| `browser.capture.stop` | write | `{}` → `{ active, domains, count, peers }` |
+| `browser.captures` | read | `{ limit? (50, ≤500), after?, domain? }` → `{ captures: [Capture], total, active }` |
+| `browser.capture.save` | write | `{ capture_id, workspace?, folder?, name? }` → `request.create`'s output |
+| `browser.capture.clear` | write | `{}` → `{ cleared }` |
+
+`Event::BrowserChanged { connected, peers, capturing, captured }` is emitted
+when a peer connects or leaves, capture starts or stops, and when captures
+arrive (at most every 500 ms).
+
+### Install
+
+`dispatch browser install [--browser chrome|chromium|brave|edge]...
+[--extension-id ID]... [--print]` writes:
+
+- a wrapper script `<data dir>/dispatcher/browser/native-host` (mode 0755):
+  `exec '<dispatch exe>' --socket '<daemon socket>' browser native-host "$@"`.
+  A manifest's `path` can't carry arguments, and Chrome starts hosts with
+  its own environment, so the subcommand and the socket are baked in;
+- `rs.dispatche.dispatcher.json` in each browser's `NativeMessagingHosts`
+  directory, for the browsers given (default: every one whose profile
+  directory exists, else Chrome):
+
+  | browser | macOS (`~/Library/Application Support/…`) | Linux (`~/.config/…`) |
+  |---|---|---|
+  | Chrome | `Google/Chrome` | `google-chrome` |
+  | Chromium | `Chromium` | `chromium` |
+  | Brave | `BraveSoftware/Brave-Browser` | `BraveSoftware/Brave-Browser` |
+  | Edge | `Microsoft Edge` | `microsoft-edge` |
+
+  with `allowed_origins` = the published id plus every `--extension-id`.
+
+`dispatch browser uninstall` removes both. Windows (registry keys) is
+deferred with the Windows named pipe.
+
+### Failure modes
+
+| situation | what the user sees |
+|---|---|
+| host manifest missing | the popup: "native host not installed: run `dispatch browser install`" (`chrome.runtime.lastError` on connect) |
+| daemon not running | the popup: "daemon not running" with a **Start daemon** button; `browser.status` in an embedded CLI: `connected: false` and the hint |
+| extension not connected | `browser.status` `connected: false`; in-page sends: `transport`, `kind: connect`; `capture.start`/`cookies.sync`: `failed`, "the browser extension is not connected" |
+| untrusted extension id | the bridge closes the connection and logs the id; `dispatch browser install --extension-id ID` trusts it |
+| protocol mismatch | the popup shows the versions; update the extension or `dispatch` |
+| no tab for an in-page origin | `transport`, `kind: connect`, "open a tab on https://… first" |
+| service worker restarts | the extension reconnects with backoff; the daemon drops the old peer when its native host exits |
+
+### The extension (`extension/`)
+
+TypeScript, built with `tsc` only (no bundler): `pnpm build` compiles
+`src/` to `dist/` as ES modules and copies `static/` (manifest, popup).
+`pnpm typecheck` is `tsc --noEmit`; `pnpm test` runs `node:test` on the
+`.ts` files directly (Node's type stripping, hence `erasableSyntaxOnly`
+and `.ts` import specifiers that `rewriteRelativeImportExtensions` turns
+into `.js`).
+
+- `bridge.ts`: the protocol state machine (hello on `bridge: connected`,
+  welcome and config, `fetch` and `cookies.get` answered with consent
+  re-checked, popup actions with a 30 s timeout), with Chrome's APIs
+  injected so it runs under `node:test`.
+- `capture.ts`: correlates `webRequest` events into captures and batches
+  them. `fetch.ts`: tab choice (exact origin; the active tab, else the most
+  recently used) and `pageFetch`, which `executeScript` serializes, so it
+  uses nothing from its module. `cookies.ts`: `chrome.cookies` mapping.
+- `background.ts` wires them to Chrome: `connectNative` with reconnect
+  backoff (1 s doubling to 60 s; 30 s while the host isn't installed), the
+  listeners at top level (MV3 service workers restart), the badge (`REC`
+  while capturing, `off` when not connected).
+- `popup.ts`: status, **Start daemon** / **Retry**, and for the current
+  tab's site the cookie and in-page toggles and **Capture this site**.
+- Permissions: `nativeMessaging`, `cookies`, `webRequest`, `scripting`, and
+  `<all_urls>` host access. Capture, cookie reads and in-page fetches all
+  need site access; requesting it per site would need a click in the popup
+  for every domain an agent works on. `browser.toml` is the consent layer:
+  nothing is read or sent for a domain the user didn't allow (capture
+  only runs while the user or an approved agent started it).
+
+### Deferred
+
+- CDP (M4): full-fidelity capture (bodies of every type, timings,
+  WebSockets), in-page without an open tab, and Chrome without the
+  extension.
+- Using synced cookies in direct/impersonated sends (M4, with the
+  impersonated transport's jar).
+- Windows native-host registration; Firefox (`runtime.connectNative` works,
+  but its manifest format and ids differ).
+- App UI beyond a status indicator and the palette: a captures panel with
+  "save as request", and domain toggles.
+
 ## 9. Security model (forward-looking)
 
 - **Cookies and tokens are credentials.** They live only in the OS keychain,
@@ -1604,11 +1960,12 @@ depends on core only; the host installs it.
   `Agent` and `Mcp` callers, consistent with `secret.*`: no agent can plant
   a stored credential or write one into git-tracked files.
 - **Browser cookie sync (M3)** is opt-in per domain, with an allowlist stored in
-  local config and explicit consent.
+  local config (`browser.toml`) and explicit consent that only the user can
+  give (§8c).
 - **Every agent and MCP invocation is audited** to an append-only JSONL file:
   timestamp, caller, action, redacted input, outcome. Actions that touch a
   browser session are always audited and always need approval, unless the user
-  sets a per-domain policy.
+  sets a per-domain policy (`agents = "allow"` in `browser.toml`, §8c).
 - **Impersonation and in-page modes** are for the user's own apps and authorized
   testing. The README says so, and the modes need explicit per-domain
   enablement.
