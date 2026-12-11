@@ -948,7 +948,8 @@ pub trait Transport: Send + Sync {
       "providers", environment: "api-key", name: "anthropic", value }`
       (the keychain entry `dispatcher:providers` / `api-key/anthropic` the
       agent reads first). The key is never shown or logged. Without the
-      action the dialog says "secret storage unavailable".
+      action (`not_found`) or a store that can save (`unsupported`) the
+      dialog says "secret storage unavailable".
 - **Keymap.** Defaults are defined in code as `KeyBinding`s: ⌘↵ is
   `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
   the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B

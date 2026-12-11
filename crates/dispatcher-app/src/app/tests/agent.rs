@@ -5,12 +5,9 @@
 use std::sync::{Arc, Mutex};
 
 use dispatcher_agent::{AgentOptions, EnvLookup};
-use dispatcher_core::action::{
-    Action, ActionContext, Caller, InteractivePolicy, Invocation, RegistryError, SideEffect,
-};
+use dispatcher_core::action::{Caller, InteractivePolicy, Invocation, RegistryError};
+use dispatcher_core::secrets::SecretKey;
 use dispatcher_host::ApprovalMode;
-use futures::future::{BoxFuture, FutureExt as _};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -49,17 +46,37 @@ fn text_turn(text: &str) -> ResponseTemplate {
     )
 }
 
-/// The scripted model: call `request_create`, then answer with `answer`.
+/// The scripted model: call `request_create` (unless `answer_only`), then
+/// answer with `answer`. Records the `x-api-key` of every request.
 struct Script {
     calls: Mutex<usize>,
     answer: &'static str,
+    answer_only: bool,
+    keys: Arc<Mutex<Vec<String>>>,
+}
+
+impl Script {
+    fn new(answer: &'static str) -> Self {
+        Self {
+            calls: Mutex::new(0),
+            answer,
+            answer_only: false,
+            keys: Arc::default(),
+        }
+    }
 }
 
 impl Respond for Script {
-    fn respond(&self, _request: &Request) -> ResponseTemplate {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        if let Some(key) = request.headers.get("x-api-key") {
+            self.keys
+                .lock()
+                .unwrap()
+                .push(key.to_str().unwrap_or_default().to_owned());
+        }
         let mut n = self.calls.lock().unwrap();
         *n += 1;
-        if *n == 1 {
+        if *n == 1 && !self.answer_only {
             turn(
                 vec![
                     json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_c", "name": "request_create", "input": {}}}),
@@ -74,46 +91,13 @@ impl Respond for Script {
     }
 }
 
-/// A stand-in for the CLI branch's `secret.set`, recording its inputs.
-#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
-struct SecretSetInput {
-    workspace_id: String,
-    environment: String,
-    name: String,
-    value: String,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-struct SecretSetOutput {
-    stored: bool,
-}
-
-struct FakeSecretSet(Arc<Mutex<Vec<SecretSetInput>>>);
-
-impl Action for FakeSecretSet {
-    const ID: &'static str = "secret.set";
-    const TITLE: &'static str = "Set Secret";
-    const DESCRIPTION: &'static str = "Test stand-in.";
-    const SIDE_EFFECT: SideEffect = SideEffect::Write;
-    type Input = SecretSetInput;
-    type Output = SecretSetOutput;
-
-    fn run(
-        &self,
-        _cx: ActionContext,
-        input: SecretSetInput,
-    ) -> BoxFuture<'static, Result<SecretSetOutput, dispatcher_core::action::ActionError>> {
-        self.0.lock().unwrap().push(input);
-        async { Ok(SecretSetOutput { stored: true }) }.boxed()
-    }
-}
-
 struct AgentHarness<'a> {
     host: Host,
     app: Entity<DispatcherApp>,
     cx: &'a mut VisualTestContext,
     dir: tempfile::TempDir,
-    secret_calls: Arc<Mutex<Vec<SecretSetInput>>>,
+    /// `x-api-key` headers the model server saw.
+    keys: Arc<Mutex<Vec<String>>>,
     /// The agent's config and sessions.
     _state: tempfile::TempDir,
     _server: MockServer,
@@ -122,13 +106,10 @@ struct AgentHarness<'a> {
 
 /// The app on a copy of `basic`, the agent pointed at a wiremock server
 /// replaying `script`. `api_key: false` leaves no credential anywhere.
-fn open_agent(
-    cx: &mut TestAppContext,
-    script: impl Respond + 'static,
-    api_key: bool,
-) -> AgentHarness<'_> {
+fn open_agent(cx: &mut TestAppContext, script: Script, api_key: bool) -> AgentHarness<'_> {
     cx.executor().allow_parking();
     cx.update(init);
+    let keys = script.keys.clone();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = runtime.block_on(async {
         let server = MockServer::start().await;
@@ -157,8 +138,8 @@ fn open_agent(
         config_path,
         env: EnvLookup::fixed(env),
     };
-    let secret_calls = Arc::new(Mutex::new(Vec::new()));
-    let calls = secret_calls.clone();
+    // Memory secrets: the real `secret.set` stores there, and the agent
+    // reads its key from there first.
     let host = Host::builder()
         .memory_secrets()
         .http(false)
@@ -169,7 +150,6 @@ fn open_agent(
         .module(move |b| -> Result<(), RegistryError> {
             dispatcher_agent::register_with(b, options)
         })
-        .module(move |b| b.register(FakeSecretSet(calls)).map(|_| ()))
         .build()
         .unwrap();
     let api = Api::embedded(Arc::new(host.clone()), "test");
@@ -200,7 +180,7 @@ fn open_agent(
         app,
         cx,
         dir,
-        secret_calls,
+        keys,
         _state: state,
         _server: server,
         _runtime: runtime,
@@ -299,14 +279,7 @@ fn primary(key: &str) -> String {
 
 #[gpui::test]
 fn allow_once_runs_the_tool_and_the_sidebar_updates(cx: &mut TestAppContext) {
-    let mut h = open_agent(
-        cx,
-        Script {
-            calls: Mutex::new(0),
-            answer: "Created it.",
-        },
-        true,
-    );
+    let mut h = open_agent(cx, Script::new("Created it."), true);
     h.ask("Create a request called Agent Made");
     h.wait_for_approval();
     assert_eq!(
@@ -366,14 +339,7 @@ fn allow_once_runs_the_tool_and_the_sidebar_updates(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn deny_marks_the_tool_failed_and_the_agent_answers(cx: &mut TestAppContext) {
-    let mut h = open_agent(
-        cx,
-        Script {
-            calls: Mutex::new(0),
-            answer: "Understood, I did not create it.",
-        },
-        true,
-    );
+    let mut h = open_agent(cx, Script::new("Understood, I did not create it."), true);
     h.ask("Create a request called Agent Made");
     h.wait_for_approval();
     let id = h.app.read_with(h.cx, |app, cx| {
@@ -396,14 +362,7 @@ fn deny_marks_the_tool_failed_and_the_agent_answers(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_card_answered_elsewhere_goes_away(cx: &mut TestAppContext) {
-    let mut h = open_agent(
-        cx,
-        Script {
-            calls: Mutex::new(0),
-            answer: "Created it.",
-        },
-        true,
-    );
+    let mut h = open_agent(cx, Script::new("Created it."), true);
     h.ask("Create a request called Agent Made");
     h.wait_for_approval();
     let id = h.app.read_with(h.cx, |app, cx| {
@@ -432,14 +391,11 @@ fn a_card_answered_elsewhere_goes_away(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn missing_credentials_show_setup_steps_and_a_key_can_be_stored(cx: &mut TestAppContext) {
-    let mut h = open_agent(
-        cx,
-        Script {
-            calls: Mutex::new(0),
-            answer: "unused",
-        },
-        false,
-    );
+    let script = Script {
+        answer_only: true,
+        ..Script::new("Hello back.")
+    };
+    let mut h = open_agent(cx, script, false);
     h.ask("Hello");
     let app = h.app.clone();
     wait_long(h.cx, |cx| {
@@ -465,33 +421,43 @@ fn missing_credentials_show_setup_steps_and_a_key_can_be_stored(cx: &mut TestApp
                 .any(|n| n == "API key saved to the keychain")
         })
     });
-    let calls = h.secret_calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1);
-    let call = serde_json::to_value(&calls[0]).unwrap();
-    assert_eq!(
-        call,
-        json!({ "workspace_id": "providers", "environment": "api-key", "name": "anthropic", "value": "sk-ant-test" })
-    );
+    // Stored, trimmed, where the agent reads it.
+    let key = SecretKey {
+        workspace_id: "providers".into(),
+        environment: "api-key".into(),
+        name: "anthropic".into(),
+    };
+    let stored = h.host.secrets().get(&key).unwrap().unwrap();
+    assert_eq!(stored.expose(), "sk-ant-test");
+    assert_eq!(key, dispatcher_agent::credentials::secret_key("anthropic"));
     // The key is never echoed in a notice.
     let notices = h.app.read_with(h.cx, |app, _| app.notices.clone());
     assert!(notices.iter().all(|n| !n.contains("sk-ant-test")));
+
+    // The next run picks it up.
+    h.ask("Hello again");
+    h.wait_for_answer("Hello back.");
+    assert_eq!(*h.keys.lock().unwrap(), ["sk-ant-test"]);
 }
 
-#[gpui::test]
-fn without_secret_set_the_key_dialog_says_storage_is_unavailable(cx: &mut TestAppContext) {
-    let h = open(cx);
-    let panel = h.app.read_with(h.cx, |app, _| app.agent_panel.clone());
-    panel.update_in(h.cx, |p, window, cx| {
-        p.save_api_key("sk-ant-test".into(), window, cx);
-    });
-    let app = h.app.clone();
-    wait_until(h.cx, |cx| {
-        app.read_with(cx, |app, _| {
-            app.notices
-                .iter()
-                .any(|n| n == "Cannot save the API key: secret storage unavailable")
-        })
-    });
+#[test]
+fn key_storage_errors_read_as_unavailable() {
+    use crate::agent_panel::api_key_error;
+    use dispatcher_core::action::ActionError;
+    let unavailable = "Cannot save the API key: secret storage unavailable";
+    // A backend without `secret.set`, and a store that cannot save.
+    assert_eq!(
+        api_key_error(&ActionError::not_found("unknown action secret.set")),
+        unavailable
+    );
+    assert_eq!(
+        api_key_error(&ActionError::unsupported("env-only secrets")),
+        unavailable
+    );
+    assert_eq!(
+        api_key_error(&ActionError::failed("keychain locked")),
+        "Cannot save the API key: Error: failed: keychain locked"
+    );
 }
 
 #[gpui::test]

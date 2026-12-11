@@ -14,7 +14,7 @@ use dispatcher_agent::{
     session::{SessionSummary, SessionView},
 };
 use dispatcher_core::{
-    action::{ErrorCode, JobId, JobState, PendingApproval},
+    action::{ActionError, ErrorCode, JobId, JobState, PendingApproval},
     events::Event,
 };
 use gpui::{
@@ -57,6 +57,18 @@ pub fn api_key_input(key: &str) -> serde_json::Value {
         "name": "anthropic",
         "value": key,
     })
+}
+
+/// The notice for a failed `secret.set`. `not_found` (a backend without the
+/// action) and `unsupported` (a store that cannot save, such as env-only)
+/// both mean there is nowhere to keep the key.
+pub fn api_key_error(error: &ActionError) -> String {
+    match error.code {
+        ErrorCode::NotFound | ErrorCode::Unsupported => {
+            "Cannot save the API key: secret storage unavailable".to_owned()
+        }
+        _ => format!("Cannot save the API key: {}", present::error_summary(error)),
+    }
 }
 
 /// An `agent.run` job this panel started.
@@ -599,16 +611,7 @@ impl AgentPanel {
             let result = call.await;
             this.update(cx, |this, cx| match result {
                 Ok(_) => this.notify(NoticeKind::Success, "API key saved to the keychain", cx),
-                Err(e) if e.code == ErrorCode::NotFound => this.notify(
-                    NoticeKind::Error,
-                    "Cannot save the API key: secret storage unavailable",
-                    cx,
-                ),
-                Err(e) => this.notify(
-                    NoticeKind::Error,
-                    format!("Cannot save the API key: {}", present::error_summary(&e)),
-                    cx,
-                ),
+                Err(e) => this.notify(NoticeKind::Error, api_key_error(&e), cx),
             })
             .ok();
         });
