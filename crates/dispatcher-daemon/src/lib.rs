@@ -34,7 +34,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dispatcher_core::action::{CancellationToken, JobState};
-use dispatcher_host::{Host, HostError};
+use dispatcher_host::{ApprovalMode, FileAudit, Host, HostError};
 use dispatcher_protocol::{
     Backend, ServerConfig, ServerStats, default_socket_path, prepare_socket_dir, serve_with_config,
 };
@@ -251,7 +251,8 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     served.map_err(DaemonError::Serve)
 }
 
-/// Builds a multi-threaded tokio runtime and a default [`Host`] on it, then
+/// Builds a multi-threaded tokio runtime and a [`Host`] on it (interactive
+/// approvals, the JSONL audit log at `dispatcher_host::default_audit_path`), then
 /// runs the daemon. For `dispatch daemon run`.
 pub fn run_blocking(config: DaemonConfig) -> Result<(), DaemonError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -259,9 +260,17 @@ pub fn run_blocking(config: DaemonConfig) -> Result<(), DaemonError> {
         .thread_name("dispatcher-daemon")
         .build()
         .map_err(DaemonError::Runtime)?;
-    let host = Host::builder()
+    let mut builder = Host::builder()
         .with_handle(runtime.handle().clone())
-        .build()?;
+        .approvals(ApprovalMode::Interactive);
+    match FileAudit::open_default() {
+        Ok(audit) => {
+            tracing::info!(path = %audit.path().display(), "auditing agent and MCP invocations");
+            builder = builder.audit(audit);
+        }
+        Err(e) => tracing::warn!(error = %e, "cannot open the audit log; auditing is off"),
+    }
+    let host = builder.build()?;
     let result = runtime.block_on(run(config, host));
     // Blocking tasks (a slow reload) must not hold up exit forever.
     runtime.shutdown_timeout(Duration::from_secs(1));

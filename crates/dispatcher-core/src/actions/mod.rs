@@ -11,6 +11,7 @@
 //! workspace lock for one load or save. The host runs invocations on threads
 //! where that is acceptable; see [`crate::state::workspaces`].
 
+mod approval;
 mod patch;
 mod request;
 mod response;
@@ -21,6 +22,11 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+pub use approval::{
+    ListApprovals, ListApprovalsInput, ListApprovalsOutput, ListGrants, ListGrantsInput,
+    ListGrantsOutput, RespondApproval, RespondApprovalInput, RespondApprovalOutput, RevokeGrant,
+    RevokeGrantInput, RevokeGrantOutput,
+};
 pub use patch::{KeyValueOp, RequestPatch, SettingsPatch};
 pub use request::{
     CreateRequest, CreateRequestInput, CreateRequestOutput, DeleteRequest, DeleteRequestInput,
@@ -46,7 +52,10 @@ use crate::transport::Transports;
 
 /// Installs the [`Workspaces`], [`ResponseStore`], [`Transports`] and secret
 /// store services (keeping any the host already inserted, e.g. a store with a
-/// different history limit) and registers the core actions.
+/// different history limit) and registers the core actions, including the
+/// `approval.*` actions. Those need an
+/// [`ApprovalBroker`](crate::action::ApprovalBroker) service, which is not
+/// installed here (without one they fail with `unsupported`).
 ///
 /// The secret store service is keyed by the type `Arc<dyn SecretStore>`:
 /// install one with
@@ -76,7 +85,11 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(UpdateRequest)?
         .register(DeleteRequest)?
         .register(SendRequest)?
-        .register(GetResponse)?;
+        .register(GetResponse)?
+        .register(ListApprovals)?
+        .register(RespondApproval)?
+        .register(ListGrants)?
+        .register(RevokeGrant)?;
     Ok(())
 }
 

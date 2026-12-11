@@ -132,6 +132,10 @@ fn register_installs_services_and_actions() {
     assert_eq!(
         ids,
         [
+            "approval.grants",
+            "approval.list",
+            "approval.respond",
+            "approval.revoke",
             "request.create",
             "request.delete",
             "request.get",
