@@ -461,8 +461,14 @@ token = { description = "API token for dev" }
   scalars keep their old decor, unchanged values keep their exact text, and
   arrays of tables merge element-wise when the length is unchanged (otherwise
   they are replaced, keeping the comment above the first header). Saving an
-  unchanged value is byte-identical. Keys the model doesn't know are dropped
-  on save.
+  unchanged value is byte-identical.
+- **Unknown keys are kept.** Keys the model doesn't know (hand edits, files
+  from a newer version) survive saves: the merge only removes keys the type
+  knows, a set derived per table from the type's JSON schema (`KnownKeys`,
+  following `$ref`s, `items`, enum variants and map `additionalProperties`).
+  Loading reports each unknown key as a `Diagnostic` with severity `warning`.
+  One limit: when an array of tables changes length it is replaced, so unknown
+  keys inside its entries are lost.
 - **Multi-line strings** are written as `'''` literals when the content allows
   it (the `toml` serializer alone would pick `"""`).
 - **Revisions.** Several clients (windows, CLI, agents) and hand edits can touch
@@ -478,9 +484,17 @@ token = { description = "API token for dev" }
 ### Interpolation
 
 **Syntax.** `{{ name }}`, with whitespace around the name allowed. Write `\{{`
-for a literal `{{`. The `$` prefix (as in `{{$uuid}}`, `{{$timestamp}}`,
-`{{$env.HOME}}`) is reserved for built-in dynamic values; M1 parses it and
-reports "unsupported".
+for a literal `{{` (the only escape). Names match `[A-Za-z_][A-Za-z0-9_.-]*`;
+an unterminated `{{` or an invalid name is an error with its byte position.
+The `$` prefix (as in `{{$uuid}}`, `{{$timestamp}}`, `{{$env.HOME}}`) is
+reserved for built-in dynamic values; M1 parses it and reports "unsupported",
+except `{{$env.NAME}}`, which reads the process environment only when the
+`Scope` allows it (off by default). `core::interpolate::parse` returns
+segments with byte ranges, so the UI can highlight variables.
+
+Values are inserted verbatim: they are not interpolated recursively (a var
+whose value is `{{x}}` produces `{{x}}`) and not JSON-escaped. JSON bodies
+are not validated before sending; the editor shows JSON errors.
 
 **Where it applies.** Interpolation runs on the URL, query, headers, body
 content, form fields and auth (later). It happens in one place,
@@ -497,13 +511,27 @@ every missing name, never a request sent with `{{token}}` in it.
 4. Environment `[vars]`.
 5. Workspace `[vars]`.
 
+The environment is the one passed in, else the manifest's
+`default_environment`, else none; an unknown environment name is an error.
+Only secrets the environment declares are looked up, lazily (only names a
+request uses, so the keychain prompts only when needed). A declared secret
+with no stored value doesn't resolve: lookup falls through to the lower
+layers, and if nothing defines it, it is missing (never an empty string).
+
 **Secret masking.** Secret values are wrapped in a `Secret` type. Its `Debug`
-and `Display` are redacted, and `PreparedRequest` records which spans came from
-secrets so the UI, logs and the agent see `••••`.
+and `Display` are redacted, and `PreparedRequest.secret_values` lists every
+secret value that went into the request, so the UI, logs and the agent can
+mask them as `••••` (`PreparedRequest::redact`).
 
 ### Secrets
 
-Core defines `trait SecretStore { get, set, delete, list }`. The host installs
+Core defines `trait SecretStore { get, set, delete }` (plus `is_writable`),
+keyed by `SecretKey { workspace_id, environment, name }`. Core ships
+`MemorySecretStore`, `EnvSecretStore` (read-only; `DISPATCHER_SECRET_<NAME>`
+with the name uppercased and non-alphanumerics replaced by `_`) and
+`ChainSecretStore` (first hit wins; writes go to the first writable store).
+Listing is left out: keychains can't enumerate reliably, and the environment
+file already declares the names. The host installs
 the platform store through `keyring-core` 1.x and the per-platform crates
 (`apple-native-keyring-store`, `zbus-secret-service-keyring-store`,
 `windows-native-keyring-store`). We don't use the `keyring` crate's `v1`

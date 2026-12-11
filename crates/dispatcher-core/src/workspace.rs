@@ -110,12 +110,27 @@ impl JsonSchema for Revision {
     }
 }
 
-/// A problem with one workspace file. The file was skipped; the rest of the
+/// How bad a [`Diagnostic`] is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// The file loaded, but something in it is ignored (such as an unknown key).
+    Warning,
+    /// The file couldn't be loaded and was skipped.
+    #[default]
+    Error,
+}
+
+/// A problem with one workspace file. With [`Severity::Error`] the file was
+/// skipped; with [`Severity::Warning`] it loaded. Either way, the rest of the
 /// workspace loaded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Diagnostic {
     /// File path relative to the workspace root.
     pub path: PathBuf,
+    /// Whether the file was skipped (error) or loaded (warning).
+    #[serde(default)]
+    pub severity: Severity,
     /// What's wrong.
     pub message: String,
     /// 1-based line, when known.
@@ -130,10 +145,36 @@ impl Diagnostic {
     fn new(path: &Path, message: impl Into<String>) -> Self {
         Self {
             path: path.to_path_buf(),
+            severity: Severity::Error,
             message: message.into(),
             line: None,
             column: None,
         }
+    }
+
+    /// Warnings for keys in `content` that `T` doesn't know. They are kept
+    /// on save (see [`toml_merge`]) but otherwise ignored.
+    fn unknown_keys<T: JsonSchema>(path: &Path, content: &str) -> Vec<Self> {
+        let known = toml_merge::KnownKeys::of::<T>();
+        toml_merge::unknown_keys(content, &known)
+            .into_iter()
+            .map(|key| {
+                let mut diag = Self::new(
+                    path,
+                    format!(
+                        "unknown key `{}` is ignored (it is kept when the file is saved)",
+                        key.path
+                    ),
+                );
+                diag.severity = Severity::Warning;
+                if let Some(offset) = key.offset {
+                    let (line, column) = line_column(content, offset);
+                    diag.line = Some(line);
+                    diag.column = Some(column);
+                }
+                diag
+            })
+            .collect()
     }
 
     fn from_toml(path: &Path, input: &str, err: &toml::de::Error) -> Self {
@@ -231,14 +272,14 @@ impl Workspace {
     /// Loads a workspace. A missing or invalid manifest is an error; a broken
     /// request or environment file becomes a [`Diagnostic`] and is skipped.
     pub fn load(store: Arc<dyn WorkspaceStore>) -> Result<Self, WorkspaceError> {
-        let manifest = load_manifest(store.as_ref())?;
+        let (manifest, warnings) = load_manifest(store.as_ref())?;
         let mut ws = Self {
             store,
             manifest,
             environments: BTreeMap::new(),
             requests: BTreeMap::new(),
             local: None,
-            diagnostics: Vec::new(),
+            diagnostics: warnings,
         };
         for path in ws.store.list_files(Path::new(ENVIRONMENTS_DIR))? {
             ws.reload_file(&path)?;
@@ -346,6 +387,8 @@ impl Workspace {
         self.store.write_atomic(&path, &content)?;
         let revision = Revision::of(&content);
         self.diagnostics.retain(|d| d.path != path);
+        self.diagnostics
+            .extend(Diagnostic::unknown_keys::<Request>(&path, &content));
         self.requests.insert(
             id.clone(),
             Loaded {
@@ -388,7 +431,10 @@ impl Workspace {
             return Ok(());
         }
         if matches!(kind, FileKind::Manifest) {
-            self.manifest = load_manifest(self.store.as_ref())?;
+            let (manifest, warnings) = load_manifest(self.store.as_ref())?;
+            self.manifest = manifest;
+            self.diagnostics.retain(|d| d.path != path);
+            self.diagnostics.extend(warnings);
             return Ok(());
         }
         self.diagnostics.retain(|d| d.path != path);
@@ -525,9 +571,15 @@ impl Workspace {
         }
     }
 
-    fn parse<T: DeserializeOwned>(&mut self, path: &Path, content: &str) -> Option<T> {
+    /// Parses a file, recording an error diagnostic if it's broken, or a
+    /// warning per unknown key if it isn't.
+    fn parse<T: DeserializeOwned + JsonSchema>(&mut self, path: &Path, content: &str) -> Option<T> {
         match toml::from_str(content) {
-            Ok(value) => Some(value),
+            Ok(value) => {
+                self.diagnostics
+                    .extend(Diagnostic::unknown_keys::<T>(path, content));
+                Some(value)
+            }
             Err(e) => {
                 self.diagnostics
                     .push(Diagnostic::from_toml(path, content, &e));
@@ -569,7 +621,10 @@ fn classify(path: &Path) -> FileKind {
     FileKind::Other
 }
 
-fn load_manifest(store: &dyn WorkspaceStore) -> Result<Manifest, WorkspaceError> {
+/// Loads and validates `dispatcher.toml`, with warnings for unknown keys.
+fn load_manifest(
+    store: &dyn WorkspaceStore,
+) -> Result<(Manifest, Vec<Diagnostic>), WorkspaceError> {
     let path = Path::new(MANIFEST_FILE);
     let content = match store.read_to_string(path) {
         Ok(s) => s,
@@ -596,10 +651,11 @@ fn load_manifest(store: &dyn WorkspaceStore) -> Result<Manifest, WorkspaceError>
             format!("id {:?} is not a UUID", manifest.id),
         )));
     }
-    Ok(manifest)
+    let warnings = Diagnostic::unknown_keys::<Manifest>(path, &content);
+    Ok((manifest, warnings))
 }
 
-fn render<T: Serialize>(
+fn render<T: Serialize + JsonSchema>(
     existing: Option<&str>,
     value: &T,
     what: &str,

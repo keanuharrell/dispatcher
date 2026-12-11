@@ -6,7 +6,9 @@ pub mod entitlements;
 pub mod error;
 pub mod events;
 pub mod id;
+pub mod interpolate;
 pub mod model;
+pub mod secrets;
 pub mod state;
 pub mod store;
 pub mod toml_merge;
@@ -15,9 +17,14 @@ pub mod workspace;
 
 pub use error::{MethodError, RequestIdError, StoreError, WorkspaceError};
 pub use id::{FOLDER_FILE, RequestId};
+pub use interpolate::{Layer, PrepareError, Scope, ScopeError, Segment, TemplateError, prepare};
 pub use model::{
     Body, Environment, FORMAT_VERSION, KeyValue, LocalConfig, Manifest, Method, Request,
     RequestSettings, SecretSpec, SendMode,
 };
+pub use secrets::{
+    ChainSecretStore, EnvSecretStore, MemorySecretStore, Secret, SecretError, SecretKey,
+    SecretStore,
+};
 pub use store::{FsStore, WorkspaceStore};
-pub use workspace::{Diagnostic, Revision, TreeNode, Workspace, find_root};
+pub use workspace::{Diagnostic, Revision, Severity, TreeNode, Workspace, find_root};
