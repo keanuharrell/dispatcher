@@ -1,6 +1,6 @@
-//! A small app config file: `<config dir>/dispatcher/app.json`. It only
-//! remembers the last opened workspace. Failures are ignored: losing this
-//! file costs one "Open Workspace…".
+//! A small app config file: `<config dir>/dispatcher/app.json`. It
+//! remembers the last opened workspace and where the agent panel was left.
+//! Failures are ignored: losing this file costs one "Open Workspace…".
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 struct AppConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_workspace: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    agent_panel_open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_session: Option<String>,
 }
 
 fn config_path() -> Option<PathBuf> {
@@ -23,15 +27,10 @@ fn load() -> AppConfig {
         .unwrap_or_default()
 }
 
-/// The last workspace opened, if it still exists.
-pub fn last_workspace() -> Option<PathBuf> {
-    load().last_workspace.filter(|path| path.exists())
-}
-
-pub fn remember_workspace(root: &Path) {
+fn update(change: impl FnOnce(&mut AppConfig)) {
     let Some(path) = config_path() else { return };
     let mut config = load();
-    config.last_workspace = Some(root.to_owned());
+    change(&mut config);
     let written = path
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -42,4 +41,26 @@ pub fn remember_workspace(root: &Path) {
     if let Err(e) = written {
         eprintln!("dispatcher: cannot write {}: {e}", path.display());
     }
+}
+
+/// The last workspace opened, if it still exists.
+pub fn last_workspace() -> Option<PathBuf> {
+    load().last_workspace.filter(|path| path.exists())
+}
+
+pub fn remember_workspace(root: &Path) {
+    update(|config| config.last_workspace = Some(root.to_owned()));
+}
+
+/// Whether the agent panel was open, and the session it showed.
+pub fn agent_panel() -> (bool, Option<String>) {
+    let config = load();
+    (config.agent_panel_open, config.agent_session)
+}
+
+pub fn remember_agent_panel(open: bool, session: Option<String>) {
+    update(|config| {
+        config.agent_panel_open = open;
+        config.agent_session = session;
+    });
 }

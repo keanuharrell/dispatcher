@@ -835,11 +835,28 @@ pub trait Transport: Send + Sync {
   - It ships breaking releases weekly, so all use of it stays inside
     `dispatcher-app/src/ui/`, which keeps the blast radius small.
 - **Backend.** `DispatcherApp` holds an `Api`: an `Arc<dyn Backend>` plus the
-  window's `Caller::Ui`. At startup the app connects to the daemon socket
-  (`default_socket_path()`, client kind `ui`, 800 ms budget, on a small
-  tokio runtime of its own that drives the client). If no daemon answers it
-  falls back to an embedded `Host` with keychain secrets. It doesn't spawn
-  the daemon yet. A status bar shows `daemon` or `embedded`.
+  window's `Caller::Ui`. The app **prefers the daemon** (M2, resolves #11,
+  "live updates without a daemon"). `Api::connect` runs before the event
+  loop and picks, in order:
+  1. embedded, if `DISPATCHER_NO_DAEMON` is set (to anything but `0`);
+  2. a daemon that answers on `default_socket_path()` (client kind `ui`,
+     800 ms budget, on a small tokio runtime of its own that drives the
+     client);
+  3. a daemon it starts: `dispatch --socket <path> daemon start`, with the
+     `dispatch` binary found next to the app's executable (an app bundle,
+     or the cargo target dir), else on `PATH`; own process group, reaped by
+     a thread; `connect_or_spawn_with` polls the socket for up to 6 s;
+  4. an embedded `Host` with keychain secrets and
+     `ApprovalMode::Interactive`: the app is a UI and answers approvals
+     itself, so agent writes park for its cards instead of being denied.
+
+  The app spawns the `dispatch` binary rather than linking
+  `dispatcher-cli`'s `daemon_spawn`: depending on the CLI would pull clap,
+  the daemon and the MCP server (rmcp, axum) into the app, and invert the
+  thin-client layering. The daemon is the CLI's own code either way.
+  Why the daemon first: approvals raised by MCP clients reach the window,
+  CLI sends show up live, and `agent.run` jobs outlive the window. The
+  status bar shows `daemon` or `embedded`, with the reason as a tooltip.
   - The UI never mutates state itself: every change is an `Invocation`
     through the backend.
 - **Startup workspace.** The first CLI argument, else `DISPATCHER_WORKSPACE`,
@@ -884,11 +901,64 @@ pub trait Transport: Send + Sync {
     `request_id`, `env` and `path` from context. If required fields are
     still missing it opens a JSON input pre-filled with a skeleton of the
     schema's required properties. The result or error is a notification.
+  - `ApprovalStack` (M2, `approvals.rs`): non-modal cards at the bottom
+    right, one per pending approval from any caller. A card shows the caller
+    (`Agent · <session title>`, `MCP client · <name>`), the action's spec
+    title and id, the policy summary, the redacted input as pretty JSON
+    (collapsed by default), a countdown to `expires_ms`, an optional deny
+    reason, and **Allow once**, **Allow for session**, **Deny**. They call
+    `approval.respond` as the window's `Ui` caller. Cards come from
+    `ApprovalRequested` and from `approval.list` (at startup and whenever
+    the event stream lagged), and leave on `ApprovalResolved`, whoever
+    answered (another window, `dispatch approvals`, expiry); a `not_found`
+    answer means someone was first and just drops the card. A status-bar
+    badge shows the pending count and focuses the oldest card.
+  - `AgentPanel` (M2, `agent_panel.rs`): a right-side resizable panel,
+    toggled with ⌘I or the palette.
+    - Header: a session select (`agent.sessions`, titles made unique),
+      "New chat", "Set API key…", and the model (text, saved on Enter or
+      blur) and effort select, both through `agent.configure`.
+    - Transcript: gpui's variable-height `list` (virtualized, follows the
+      tail). Rows come from `transcript.rs`, a pure reducer from agent
+      events (or an `agent.session` view) to `User`, streamed `Assistant`
+      markdown (gpui-component `TextView`, wrapped and selectable), a dim
+      `Thinking` line, `Tool` cards (action, one-line input preview, then
+      ✓/✗ with the summary; "waiting for approval" while an approval of
+      that session and action is pending) and `End` notes. `refusal`,
+      `max_tokens`, `max_iterations` and `cancelled` each get their own
+      note; a failed job shows its `details.kind`, and `no_credentials`
+      lists the setup steps (`ant auth login`, then `ANTHROPIC_API_KEY`,
+      then the keychain) with a "Set API key…" button.
+    - Prompt: a multi-line input; Enter sends, Shift-Enter is a newline,
+      ⌘↵ also sends inside the panel. A send starts `agent.run { session,
+      prompt, workspace: <open workspace id> }` as a **detached job**
+      (`Backend::spawn_job`) so a long run survives; a new chat's session
+      id is made by the app (a UUID) so the run's events can be matched
+      before the job answers. Stop cancels the job. The job's end
+      (`JobFinished`, or at once if it already finished when `spawn_job`
+      answered) adds how the run ended.
+    - The app config (`app.json`) remembers whether the panel was open and
+      the session it showed. At startup that session, the session list, the
+      agent config and `approval.list` are read before the event loop (like
+      the workspace), so the first frame shows them: an occluded window may
+      not redraw until it is uncovered (#16). Loading a session whose run is
+      still going keeps its open tool calls running and re-applies pending
+      approvals to them.
+    - API key: a masked dialog calls `secret.set { workspace_id:
+      "providers", environment: "api-key", name: "anthropic", value }`
+      (the keychain entry `dispatcher:providers` / `api-key/anthropic` the
+      agent reads first). The key is never shown or logged. Without the
+      action (`not_found`) or a store that can save (`unsupported`) the
+      dialog says "secret storage unavailable".
 - **Keymap.** Defaults are defined in code as `KeyBinding`s: ⌘↵ is
   `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
   the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B
-  toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace. A user
-  keymap JSON file in the platform config directory loads in M2.
+  toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace, ⌘I toggles
+  the agent panel. In a focused approval card (context `ApprovalCard`) ⌘↵
+  allows once and ⌘⌫ denies; in the agent panel (`AgentPanel`) ⌘↵ sends
+  the prompt. These nested contexts win over the app's ⌘↵. Ctrl replaces ⌘
+  off macOS. A user keymap JSON file in the platform config directory loads
+  later.
 - **Large responses.** Pretty-printing and parsing run on the background
   executor. The viewer fetches at most 2 MiB of a body and says when it is
   truncated.
@@ -1068,7 +1138,7 @@ user didn't allow.
   3. waits for a decision.
 
   The decision comes from the `approval.respond` action: `allow_once`, `allow_session` (remembered for that caller and action until the daemon restarts) or `deny`. Pending approvals time out as denied, after 10 minutes by default. `approval.list` shows what is waiting.
-- **Who can answer.** Any UI window, or `dispatch approvals`, can respond. Embedded mode with no UI denies at once with a message pointing to the app or the daemon.
+- **Who can answer.** Any UI window, or `dispatch approvals`, can respond. Embedded mode with no UI denies at once with a message pointing to the app or the daemon. The app's own embedded fallback is `Interactive`, since its cards answer (§7).
 - **Audit.** The daemon installs a JSONL audit sink at `<state dir>/dispatcher/audit.jsonl`. It records every `Agent` and `Mcp` invocation and every approval decision, with secret-redacted inputs.
 
 #### Implementation (M2)
