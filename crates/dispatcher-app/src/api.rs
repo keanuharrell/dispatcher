@@ -1,5 +1,17 @@
-//! The app's handle on the backend (ARCHITECTURE.md §2b): a running daemon
-//! when one answers, otherwise an embedded [`Host`].
+//! The app's handle on the backend (ARCHITECTURE.md §2b, §7): the daemon,
+//! started on demand, otherwise an embedded [`Host`].
+//!
+//! Startup ([`Api::connect`]), in order:
+//! 1. `DISPATCHER_NO_DAEMON` set to anything but `0`: embedded.
+//! 2. A daemon answers on the socket: use it.
+//! 3. Start one with `dispatch daemon start` (the `dispatch` binary next to
+//!    the app's executable, else on `PATH`) and wait for its socket.
+//! 4. Fall back to an embedded host with interactive approvals: the app is a
+//!    UI and answers them itself.
+//!
+//! The daemon comes first because every client (CLI, MCP clients, other
+//! windows) shares it: approvals an MCP client raises reach this window,
+//! the CLI's sends show up live, and agent runs outlive the window.
 //!
 //! Every call returns a `'static` future that any executor can await, so
 //! views await them from GPUI's `cx.spawn` (ARCHITECTURE.md §3). The UI never
@@ -7,15 +19,23 @@
 
 use std::{fmt, future::Future, sync::Arc, time::Duration};
 
-use dispatcher_core::action::{ActionError, ActionSpec, Caller, CancellationToken, Invocation};
-use dispatcher_host::Host;
+use dispatcher_core::action::{
+    ActionError, ActionSpec, Caller, CancellationToken, Invocation,
+};
+use dispatcher_host::{ApprovalMode, Host};
 use dispatcher_protocol::{Backend, EventStream};
 use futures::future::{BoxFuture, FutureExt as _};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-/// How long the app waits for a daemon's socket and handshake at startup.
+/// How long the app waits for a running daemon's socket and handshake.
 const DAEMON_CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
+
+/// How long the app waits for a daemon it started.
+const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Set (to anything but `0`) to skip the daemon and run embedded.
+pub const NO_DAEMON_ENV: &str = "DISPATCHER_NO_DAEMON";
 
 /// Where actions run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +73,8 @@ impl Drop for RuntimeGuard {
 pub struct Api {
     backend: Arc<dyn Backend>,
     mode: BackendMode,
+    /// How startup chose the backend (status bar tooltip).
+    note: String,
     caller: Caller,
     /// Keeps the daemon client's runtime alive (daemon mode only).
     _runtime: Option<Arc<RuntimeGuard>>,
@@ -73,6 +95,7 @@ impl Api {
         Self {
             backend,
             mode: BackendMode::Embedded,
+            note: "embedded host".to_owned(),
             caller: Caller::Ui {
                 client: client.into(),
             },
@@ -80,23 +103,41 @@ impl Api {
         }
     }
 
-    /// Connects to a running daemon, or falls back to an embedded host with
-    /// the OS keychain. The daemon is not spawned (that comes later).
+    /// Picks the backend at startup (see the module docs for the order).
+    /// Blocks for up to a few seconds while a daemon starts, so call it
+    /// before the event loop runs.
     pub fn connect(client: &str) -> Result<Self, String> {
-        match connect_daemon(client) {
-            Ok(api) => Ok(api),
-            Err(reason) => {
-                eprintln!("dispatcher: {reason}; running embedded");
-                let host = Host::builder()
-                    .build()
-                    .map_err(|e| format!("cannot start the embedded host: {e}"))?;
-                Ok(Self::embedded(Arc::new(host), client))
+        let no_daemon = std::env::var_os(NO_DAEMON_ENV).is_some_and(|v| !v.is_empty() && v != "0");
+        let reason = if no_daemon {
+            format!("{NO_DAEMON_ENV} is set")
+        } else {
+            match connect_daemon(client, false) {
+                Ok(api) => return Ok(api),
+                Err(first) => match connect_daemon(client, true) {
+                    Ok(api) => return Ok(api),
+                    Err(started) => format!("{first}; {started}"),
+                },
             }
-        }
+        };
+        eprintln!("dispatcher: {reason}; running embedded");
+        // The app answers approvals itself, so agent and MCP writes park
+        // for this window instead of being denied at once.
+        let host = Host::builder()
+            .approvals(ApprovalMode::Interactive)
+            .build()
+            .map_err(|e| format!("cannot start the embedded host: {e}"))?;
+        let mut api = Self::embedded(Arc::new(host), client);
+        api.note = format!("embedded: {reason}");
+        Ok(api)
     }
 
     pub fn mode(&self) -> BackendMode {
         self.mode
+    }
+
+    /// Why this backend was chosen.
+    pub fn note(&self) -> &str {
+        &self.note
     }
 
     /// Every registry action, sorted by id.
@@ -153,14 +194,41 @@ pub fn decode<T: DeserializeOwned>(value: Value) -> Result<T, ActionError> {
         .map_err(|e| ActionError::internal(format!("unexpected action output: {e}")))
 }
 
+/// The `dispatch` binary: next to the app's executable (an app bundle or a
+/// cargo target dir), else on `PATH`.
 #[cfg(unix)]
-fn connect_daemon(client_name: &str) -> Result<Api, String> {
-    use dispatcher_protocol::{Client, ClientInfo, ClientKind, default_socket_path};
+fn find_dispatch() -> Option<std::path::PathBuf> {
+    let name = "dispatch";
+    let sibling = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(name)))
+        .filter(|p| p.is_file());
+    sibling.or_else(|| {
+        std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join(name))
+                .find(|p| p.is_file())
+        })
+    })
+}
+
+/// Connects to the daemon. With `start`, first runs `dispatch daemon start`
+/// in the background and waits for the socket.
+#[cfg(unix)]
+fn connect_daemon(client_name: &str, start: bool) -> Result<Api, String> {
+    use dispatcher_protocol::{
+        Client, ClientInfo, ClientKind, connect_or_spawn_with, default_socket_path,
+    };
 
     let path = default_socket_path().map_err(|e| format!("no daemon socket path: {e}"))?;
-    if !path.exists() {
-        return Err(format!("no daemon at {}", path.display()));
-    }
+    let dispatch = if start {
+        Some(find_dispatch().ok_or("cannot start the daemon: no `dispatch` binary found")?)
+    } else {
+        if !path.exists() {
+            return Err(format!("no daemon at {}", path.display()));
+        }
+        None
+    };
     // The client's reader and writer tasks need a tokio runtime; one small
     // worker is plenty for a single connection.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -170,33 +238,80 @@ fn connect_daemon(client_name: &str) -> Result<Api, String> {
         .build()
         .map_err(|e| format!("cannot start the client runtime: {e}"))?;
     let info = ClientInfo::new(client_name, ClientKind::Ui, env!("CARGO_PKG_VERSION"));
+    let budget = if start {
+        DAEMON_START_TIMEOUT
+    } else {
+        DAEMON_CONNECT_TIMEOUT
+    };
     let connected = runtime.block_on(async {
-        tokio::time::timeout(DAEMON_CONNECT_TIMEOUT, async {
-            let client = Client::connect(&path).await.map_err(|e| e.to_string())?;
+        tokio::time::timeout(budget + DAEMON_CONNECT_TIMEOUT, async {
+            let client = match &dispatch {
+                Some(exe) => connect_or_spawn_with(&path, || spawn_daemon(exe, &path), budget)
+                    .await
+                    .map_err(|e| e.to_string())?,
+                None => Client::connect(&path).await.map_err(|e| e.to_string())?,
+            };
             client.initialize(info).await.map_err(|e| e.to_string())?;
             Ok::<_, String>(client)
         })
         .await
     });
+    let what = if start { "started daemon" } else { "daemon" };
     let client = match connected {
         Ok(Ok(client)) => client,
-        Ok(Err(e)) => return Err(format!("daemon at {} unreachable: {e}", path.display())),
-        Err(_) => return Err(format!("daemon at {} did not answer", path.display())),
+        Ok(Err(e)) => return Err(format!("{what} at {} unreachable: {e}", path.display())),
+        Err(_) => return Err(format!("{what} at {} did not answer", path.display())),
     };
     // The daemon fixes the caller from the handshake; this copy is only for
     // display, the daemon ignores what an invocation claims.
     let caller = client.caller().unwrap_or_else(|| Caller::Ui {
         client: client_name.to_owned(),
     });
+    let note = match &dispatch {
+        Some(exe) => format!(
+            "daemon at {}, started with {} daemon start",
+            path.display(),
+            exe.display()
+        ),
+        None => format!("daemon at {}", path.display()),
+    };
     Ok(Api {
         backend: Arc::new(client),
         mode: BackendMode::Daemon,
+        note,
         caller,
         _runtime: Some(Arc::new(RuntimeGuard(Some(runtime)))),
     })
 }
 
+/// Runs `dispatch --socket <socket> daemon start` without waiting for it;
+/// the caller polls the socket. A thread reaps the child so it never
+/// lingers as a zombie.
+#[cfg(unix)]
+fn spawn_daemon(exe: &std::path::Path, socket: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(exe)
+        .arg("--socket")
+        .arg(socket)
+        .args(["daemon", "start"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Its own process group: a Ctrl-C in the terminal that started the
+        // app must not reach it.
+        .process_group(0)
+        .spawn()?;
+    std::thread::Builder::new()
+        .name("dispatcher-daemon-start".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    Ok(())
+}
+
 #[cfg(not(unix))]
-fn connect_daemon(_client: &str) -> Result<Api, String> {
+fn connect_daemon(_client: &str, _start: bool) -> Result<Api, String> {
     Err("the daemon transport is unix-only for now".to_owned())
 }
