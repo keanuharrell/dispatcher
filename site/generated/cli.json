@@ -15,7 +15,7 @@
       "possible_values": [],
       "required": false,
       "short": null,
-      "takes_value": false,
+      "takes_value": true,
       "value_names": [
         "PATH"
       ]
@@ -34,9 +34,7 @@
       "required": false,
       "short": "v",
       "takes_value": false,
-      "value_names": [
-        "VERBOSE"
-      ]
+      "value_names": []
     },
     {
       "defaults": [],
@@ -48,22 +46,11 @@
       "long_help": null,
       "multiple": false,
       "positional": false,
-      "possible_values": [
-        {
-          "help": null,
-          "name": "true"
-        },
-        {
-          "help": null,
-          "name": "false"
-        }
-      ],
+      "possible_values": [],
       "required": false,
       "short": null,
       "takes_value": false,
-      "value_names": [
-        "DAEMON"
-      ]
+      "value_names": []
     },
     {
       "defaults": [],
@@ -75,22 +62,11 @@
       "long_help": null,
       "multiple": false,
       "positional": false,
-      "possible_values": [
-        {
-          "help": null,
-          "name": "true"
-        },
-        {
-          "help": null,
-          "name": "false"
-        }
-      ],
+      "possible_values": [],
       "required": false,
       "short": null,
       "takes_value": false,
-      "value_names": [
-        "NO_DAEMON"
-      ]
+      "value_names": []
     }
   ],
   "long_about": null,
@@ -132,7 +108,7 @@
           "possible_values": [],
           "required": false,
           "short": "e",
-          "takes_value": false,
+          "takes_value": true,
           "value_names": [
             "NAME"
           ]
@@ -150,7 +126,7 @@
           "possible_values": [],
           "required": false,
           "short": null,
-          "takes_value": false,
+          "takes_value": true,
           "value_names": [
             "NAME=VALUE"
           ]
@@ -168,7 +144,7 @@
           "possible_values": [],
           "required": false,
           "short": "w",
-          "takes_value": false,
+          "takes_value": true,
           "value_names": [
             "DIR"
           ]
@@ -188,7 +164,7 @@
           "possible_values": [],
           "required": false,
           "short": null,
-          "takes_value": false,
+          "takes_value": true,
           "value_names": [
             "STATUS"
           ]
@@ -217,7 +193,7 @@
           ],
           "required": false,
           "short": "o",
-          "takes_value": false,
+          "takes_value": true,
           "value_names": [
             "OUTPUT"
           ]
@@ -237,7 +213,7 @@
           "possible_values": [],
           "required": false,
           "short": "p",
-          "takes_value": false,
+          "takes_value": true,
           "value_names": [
             "N"
           ]
@@ -252,22 +228,11 @@
           "long_help": null,
           "multiple": false,
           "positional": false,
-          "possible_values": [
-            {
-              "help": null,
-              "name": "true"
-            },
-            {
-              "help": null,
-              "name": "false"
-            }
-          ],
+          "possible_values": [],
           "required": false,
           "short": null,
           "takes_value": false,
-          "value_names": [
-            "SHOW_BODY"
-          ]
+          "value_names": []
         }
       ],
       "long_about": null,
@@ -310,7 +275,7 @@
           "possible_values": [],
           "required": false,
           "short": null,
-          "takes_value": false,
+          "takes_value": true,
           "value_names": [
             "NAME"
           ]
@@ -343,22 +308,11 @@
               "long_help": null,
               "multiple": false,
               "positional": false,
-              "possible_values": [
-                {
-                  "help": null,
-                  "name": "true"
-                },
-                {
-                  "help": null,
-                  "name": "false"
-                }
-              ],
+              "possible_values": [],
               "required": false,
               "short": null,
               "takes_value": false,
-              "value_names": [
-                "JSON"
-              ]
+              "value_names": []
             }
           ],
           "long_about": null,
@@ -403,7 +357,7 @@
           "possible_values": [],
           "required": false,
           "short": "i",
-          "takes_value": false,
+          "takes_value": true,
           "value_names": [
             "JSON|-"
           ]
@@ -418,22 +372,11 @@
           "long_help": null,
           "multiple": false,
           "positional": false,
-          "possible_values": [
-            {
-              "help": null,
-              "name": "true"
-            },
-            {
-              "help": null,
-              "name": "false"
-            }
-          ],
+          "possible_values": [],
           "required": false,
           "short": null,
           "takes_value": false,
-          "value_names": [
-            "DETACH"
-          ]
+          "value_names": []
         },
         {
           "defaults": [],
@@ -448,7 +391,7 @@
           "possible_values": [],
           "required": false,
           "short": "w",
-          "takes_value": false,
+          "takes_value": true,
           "value_names": [
             "DIR"
           ]
@@ -481,22 +424,11 @@
               "long_help": null,
               "multiple": false,
               "positional": false,
-              "possible_values": [
-                {
-                  "help": null,
-                  "name": "true"
-                },
-                {
-                  "help": null,
-                  "name": "false"
-                }
-              ],
+              "possible_values": [],
               "required": false,
               "short": null,
               "takes_value": false,
-              "value_names": [
-                "JSON"
-              ]
+              "value_names": []
             }
           ],
           "long_about": null,
@@ -587,7 +519,7 @@
               "possible_values": [],
               "required": false,
               "short": null,
-              "takes_value": false,
+              "takes_value": true,
               "value_names": [
                 "SECS|never"
               ]
@@ -615,7 +547,7 @@
               "possible_values": [],
               "required": false,
               "short": null,
-              "takes_value": false,
+              "takes_value": true,
               "value_names": [
                 "SECS|never"
               ]
@@ -649,22 +581,11 @@
               "long_help": null,
               "multiple": false,
               "positional": false,
-              "possible_values": [
-                {
-                  "help": null,
-                  "name": "true"
-                },
-                {
-                  "help": null,
-                  "name": "false"
-                }
-              ],
+              "possible_values": [],
               "required": false,
               "short": null,
               "takes_value": false,
-              "value_names": [
-                "JSON"
-              ]
+              "value_names": []
             }
           ],
           "long_about": null,

@@ -184,27 +184,37 @@ fn command(cmd: &clap::Command, parents: &[&str]) -> Value {
 }
 
 fn arg(a: &clap::Arg) -> Value {
-    let takes_value = a.get_num_args().is_some_and(|n| n.takes_values());
-    let value_names: Vec<String> = a
-        .get_value_names()
-        .map(|names| names.iter().map(|n| n.to_string()).collect())
-        .unwrap_or_default();
+    // The command isn't built, so `num_args` is unset; the action says
+    // whether the arg takes a value. Flags get no value names or possible
+    // values (clap's derive gives them `true`/`false` ones).
+    let action = a.get_action();
+    let takes_value = action.takes_values();
+    let value_names: Vec<String> = if takes_value {
+        a.get_value_names()
+            .map(|names| names.iter().map(|n| n.to_string()).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let defaults: Vec<String> = a
         .get_default_values()
         .iter()
         .map(|v| v.to_string_lossy().into_owned())
         .collect();
-    let possible: Vec<Value> = a
-        .get_possible_values()
-        .iter()
-        .filter(|p| !p.is_hide_set())
-        .map(|p| {
-            json!({
-                "name": p.get_name(),
-                "help": p.get_help().map(|s| s.to_string()),
+    let possible: Vec<Value> = if takes_value {
+        a.get_possible_values()
+            .iter()
+            .filter(|p| !p.is_hide_set())
+            .map(|p| {
+                json!({
+                    "name": p.get_name(),
+                    "help": p.get_help().map(|s| s.to_string()),
+                })
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
     json!({
         "id": a.get_id().as_str(),
         "long": a.get_long(),
@@ -212,9 +222,8 @@ fn arg(a: &clap::Arg) -> Value {
         "positional": a.is_positional(),
         "required": a.is_required_set(),
         "global": a.is_global_set(),
-        "takes_value": takes_value || a.is_positional(),
-        "multiple": matches!(a.get_action(), clap::ArgAction::Append | clap::ArgAction::Count)
-            || a.get_num_args().is_some_and(|n| n.max_values() > 1),
+        "takes_value": takes_value,
+        "multiple": matches!(action, clap::ArgAction::Append | clap::ArgAction::Count),
         "value_names": value_names,
         "help": a.get_help().map(|s| s.to_string()),
         "long_help": a.get_long_help().map(|s| s.to_string()),

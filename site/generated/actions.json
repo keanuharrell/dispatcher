@@ -1530,6 +1530,7 @@
                         ]
                       },
                       "name": {
+                        "description": "The entry name. May contain `{{variables}}`.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -1538,6 +1539,7 @@
                         "type": "string"
                       },
                       "value": {
+                        "description": "The entry value. May contain `{{variables}}`.",
                         "type": "string"
                       }
                     },
@@ -1553,6 +1555,7 @@
                     "description": "Removes every entry with this name. Removing a missing name is not an\nerror.",
                     "properties": {
                       "name": {
+                        "description": "The entry name to remove.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -1572,6 +1575,7 @@
                     "description": "Replaces the whole list with `items` (an empty list clears it).",
                     "properties": {
                       "items": {
+                        "description": "The new entries, in order.",
                         "items": {
                           "description": "A name/value pair: a header, a query parameter or a form field.",
                           "properties": {
@@ -1681,6 +1685,7 @@
                         ]
                       },
                       "name": {
+                        "description": "The entry name. May contain `{{variables}}`.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -1689,6 +1694,7 @@
                         "type": "string"
                       },
                       "value": {
+                        "description": "The entry value. May contain `{{variables}}`.",
                         "type": "string"
                       }
                     },
@@ -1704,6 +1710,7 @@
                     "description": "Removes every entry with this name. Removing a missing name is not an\nerror.",
                     "properties": {
                       "name": {
+                        "description": "The entry name to remove.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -1723,6 +1730,7 @@
                     "description": "Replaces the whole list with `items` (an empty list clears it).",
                     "properties": {
                       "items": {
+                        "description": "The new entries, in order.",
                         "items": {
                           "description": "A name/value pair: a header, a query parameter or a form field.",
                           "properties": {
@@ -2090,6 +2098,7 @@
                         ]
                       },
                       "name": {
+                        "description": "The entry name. May contain `{{variables}}`.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -2098,6 +2107,7 @@
                         "type": "string"
                       },
                       "value": {
+                        "description": "The entry value. May contain `{{variables}}`.",
                         "type": "string"
                       }
                     },
@@ -2113,6 +2123,7 @@
                     "description": "Removes every entry with this name. Removing a missing name is not an\nerror.",
                     "properties": {
                       "name": {
+                        "description": "The entry name to remove.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -2132,6 +2143,7 @@
                     "description": "Replaces the whole list with `items` (an empty list clears it).",
                     "properties": {
                       "items": {
+                        "description": "The new entries, in order.",
                         "items": {
                           "description": "A name/value pair: a header, a query parameter or a form field.",
                           "properties": {
@@ -2241,6 +2253,7 @@
                         ]
                       },
                       "name": {
+                        "description": "The entry name. May contain `{{variables}}`.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -2249,6 +2262,7 @@
                         "type": "string"
                       },
                       "value": {
+                        "description": "The entry value. May contain `{{variables}}`.",
                         "type": "string"
                       }
                     },
@@ -2264,6 +2278,7 @@
                     "description": "Removes every entry with this name. Removing a missing name is not an\nerror.",
                     "properties": {
                       "name": {
+                        "description": "The entry name to remove.",
                         "minLength": 1,
                         "type": "string"
                       },
@@ -2283,6 +2298,7 @@
                     "description": "Replaces the whole list with `items` (an empty list clears it).",
                     "properties": {
                       "items": {
+                        "description": "The new entries, in order.",
                         "items": {
                           "description": "A name/value pair: a header, a query parameter or a form field.",
                           "properties": {
