@@ -370,16 +370,17 @@ pub trait Action: Send + Sync + 'static {
      `Agent{session}` or `Mcp{client}`. Every variant names its client,
      because one long-lived daemon serves many app windows, CLI processes and
      MCP clients. The policy sees the caller, the spec and the input, and returns
-     `Allow`, `Deny(reason)` or `Ask(prompt)`. In M1, `Ask` becomes an
-     `approval_required` error.
-     - In M1 the policy allows `Ui` and `Cli` and denies everything else.
-     - M2 adds the interactive policy and the approval UI.
+     `Allow`, `Deny(reason)` or `Ask(prompt)`. On `Ask`, the registry waits
+     on the `ApprovalBroker` service if one is installed (§8b); without one,
+     `Ask` becomes an `approval_required` error.
+     - The core's `DefaultPolicy` allows `Ui` and `Cli` and denies everything
+       else. The host installs `InteractivePolicy` instead (§8b).
   4. Run the handler.
   5. Emit `Event::ActionCompleted` / `ActionFailed`.
-  6. Append to the **audit sink** (a trait; a no-op in M1, a JSONL file in
-     `.dispatcher/audit/` once agents exist). Every invocation is recorded,
-     including failures at any step. The input is recorded unredacted, so a
-     sink that persists records must mask sensitive fields itself.
+  6. Append to the **audit sink** (a trait; a no-op by default, the daemon's
+     JSONL file in §8b). Every invocation is recorded, including failures at
+     any step. The input is recorded unredacted, so a sink that persists
+     records must mask sensitive fields itself (`action::redact`).
 
   In debug builds the handler's output is also validated against the output
   schema; a mismatch is an `internal` error.
@@ -993,6 +994,86 @@ user didn't allow.
   The decision comes from the `approval.respond` action: `allow_once`, `allow_session` (remembered for that caller and action until the daemon restarts) or `deny`. Pending approvals time out as denied, after 10 minutes by default. `approval.list` shows what is waiting.
 - **Who can answer.** Any UI window, or `dispatch approvals`, can respond. Embedded mode with no UI denies at once with a message pointing to the app or the daemon.
 - **Audit.** The daemon installs a JSONL audit sink at `<state dir>/dispatcher/audit.jsonl`. It records every `Agent` and `Mcp` invocation and every approval decision, with secret-redacted inputs.
+
+#### Implementation (M2)
+
+- **Broker.** `action::ApprovalBroker` lives in core and is installed as a registry
+  service (`RegistryBuilder::approvals`). The policy still only returns
+  `Ask(prompt)`; the registry hands the `Ask` to the broker when one is
+  installed, otherwise it keeps returning `approval_required`, so embedded and
+  headless use never blocks. The broker:
+  1. allows at once if a session grant exists for (caller, action id);
+  2. in `NoResponder` mode, denies at once ("approve it in the Dispatcher app or
+     with `dispatch approvals` (both require the daemon)");
+  3. otherwise stores a `PendingApproval { approval_id, caller, action, summary,
+     input (redacted), created_ms, expires_ms }`, emits `ApprovalRequested`
+     with the same fields, and waits for the first of: an answer, the
+     invocation's cancellation (→ `cancelled`, entry removed) or the timeout
+     (→ `denied`, "expired after 10 minutes without an answer");
+  4. emits `ApprovalResolved { approval_id, caller, action, decision, by,
+     reason }`. `decision` is `allow_once`, `allow_session`, `deny`, `expired`
+     or `cancelled`; `by` is the responder's `Caller`, `null` for `expired`
+     and `cancelled`.
+
+  Core has no tokio runtime, so the timeout runs on a `Timer` trait; the host
+  supplies tokio's timer (`ThreadTimer` is the fallback).
+- **Host.** `HostBuilder::approvals(ApprovalMode::{Interactive, NoResponder,
+  Disabled})`, default `NoResponder`; `approval_timeout(..)`, default 10
+  minutes. The daemon uses `Interactive` and `FileAudit::open_default()`.
+  `HostBuilder::policy(..)` still overrides the policy.
+- **Actions** (core, registered by `actions::register`; `unsupported` when no
+  broker is installed):
+  - `approval.list` (read) → `{ approvals: [PendingApproval] }`
+  - `approval.respond` (write) `{ approval_id, decision: "allow_once" |
+    "allow_session" | "deny", reason? }` → `{ approval_id, decision, caller,
+    action }`; `not_found` once answered, expired or cancelled.
+  - `approval.grants` (read) → `{ grants: [{ grant_id, caller, action,
+    granted_by, granted_ms }] }`
+  - `approval.revoke` (write) `{ grant_id }` → `{ grant }`
+- **Clients answering approvals** (app, `dispatch approvals`): subscribe to
+  events, show each `approval_requested`, call `approval.respond` as a `Ui` or
+  `Cli` caller, and drop the prompt on `approval_resolved` (another window may
+  have answered, or it expired). `approval.list` recovers the state after a
+  reconnect.
+- **Redaction.** `action::redact(&Value)` masks every string field whose key
+  contains `token`, `secret`, `password`, `authorization`, `api_key` or
+  `cookie` (case-insensitive) as `"••••"`, and the `value` of any
+  `{ name, value }` pair whose `name` matches (headers, query parameters).
+  Approval inputs and the audit file use it.
+- **Audit file.** `dispatcher_host::FileAudit`: `<state dir>` is
+  `dirs::state_dir()`, else `dirs::data_local_dir()`. One JSON line per
+  `Agent`/`Mcp` invocation and per `approval.respond` call (`{ ts, caller,
+  action, input, outcome, duration_ms }`), written by a background thread,
+  mode 0600. At 20 MiB the file is renamed to `audit.jsonl.1` (replacing the
+  previous one).
+
+#### Policy file
+
+`<config dir>/dispatcher/policy.toml` (`dirs::config_dir()`, e.g.
+`~/Library/Application Support/dispatcher/policy.toml` on macOS,
+`~/.config/dispatcher/policy.toml` on Linux). Read when the host is built;
+restart the daemon after editing it. A file that doesn't parse is logged and
+ignored, so the built-in rules apply.
+
+```toml
+# Rules are checked in order; the first match wins, then the defaults
+# (read → allow, write and external → ask).
+
+[[rule]]
+caller = "mcp:claude-code"   # agent | agent:<session> | mcp | mcp:<client> | *
+action = "request.*"         # an exact id, or a prefix ending in `*`; `*` alone matches all
+decision = "allow"           # allow | ask | deny
+
+[[rule]]
+caller = "*"
+action = "request.send"
+decision = "ask"
+```
+
+- Rules only apply to `Agent` and `Mcp` callers (`*` means any of them); `Ui`
+  and `Cli` are always allowed.
+- `approval.*` is denied to agents and MCP clients before the rules are
+  read, so no rule can let an agent approve itself.
 
 ### Built-in agent (`dispatcher-agent`)
 
