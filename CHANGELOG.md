@@ -24,6 +24,10 @@ Milestone 6: containers.
   layer progress) and `image.remove`. Reads run at once for agents and MCP
   clients; changes, exec, run and pulls need approval. Credential-looking
   environment values are masked in `container.inspect`.
+- **`dispatch containers`** `ls|inspect|start|stop|restart|rm|logs [-f]|stats|exec|run|engines`
+  and **`dispatch images`** `ls|pull|rm`, with `--engine` and `--json`.
+  `logs -f` follows until Ctrl-C or the container stops; `exec` exits with
+  the command's exit code.
 
 ## [Unreleased] — M1
 

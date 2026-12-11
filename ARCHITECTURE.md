@@ -1004,6 +1004,13 @@ dispatch agent login [--provider P] [--stdin] | logout [--provider P] | status
 dispatch agent sessions [--json] | show <ID> [--json]
 dispatch approvals [list [--json] | watch | allow <ID> [--session] | deny <ID> [--reason R]
                     | grants [--json] | revoke <GRANT_ID>]
+dispatch containers [--engine E] ls [-a] [--name N] [--label L]... [--status S] [--project P] [--json]
+                    | inspect <C> [--json] | start|stop|restart <C>... [-t SECS] [--json]
+                    | rm <C>... [-f] [--volumes] | logs <C> [-f] [-n N|all] [--since S] [-t] [--json]
+                    | stats [<C>...] [--json] | exec <C> [-e K=V]... [-w DIR] [-u USER] [--timeout SECS] -- CMD...
+                    | run <IMAGE> [--name N] [-p PORTS]... [-e K=V]... [-l K=V]... [--rm] [--pull P] [-- CMD...]
+                    | engines [--refresh] [--json]
+dispatch images [--engine E] ls [--json] | pull <IMAGE> [--platform P] [--json] | rm <IMAGE>... [-f]
 # global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
@@ -1689,8 +1696,28 @@ surfaces the compose project and service of each container, and
 ### CLI and app
 
 - `dispatch containers ls|inspect|start|stop|restart|rm|logs [-f]|stats|exec|run|engines`
-  and `dispatch images ls|pull|rm`, each a module under `src/commands/`,
-  with `--engine`, `--json` and the usual exit codes (§8).
+  (`commands/containers.rs`, alias `container`) and `dispatch images
+  ls|pull|rm` (`commands/images.rs`), with `--engine`, `--json` and the
+  usual backend selection and exit codes (§8): 2 for `invalid_input` and
+  `not_found` (unknown container, image or engine), 1 for the rest
+  (unreachable engine, `conflict`), 130 for Ctrl-C.
+  - Tables like `docker ps` / `docker images` / `docker stats`; `inspect`
+    prints the (masked) inspect JSON.
+  - `rm` passes `confirm: true`: typing the command is the confirmation, as
+    with `docker rm`. Several targets run one by one; the worst exit code
+    wins.
+  - `logs` prints stdout lines on stdout and stderr lines on stderr. `-f`
+    runs `container.logs { follow: true }` as a job (`spawn_job` after
+    `subscribe`, in the daemon or the embedded host) and prints its
+    `ContainerLog` events (NDJSON with `--json`) until the job ends (the
+    container stopped) or Ctrl-C, which cancels it (exit 130).
+  - `exec` prints the command's stdout and stderr and **exits with its exit
+    code**, like `docker exec`; errors before it runs use 1/2.
+  - `images pull` runs `image.pull` as a job and redraws one progress line
+    on stderr (on a terminal); Ctrl-C cancels the pull.
+  - Tests run against a wiremock'd Engine API configured through
+    `DISPATCHER_CONTAINERS_CONFIG` (`discover = false`), with a temp `HOME`
+    and `DOCKER_HOST` removed, so no real engine is touched.
 - The app's Containers panel lists containers (state dot, image, ports),
   offers start/stop/restart, follows logs through a `container.logs` job and
   shows the inspect JSON. It lives in its own files; app.rs only toggles it.

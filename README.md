@@ -244,6 +244,31 @@ Rules in `policy.toml` can allow trusted actions up front
 ([ARCHITECTURE.md §8b](ARCHITECTURE.md#8b-agents-approvals-and-mcp-m2)).
 Agents and MCP clients can never answer approvals or write stored secrets.
 
+## Containers
+
+Dispatcher sees the Docker-compatible engines on your machine (Docker Desktop,
+OrbStack, colima, Rancher Desktop, Podman, `DOCKER_HOST` and Docker contexts)
+and drives them through the same actions as everything else, so the app, the
+CLI, the agent and MCP clients can all list, inspect, start, stop and follow
+your containers:
+
+```sh
+dispatch containers engines                 # what was found; * marks the default
+dispatch containers ls -a                   # like docker ps -a (--json, --project, --label)
+dispatch containers logs -f api             # follow until Ctrl-C or the container stops
+dispatch containers exec db -- psql -U app -c 'select 1'   # exits with the command's code
+dispatch containers run postgres:17 --name pg -p 5432:5432 -e POSTGRES_PASSWORD=dev
+dispatch containers stop pg && dispatch containers rm pg
+dispatch images pull redis:7                # with layer progress
+```
+
+`--engine NAME` picks another engine; `containers.toml` in the config
+directory sets the default or adds remote ones. Agents and MCP clients can
+read containers and logs freely, but starting, stopping, removing, exec, run
+and pulls wait for your approval, and `container.inspect` masks environment
+values that look like credentials. Details:
+[ARCHITECTURE.md §8c](ARCHITECTURE.md#8c-containers-m6).
+
 ## Roadmap
 
 | Milestone | Scope |
@@ -253,7 +278,7 @@ Agents and MCP clients can never answer approvals or write stored secrets.
 | M3 | cURL/HAR import, Chrome extension: capture, cookie sync, in-page requests |
 | M4 | Impersonated mode (browser TLS/HTTP2 fingerprints), CDP agent-driven browsing |
 | M5 | AI module: prompt playground, model comparison, tool-call inspection, evals, MCP inspector |
-| M6 | Containers module (Docker/Podman) |
+| M6 | Containers module (Docker/Podman): engine discovery, `container.*`/`image.*` actions, CLI, app panel |
 | M7 | Stable WASM component plugin API |
 
 Impersonated and in-page modes are meant for your own applications and for

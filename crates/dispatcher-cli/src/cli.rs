@@ -12,7 +12,9 @@ use crate::commands::actions::ActionsArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::approvals::ApprovalsArgs;
 use crate::commands::call::CallArgs;
+use crate::commands::containers::ContainersArgs;
 use crate::commands::daemon::DaemonArgs;
+use crate::commands::images::ImagesArgs;
 use crate::commands::init::InitArgs;
 use crate::commands::jobs::JobsArgs;
 use crate::commands::mcp::McpArgs;
@@ -99,4 +101,11 @@ pub enum Command {
     /// Answer approvals agents and MCP clients are waiting for (needs the
     /// daemon).
     Approvals(ApprovalsArgs),
+    /// Docker and Podman containers: list, inspect, start/stop, logs,
+    /// stats, exec, run.
+    #[command(alias = "container")]
+    Containers(ContainersArgs),
+    /// Docker and Podman images: list, pull, remove.
+    #[command(alias = "image")]
+    Images(ImagesArgs),
 }
