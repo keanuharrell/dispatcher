@@ -99,6 +99,14 @@ impl RegistryBuilder {
         self
     }
 
+    /// The service of type `T` inserted so far, if any. Module registration
+    /// functions use it to share a service another module or the host
+    /// already installed, e.g. to add a transport to
+    /// [`Transports`](crate::transport::Transports).
+    pub fn get_service<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.services.get::<T>()
+    }
+
     /// Replaces the approval policy (default: [`DefaultPolicy`]).
     #[must_use]
     pub fn policy(mut self, policy: impl ApprovalPolicy + 'static) -> Self {
