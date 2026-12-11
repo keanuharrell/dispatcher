@@ -147,6 +147,7 @@ impl Sandbox {
     fn env(&self, cmd: &mut std::process::Command) {
         cmd.current_dir(self.dir.path().join("cwd"))
             .env("HOME", self.home())
+            .env("DISPATCHER_MCP_CONFIG", self.dir.path().join("mcp.toml"))
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_STATE_HOME")
             .env_remove("XDG_DATA_HOME")

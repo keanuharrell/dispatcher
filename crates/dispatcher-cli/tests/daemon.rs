@@ -27,6 +27,8 @@ impl Sandbox {
     fn dispatch(&self, args: &[&str]) -> Command {
         let mut cmd = Command::cargo_bin("dispatch").unwrap();
         cmd.env_remove("DISPATCHER_SOCKET")
+            // Never the user's mcp.toml: a spawned daemon would start its servers.
+            .env("DISPATCHER_MCP_CONFIG", self.dir.path().join("mcp.toml"))
             .env_remove("RUST_LOG")
             .args(args)
             .arg("--socket")
