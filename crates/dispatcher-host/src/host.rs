@@ -93,7 +93,8 @@ pub enum HostError {
 type Module = Box<dyn FnOnce(&mut RegistryBuilder) -> Result<(), RegistryError> + Send>;
 
 /// Configures a [`Host`]. The default is what the CLI and app use: the core
-/// actions, the direct HTTP transport, the keychain-then-env secret store,
+/// actions, the direct HTTP transport, the built-in agent (`agent.*`), the
+/// keychain-then-env secret store,
 /// `InteractivePolicy` with the user's policy file ([`load_policy`]),
 /// [`ApprovalMode::NoResponder`], no audit sink, `AllFeatures`, and an owned
 /// multi-threaded tokio runtime.
@@ -107,6 +108,7 @@ pub struct HostBuilder {
     handle: Option<Handle>,
     worker_threads: Option<usize>,
     http: bool,
+    agent: bool,
     modules: Vec<Module>,
 }
 
@@ -122,6 +124,7 @@ impl Default for HostBuilder {
             handle: None,
             worker_threads: None,
             http: true,
+            agent: true,
             modules: Vec::new(),
         }
     }
@@ -138,6 +141,7 @@ impl fmt::Debug for HostBuilder {
             .field("handle", &self.handle)
             .field("worker_threads", &self.worker_threads)
             .field("http", &self.http)
+            .field("agent", &self.agent)
             .field("modules", &self.modules.len())
             .finish_non_exhaustive()
     }
@@ -230,6 +234,14 @@ impl HostBuilder {
         self
     }
 
+    /// Whether to register the built-in agent's `agent.*` actions (default:
+    /// `true`).
+    #[must_use]
+    pub fn agent(mut self, enabled: bool) -> Self {
+        self.agent = enabled;
+        self
+    }
+
     /// Runs `register` after the first-party modules, to add actions or
     /// services (tests, add-on modules).
     #[must_use]
@@ -299,10 +311,16 @@ impl HostBuilder {
                 None => tracing::warn!("no Transports service; HTTP transports not installed"),
             }
         }
+        if self.agent {
+            dispatcher_agent::register(&mut builder)?;
+        }
         for module in self.modules {
             module(&mut builder)?;
         }
         let registry = builder.build();
+        // The agent runs its tools through the registry; a no-op unless an
+        // agent module was registered.
+        dispatcher_agent::bind(&registry, Arc::new(TokioSpawner(runtime.handle.clone())));
         tracing::debug!(
             actions = registry.specs().len(),
             owned_runtime = runtime.owned.is_some(),

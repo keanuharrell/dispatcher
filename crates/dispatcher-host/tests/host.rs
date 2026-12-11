@@ -333,6 +333,13 @@ fn http_can_be_disabled() {
 }
 
 #[test]
+fn agent_actions_are_registered_and_can_be_disabled() {
+    let has_agent = |host: &Host| host.specs().iter().any(|s| s.id.as_str() == "agent.run");
+    assert!(has_agent(&memory_host().build().unwrap()));
+    assert!(!has_agent(&memory_host().agent(false).build().unwrap()));
+}
+
+#[test]
 fn specs_list_the_core_actions() {
     let host = memory_host().build().unwrap();
     let ids: Vec<String> = host
