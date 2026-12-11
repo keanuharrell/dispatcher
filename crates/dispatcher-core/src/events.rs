@@ -126,6 +126,31 @@ pub enum Event {
         /// The responder's reason, or why it ended without an answer.
         reason: Option<String>,
     },
+    /// The built-in agent streamed answer text (`agent.run`).
+    AgentDelta { session: String, text: String },
+    /// The agent streamed a progress update between tool calls (never its
+    /// hidden reasoning).
+    AgentThinking { session: String, text: String },
+    /// The agent is calling an action. `input` is redacted.
+    AgentToolCall {
+        session: String,
+        call_id: String,
+        action: String,
+        input: Value,
+    },
+    /// An agent tool call finished; `summary` is a short, redacted line.
+    AgentToolResult {
+        session: String,
+        call_id: String,
+        ok: bool,
+        summary: String,
+    },
+    /// An `agent.run` ended (`end_turn`, `refusal`, `max_tokens`,
+    /// `max_iterations`, `cancelled`, `error`, ...).
+    AgentFinished {
+        session: String,
+        stop_reason: String,
+    },
 }
 
 /// A cloneable handle to the broadcast channel. Clones share the channel.

@@ -26,6 +26,8 @@
 //!   `AllFeatures`).
 //! - `ApprovalBroker`: answers the policy's `Ask`, according to the
 //!   [`ApprovalMode`] (absent when disabled).
+//! - `dispatcher_agent::AgentRuntime` (unless `.agent(false)`): the built-in
+//!   agent's state, bound to the registry after it is built.
 //!
 //! # Approvals and audit (ARCHITECTURE.md §8b)
 //!
