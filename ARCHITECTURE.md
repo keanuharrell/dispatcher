@@ -363,6 +363,24 @@ pub trait Action: Send + Sync + 'static {
   schema is only known at runtime: MCP client tools and WASM plugins.
   - Either way the registry stores `Arc<dyn ErasedHandler>`, which maps a JSON
     input to a JSON output.
+- **Runtime actions (M2).** The built table is fixed, but `Registry` also has
+  a small runtime table behind a `std::sync::RwLock` (held only for map
+  operations, never across an await) for actions that come and go after
+  `build()`, i.e. MCP client tools:
+  - `register_runtime(spec, handler)`, `unregister_runtime(id) -> bool`, and
+    `replace_runtime(prefix, actions)`, which atomically swaps every runtime
+    action whose id starts with `prefix` (one MCP server's tools). The checks
+    are the builder's; an id held by a built or runtime action is a
+    `Duplicate`, and on any error nothing changes. Built actions can't be
+    removed or shadowed: lookups check the built table first.
+  - Each change emits `Event::ActionsChanged { added, removed }` (a changed
+    spec is in both lists; a replace that changes no spec only swaps handlers
+    and emits nothing). Clients re-fetch the action list on it; Dispatcher's
+    own MCP server turns it into `notifications/tools/list_changed`.
+  - `specs()` and `spec(id)` return owned `ActionSpec`s (both tables, sorted),
+    since the runtime table may change while a caller holds the list.
+    `runtime_ids()` lists the runtime ids. In-flight invocations keep the
+    entry they looked up.
 - **One dispatch pipeline.** `Registry::invoke(Invocation { action, input, caller })`
   runs these steps:
   1. Look up the action.

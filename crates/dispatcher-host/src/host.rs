@@ -467,7 +467,7 @@ impl Host {
 
     /// Every action spec, sorted by id.
     pub fn specs(&self) -> Vec<ActionSpec> {
-        self.inner.registry.specs().into_iter().cloned().collect()
+        self.inner.registry.specs()
     }
 
     /// A receiver for every event emitted after this call.
