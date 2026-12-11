@@ -212,3 +212,50 @@ fn native_host_speaks_native_messaging_and_waits_for_the_daemon() {
         .unwrap();
     assert!(status.success(), "{status:?}");
 }
+
+#[test]
+fn browser_sessions_explain_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    dispatch(dir.path(), &["browser", "session", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("no browser session"));
+    dispatch(dir.path(), &["browser", "snapshot"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("browser.session.start"));
+    dispatch(dir.path(), &["browser", "status"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("sessions   none"));
+    dispatch(dir.path(), &["browser", "session", "start", "--headless"])
+        .env("DISPATCHER_CHROME", dir.path().join("no-such-chrome"))
+        .env("DISPATCHER_BROWSER_DATA", dir.path().join("data"))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("DISPATCHER_CHROME"));
+    dispatch(dir.path(), &["browser", "navigate", "file:///etc/passwd"])
+        .assert()
+        .failure();
+}
+
+#[test]
+fn page_auth_consent_is_written_to_browser_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    dispatch(
+        dir.path(),
+        &["browser", "page-auth", "allow", "youtube.com"],
+    )
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("youtube.com: page auth borrowing"));
+    let text = std::fs::read_to_string(dir.path().join("browser.toml")).unwrap();
+    assert!(text.contains("page_auth = true"), "{text}");
+    dispatch(
+        dir.path(),
+        &["browser", "page-auth", "revoke", "youtube.com"],
+    )
+    .assert()
+    .success()
+    .stdout(predicate::str::contains("nothing allowed"));
+}

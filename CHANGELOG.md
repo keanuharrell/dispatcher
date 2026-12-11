@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it has releases.
 
+## [Unreleased] — M4
+
+### Added
+
+- **Agent browsing over CDP.** Dispatcher launches its own Chrome (a
+  separate profile under the data directory, `--remote-debugging-pipe`, no
+  debugging port) and drives it with a small built-in CDP client. New
+  actions: `browser.session.start|stop|list`, `browser.navigate`,
+  `browser.snapshot` (an accessibility outline with element refs, sized for
+  LLM context), `browser.click`, `browser.type`, `browser.screenshot`,
+  `browser.wait_for` and `browser.eval`. New CLI: `dispatch browser
+  session start|stop|list`, `navigate`, `snapshot`, `click`, `type`,
+  `screenshot`, `wait`, `eval`. Agents are approved per host, `browser.eval`
+  is asked every time, and typing into password, one-time-code or card
+  fields is refused for everyone.
+- **Full-fidelity capture.** Browser sessions feed `browser.capture.*` with
+  every request header and the response bodies (masked on arrival like
+  extension captures); captures record their `source`.
+- **In-page requests without an open tab.** When no extension tab is on the
+  origin, a browser session opens a background tab for it.
+- **Page-computed auth headers.** `browser.page_auth.allow|revoke` (`dispatch
+  browser page-auth`), user-only: in-page requests over a browser session
+  may reuse the `Authorization` header the page's own scripts computed for
+  the same origin (Google's `SAPISIDHASH`), in memory only.
+- **Scoped approvals.** Policies can answer `AskScoped`: "allow for the
+  session" then covers one key (a host), or is not offered at all.
+
 ## [Unreleased] — M3
 
 Milestone 3: the browser bridge and cURL/HAR import.

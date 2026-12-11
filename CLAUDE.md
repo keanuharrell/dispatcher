@@ -21,6 +21,7 @@ cargo run -p dispatcher-cli -- mcp servers | reload       # external servers' st
 cargo run -p dispatcher-cli -- agent "PROMPT"              # built-in agent, one turn (no prompt: REPL; `-`: stdin; --json)
 cargo run -p dispatcher-cli -- agent login|logout|status   # provider key in the keychain (secret.set); which credential is used
 cargo run -p dispatcher-cli -- agent sessions | show <id>  # transcripts
+cargo run -p dispatcher-cli -- browser session start [--headless]   # then navigate URL / snapshot / click REF / type REF TEXT (daemon)
 cargo run -p dispatcher-cli -- approvals [watch|allow <id>|deny <id>|grants|revoke <id>]  # answer approvals (needs the daemon)
 cargo run -p dispatcher-cli -- import curl|har ...        # import.curl / request.from_curl / import.har; `export curl <id>`: request.to_curl
 cargo run -p dispatcher-cli -- browser status|install     # browser bridge (also domains, cookies, in-page, agents, capture)

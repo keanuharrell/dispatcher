@@ -293,6 +293,40 @@ capture, sync cookies or send in-page requests, unless you allow them on a site
 with `dispatch browser agents allow <domain>`. Everything they do in the browser
 is audited. See [ARCHITECTURE.md §8c](ARCHITECTURE.md#8c-browser-bridge-m3).
 
+## Agent browsing
+
+Agents can drive a browser of their own: Dispatcher launches Chrome with a
+separate profile (not your everyday browser) and talks to it over a private
+pipe, never a debugging port. Claude Code gets the tools through
+`dispatch mcp` (`browser.session.start`, `browser.navigate`,
+`browser.snapshot`, `browser.click`, `browser.type`, `browser.screenshot`,
+`browser.wait_for`, `browser.eval`); the same works by hand:
+
+```sh
+dispatch browser session start            # a visible window; --headless for none
+dispatch browser navigate https://docs.rs/serde
+dispatch browser snapshot                 # the page as an outline: - link "Serialize" [ref=e42]
+dispatch browser click e42
+dispatch browser type e57 "serde json" --submit
+dispatch browser screenshot -o page.png
+dispatch browser session stop
+```
+
+- **Approved per site.** An agent asks before it opens each new host in a
+  session ("allow for session" covers that host only), and can't read or act
+  on a page that moved to a host you didn't approve.
+  `dispatch browser agents allow <domain>` skips the question for a domain.
+- **No credentials.** Typing into password, one-time-code and card fields is
+  refused; log in yourself in the window (logins stay in that profile).
+- **`browser.eval`** runs JavaScript in the page and is asked every time.
+- The session's traffic feeds `browser.capture.*` with full headers and
+  response bodies (masked), and in-page requests use it when no extension
+  tab is open. `dispatch browser page-auth allow <domain>` lets those
+  requests reuse the `Authorization` header the page computed itself (such
+  as Google's `SAPISIDHASH`), held in memory for minutes and never stored.
+
+See [ARCHITECTURE.md §8d](ARCHITECTURE.md#8d-agent-browsing-over-cdp-m4).
+
 ## Roadmap
 
 | Milestone | Scope |

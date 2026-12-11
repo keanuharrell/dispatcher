@@ -63,6 +63,15 @@ impl Launcher for ChromeLauncher {
                 ),
             )
         })?;
+        if !executable.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "{} is not a file; point {CHROME_ENV} at a Chrome or Chromium executable",
+                    executable.display()
+                ),
+            ));
+        }
         launch_chrome(&executable, spec)
     }
 }

@@ -7,6 +7,8 @@ pub mod approvals;
 pub mod browser;
 pub mod browser_capture;
 pub mod browser_host;
+pub mod browser_page;
+pub mod browser_session;
 pub mod call;
 pub mod console;
 pub mod daemon;
