@@ -156,6 +156,9 @@ pub enum Event {
         capturing: bool,
         /// Captures held by the daemon.
         captured: usize,
+        /// Running Dispatcher browser sessions (CDP, §8d).
+        #[serde(default)]
+        sessions: usize,
     },
     /// The built-in agent streamed answer text (`agent.run`).
     AgentDelta { session: String, text: String },

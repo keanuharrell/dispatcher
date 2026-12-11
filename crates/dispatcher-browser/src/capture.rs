@@ -67,6 +67,15 @@ pub struct Capture {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<f64>,
+    /// The response body as text, sensitive JSON and form fields masked
+    /// (captures from a CDP session only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body: Option<String>,
+    /// Why the response body is missing (too large, binary).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body_omitted: Option<String>,
+    /// `extension`, or `cdp:<session>` for a Dispatcher browser session.
+    pub source: String,
 }
 
 /// Header names whose values are credentials even though
@@ -266,6 +275,7 @@ impl Capture {
             Some(body) if body_encoding.as_deref() == Some("base64") => Some(body),
             Some(body) => Some(mask_body(body, content_type.as_deref())),
         };
+        let response_type = header(&raw.response_headers, "content-type").map(str::to_owned);
         Some(Self {
             id,
             ts_ms: if raw.ts_ms.is_finite() && raw.ts_ms > 0.0 {
@@ -287,6 +297,11 @@ impl Capture {
             response_headers: mask_headers(raw.response_headers),
             error: raw.error,
             duration_ms: raw.duration_ms,
+            response_body: raw
+                .response_body
+                .map(|body| mask_body(body, response_type.as_deref())),
+            response_body_omitted: raw.response_body_omitted.map(short),
+            source: raw.source.unwrap_or_else(|| "extension".to_owned()),
         })
     }
 
@@ -530,6 +545,9 @@ mod tests {
             response_headers: vec![nv("Set-Cookie", "sid=s3cret; HttpOnly")],
             error: None,
             duration_ms: Some(12.5),
+            response_body: None,
+            response_body_omitted: None,
+            source: None,
         }
     }
 
@@ -549,6 +567,20 @@ mod tests {
             header(&c.request_headers, "accept"),
             Some("application/json")
         );
+    }
+
+    #[test]
+    fn response_bodies_are_masked_and_sources_recorded() {
+        let mut r = raw("https://api.example.com/login");
+        r.response_headers = vec![nv("Content-Type", "application/json")];
+        r.response_body = Some(r#"{"access_token":"s3cret","user":"ada"}"#.into());
+        r.source = Some("cdp:s1".into());
+        let c = Capture::from_raw("c1".into(), r).unwrap();
+        let body = c.response_body.as_deref().unwrap();
+        assert!(!body.contains("s3cret") && body.contains("ada"), "{body}");
+        assert_eq!(c.source, "cdp:s1");
+        let c = Capture::from_raw("c2".into(), raw("https://api.example.com/")).unwrap();
+        assert_eq!(c.source, "extension");
     }
 
     #[test]

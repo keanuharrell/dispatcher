@@ -1732,6 +1732,7 @@ extension_ids = []                 # extra trusted extension ids (forks, dev bui
 cookies = true                     # sync this domain's cookies into the keychain
 in_page = true                     # allow request.send with mode = "in_page" here
 agents = "allow"                   # "ask" (default) | "allow": see Policy
+page_auth = false                  # M4: in-page sends over CDP may borrow the page's Authorization (§8d)
 ```
 
 - Domains are host names (lowercased, no scheme, port or path; a leading
@@ -1835,8 +1836,9 @@ Cancelling drops the pending call; the extension's late answer is ignored.
 
 - **Policy.** `BrowserPolicy` wraps the host's policy (only for agents and
   MCP clients; `Ui` and `Cli` stay allowed):
-  - `browser.cookies.allow`, `browser.in_page.allow` and
-    `browser.agents.allow` are denied: consent is the user's;
+  - `browser.cookies.allow`, `browser.in_page.allow`,
+    `browser.agents.allow` and `browser.page_auth.allow` (M4) are denied:
+    consent is the user's;
   - the actions that touch the browser session (`browser.capture.start`,
     `browser.captures`, `browser.capture.save`, `browser.cookies.sync`) are
     **always asked**, even when a user rule in `policy.toml` would allow
@@ -2028,7 +2030,8 @@ with an in-memory fake browser.
   to run.
 - **Profiles.** `browser.session.start { profile? }` (default `default`,
   `[a-z0-9_-]{1,32}`) uses `<data dir>/dispatcher/browser/profiles/<name>`
-  (mode 0700; `$DISPATCHER_BROWSER_PROFILES` overrides the parent). A
+  (mode 0700; `$DISPATCHER_BROWSER_DATA` replaces
+  `<data dir>/dispatcher/browser`, which also holds `screenshots/`). A
   profile persists across sessions (logins survive); one running session
   per profile (Chrome locks it). `--no-first-run`,
   `--no-default-browser-check`, `--disable-sync`; the window is visible
@@ -2040,16 +2043,16 @@ with an in-memory fake browser.
 
 | id | effect | input → output |
 |---|---|---|
-| `browser.session.start` | write | `{ profile?, headless?, url? }` → `{ session, profile, profile_dir, headless, browser_version, url }` |
+| `browser.session.start` | write | `{ profile?, headless? }` → `{ session, profile, profile_dir, headless, browser_version, url, title, started_ms, approved_hosts, background_tabs, hint }` |
 | `browser.session.stop` | write | `{ session? }` → `{ session, stopped }` |
-| `browser.session.list` | read | `{}` → `{ sessions: [{ session, profile, headless, url, title, started_ms, approved_hosts }] }` |
-| `browser.navigate` | external | `{ session?, url, wait?: "load"\|"domcontentloaded"\|"none", timeout_ms? }` → `{ session, url, title, status? }` |
+| `browser.session.list` | read | `{}` → `{ sessions: [same as start, without hint], data_dir }` |
+| `browser.navigate` | external | `{ session?, url, wait?: "load"\|"domcontentloaded"\|"none", timeout_ms? }` → `{ session, url, title, status?, loaded, hint? }` |
 | `browser.snapshot` | read | `{ session?, max_chars? }` → `{ session, url, title, snapshot, refs, truncated }` |
 | `browser.click` | external | `{ session?, ref }` → `{ session, url, title, navigated }` |
-| `browser.type` | external | `{ session?, ref, text, clear?, submit? }` → `{ session, url, title }` |
-| `browser.screenshot` | read | `{ session?, format?: "png"\|"jpeg", full_page?, inline? }` → `{ session, path, mime_type, bytes, base64? }` |
+| `browser.type` | external | `{ session?, ref, text, clear?, submit? }` → `{ session, url, title, navigated }` |
+| `browser.screenshot` | read | `{ session?, format?: "png"\|"jpeg", full_page?, inline? }` → `{ session, url, title, path, mime_type, bytes, base64?, note? }` |
 | `browser.wait_for` | read | `{ session?, text?, selector?, url_contains?, timeout_ms? }` → `{ session, url, title, elapsed_ms }` |
-| `browser.eval` | external | `{ session?, expression }` → `{ session, value, type }` |
+| `browser.eval` | external | `{ session?, expression }` → `{ session, value, type, truncated }` |
 | `browser.page_auth.allow` / `.revoke` | write | `{ domain }` → `{ domain, settings }` |
 
 `session` may be omitted when exactly one session runs (like `workspace`).
@@ -2134,8 +2137,12 @@ same capture buffer as the extension, through the same masking on arrival:
   form fields masked like request bodies) in the new `response_body`
   field, with `response_body_omitted` saying why when it is missing.
 
-Captures record their `source` (`extension` or `cdp:<session>`).
-`browser.capture.start` works with a CDP session and no extension.
+Captures record their `source` (`extension` or `cdp:<session>`; the
+daemon sets it, the extension can't). `browser.capture.start` works with
+a CDP session and no extension. Background tabs opened for in-page
+requests are followed too.
+
+`browser.status` reports `sessions` (running CDP sessions).
 
 ### In-page requests without an open tab
 

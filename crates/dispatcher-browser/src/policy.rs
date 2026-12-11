@@ -11,6 +11,8 @@ use dispatcher_core::{RequestId, SendMode};
 use serde_json::Value;
 
 use crate::bridge::BrowserBridge;
+use crate::browse::PAGE_ACTIONS;
+use crate::cdp::session::host_of;
 use crate::config::{AgentAccess, normalize_domain};
 
 /// Consent actions only the user may run.
@@ -18,6 +20,7 @@ pub const USER_ONLY_ACTIONS: &[&str] = &[
     "browser.cookies.allow",
     "browser.in_page.allow",
     "browser.agents.allow",
+    "browser.page_auth.allow",
 ];
 
 /// Browser actions that touch the browser session: always asked for agents
@@ -141,6 +144,61 @@ impl BrowserPolicy {
         Some((request.mode, request.url.clone()))
     }
 
+    /// The agent browsing actions (ARCHITECTURE.md §8d, "Policy"); `None`
+    /// for other actions.
+    fn browse(&self, who: &str, id: &str, input: &Value) -> Option<Decision> {
+        let cdp = self.bridge.cdp();
+        let selector = input.get("session").and_then(Value::as_str);
+        let where_ = match cdp.get(selector) {
+            Ok(s) => format!("Dispatcher browser session {}", s.id()),
+            Err(_) => "the Dispatcher browser".to_owned(),
+        };
+        match id {
+            "browser.navigate" => {
+                let url = input.get("url").and_then(Value::as_str).unwrap_or_default();
+                // Not a web URL: the handler refuses it.
+                let host = host_of(url)?;
+                if cdp.host_allowed(selector, &host) {
+                    return Some(Decision::Allow);
+                }
+                Some(Decision::AskScoped {
+                    prompt: format!(
+                        "{who} wants to open {url} in {where_}. Allowing lets it read and act on                          {host} pages in that session."
+                    ),
+                    scope: Some(host),
+                })
+            }
+            "browser.eval" => {
+                let page = cdp
+                    .get(selector)
+                    .ok()
+                    .map(|s| s.info().url)
+                    .unwrap_or_default();
+                let expression = input
+                    .get("expression")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let short: String = expression.chars().take(300).collect();
+                Some(Decision::AskScoped {
+                    prompt: format!(
+                        "{who} wants to run JavaScript in {where_} (page {page}): {short}"
+                    ),
+                    scope: None,
+                })
+            }
+            id if PAGE_ACTIONS.contains(&id) => match cdp.page_access(selector) {
+                // No session, or a blank page: nothing to protect; the
+                // handler reports what's wrong.
+                None => Some(Decision::Allow),
+                Some((_, _, true)) => Some(Decision::Allow),
+                Some((session, host, false)) => Some(Decision::Deny(format!(
+                    "the page in browser session {session} is on {host}, which {who} has not been                      approved for: call browser.navigate with that page's URL to ask the user"
+                ))),
+            },
+            _ => None,
+        }
+    }
+
     fn agents_allowed(&self, hosts: &[String]) -> bool {
         let config = self.bridge.config().get();
         !hosts.is_empty()
@@ -167,6 +225,9 @@ impl ApprovalPolicy for BrowserPolicy {
         let inner = self.inner.check(caller, spec, input);
         if matches!(inner, Decision::Deny(_)) {
             return inner;
+        }
+        if let Some(decision) = self.browse(&who, id, input) {
+            return decision;
         }
         match self.target(id, input) {
             Target::Other => inner,
@@ -212,6 +273,7 @@ mod tests {
                 cookies: true,
                 in_page: true,
                 agents: AgentAccess::Allow,
+                page_auth: false,
             },
         );
         config.domains.insert(

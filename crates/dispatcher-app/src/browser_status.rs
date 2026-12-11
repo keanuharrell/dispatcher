@@ -37,6 +37,7 @@ impl BrowserIndicator {
                 peers,
                 capturing,
                 captured,
+                ..
             } => Some(Self {
                 connected,
                 peers,
@@ -106,6 +107,7 @@ mod tests {
             peers: 0,
             capturing: false,
             captured: 0,
+            sessions: 0,
         })
         .unwrap();
         assert_eq!(off.label(), "browser");

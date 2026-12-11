@@ -36,6 +36,8 @@ pub struct DomainEntry {
     pub in_page: bool,
     /// "allow": agents and MCP clients may use the browser here without approval.
     pub agents: AgentAccess,
+    /// In-page sends over CDP may borrow the page's own Authorization header.
+    pub page_auth: bool,
 }
 
 impl DomainEntry {
@@ -45,6 +47,7 @@ impl DomainEntry {
             cookies: s.cookies,
             in_page: s.in_page,
             agents: s.agents,
+            page_auth: s.page_auth,
         }
     }
 }
@@ -110,6 +113,9 @@ pub struct StatusOutput {
     pub domains: Vec<DomainEntry>,
     /// browser.toml.
     pub config_path: Option<String>,
+    /// Running Dispatcher browser sessions (browser.session.list has details).
+    #[serde(default)]
+    pub sessions: usize,
     /// What to do next when nothing is connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
@@ -159,6 +165,7 @@ impl Action for Status {
                 capture,
                 domains: domain_entries(&bridge),
                 config_path: config_path(&bridge),
+                sessions: bridge.cdp().count(),
                 hint,
             })
         }
@@ -242,6 +249,9 @@ async fn set_setting(
         bridge.delete_cookies(&domain).await.map_err(sync_error)?;
         deleted = Some(true);
     }
+    if setting == Setting::PageAuth && !on {
+        bridge.cdp().forget_page_auth(&domain);
+    }
     bridge.push_config();
     Ok(DomainOutput {
         domain,
@@ -314,6 +324,22 @@ domain_action!(
     "Let agents and MCP clients capture, sync cookies and send in-page requests on this domain without asking each time. Only the user can grant this.",
     Setting::Agents,
     true
+);
+domain_action!(
+    AllowPageAuth,
+    "browser.page_auth.allow",
+    "Browser: Let In-Page Requests Borrow the Page's Auth Header",
+    "Let in-page requests sent through a Dispatcher browser session (CDP) borrow the Authorization header the page's own scripts computed for the same API origin (e.g. Google's SAPISIDHASH), held in memory for 5 minutes and never stored or shown. Only the user can grant this; agents and MCP clients are denied.",
+    Setting::PageAuth,
+    true
+);
+domain_action!(
+    RevokePageAuth,
+    "browser.page_auth.revoke",
+    "Browser: Stop Borrowing the Page's Auth Header",
+    "Stop letting in-page requests borrow the page's Authorization header on this domain, and forget any borrowed value.",
+    Setting::PageAuth,
+    false
 );
 domain_action!(
     RevokeAgents,
@@ -494,7 +520,7 @@ pub struct StartCapture;
 impl Action for StartCapture {
     const ID: &'static str = "browser.capture.start";
     const TITLE: &'static str = "Browser: Start Capture";
-    const DESCRIPTION: &'static str = "Record the XHR/fetch requests the browser makes (for the given domains, or every site) so they can be listed with browser.captures and saved as workspace requests with browser.capture.save. Cookie, Authorization and other credential values are masked as ••••.";
+    const DESCRIPTION: &'static str = "Record the XHR/fetch requests the browser makes (for the given domains, or every site) so they can be listed with browser.captures and saved as workspace requests with browser.capture.save. Captures come from the Dispatcher extension and from Dispatcher browser sessions (browser.session.start; these also record response bodies). Cookie, Authorization and other credential values are masked as ••••.";
     const SIDE_EFFECT: SideEffect = SideEffect::External;
     type Input = StartCaptureInput;
     type Output = CaptureStateOutput;
@@ -511,7 +537,8 @@ impl Action for StartCapture {
                 .iter()
                 .map(|d| normalize_domain(d).map_err(|e| ActionError::invalid_input(e.to_string())))
                 .collect::<Result<Vec<_>, _>>()?;
-            if !bridge.is_connected() {
+            // The extension, or a Dispatcher browser session, feeds captures.
+            if !bridge.is_connected() && bridge.cdp().count() == 0 {
                 return Err(not_connected());
             }
             bridge.start_capture(domains, input.max.map(|m| m.min(MAX_CAPTURES_LIMIT)));
