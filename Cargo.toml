@@ -12,7 +12,14 @@ homepage = "https://dispatche.rs"
 publish = false
 
 [workspace.dependencies]
-# Added as crates start using them.
+indexmap = { version = "2.14", features = ["serde"] }
+schemars = { version = "1.2", features = ["indexmap2"] }
+serde = { version = "1.0", features = ["derive"] }
+tempfile = "3.27"
+thiserror = "2.0"
+toml = "1.2"
+toml_edit = "0.25"
+uuid = { version = "1.29", features = ["v4", "serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
