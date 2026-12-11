@@ -1,0 +1,519 @@
+---
+import '@fontsource/overpass/400.css';
+import '@fontsource/overpass/700.css';
+import '@fontsource/overpass/800.css';
+import '@fontsource/overpass-mono/400.css';
+import '@fontsource/overpass-mono/600.css';
+import '../styles/tokens.css';
+
+import { Code } from 'astro:components';
+import { Image } from 'astro:assets';
+import DepartureBoard from '../components/DepartureBoard.astro';
+import Logo from '../components/Logo.astro';
+import screenshot from '../assets/screenshot.png';
+import actions from '../../generated/actions.json';
+
+const GITHUB = 'https://github.com/keanuharrell/dispatcher';
+const title = 'Dispatcher: requests, models and containers in one native app';
+const description =
+  'An AI-native, local-first developer workbench written in Rust. Workspaces are plain TOML files in git, secrets stay in your OS keychain, and every action is callable by an AI agent.';
+
+const requestToml = `# requests/users/create-user.toml
+name = "Create user"
+method = "POST"
+url = "{{base_url}}/users"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"
+
+[body]
+type = "json"
+content = '''
+{ "name": "Ada" }
+'''`;
+
+// The same table `dispatch actions list` prints, built from the exported
+// registry so it never drifts from the code.
+const idWidth = Math.max(2, ...actions.map((a) => a.id.length));
+const effectWidth = Math.max(6, ...actions.map((a) => a.side_effect.length));
+const actionsList = [
+  '$ dispatch actions list',
+  `${'ID'.padEnd(idWidth)}  ${'EFFECT'.padEnd(effectWidth)}  TITLE`,
+  ...actions.map(
+    (a) =>
+      `${a.id.padEnd(idWidth)}  ${a.side_effect.padEnd(effectWidth)}  ${a.title}${a.long_running ? ' (long-running)' : ''}`,
+  ),
+].join('\n');
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="canonical" href={new URL('/', Astro.site)} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={new URL('/', Astro.site)} />
+    <meta name="theme-color" content="#1F3A93" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="masthead">
+      <nav class="wrap nav" aria-label="Main">
+        <a href="/" class="brand"><Logo height={28} /><span class="sr-only">Dispatcher home</span></a>
+        <ul>
+          <li><a href="/introduction/">Docs</a></li>
+          <li><a href="/reference/cli/dispatch/">Reference</a></li>
+          <li><a href={GITHUB}>GitHub</a></li>
+        </ul>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero wrap" aria-labelledby="headline">
+        <DepartureBoard />
+        <div class="hero-text">
+          <h1 id="headline">Requests, models and containers, dispatched from one native app.</h1>
+          <p class="subhead">
+            Workspaces are plain TOML files you keep in git, secrets stay in your OS keychain, and every action the
+            app can take, an AI agent can call too.
+          </p>
+          <div class="actions">
+            <a class="button primary" href="/quickstart/">Read the quickstart</a>
+            <a class="button secondary" href={GITHUB}>View on GitHub</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="feature wrap" aria-labelledby="files">
+        <div class="feature-text">
+          <h2 id="files">Workspaces are files</h2>
+          <p>
+            A workspace is a folder you commit next to your code: a manifest, one file per environment and one file per
+            request. Diffs are readable, reviews happen in pull requests, and saves from the app keep your comments and
+            key order.
+          </p>
+          <p>
+            Environment files list the names of the secrets they need. The values live in the keychain, or in
+            <code>DISPATCHER_SECRET_*</code> variables in CI.
+          </p>
+          <p><a href="/guides/workspaces/">How workspaces work</a></p>
+        </div>
+        <div class="panel">
+          <Code code={requestToml} lang="toml" theme="github-dark-default" />
+        </div>
+      </section>
+
+      <section class="feature wrap" aria-labelledby="registry">
+        <div class="feature-text">
+          <h2 id="registry">One action registry for the app, the CLI and agents</h2>
+          <p>
+            Every capability is an action with an id, a JSON Schema for its input and output, and a side effect: read,
+            write or external. The command palette, the <code>dispatch</code> CLI and AI agents all call the same
+            actions through the same validation and approval checks.
+          </p>
+          <p><a href="/reference/actions/request/send/">Browse the actions</a></p>
+        </div>
+        <div class="panel">
+          <pre class="terminal" tabindex="0" aria-label="Output of dispatch actions list"><code>{actionsList}</code></pre>
+        </div>
+      </section>
+
+      <section class="status wrap" aria-labelledby="status">
+        <h2 id="status">Status: early</h2>
+        <div class="status-grid">
+          <div>
+            <p>
+              The first milestone is done: the workspace format, the action registry, HTTP requests, the
+              <code>dispatch</code> CLI with a background daemon, and the desktop app. Agents over MCP come next; models
+              and containers come later.
+            </p>
+            <p>
+              Nothing is stable yet and there are no binary releases. To try it, build from source with Rust. The
+              <a href={`${GITHUB}/blob/main/CHANGELOG.md`}>changelog</a> lists what has shipped.
+            </p>
+            <p><a href="/quickstart/">Build it from source</a></p>
+          </div>
+          <figure>
+            <Image
+              src={screenshot}
+              alt="The Dispatcher desktop app: a request tree on the left, a request editor and a JSON response for the Acme API workspace."
+              widths={[640, 960, 1600]}
+              sizes="(min-width: 64rem) 40rem, 100vw"
+              loading="lazy"
+            />
+          </figure>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap footer-inner">
+        <Logo height={20} />
+        <p>Dual licensed under Apache 2.0 and MIT.</p>
+        <ul>
+          <li><a href="/introduction/">Docs</a></li>
+          <li><a href={GITHUB}>GitHub</a></li>
+          <li><a href={`${GITHUB}/blob/main/CHANGELOG.md`}>Changelog</a></li>
+        </ul>
+      </div>
+    </footer>
+
+    <script is:inline>
+      // Split-flap arrival: each row of the board flips in after the previous
+      // one. Skipped entirely when the user prefers reduced motion.
+      (() => {
+        if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const glyphs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-';
+        const rows = [...document.querySelectorAll('[data-flap-row]')];
+        rows.forEach((row) => {
+          row.classList.remove('on');
+          row.querySelectorAll('.t').forEach((t) => (t.textContent = ' '));
+        });
+        const flip = (t) => {
+          t.classList.remove('flip');
+          void t.offsetWidth;
+          t.classList.add('flip');
+        };
+        rows.forEach((row, i) => {
+          const tiles = [...row.querySelectorAll('.t')];
+          setTimeout(() => {
+            let pending = tiles.length;
+            tiles.forEach((t, j) => {
+              const final = t.dataset.c ?? ' ';
+              let steps = final === ' ' ? 0 : 3 + ((j * 7 + i * 3) % 6);
+              const tick = () => {
+                if (steps-- > 0) {
+                  t.textContent = glyphs[Math.floor(Math.random() * glyphs.length)];
+                  flip(t);
+                  setTimeout(tick, 60);
+                } else {
+                  t.textContent = final;
+                  if (final !== ' ') flip(t);
+                  if (--pending === 0) row.classList.add('on');
+                }
+              };
+              setTimeout(tick, j * 12);
+            });
+          }, 250 + i * 380);
+        });
+      })();
+    </script>
+  </body>
+</html>
+
+<style is:global>
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+  :root {
+    --bg: var(--dr-enamel);
+    --text: var(--dr-ink);
+    --muted: var(--dr-rail-text);
+    --link: var(--dr-cobalt);
+    --rule: #dcded6;
+    --code-bg: #e7e9e1;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: var(--dr-slate-deep);
+      --text: var(--dr-flap-ink);
+      --muted: var(--dr-rail-text-dark);
+      --link: var(--dr-cobalt-tint);
+      --rule: #343a45;
+      --code-bg: var(--dr-slate-raised);
+      --dr-focus-color: var(--dr-signal);
+      color-scheme: dark;
+    }
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --dr-focus-color: var(--dr-ink);
+    }
+  }
+  html {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--dr-font);
+    font-size: 100%;
+    line-height: 1.6;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    margin: 0;
+  }
+  a {
+    color: var(--link);
+    text-underline-offset: 0.18em;
+    text-decoration-thickness: 1px;
+  }
+  a:hover {
+    text-decoration-thickness: 2px;
+  }
+  :focus-visible {
+    outline: var(--dr-focus);
+    outline-offset: var(--dr-focus-offset);
+  }
+  code {
+    font-family: var(--dr-font-mono);
+    font-size: 0.9em;
+    background: var(--code-bg);
+    padding: 0.1em 0.3em;
+    border-radius: 3px;
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+</style>
+
+<style>
+  .wrap {
+    width: min(72rem, 100% - 2.5rem);
+    margin-inline: auto;
+  }
+
+  .skip {
+    position: absolute;
+    left: 1rem;
+    top: -3rem;
+    background: var(--dr-signal);
+    color: var(--dr-ink);
+    padding: 0.5rem 0.75rem;
+    z-index: 10;
+  }
+  .skip:focus {
+    top: 0.75rem;
+  }
+
+  /* Masthead: an enamel sign. */
+  .masthead {
+    background: var(--dr-cobalt);
+    color: var(--dr-white);
+    border-block-end: 3px solid var(--dr-signal);
+    --dr-focus-color: var(--dr-signal);
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    min-height: 4rem;
+  }
+  .brand {
+    color: var(--dr-white);
+    display: flex;
+  }
+  .brand :global(svg) {
+    width: 10rem;
+    height: auto;
+  }
+  .nav ul {
+    display: flex;
+    gap: 1.5rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .nav ul a {
+    color: var(--dr-white);
+    font-weight: 700;
+    text-decoration: none;
+  }
+  .nav ul a:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--dr-signal);
+    text-decoration-thickness: 2px;
+  }
+
+  h1,
+  h2 {
+    font-weight: var(--dr-heading-weight);
+    letter-spacing: var(--dr-heading-tracking);
+    line-height: 1.08;
+    margin: 0 0 0.6em;
+    text-wrap: balance;
+  }
+
+  /* Hero */
+  .hero {
+    padding-block: clamp(2rem, 5vw, 4rem) clamp(3rem, 7vw, 5.5rem);
+  }
+  .hero-text {
+    max-width: 48rem;
+    margin-block-start: clamp(2rem, 4vw, 3rem);
+  }
+  h1 {
+    font-size: clamp(2.1rem, 5.2vw, 3.75rem);
+  }
+  .subhead {
+    font-size: clamp(1.1rem, 1.8vw, 1.3rem);
+    color: var(--muted);
+    max-width: 40rem;
+    margin: 0 0 2rem;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 3rem;
+    padding: 0.7rem 1.35rem 0.6rem;
+    border-radius: var(--dr-radius);
+    font-weight: 700;
+    text-decoration: none;
+    border: 2px solid var(--dr-cobalt);
+  }
+  .button.primary {
+    background: var(--dr-cobalt);
+    color: var(--dr-white);
+  }
+  .button.primary:hover {
+    background: var(--dr-cobalt-deep);
+    border-color: var(--dr-cobalt-deep);
+  }
+  .button.secondary {
+    color: var(--text);
+    border-color: currentColor;
+  }
+  .button.secondary:hover {
+    background: var(--code-bg);
+  }
+
+  /* Features: text beside a panel, no cards. */
+  .feature {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: clamp(1.5rem, 4vw, 4rem);
+    align-items: start;
+    padding-block: clamp(2.5rem, 5vw, 4rem);
+    border-block-start: 1px solid var(--rule);
+  }
+  .feature h2,
+  .status h2 {
+    font-size: clamp(1.6rem, 3vw, 2.25rem);
+  }
+  .feature-text p {
+    margin: 0 0 1rem;
+    max-width: 34rem;
+  }
+  .feature-text a,
+  .status a {
+    font-weight: 700;
+  }
+  .panel :global(pre) {
+    margin: 0;
+    padding: 1.25rem 1.5rem;
+    border-radius: var(--dr-radius);
+    background: var(--dr-slate) !important;
+    border: 1px solid #343a45;
+    overflow-x: auto;
+    font-family: var(--dr-font-mono);
+    font-size: 0.875rem;
+    line-height: 1.65;
+  }
+  .panel :global(pre code) {
+    background: none;
+    padding: 0;
+    font-size: inherit;
+  }
+  .terminal {
+    color: var(--dr-flap-ink);
+  }
+
+  /* Status */
+  .status {
+    padding-block: clamp(2.5rem, 5vw, 4rem) clamp(3rem, 6vw, 5rem);
+    border-block-start: 1px solid var(--rule);
+  }
+  .status-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: clamp(1.5rem, 4vw, 4rem);
+    align-items: start;
+  }
+  .status-grid p {
+    margin: 0 0 1rem;
+    max-width: 34rem;
+  }
+  figure {
+    margin: 0;
+  }
+  figure :global(img) {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: var(--dr-radius);
+    border: 1px solid var(--rule);
+  }
+
+  /* Footer */
+  .footer {
+    background: var(--dr-slate);
+    color: var(--dr-flap-ink);
+    padding-block: 2rem;
+    --dr-focus-color: var(--dr-signal);
+  }
+  .footer-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem 2rem;
+  }
+  .footer-inner :global(svg) {
+    width: 7.5rem;
+    height: auto;
+  }
+  .footer p {
+    margin: 0;
+    color: var(--dr-rail-text-dark);
+  }
+  .footer ul {
+    display: flex;
+    gap: 1.25rem;
+    list-style: none;
+    margin: 0 0 0 auto;
+    padding: 0;
+  }
+  .footer a {
+    color: var(--dr-flap-ink);
+  }
+
+  @media (max-width: 52rem) {
+    .feature,
+    .status-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 30rem) {
+    .nav ul {
+      gap: 1rem;
+      font-size: 0.95rem;
+    }
+    .brand :global(svg) {
+      width: 8rem;
+    }
+    .footer ul {
+      margin-inline-start: 0;
+    }
+  }
+</style>
