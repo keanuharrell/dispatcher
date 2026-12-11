@@ -94,15 +94,21 @@ impl PreparedBody {
 /// `download`; `dns`, `connect` and `tls` are for the later trace path.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Timing {
+    /// From sending the request to the end of the body.
     pub total_ms: f64,
+    /// Time to first byte: until the response headers arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttfb_ms: Option<f64>,
+    /// Reading the body, after the headers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_ms: Option<f64>,
+    /// DNS lookup. Not measured yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_ms: Option<f64>,
+    /// TCP connect. Not measured yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_ms: Option<f64>,
+    /// TLS handshake. Not measured yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_ms: Option<f64>,
 }
