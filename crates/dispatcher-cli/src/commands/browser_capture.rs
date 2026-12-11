@@ -1,0 +1,185 @@
+//! `dispatch browser capture start|stop|list|save|clear`: record the
+//! requests the browser makes and turn them into workspace requests
+//! (`browser.capture.*`, `browser.captures`). Needs the daemon.
+
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand};
+use serde_json::{Value, json};
+
+use crate::cli::GlobalArgs;
+use crate::commands::browser::{call, call_print};
+use crate::commands::{
+    block_on, invoke, open, open_workspace, stdout_is_tty, to_json, workspace_root,
+};
+use crate::exit::{Code, Exit};
+
+#[derive(Debug, Subcommand)]
+pub enum CaptureCommand {
+    /// Start recording (XHR and fetch requests).
+    Start(StartArgs),
+    /// Stop recording; captures are kept.
+    Stop,
+    /// List captures (credentials are masked).
+    List(ListArgs),
+    /// Save a capture as a workspace request.
+    Save(SaveArgs),
+    /// Forget every capture.
+    Clear,
+}
+
+#[derive(Debug, Args)]
+pub struct StartArgs {
+    /// Only this domain and its subdomains (repeatable); default every site.
+    #[arg(long = "domain", value_name = "DOMAIN")]
+    pub domains: Vec<String>,
+    /// How many captures to keep (default 500).
+    #[arg(long)]
+    pub max: Option<usize>,
+}
+
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    /// At most this many (the newest).
+    #[arg(long, default_value_t = 50)]
+    pub limit: usize,
+    /// Only this domain and its subdomains.
+    #[arg(long)]
+    pub domain: Option<String>,
+    /// Print JSON (with headers and bodies).
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct SaveArgs {
+    /// The capture id from `capture list`, e.g. c12.
+    pub id: String,
+    /// Folder under requests/.
+    #[arg(long)]
+    pub folder: Option<String>,
+    /// Display name (default "<METHOD> <path>").
+    #[arg(long)]
+    pub name: Option<String>,
+    /// The workspace (default: the one around the current directory).
+    #[arg(long, value_name = "DIR")]
+    pub workspace: Option<PathBuf>,
+}
+
+pub fn run(global: &GlobalArgs, command: &CaptureCommand) -> anyhow::Result<Code> {
+    match command {
+        CaptureCommand::Start(a) => {
+            let mut input = json!({ "domains": a.domains });
+            if let Some(max) = a.max {
+                input["max"] = json!(max);
+            }
+            block_on(
+                global,
+                call_print(global, "browser.capture.start", input, false, print_state),
+            )
+        }
+        CaptureCommand::Stop => block_on(
+            global,
+            call_print(
+                global,
+                "browser.capture.stop",
+                json!({}),
+                false,
+                print_state,
+            ),
+        ),
+        CaptureCommand::Clear => block_on(global, async {
+            let out = call(global, "browser.capture.clear", json!({})).await?;
+            println!("cleared {} captures", out["cleared"]);
+            Ok(Code::OK)
+        }),
+        CaptureCommand::List(a) => block_on(global, async {
+            let mut input = json!({ "limit": a.limit.clamp(1, 500) });
+            if let Some(d) = &a.domain {
+                input["domain"] = json!(d);
+            }
+            let out = call(global, "browser.captures", input).await?;
+            if a.json {
+                println!("{}", to_json(&out, stdout_is_tty())?);
+            } else {
+                print_list(&out);
+            }
+            Ok(Code::OK)
+        }),
+        CaptureCommand::Save(a) => block_on(global, save(global, a)),
+    }
+}
+
+async fn save(global: &GlobalArgs, args: &SaveArgs) -> anyhow::Result<Code> {
+    let cwd = std::env::current_dir()?;
+    let root = workspace_root(args.workspace.as_deref(), &cwd)?;
+    let opened = open(global).await?;
+    open_workspace(&*opened.backend, &root).await?;
+    let mut input = json!({ "capture_id": args.id, "workspace": root });
+    if let Some(folder) = &args.folder {
+        input["folder"] = json!(folder);
+    }
+    if let Some(name) = &args.name {
+        input["name"] = json!(name);
+    }
+    let out = invoke(&*opened.backend, "browser.capture.save", input)
+        .await
+        .map_err(|e| Exit::new(crate::commands::code_for(e.code), e.message))?;
+    println!(
+        "saved {} as {} ({} {})",
+        args.id,
+        out["id"].as_str().unwrap_or("?"),
+        out["request"]["method"].as_str().unwrap_or("?"),
+        out["request"]["url"].as_str().unwrap_or("?"),
+    );
+    println!("credentials were left out; add them as {{{{variables}}}} if the request needs them");
+    Ok(Code::OK)
+}
+
+fn print_state(out: &Value) {
+    let filter: Vec<&str> = out["domains"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let filter = if filter.is_empty() {
+        "every site".to_owned()
+    } else {
+        filter.join(", ")
+    };
+    if out["active"] == true {
+        println!("capturing {filter} in {} browser profile(s)", out["peers"]);
+        println!(
+            "list with `dispatch browser capture list`, stop with `dispatch browser capture stop`"
+        );
+    } else {
+        println!("capture stopped; {} captured", out["count"]);
+    }
+}
+
+fn print_list(out: &Value) {
+    let captures = out["captures"].as_array().cloned().unwrap_or_default();
+    if captures.is_empty() {
+        let state = if out["active"] == true { "on" } else { "off" };
+        println!("no captures (capture is {state})");
+        return;
+    }
+    for c in &captures {
+        let status = match (c["status"].as_u64(), c["error"].as_str()) {
+            (Some(s), _) => s.to_string(),
+            (None, Some(_)) => "ERR".into(),
+            (None, None) => "-".into(),
+        };
+        println!(
+            "{:<6} {:<3} {:<6} {}",
+            c["id"].as_str().unwrap_or("?"),
+            status,
+            c["method"].as_str().unwrap_or("?"),
+            c["url"].as_str().unwrap_or("?"),
+        );
+    }
+    let total = out["total"].as_u64().unwrap_or(0);
+    if total as usize > captures.len() {
+        println!("({} of {total}; --limit for more)", captures.len());
+    }
+    println!("save one with `dispatch browser capture save <id>`");
+}

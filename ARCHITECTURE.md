@@ -1005,6 +1005,13 @@ dispatch agent login [--provider P] [--stdin] | logout [--provider P] | status
 dispatch agent sessions [--json] | show <ID> [--json]
 dispatch approvals [list [--json] | watch | allow <ID> [--session] | deny <ID> [--reason R]
                     | grants [--json] | revoke <GRANT_ID>]
+dispatch browser status [--json] | domains [--json]
+dispatch browser cookies list [--json] | allow <DOMAIN> | revoke <DOMAIN> | sync [DOMAIN]
+dispatch browser in-page allow|revoke <DOMAIN>    # also: agents allow|revoke <DOMAIN>
+dispatch browser capture start [--domain D]... [--max N] | stop | list [--limit N] [--domain D] [--json]
+                         | save <ID> [--folder F] [--name N] [--workspace DIR] | clear
+dispatch browser install [--browser chrome|chromium|brave|edge]... [--extension-id ID]... [--print]
+dispatch browser uninstall [--browser B]...
 # global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
@@ -1135,6 +1142,18 @@ dispatch approvals [list [--json] | watch | allow <ID> [--session] | deny <ID> [
   inline prompt until Ctrl-C (130), dropping prompts answered elsewhere: a
   terminal approval console for Claude Code using Dispatcher over MCP.
   `not_found` from `approval.respond` means already answered or expired.
+
+- **`dispatch browser`** (`commands/browser.rs`, `browser_capture.rs`,
+  `browser_host.rs`, M3; §8c). The action subcommands use the default
+  backend selection: through a running daemon, consent changes reach the
+  extension at once; embedded, they only edit `browser.toml`, and capture
+  and cookie sync fail with "not connected" plus a hint to start the
+  daemon. `install` writes the wrapper script and host manifests (and adds
+  `--extension-id`s to `browser.toml`'s trusted ids), then prints the next
+  steps; `--print` shows the files instead. `native-host` (hidden) is what
+  Chrome runs: it takes the origin from its arguments (exit 2 without
+  one), logs to stderr only, relays until Chrome closes stdin, and starts
+  the daemon with `spawn_daemon` when the popup asks.
 
 ## 8b. Agents, approvals and MCP (M2)
 

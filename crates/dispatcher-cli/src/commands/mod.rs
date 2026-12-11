@@ -4,6 +4,9 @@
 pub mod actions;
 pub mod agent;
 pub mod approvals;
+pub mod browser;
+pub mod browser_capture;
+pub mod browser_host;
 pub mod call;
 pub mod console;
 pub mod daemon;
