@@ -40,6 +40,7 @@ pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};
 pub use error::{ActionError, ErrorCode, RegistryError};
 pub use id::{ActionId, InvalidActionId};
+pub(crate) use jobs::time_ordered_id;
 pub use jobs::{Job, JobId, JobManager, JobState, JobStatus, LogLevel, ProgressUpdate, Spawner};
 pub use policy::{AllowAll, ApprovalPolicy, Decision, DefaultPolicy};
 pub use registry::{Invocation, Registry, RegistryBuilder};

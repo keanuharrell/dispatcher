@@ -47,7 +47,7 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 ```
 crates/
   dispatcher-core/      model, workspace I/O, interpolation, action registry, events, secrets trait. No UI, no HTTP client.
-  dispatcher-http/      transports (Direct now; Impersonated later behind a feature), registers request.send
+  dispatcher-http/      transports (Direct now; Impersonated later behind a feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
@@ -247,8 +247,8 @@ pub trait Action: Send + Sync + 'static {
 - **Errors.** `ActionError` has a stable `code`, a `message` and optional
   `details: Value`. Codes are `not_found`, `invalid_input` (details: a list of
   `{path, message}`), `denied`, `approval_required`, `failed`, `cancelled`,
-  `transport`, `internal` and `unsupported`. Agents and MCP get the same
-  structured error.
+  `transport`, `internal`, `unsupported` and `conflict` (details:
+  `{id, current_revision}`). Agents and MCP get the same structured error.
 - **Cancellation.** Every `Invocation` carries a `CancellationToken`. The
   registry races the handler future against it and drops the future on
   cancellation (`cancelled` error). Handlers can also await `cx.cancelled()`.
@@ -269,7 +269,8 @@ pub trait Action: Send + Sync + 'static {
 - **Events.** The host has a `tokio::sync::broadcast` bus (capacity 1024).
   - The `Event` enum is `#[non_exhaustive]` and serializes as
     `{"type": "...", ...}` for the wire.
-  - Events include `WorkspaceOpened`, `RequestChanged{id}`,
+  - Events include `WorkspaceOpened{workspace_id, root}`,
+    `RequestChanged{workspace_id, id}`,
     `ResponseReceived{request_id, response_id}`, `ActionCompleted{..}` /
     `ActionFailed{..}`, and `JobStarted` / `JobProgress` / `JobLog` /
     `JobFinished`.
@@ -295,20 +296,52 @@ pub trait Action: Send + Sync + 'static {
 
 ### M1 actions
 
+All of these live in `dispatcher_core::actions`. `actions::register(&mut builder)`
+installs the `Workspaces`, `ResponseStore` and `Transports` services (keeping
+any the host inserted first) and registers them.
+
 | id                | effect   | input                                         | output                      |
 |-------------------|----------|-----------------------------------------------|-----------------------------|
-| `workspace.open`  | read     | `{ path }`                                    | workspace summary + tree    |
-| `request.create`  | write    | `{ folder?, name, method?, url? }`            | `{ id, request }`           |
-| `request.update`  | write    | `{ id, patch: RequestPatch }`                 | `{ request }`               |
-| `request.send`    | external | `{ id, env?, vars?, overrides?: RequestPatch }` | `{ response_id, summary }` |
-| `response.get`    | read     | `{ response_id? , request_id? , body?: "none" \| "text" \| "base64", max_bytes? }` | `Response` |
+| `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name}], diagnostics }, tree }` |
+| `workspace.list`  | read     | `{}`                                          | `{ workspaces: [{ id, name, root, request_count }] }` |
+| `request.get`     | read     | `{ workspace?, id }`                          | `{ request, revision }`     |
+| `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
+| `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
+| `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
+| `request.send`    | external | `{ workspace?, id, env?, vars?, overrides?: RequestPatch }` | `{ response_id, summary }` (next step) |
+| `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated` |
 
+- **Many workspaces.** The `Workspaces` service holds every open workspace,
+  keyed by canonical root, each behind a `std::sync::RwLock` (no extra
+  dependency; its `!Send` guards can't be held across an `.await`). Actions
+  take `workspace: Option<String>`, an id (the manifest `id`) or a path. When
+  it's omitted and exactly one workspace is open, that one is used; otherwise
+  the error is `invalid_input` and lists the open workspaces.
+- **Request handlers re-read the file first,** under the workspace lock, so
+  outside edits (by hand, `git pull`, an agent editing files) are seen before
+  a file watcher exists, and announced with `RequestChanged`.
+- **`request.create` derives the id** as `folder/slugify(name)`, appending
+  `-2`, `-3`, … on collision (a broken file on disk also counts).
 - **`request.update` takes a patch, not the whole request.** Agents and the UI
-  can then change one field without racing each other.
-- **Field-by-field patches.** `RequestPatch` sets fields individually and gives
-  explicit `set`/`remove` operations for headers and query params.
+  can then change one field without racing each other. With
+  `expected_revision`, a stale revision is a `conflict` error carrying
+  `current_revision`. Without it, the patch applies on top of what is on disk.
+- **Field-by-field patches.** `RequestPatch` fields are all optional: `name`,
+  `method`, `url`, `mode` and `body` replace; `settings` merges field by field
+  (`null` resets one); `headers` and `query` take ops applied in order:
+  `{op:"set", name, value, enabled?}` replaces every entry with that name in
+  place of the first (headers match case-insensitively) or appends,
+  `{op:"remove", name}` and `{op:"replace_all", items}`.
+- **`request.send` lives in core,** not in `dispatcher-http`. It needs
+  interpolation, secrets, workspaces and the response store, which are all
+  core. The HTTP crate only provides `Transport` implementations and installs
+  them into the `Transports` service (`builder.get_service::<Transports>()`).
 - **`request.send` with overrides** sends a modified request without saving it,
   which agents need.
+- **Responses.** The `ResponseStore` service keeps the last 20 per
+  (workspace, request), ids time-ordered (ULID-like). `response.get` text mode
+  is lossy UTF-8 (`body_encoding: "utf8" | "utf8_lossy"`), and truncation to
+  `max_bytes` (default 1 MiB) never splits a character.
 
 ## 5. Workspace file format
 

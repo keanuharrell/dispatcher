@@ -1,11 +1,13 @@
 //! Workspace model, action registry and events. No UI, no HTTP client.
 
 pub mod action;
+pub mod actions;
 pub mod entitlements;
 pub mod error;
 pub mod events;
 pub mod id;
 pub mod model;
+pub mod state;
 pub mod store;
 pub mod toml_merge;
 pub mod transport;

@@ -32,10 +32,20 @@ pub enum Event {
         caller: Caller,
         code: ErrorCode,
     },
+    /// A workspace was opened (not emitted when an already open workspace is
+    /// opened again).
     WorkspaceOpened {
+        /// The workspace id (the manifest `id`).
+        workspace_id: String,
+        /// Canonical root directory.
         root: String,
     },
+    /// A request was created, updated or deleted. Re-fetch it with
+    /// `request.get`; `not_found` means it was deleted.
     RequestChanged {
+        /// The workspace id (the manifest `id`).
+        workspace_id: String,
+        /// The request id, such as `users/create-user`.
         id: String,
     },
     ResponseReceived {
@@ -114,7 +124,10 @@ mod tests {
 
     #[test]
     fn emit_without_subscribers_is_fine() {
-        EventBus::new().emit(Event::RequestChanged { id: "r".into() });
+        EventBus::new().emit(Event::RequestChanged {
+            workspace_id: "w".into(),
+            id: "r".into(),
+        });
     }
 
     #[test]
@@ -122,11 +135,12 @@ mod tests {
         let bus = EventBus::new();
         let mut rx = bus.subscribe();
         let clone = bus.clone();
-        clone.emit(Event::WorkspaceOpened { root: "/w".into() });
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            Event::WorkspaceOpened { root: "/w".into() }
-        );
+        let opened = Event::WorkspaceOpened {
+            workspace_id: "w".into(),
+            root: "/w".into(),
+        };
+        clone.emit(opened.clone());
+        assert_eq!(rx.try_recv().unwrap(), opened);
     }
 
     #[test]

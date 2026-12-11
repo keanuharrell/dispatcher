@@ -35,6 +35,10 @@ pub enum ErrorCode {
     Internal,
     /// The action exists but doesn't support this request.
     Unsupported,
+    /// The target changed since the caller read it (optimistic concurrency).
+    /// `details.current_revision` is the revision now on disk (`null` if the
+    /// target was deleted); re-read and retry.
+    Conflict,
 }
 
 impl ErrorCode {
@@ -50,6 +54,7 @@ impl ErrorCode {
             Self::Transport => "transport",
             Self::Internal => "internal",
             Self::Unsupported => "unsupported",
+            Self::Conflict => "conflict",
         }
     }
 }
@@ -114,6 +119,9 @@ impl ActionError {
     pub fn unsupported(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::Unsupported, message)
     }
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Conflict, message)
+    }
 }
 
 /// Errors raised while building the registry. These are programming or
@@ -161,6 +169,7 @@ mod tests {
             ErrorCode::Transport,
             ErrorCode::Internal,
             ErrorCode::Unsupported,
+            ErrorCode::Conflict,
         ] {
             assert_eq!(serde_json::to_value(code).unwrap(), json!(code.as_str()));
         }

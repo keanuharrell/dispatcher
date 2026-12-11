@@ -36,25 +36,32 @@ where
     }
 }
 
+/// A unique, time-ordered, ULID-like id: 36 lowercase hex digits made of 12
+/// digits of Unix milliseconds, 8 of a process-wide counter, then 64 random
+/// bits (so ids from different daemon runs don't collide). Ids sort by
+/// creation time: within a process strictly, across restarts by millisecond.
+/// Shared by job ids and response ids.
+pub(crate) fn time_ordered_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let random = RandomState::new().hash_one(n);
+    format!(
+        "{:012x}{:08x}{:016x}",
+        super::now_ms(),
+        n & 0xffff_ffff,
+        random
+    )
+}
+
 /// Opaque, unique job id. Ids sort by creation time.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct JobId(String);
 
 impl JobId {
-    /// Time-ordered: 12 hex digits of Unix milliseconds, a process-wide
-    /// counter, then 64 random bits (so ids from different daemon runs don't
-    /// collide).
+    /// Time-ordered; see [`time_ordered_id`].
     fn generate() -> Self {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let random = RandomState::new().hash_one(n);
-        Self(format!(
-            "{:012x}{:08x}{:016x}",
-            super::now_ms(),
-            n & 0xffff_ffff,
-            random
-        ))
+        Self(time_ordered_id())
     }
 
     /// Wraps an id received from a client. Unknown ids simply match no job.

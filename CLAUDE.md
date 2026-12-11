@@ -21,7 +21,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 - **`dispatcher-core`** is the workspace model, TOML I/O, interpolation, action registry, events, and the `SecretStore`, `Transport` and `Entitlements` traits.
   - No UI dependencies, no HTTP client, no tokio runtime (only `tokio::sync`).
   - It depends on no other workspace crate.
-- **`dispatcher-http`** holds the transports. It registers `request.send` and depends only on core.
+- **`dispatcher-http`** holds the transports and installs them into core's `Transports` service. It depends only on core. `request.send` itself is a core action (ARCHITECTURE.md §4).
 - **`dispatcher-host`** is the composition root: it builds the registry with every first-party module and owns the tokio runtime.
   - The CLI and the app create a `Host`. Neither assembles modules itself.
 - **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
