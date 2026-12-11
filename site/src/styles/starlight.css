@@ -1,0 +1,160 @@
+/* Maps the dispatche.rs tokens onto Starlight's custom properties. */
+@import './tokens.css';
+
+:root {
+  --sl-font: var(--dr-font);
+  --sl-font-mono: var(--dr-font-mono);
+  --sl-line-height-headings: 1.1;
+}
+
+/* Dark mode (Starlight's default block): board slate. */
+:root {
+  --sl-color-white: #fbf9f2;
+  --sl-color-gray-1: var(--dr-flap-ink);
+  --sl-color-gray-2: #d5d1c4;
+  --sl-color-gray-3: var(--dr-rail-text-dark);
+  --sl-color-gray-4: #6f7581;
+  --sl-color-gray-5: #3b414c;
+  --sl-color-gray-6: var(--dr-slate-raised);
+  --sl-color-black: var(--dr-slate);
+
+  --sl-color-accent-low: #1d2a55;
+  --sl-color-accent: var(--dr-cobalt-tint);
+  --sl-color-accent-high: #c9d4f7;
+  --sl-color-text: var(--dr-flap-ink);
+  --sl-color-text-accent: var(--dr-cobalt-tint);
+  --sl-color-bg: var(--dr-slate);
+  --sl-color-bg-nav: var(--dr-cobalt-deep);
+  --sl-color-bg-sidebar: var(--dr-slate-deep);
+  --sl-color-bg-inline-code: var(--dr-slate-raised);
+  --sl-color-hairline: #343a45;
+  --sl-color-hairline-light: #3b414c;
+  --sl-color-hairline-shade: var(--dr-slate-deep);
+}
+
+/* Light mode: enamel white. */
+:root[data-theme='light'] {
+  --sl-color-white: var(--dr-ink);
+  --sl-color-gray-1: #23272f;
+  --sl-color-gray-2: #343a45;
+  --sl-color-gray-3: var(--dr-rail-text);
+  --sl-color-gray-4: var(--dr-rail);
+  --sl-color-gray-5: #c9ccc4;
+  --sl-color-gray-6: #e7e9e1;
+  --sl-color-gray-7: #eef0e8;
+  --sl-color-black: var(--dr-enamel);
+
+  --sl-color-accent-low: var(--dr-cobalt-wash);
+  --sl-color-accent: var(--dr-cobalt);
+  --sl-color-accent-high: var(--dr-cobalt-deep);
+  --sl-color-text: #2b2f37;
+  --sl-color-text-accent: var(--dr-cobalt);
+  --sl-color-bg: var(--dr-enamel);
+  --sl-color-bg-nav: var(--dr-cobalt);
+  --sl-color-bg-sidebar: var(--dr-enamel);
+  --sl-color-bg-inline-code: #e7e9e1;
+  --sl-color-hairline: #dcded6;
+  --sl-color-hairline-light: #e4e6de;
+  --sl-color-hairline-shade: #d2d4cc;
+}
+
+/* The header is an enamel sign in both modes: white on cobalt. */
+.page > .header {
+  --sl-color-white: var(--dr-white);
+  --sl-color-gray-1: #eef1fb;
+  --sl-color-gray-2: #dbe1f5;
+  --sl-color-gray-3: #c3cdf0;
+  --sl-color-gray-5: rgb(255 255 255 / 0.35);
+  --sl-color-gray-6: rgb(255 255 255 / 0.12);
+  --sl-color-text: var(--dr-white);
+  --sl-color-text-accent: var(--dr-white);
+  --sl-color-hairline-shade: var(--dr-cobalt-deep);
+  --sl-color-accent: var(--dr-signal);
+  color: var(--dr-white);
+  border-bottom: 3px solid var(--dr-signal);
+}
+.page > .header {
+  /* Search button and theme select sit on deep cobalt. */
+  --sl-color-black: var(--dr-cobalt-deep);
+}
+.page > .header option {
+  color: var(--dr-ink);
+}
+
+/* Headings: heavy, tight, sentence case. */
+.sl-markdown-content :is(h1, h2, h3, h4, h5),
+h1#_top {
+  font-weight: var(--dr-heading-weight);
+  letter-spacing: var(--dr-heading-tracking);
+}
+
+/* Visible focus everywhere: ink on enamel, signal yellow on slate and cobalt. */
+:root[data-theme='light'] {
+  --dr-focus-color: var(--dr-ink);
+}
+:root[data-theme='light'] .page > .header {
+  --dr-focus-color: var(--dr-signal);
+}
+:focus-visible {
+  outline: var(--dr-focus);
+  outline-offset: var(--dr-focus-offset);
+}
+
+/* Active sidebar entry: a signal light on the rail. */
+.sidebar-content a[aria-current='page'] {
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-text);
+  box-shadow: inset 3px 0 0 var(--dr-signal);
+  font-weight: 700;
+}
+
+/* Side effect lamps on reference pages: a hollow lamp reads, a cobalt lamp
+   writes, a signal-yellow lamp leaves the machine. */
+.dr-action-meta {
+  color: var(--sl-color-gray-3);
+}
+.dr-effect {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  font-family: var(--dr-font-mono);
+  font-size: var(--sl-text-sm);
+}
+.dr-effect::before {
+  content: '';
+  width: 0.6em;
+  height: 0.6em;
+  border-radius: 50%;
+  border: 2px solid var(--dr-rail);
+  background: transparent;
+}
+.dr-effect {
+  color: var(--sl-color-white);
+  font-weight: 600;
+  margin-inline-end: 0.5em;
+}
+.dr-effect[data-effect='write']::before {
+  border-color: var(--sl-color-accent);
+  background: var(--sl-color-accent);
+}
+.dr-effect[data-effect='external']::before {
+  border-color: var(--dr-signal);
+  background: var(--dr-signal);
+}
+
+/* Field tables on reference pages: name and type stacked in the first column. */
+.sl-markdown-content td:first-child code {
+  white-space: nowrap;
+}
+.dr-type {
+  display: inline-block;
+  margin-block-start: 0.2em;
+  font-family: var(--dr-font-mono);
+  font-size: var(--sl-text-xs);
+  color: var(--sl-color-gray-3);
+}
+
+/* Active tab: the signal light. */
+starlight-tabs [role='tab'][aria-selected='true'] {
+  border-color: var(--dr-signal);
+}

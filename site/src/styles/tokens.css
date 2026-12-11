@@ -1,0 +1,47 @@
+/*
+ * Design tokens for dispatche.rs: a railway dispatch office.
+ * Enamel-sign colours and a departure board. The palette lives here;
+ * Starlight's variables are mapped onto it in starlight.css.
+ *
+ * Contrast (WCAG AA, 4.5:1 for body text) was checked for every text pair:
+ *   cobalt on enamel white      9.3:1   ink on enamel white    15.4:1
+ *   muted on enamel white       6.1:1   flap ink on slate      11.8:1
+ *   muted-dark on slate         6.3:1   cobalt-tint on slate    6.5:1
+ *   signal yellow on slate      8.2:1   white on cobalt        10.1:1
+ *   signal yellow on cobalt     5.5:1 (focus rings in the header)
+ * Rail grey itself is 4.5:1 on enamel, so text uses the darkened variant.
+ * Signal yellow is never used for text on a light background, and focus
+ * rings on light backgrounds use ink instead (yellow on enamel is < 3:1).
+ */
+
+:root {
+  /* Palette */
+  --dr-cobalt: #1f3a93; /* Enamel cobalt: brand, links, header */
+  --dr-cobalt-deep: #162a6b;
+  --dr-cobalt-tint: #93a9ee; /* cobalt lightened for dark backgrounds */
+  --dr-cobalt-wash: #dfe5f6;
+  --dr-enamel: #f5f6f1; /* Enamel white: light background */
+  --dr-signal: #f2b705; /* Signal yellow: the one accent */
+  --dr-slate: #23272f; /* Board slate: board surface, dark background */
+  --dr-slate-raised: #2c313b;
+  --dr-slate-deep: #1a1d23;
+  --dr-flap-ink: #e9e4d4; /* Flap ink: text on the board */
+  --dr-rail: #6b7280; /* Rail grey: rules and icons */
+  --dr-rail-text: #575d69; /* rail grey, darkened for AA text on enamel */
+  --dr-rail-text-dark: #a3a9b4; /* rail grey, lightened for AA text on slate */
+  --dr-ink: #1b1e24; /* body text on enamel */
+  --dr-white: #ffffff;
+
+  /* Type */
+  --dr-font: 'Overpass', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --dr-font-mono: 'Overpass Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --dr-heading-weight: 800;
+  --dr-heading-tracking: -0.02em;
+
+  /* Shape and focus. Focus rings are ink on light surfaces and signal
+     yellow on dark ones (cobalt, slate), so they always reach 3:1. */
+  --dr-radius: 4px;
+  --dr-focus-color: var(--dr-signal);
+  --dr-focus: 3px solid var(--dr-focus-color);
+  --dr-focus-offset: 2px;
+}

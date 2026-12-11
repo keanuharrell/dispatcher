@@ -1,0 +1,26 @@
+---
+// Replaces Starlight's site title with the dispatche.rs wordmark.
+import Logo from './Logo.astro';
+
+const { siteTitleHref } = Astro.locals.starlightRoute;
+---
+
+<a href={siteTitleHref} class="site-title">
+  <Logo height={26} />
+  <span class="sr-only">Dispatcher docs</span>
+</a>
+
+<style>
+  .site-title {
+    display: flex;
+    align-items: center;
+    color: var(--dr-white);
+    text-decoration: none;
+    min-width: 0;
+  }
+  .site-title :global(svg) {
+    max-width: 100%;
+    height: auto;
+    width: 9.5rem;
+  }
+</style>

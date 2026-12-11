@@ -1,0 +1,101 @@
+---
+title: Quickstart
+description: Build Dispatcher from source, create a workspace and send your first request.
+---
+
+import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+
+There are no binary releases yet, so you build Dispatcher from source. It takes a few
+minutes the first time.
+
+<Steps>
+
+1. **Install Rust.** Install [rustup](https://rustup.rs). The repository pins its toolchain,
+   and rustup installs the right version the first time you run `cargo` there.
+
+   <Tabs syncKey="os">
+     <TabItem label="macOS">
+       Nothing else is needed.
+     </TabItem>
+     <TabItem label="Linux">
+       Install the system packages the desktop app links against:
+
+       ```sh
+       sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+         libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+       ```
+     </TabItem>
+   </Tabs>
+
+2. **Install the `dispatch` command.**
+
+   ```sh
+   git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
+   cargo install --locked --path crates/dispatcher-cli
+   ```
+
+3. **Create a workspace.** `dispatch init` creates `dispatcher.toml`, a `dev` environment and
+   an empty `requests/` folder.
+
+   ```sh
+   dispatch init my-api && cd my-api
+   ```
+
+4. **Add a variable and a request.** Variables go in the environment file; each request is
+   its own file under `requests/`.
+
+   ```toml title="environments/dev.toml" ins={3-4}
+   name = "Development"
+
+   [vars]
+   base_url = "https://httpbin.org/anything"
+   ```
+
+   ```toml title="requests/users/list-users.toml"
+   name = "List users"
+   method = "GET"
+   url = "{{base_url}}/users"
+   ```
+
+5. **Send it.** A request id is its path under `requests/` without the extension.
+
+   ```sh
+   dispatch run users/list-users
+   ```
+
+   ```text
+   ✓ 200 GET users/list-users   445 ms     322 B
+
+   1 request: 1 passed  in 448 ms
+   ```
+
+</Steps>
+
+## Run more than one
+
+```sh
+dispatch run users                                       # every request in a folder, in path order
+dispatch run users --var base_url=http://localhost:8080  # override a variable for this run
+dispatch run . --env dev --output json                   # the whole workspace, as JSON
+```
+
+`dispatch run` exits with `0` when every response is below `--fail-on-status` (400 by
+default), `1` when one is not or a request fails to send, and `2` for a usage or workspace
+problem such as a missing variable. That makes it a drop-in API check for CI: see
+[Use in CI](/guides/environments-and-secrets/#use-in-ci).
+
+## Open the app
+
+From the repository checkout, point the app at your workspace:
+
+```sh
+cargo run -p dispatcher-app -- path/to/my-api
+```
+
+The app has a request tree, an editor that saves as you type, a response viewer and a
+command palette (<kbd>⌘</kbd> <kbd>K</kbd>) that lists every action. <kbd>⌘</kbd> <kbd>↵</kbd> sends.
+
+<Aside>
+  Edits you make by hand, by `git pull` or by an agent show up in the app. Saves from the
+  app keep your comments and key order.
+</Aside>

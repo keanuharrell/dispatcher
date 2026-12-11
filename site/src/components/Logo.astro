@@ -1,0 +1,13 @@
+---
+// The one place the logo is referenced. Swap src/assets/logo.svg (or this
+// import) when the real logo exists; the header and the landing page follow.
+import LogoSvg from '../assets/logo.svg';
+
+interface Props {
+  height?: number;
+  class?: string;
+}
+const { height = 28, class: className } = Astro.props;
+---
+
+<LogoSvg height={height} width={Math.round((height * 280) / 48)} class={className} aria-label="dispatche.rs" role="img" />
