@@ -1230,14 +1230,25 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
   fails, run `scripts/docs-export.sh` and commit. Weak doc comments on
   actions, schema fields and clap args show up directly on the site, so
   write them for users.
-- **Design.** A railway dispatch office: enamel cobalt, enamel white, one
-  signal-yellow accent, a board-slate dark mode, Overpass and Overpass Mono
-  (self-hosted via `@fontsource`). Tokens live in `site/src/styles/tokens.css`
-  and are mapped onto Starlight's variables in `starlight.css`. No component
-  library and no Tailwind; docs pages ship only Starlight's own scripts, and
-  the landing page (`src/pages/index.astro`) has one inline script for the
-  split-flap board, skipped under `prefers-reduced-motion`. The logo (the
-  "Signal d" mark from `brand/`, then the traced "dispatche.rs" wordmark) is
-  referenced only from `src/components/Logo.astro`. Favicons, the
+- **Design.** Dark first: a near-black page (`#0A0B0D`), raised panels,
+  1px hairlines, Geist and Geist Mono (self-hosted via `@fontsource-variable`),
+  very large medium-weight headlines with tight tracking. Signal yellow
+  (`#F2B705`) is the only accent and stays small (logo lamp, status dots,
+  focus rings, active markers). Cobalt appears only in the mark on light
+  backgrounds and in one blurred cobalt-to-violet gradient behind the product
+  screenshot. Docs have a light mode built from the same tokens; dark is the
+  default unless the reader picks light (`ThemeProvider` override). Tokens
+  live in `site/src/styles/tokens.css` and are mapped onto Starlight's
+  variables in `starlight.css`. No component library and no Tailwind; docs
+  pages ship only Starlight's own scripts. The landing page
+  (`src/pages/index.astro`) has one inline script that sends a yellow dot
+  along the registry diagram once, skipped under `prefers-reduced-motion`.
+  The logo (the "Signal d" mark from `brand/` and the wordmark as live text)
+  is referenced only from `src/components/Logo.astro`. Favicons, the
   apple-touch icon and `site.webmanifest` are copies of `brand/` files in
   `site/public/`.
+- **Build cache.** Astro caches rendered content between local builds, and
+  generated pages whose Markdown didn't change can keep a stale Expressive
+  Code stylesheet link after a config change. Delete `site/.astro` and
+  `site/node_modules/.astro` if code blocks lose their styling locally; CI
+  always builds clean.
