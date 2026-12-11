@@ -11,19 +11,24 @@ use tokio::sync::watch;
 
 use super::error::ActionError;
 use super::id::ActionId;
-use crate::events::EventBus;
+use super::jobs::{JobId, LogLevel, ProgressUpdate};
+use crate::events::{Event, EventBus};
 
 /// Who is invoking an action. Recorded in events and the audit log, and the
 /// main input of the approval policy.
+///
+/// Every variant carries the identity of the connected client, because one
+/// long-lived daemon serves many GUI windows, CLI processes and MCP clients.
 ///
 /// Serialized as `{ "kind": "agent", "session": "..." }`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Caller {
-    /// The desktop app (palette, keybinding, button).
-    Ui,
-    /// The `dispatch` CLI.
-    Cli,
+    /// The desktop app (palette, keybinding, button); `client` identifies
+    /// the window or app connection.
+    Ui { client: String },
+    /// The `dispatch` CLI; `client` identifies the CLI process/connection.
+    Cli { client: String },
     /// The built-in agent, in a given chat session.
     Agent { session: String },
     /// An external MCP client, identified by its client name.
@@ -148,6 +153,7 @@ pub struct ActionContext {
     services: Services,
     events: EventBus,
     cancel: CancellationToken,
+    job: Option<JobId>,
 }
 
 impl ActionContext {
@@ -157,6 +163,7 @@ impl ActionContext {
         services: Services,
         events: EventBus,
         cancel: CancellationToken,
+        job: Option<JobId>,
     ) -> Self {
         Self {
             action,
@@ -164,6 +171,7 @@ impl ActionContext {
             services,
             events,
             cancel,
+            job,
         }
     }
 
@@ -198,12 +206,49 @@ impl ActionContext {
         &self.events
     }
 
+    /// The job this invocation runs as, if it was started with
+    /// [`Registry::spawn_job`](super::Registry::spawn_job).
+    pub fn job_id(&self) -> Option<&JobId> {
+        self.job.as_ref()
+    }
+
     pub fn cancellation(&self) -> &CancellationToken {
         &self.cancel
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
+    }
+
+    /// Resolves once the invocation is cancelled. The registry also drops
+    /// the handler future on cancellation, so this is only needed to clean up
+    /// or to stop work running outside that future.
+    pub async fn cancelled(&self) {
+        self.cancel.cancelled().await;
+    }
+
+    /// Reports progress. Emits [`Event::JobProgress`] when running as a job;
+    /// a no-op otherwise.
+    pub fn progress(&self, update: ProgressUpdate) {
+        if let Some(job_id) = &self.job {
+            self.events.emit(Event::JobProgress {
+                job_id: job_id.clone(),
+                message: update.message,
+                fraction: update.fraction,
+            });
+        }
+    }
+
+    /// Logs a line for the job's viewers. Emits [`Event::JobLog`] when running
+    /// as a job; a no-op otherwise.
+    pub fn log(&self, level: LogLevel, message: impl Into<String>) {
+        if let Some(job_id) = &self.job {
+            self.events.emit(Event::JobLog {
+                job_id: job_id.clone(),
+                level,
+                message: message.into(),
+            });
+        }
     }
 }
 
@@ -239,12 +284,54 @@ mod tests {
     #[test]
     fn caller_serializes_tagged() {
         assert_eq!(
-            serde_json::to_value(Caller::Ui).unwrap(),
-            json!({"kind": "ui"})
+            serde_json::to_value(Caller::Ui {
+                client: "w1".into()
+            })
+            .unwrap(),
+            json!({"kind": "ui", "client": "w1"})
         );
         assert_eq!(
             serde_json::to_value(Caller::Mcp { client: "c".into() }).unwrap(),
             json!({"kind": "mcp", "client": "c"})
         );
+    }
+
+    #[test]
+    fn progress_and_log_only_emit_for_jobs() {
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        let cx = |job: Option<JobId>| {
+            ActionContext::new(
+                ActionId::new("test.x").unwrap(),
+                Caller::Cli { client: "c".into() },
+                Services::new(),
+                bus.clone(),
+                CancellationToken::new(),
+                job,
+            )
+        };
+        let plain = cx(None);
+        plain.progress(ProgressUpdate::fraction(0.5));
+        plain.log(LogLevel::Info, "hi");
+        assert!(rx.try_recv().is_err());
+
+        let job = cx(Some(JobId::from_string("j1")));
+        job.progress(ProgressUpdate::message("half"));
+        job.log(LogLevel::Warn, "careful");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Event::JobProgress {
+                job_id: JobId::from_string("j1"),
+                message: Some("half".into()),
+                fraction: None
+            }
+        );
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Event::JobLog {
+                level: LogLevel::Warn,
+                ..
+            }
+        ));
     }
 }

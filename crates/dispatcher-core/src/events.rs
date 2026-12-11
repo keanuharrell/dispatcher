@@ -7,15 +7,18 @@
 use serde::Serialize;
 use tokio::sync::broadcast;
 
-use crate::action::{Caller, ErrorCode};
+use crate::action::{Caller, ErrorCode, JobId, JobStatus, LogLevel};
 
 /// Capacity of the broadcast channel. A subscriber that falls this far behind
 /// gets `RecvError::Lagged` and should resynchronize from the source of truth.
 pub const EVENT_BUS_CAPACITY: usize = 1024;
 
-/// Something that happened. Serialized as `{ "type": "action_completed", ... }`.
+/// Something that happened. Serialized as `{ "type": "action_completed", ... }`
+/// for the wire (daemon clients). Non-exhaustive: new events are added
+/// freely, so match with a wildcard arm.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Event {
     /// An action ran to completion.
     ActionCompleted {
@@ -38,6 +41,31 @@ pub enum Event {
     ResponseReceived {
         request_id: String,
         response_id: String,
+    },
+    /// A background job began running.
+    JobStarted {
+        job_id: JobId,
+        action: String,
+        caller: Caller,
+    },
+    /// Progress reported by a job's handler.
+    JobProgress {
+        job_id: JobId,
+        message: Option<String>,
+        fraction: Option<f32>,
+    },
+    /// A log line from a job's handler.
+    JobLog {
+        job_id: JobId,
+        level: LogLevel,
+        message: String,
+    },
+    /// A job ended. Fetch its result with `JobManager::job`.
+    JobFinished {
+        job_id: JobId,
+        status: JobStatus,
+        /// Set when the job failed or was cancelled.
+        error_code: Option<ErrorCode>,
     },
 }
 

@@ -3,9 +3,11 @@
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::pin::pin;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
+use futures::future::{Either, select};
 use jsonschema::Validator;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -14,8 +16,9 @@ use serde_json::{Value, json};
 use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
+use super::jobs::{JobId, JobManager, Spawner};
 use super::policy::{ApprovalPolicy, Decision, DefaultPolicy};
-use super::{Action, ActionSpec, ErasedHandler, TypedHandler};
+use super::{Action, ActionSpec, ErasedHandler, TypedHandler, now_ms};
 use crate::events::{Event, EventBus};
 
 /// One call to an action.
@@ -27,7 +30,8 @@ pub struct Invocation {
     pub input: Value,
     pub caller: Caller,
     /// Cancelling this token before or while the handler runs yields
-    /// `cancelled` (handlers check it cooperatively).
+    /// `cancelled`. A running handler's future is dropped at its next await
+    /// point; handlers can also watch [`ActionContext::cancelled`].
     pub cancel: CancellationToken,
 }
 
@@ -181,6 +185,7 @@ impl RegistryBuilder {
             services: self.services,
             policy: self.policy,
             audit: self.audit,
+            jobs: JobManager::new(self.events.clone()),
             events: self.events,
         })
     }
@@ -203,6 +208,7 @@ pub struct Registry {
     policy: Arc<dyn ApprovalPolicy>,
     audit: Arc<dyn AuditSink>,
     events: EventBus,
+    jobs: JobManager,
 }
 
 impl fmt::Debug for Registry {
@@ -236,13 +242,45 @@ impl Registry {
         &self.events
     }
 
+    /// The background jobs table: `job(id)`, `jobs()`, `cancel(id)`.
+    pub fn job_manager(&self) -> &JobManager {
+        &self.jobs
+    }
+
     /// Runs the pipeline: lookup, input validation, approval policy, handler,
     /// (debug builds) output validation, event, audit record.
     ///
     /// The returned future borrows `self`; with an `Arc<Registry>`, clone the
     /// `Arc` into an `async move` block to get a `'static` future.
     pub async fn invoke(&self, invocation: Invocation) -> Result<Value, ActionError> {
-        self.invoke_inner(invocation, None).await
+        self.invoke_inner(invocation, None, None).await
+    }
+
+    /// Starts `invocation` as a background job on `spawner` and returns its
+    /// id at once. The job runs the same pipeline as [`invoke`](Self::invoke)
+    /// (a lookup, validation or policy failure ends it as `Failed`), and its
+    /// handler can report through [`ActionContext::progress`] and
+    /// [`ActionContext::log`]. Emits `JobStarted` when it begins running and
+    /// `JobFinished` when it ends; fetch the result with
+    /// [`JobManager::job`]. The invocation's cancel token becomes the job's.
+    pub fn spawn_job(self: &Arc<Self>, invocation: Invocation, spawner: &dyn Spawner) -> JobId {
+        let id = self.jobs.create(
+            &invocation.action,
+            &invocation.caller,
+            invocation.cancel.clone(),
+        );
+        let registry = Arc::clone(self);
+        let job = id.clone();
+        spawner.spawn(Box::pin(async move {
+            if !registry.jobs.start(&job) {
+                return;
+            }
+            let result = registry
+                .invoke_inner(invocation, None, Some(job.clone()))
+                .await;
+            registry.jobs.finish(&job, result);
+        }));
+        id
     }
 
     /// Typed convenience over [`invoke`](Self::invoke): serializes the input,
@@ -263,7 +301,7 @@ impl Registry {
         })?;
         let invocation = Invocation::new(A::ID, input, caller);
         let output = self
-            .invoke_inner(invocation, Some(TypeId::of::<A>()))
+            .invoke_inner(invocation, Some(TypeId::of::<A>()), None)
             .await?;
         serde_json::from_value(output).map_err(|e| {
             ActionError::internal(format!("cannot deserialize output of {}: {e}", A::ID))
@@ -274,10 +312,11 @@ impl Registry {
         &self,
         invocation: Invocation,
         expected_type: Option<TypeId>,
+        job: Option<JobId>,
     ) -> Result<Value, ActionError> {
         let ts = now_ms();
         let started = Instant::now();
-        let result = self.run(&invocation, expected_type).await;
+        let result = self.run(&invocation, expected_type, job).await;
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         let Invocation {
@@ -322,6 +361,7 @@ impl Registry {
         &self,
         inv: &Invocation,
         expected_type: Option<TypeId>,
+        job: Option<JobId>,
     ) -> Result<Value, ActionError> {
         // 1. Lookup.
         let entry = self
@@ -363,12 +403,10 @@ impl Registry {
             }
         }
 
-        // 4. Handler.
+        // 4. Handler, raced against cancellation.
+        let cancelled = || ActionError::cancelled(format!("{} was cancelled", inv.action));
         if inv.cancel.is_cancelled() {
-            return Err(ActionError::cancelled(format!(
-                "{} was cancelled",
-                inv.action
-            )));
+            return Err(cancelled());
         }
         let cx = ActionContext::new(
             entry.spec.id.clone(),
@@ -376,8 +414,13 @@ impl Registry {
             self.services.clone(),
             self.events.clone(),
             inv.cancel.clone(),
+            job,
         );
-        let output = entry.handler.call(cx, inv.input.clone()).await?;
+        let handler = entry.handler.call(cx, inv.input.clone());
+        let output = match select(handler, pin!(inv.cancel.cancelled())).await {
+            Either::Left((result, _)) => result?,
+            Either::Right(((), _)) => return Err(cancelled()),
+        };
 
         if cfg!(debug_assertions) {
             let errors: Vec<Value> = entry
@@ -395,11 +438,4 @@ impl Registry {
         }
         Ok(output)
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
 }

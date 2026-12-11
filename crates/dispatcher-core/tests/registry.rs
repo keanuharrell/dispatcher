@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use dispatcher_core::action::{
     Action, ActionContext, ActionError, ActionId, ActionSpec, AllowAll, ApprovalPolicy,
     AuditOutcome, AuditRecord, AuditSink, Caller, Decision, ErasedHandler, ErrorCode, Invocation,
-    Registry, RegistryBuilder, RegistryError, SideEffect,
+    JobId, JobState, JobStatus, LogLevel, ProgressUpdate, Registry, RegistryBuilder, RegistryError,
+    SideEffect,
 };
 use dispatcher_core::events::{Event, EventBus};
 use futures::executor::block_on;
@@ -13,6 +14,80 @@ use futures::future::{BoxFuture, FutureExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+fn ui() -> Caller {
+    Caller::Ui {
+        client: "window-1".into(),
+    }
+}
+
+fn cli() -> Caller {
+    Caller::Cli {
+        client: "cli-1".into(),
+    }
+}
+
+/// Runs each job on its own thread with a minimal executor.
+fn thread_spawner(fut: BoxFuture<'static, ()>) {
+    std::thread::spawn(move || block_on(fut));
+}
+
+/// Blocks until `JobFinished` for `id`, returning every job event seen.
+fn wait_job(rx: &mut broadcast::Receiver<Event>, id: &JobId) -> Vec<Event> {
+    let mut seen = Vec::new();
+    loop {
+        let event = block_on(rx.recv()).unwrap();
+        let done = matches!(&event, Event::JobFinished { job_id, .. } if job_id == id);
+        seen.push(event);
+        if done {
+            return seen;
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct SlowInput {
+    /// Wait for cancellation instead of finishing.
+    #[serde(default)]
+    hang: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct SlowOutput {
+    done: bool,
+}
+
+struct Slow;
+
+impl Action for Slow {
+    const ID: &'static str = "test.slow";
+    const TITLE: &'static str = "Slow";
+    const DESCRIPTION: &'static str = "Reports progress, optionally hangs.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Read;
+    const LONG_RUNNING: bool = true;
+    type Input = SlowInput;
+    type Output = SlowOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: SlowInput,
+    ) -> BoxFuture<'static, Result<SlowOutput, ActionError>> {
+        async move {
+            cx.progress(ProgressUpdate {
+                message: Some("halfway".into()),
+                fraction: Some(0.5),
+            });
+            cx.log(LogLevel::Info, "working");
+            if input.hang {
+                futures::future::pending::<()>().await;
+            }
+            Ok(SlowOutput { done: true })
+        }
+        .boxed()
+    }
+}
 
 // ---- dummy actions ----
 
@@ -118,7 +193,12 @@ impl ApprovalPolicy for AskEverything {
 
 fn builder() -> RegistryBuilder {
     let mut b = Registry::builder().service(Offset(100));
-    b.register(Echo).unwrap().register(Add).unwrap();
+    b.register(Echo)
+        .unwrap()
+        .register(Add)
+        .unwrap()
+        .register(Slow)
+        .unwrap();
     b
 }
 
@@ -137,7 +217,7 @@ fn invoke(
 fn specs_have_object_input_schemas() {
     let reg = builder().build();
     let ids: Vec<_> = reg.specs().iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["test.add", "test.echo"], "sorted by id");
+    assert_eq!(ids, ["test.add", "test.echo", "test.slow"], "sorted by id");
 
     let add = reg.spec("test.add").unwrap();
     assert_eq!(add.side_effect, SideEffect::Write);
@@ -168,26 +248,14 @@ fn specs_have_object_input_schemas() {
 #[test]
 fn valid_invoke() {
     let reg = builder().build();
-    let out = invoke(
-        &reg,
-        "test.echo",
-        json!({"text": "ab", "repeat": 2}),
-        Caller::Ui,
-    )
-    .unwrap();
+    let out = invoke(&reg, "test.echo", json!({"text": "ab", "repeat": 2}), ui()).unwrap();
     assert_eq!(out, json!({"text": "abab"}));
 }
 
 #[test]
 fn invalid_input_reports_paths() {
     let reg = builder().build();
-    let err = invoke(
-        &reg,
-        "test.add",
-        json!({"operands": {"a": "one"}}),
-        Caller::Cli,
-    )
-    .unwrap_err();
+    let err = invoke(&reg, "test.add", json!({"operands": {"a": "one"}}), cli()).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidInput);
     let details = err.details.unwrap();
     let paths: Vec<&str> = details
@@ -208,15 +276,13 @@ fn invalid_input_reports_paths() {
 fn unknown_action_is_not_found() {
     let reg = builder().build();
     assert_eq!(
-        invoke(&reg, "test.missing", json!({}), Caller::Ui)
+        invoke(&reg, "test.missing", json!({}), ui())
             .unwrap_err()
             .code,
         ErrorCode::NotFound
     );
     assert_eq!(
-        invoke(&reg, "Not An Id", json!({}), Caller::Ui)
-            .unwrap_err()
-            .code,
+        invoke(&reg, "Not An Id", json!({}), ui()).unwrap_err().code,
         ErrorCode::NotFound
     );
 }
@@ -256,13 +322,13 @@ fn default_policy_denies_agents_and_mcp() {
     )
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::Denied);
-    assert!(invoke(&reg, "test.echo", input, Caller::Cli).is_ok());
+    assert!(invoke(&reg, "test.echo", input, cli()).is_ok());
 }
 
 #[test]
 fn ask_becomes_approval_required() {
     let reg = builder().policy(AskEverything).build();
-    let err = invoke(&reg, "test.echo", json!({"text": "x"}), Caller::Ui).unwrap_err();
+    let err = invoke(&reg, "test.echo", json!({"text": "x"}), ui()).unwrap_err();
     assert_eq!(err.code, ErrorCode::ApprovalRequired);
     assert_eq!(err.message, "Run Echo?");
     assert_eq!(err.details.unwrap()["prompt"], "Run Echo?");
@@ -274,13 +340,13 @@ fn events_are_emitted() {
     let mut rx = bus.subscribe();
     let reg = builder().events(bus).build();
 
-    invoke(&reg, "test.echo", json!({"text": "x"}), Caller::Ui).unwrap();
-    invoke(&reg, "test.echo", json!({}), Caller::Cli).unwrap_err();
+    invoke(&reg, "test.echo", json!({"text": "x"}), ui()).unwrap();
+    invoke(&reg, "test.echo", json!({}), cli()).unwrap_err();
 
     match rx.try_recv().unwrap() {
         Event::ActionCompleted { id, caller, .. } => {
             assert_eq!(id, "test.echo");
-            assert_eq!(caller, Caller::Ui);
+            assert_eq!(caller, ui());
         }
         other => panic!("unexpected {other:?}"),
     }
@@ -288,13 +354,13 @@ fn events_are_emitted() {
         rx.try_recv().unwrap(),
         Event::ActionFailed {
             id: "test.echo".into(),
-            caller: Caller::Cli,
+            caller: cli(),
             code: ErrorCode::InvalidInput
         }
     );
     // The registry exposes its bus too.
     let mut rx2 = reg.events().subscribe();
-    invoke(&reg, "test.echo", json!({"text": "y"}), Caller::Ui).unwrap();
+    invoke(&reg, "test.echo", json!({"text": "y"}), ui()).unwrap();
     assert!(matches!(
         rx2.try_recv().unwrap(),
         Event::ActionCompleted { .. }
@@ -305,7 +371,7 @@ fn events_are_emitted() {
 fn audit_records_every_invocation() {
     let audit = CollectAudit::default();
     let reg = builder().audit(audit.clone()).build();
-    invoke(&reg, "test.echo", json!({"text": "x"}), Caller::Ui).unwrap();
+    invoke(&reg, "test.echo", json!({"text": "x"}), ui()).unwrap();
     invoke(
         &reg,
         "test.echo",
@@ -315,7 +381,7 @@ fn audit_records_every_invocation() {
         },
     )
     .unwrap_err();
-    invoke(&reg, "test.nope", json!({}), Caller::Cli).unwrap_err();
+    invoke(&reg, "test.nope", json!({}), cli()).unwrap_err();
 
     let records = audit.0.lock().unwrap();
     assert_eq!(records.len(), 3);
@@ -352,7 +418,7 @@ fn services_and_missing_service() {
         &reg,
         "test.add",
         json!({"operands": {"a": 1, "b": 2}}),
-        Caller::Ui,
+        ui(),
     )
     .unwrap();
     assert_eq!(out, json!({"sum": 103, "offset": 100}));
@@ -364,7 +430,7 @@ fn services_and_missing_service() {
         &reg,
         "test.add",
         json!({"operands": {"a": 1, "b": 2}}),
-        Caller::Ui,
+        ui(),
     )
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::Internal);
@@ -379,7 +445,7 @@ fn invoke_typed_round_trip_uses_pipeline() {
         AddInput {
             operands: Operands { a: 2, b: 3 },
         },
-        Caller::Cli,
+        cli(),
     ))
     .unwrap();
     assert_eq!(
@@ -412,6 +478,7 @@ fn dynamic_registration_with_handwritten_schema() {
         title: "Shout".into(),
         description: "Uppercases text.".into(),
         side_effect: SideEffect::Read,
+        long_running: false,
         input_schema: json!({
             "type": "object",
             "properties": {"text": {"type": "string", "minLength": 1}},
@@ -465,7 +532,7 @@ fn concurrent_invokes() {
                             &reg,
                             "test.add",
                             json!({"operands": {"a": i, "b": j}}),
-                            Caller::Ui,
+                            ui(),
                         )
                         .unwrap();
                         assert_eq!(out["sum"], json!(i + j + 100));
@@ -481,8 +548,113 @@ fn concurrent_invokes() {
 #[test]
 fn cancelled_before_handler() {
     let reg = builder().build();
-    let inv = Invocation::new("test.echo", json!({"text": "x"}), Caller::Ui);
+    let inv = Invocation::new("test.echo", json!({"text": "x"}), ui());
     inv.cancel.cancel();
     let err = block_on(reg.invoke(inv)).unwrap_err();
     assert_eq!(err.code, ErrorCode::Cancelled);
+}
+
+#[test]
+fn long_running_flag_in_spec() {
+    let reg = builder().build();
+    assert!(reg.spec("test.slow").unwrap().long_running);
+    assert!(!reg.spec("test.echo").unwrap().long_running);
+    let wire = serde_json::to_value(reg.spec("test.slow").unwrap()).unwrap();
+    assert_eq!(wire["long_running"], true);
+}
+
+#[test]
+fn job_runs_and_reports_progress() {
+    let audit = CollectAudit::default();
+    let reg = builder().audit(audit.clone()).build();
+    let mut rx = reg.events().subscribe();
+    let id = reg.spawn_job(
+        Invocation::new("test.slow", json!({}), cli()),
+        &thread_spawner,
+    );
+    let events = wait_job(&mut rx, &id);
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::JobStarted { job_id, action, caller } if job_id == &id && action == "test.slow" && *caller == cli()
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::JobProgress { job_id, fraction: Some(f), .. } if job_id == &id && (*f - 0.5).abs() < f32::EPSILON
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::JobLog { level: LogLevel::Info, message, .. } if message == "working"
+    )));
+    assert!(matches!(
+        events.last().unwrap(),
+        Event::JobFinished {
+            status: JobStatus::Succeeded,
+            error_code: None,
+            ..
+        }
+    ));
+
+    let job = reg.job_manager().job(&id).unwrap();
+    assert_eq!(job.state, JobState::Succeeded(json!({"done": true})));
+    assert_eq!(job.caller, cli());
+    assert!(job.started_ms.is_some() && job.finished_ms.is_some());
+    assert_eq!(reg.job_manager().jobs().len(), 1);
+    // Jobs go through the same pipeline, audit included.
+    assert_eq!(audit.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn cancel_running_job() {
+    let reg = builder().build();
+    let mut rx = reg.events().subscribe();
+    let id = reg.spawn_job(
+        Invocation::new("test.slow", json!({"hang": true}), ui()),
+        &thread_spawner,
+    );
+    // Wait until the handler is running (it logs before hanging).
+    loop {
+        if matches!(block_on(rx.recv()).unwrap(), Event::JobLog { .. }) {
+            break;
+        }
+    }
+    assert!(reg.job_manager().cancel(&id));
+    let events = wait_job(&mut rx, &id);
+    assert!(matches!(
+        events.last().unwrap(),
+        Event::JobFinished {
+            status: JobStatus::Cancelled,
+            ..
+        }
+    ));
+    assert_eq!(
+        reg.job_manager().job(&id).unwrap().state,
+        JobState::Cancelled
+    );
+    assert!(
+        !reg.job_manager().cancel(&id),
+        "finished jobs can't be cancelled"
+    );
+    assert!(!reg.job_manager().cancel(&JobId::from_string("nope")));
+}
+
+#[test]
+fn denied_job_fails() {
+    let reg = builder().build();
+    let mut rx = reg.events().subscribe();
+    let id = reg.spawn_job(
+        Invocation::new(
+            "test.slow",
+            json!({}),
+            Caller::Agent {
+                session: "s".into(),
+            },
+        ),
+        &thread_spawner,
+    );
+    wait_job(&mut rx, &id);
+    match reg.job_manager().job(&id).unwrap().state {
+        JobState::Failed(e) => assert_eq!(e.code, ErrorCode::Denied),
+        other => panic!("unexpected {other:?}"),
+    }
 }

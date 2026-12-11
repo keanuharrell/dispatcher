@@ -31,7 +31,7 @@ pub struct DefaultPolicy;
 impl ApprovalPolicy for DefaultPolicy {
     fn check(&self, caller: &Caller, spec: &ActionSpec, _input: &Value) -> Decision {
         match caller {
-            Caller::Ui | Caller::Cli => Decision::Allow,
+            Caller::Ui { .. } | Caller::Cli { .. } => Decision::Allow,
             Caller::Agent { .. } => Decision::Deny(format!(
                 "agents cannot run {} yet: agent approval arrives in a later milestone",
                 spec.id

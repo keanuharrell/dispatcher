@@ -22,10 +22,12 @@ mod audit;
 mod context;
 mod error;
 mod id;
+mod jobs;
 mod policy;
 mod registry;
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use futures::future::BoxFuture;
 use schemars::JsonSchema;
@@ -38,6 +40,7 @@ pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};
 pub use error::{ActionError, ErrorCode, RegistryError};
 pub use id::{ActionId, InvalidActionId};
+pub use jobs::{Job, JobId, JobManager, JobState, JobStatus, LogLevel, ProgressUpdate, Spawner};
 pub use policy::{AllowAll, ApprovalPolicy, Decision, DefaultPolicy};
 pub use registry::{Invocation, Registry, RegistryBuilder};
 
@@ -63,6 +66,10 @@ pub struct ActionSpec {
     /// Longer description for agents and MCP tool listings.
     pub description: String,
     pub side_effect: SideEffect,
+    /// Hint that clients should start this action as a background job
+    /// ([`Registry::spawn_job`]) rather than await it inline.
+    #[serde(default)]
+    pub long_running: bool,
     /// JSON Schema 2020-12 for the input; the root is an object schema.
     pub input_schema: Value,
     /// JSON Schema 2020-12 for the output.
@@ -79,6 +86,7 @@ impl ActionSpec {
             title: A::TITLE.to_owned(),
             description: A::DESCRIPTION.to_owned(),
             side_effect: A::SIDE_EFFECT,
+            long_running: A::LONG_RUNNING,
             input_schema: input_schema_for::<A::Input>(),
             output_schema: output_schema_for::<A::Output>(),
         })
@@ -126,6 +134,8 @@ pub trait Action: Send + Sync + 'static {
     /// Description for agents and MCP.
     const DESCRIPTION: &'static str;
     const SIDE_EFFECT: SideEffect;
+    /// See [`ActionSpec::long_running`].
+    const LONG_RUNNING: bool = false;
     type Input: DeserializeOwned + JsonSchema + Send + 'static;
     type Output: Serialize + JsonSchema + Send + 'static;
 
@@ -211,4 +221,12 @@ pub fn output_schema_for<T: JsonSchema + ?Sized>() -> Value {
         .into_generator()
         .into_root_schema_for::<T>()
         .to_value()
+}
+
+/// Unix milliseconds, saturating; 0 if the clock is before 1970.
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
