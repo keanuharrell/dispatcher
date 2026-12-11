@@ -9,6 +9,32 @@ homepage.workspace = true
 publish.workspace = true
 
 [dependencies]
+dispatcher-core = { path = "../dispatcher-core" }
+dispatcher-http = { path = "../dispatcher-http" }
+futures.workspace = true
+keyring-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tracing.workspace = true
+
+# OS keychains through keyring-core 1.x (ARCHITECTURE.md §5, Secrets). Each
+# platform store is only built on its own OS.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { workspace = true, features = ["keychain"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { workspace = true, features = ["rt-tokio-crypto-rust"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[dev-dependencies]
+schemars.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+wiremock.workspace = true
 
 [lints]
 workspace = true

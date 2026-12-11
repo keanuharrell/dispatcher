@@ -32,6 +32,13 @@ url = "2.5"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 reqwest = { version = "0.13", features = ["gzip", "brotli", "zstd", "deflate"] }
 wiremock = "0.6"
+tracing = "0.1"
+# OS keychain (dispatcher-host only). Not the `keyring` crate: its `v1`
+# feature installs the platform store itself and blocks mock injection.
+keyring-core = "1.1"
+apple-native-keyring-store = { version = "1.0", default-features = false }
+zbus-secret-service-keyring-store = { version = "1.0", default-features = false }
+windows-native-keyring-store = { version = "1.1", default-features = false }
 
 # GPUI is pre-1.0 and breaks between minors, so it is pinned exactly
 # (ARCHITECTURE.md §7).
