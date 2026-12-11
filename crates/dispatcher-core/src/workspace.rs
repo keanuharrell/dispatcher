@@ -418,6 +418,30 @@ impl Workspace {
         Ok(())
     }
 
+    /// Writes `environments/<key>.toml`, keeping the file's comments and
+    /// formatting (it is created if missing). The key must be a valid file
+    /// stem.
+    pub fn save_environment(
+        &mut self,
+        key: &str,
+        environment: &Environment,
+    ) -> Result<(), WorkspaceError> {
+        validate_segment(key).map_err(|reason| WorkspaceError::Serialize {
+            what: format!("environment {key:?}"),
+            message: reason.to_string(),
+        })?;
+        let path = Path::new(ENVIRONMENTS_DIR).join(format!("{key}.toml"));
+        let existing = self.read_optional(&path)?;
+        let content = render(existing.as_deref(), environment, "environment")?;
+        self.store.write_atomic(&path, &content)?;
+        self.diagnostics.retain(|d| d.path != path);
+        self.diagnostics
+            .extend(Diagnostic::unknown_keys::<Environment>(&path, &content));
+        self.environments
+            .insert(key.to_owned(), environment.clone());
+        Ok(())
+    }
+
     /// Re-reads one file (a path relative to the workspace root), for example
     /// after a file watcher reported a change. A deleted file is dropped from
     /// the workspace; a broken one becomes a diagnostic. Paths that aren't

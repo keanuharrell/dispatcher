@@ -46,7 +46,7 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 
 ```
 crates/
-  dispatcher-core/      model, workspace I/O, interpolation, action registry, events, secrets trait. No UI, no HTTP client.
+  dispatcher-core/      model, workspace I/O, interpolation, action registry, events, secrets trait, cURL/HAR conversion. No UI, no HTTP client.
   dispatcher-http/      transports (Direct now; Impersonated later behind a feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
   dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
@@ -528,6 +528,64 @@ an empty `MemorySecretStore` is used (headless, tests).
   is lossy UTF-8 (`body_encoding: "utf8" | "utf8_lossy"`), and truncation to
   `max_bytes` (default 1 MiB) never splits a character.
 
+### Import and export actions (M3)
+
+Also core actions (`actions/convert.rs`), on top of the pure conversions in
+`dispatcher_core::convert`.
+
+| id                  | effect | input | output |
+|---------------------|--------|-------|--------|
+| `import.curl`       | read   | `{ command, name?, credentials? }` | `{ request, warnings, credentials }` (nothing saved) |
+| `request.from_curl` | write  | `{ workspace?, folder?, name?, command, credentials?, secret_env? }` | `{ id, request, revision, warnings, credentials }` |
+| `request.to_curl`   | read   | `{ workspace?, id, resolve?, env?, vars?, reveal_secrets? }` | `{ command, warnings }` |
+| `import.har`        | write  | `{ workspace?, path? \| content?, folder?, hosts?, methods?, content_types?, include_static?, keep_duplicates?, limit?, credentials?, secret_env?, dry_run? }` | `{ imported: [{ id?, name, method, url, entry }], total, skipped: {reason: n}, warnings, credentials, dry_run }` |
+
+- **Where the code lives.** Parsing and rendering are pure model conversion
+  (text in, `Request` out) with no I/O and no new dependency, so they live in
+  core as the `convert` module rather than a new crate: a
+  `dispatcher-import` crate would depend on core only and add a crate
+  boundary without isolating anything. The shell word splitter is
+  hand-written: no shell-words crate handles bash's `$'...'` quoting (which
+  Chrome's "Copy as cURL (bash)" uses), and turning `$TOKEN` into
+  `{{TOKEN}}` needs the quoting context.
+- **Parse vs. save.** `import.curl` is the read-only parse (preview, agents
+  inspecting a command); `request.from_curl` saves, deriving the id like
+  `request.create` (`folder/slugify(name)`, `-2`, … on collision). The
+  default name is the method and path (`POST /users`).
+- **cURL coverage.** `-X`, `-H` (`Name;` sends an empty header, `Name:` is
+  cURL's "remove a default" and is skipped), `-d`/`--data`/`--data-ascii`/
+  `--data-raw`/`--data-binary` (joined with `&`), `--data-urlencode`,
+  `--json`, `-G` (data into the query), `-I`, `-u` (a Basic `Authorization`
+  header), `-b` (a `Cookie` header), `-A`, `-e`, `--url`, `--url-query`,
+  `--oauth2-bearer`, `-m` (timeout), `--max-redirs 0` (no redirects), short
+  option clusters (`-sSL`) and attached arguments (`-XPOST`). `-L` and
+  `--compressed` are no-ops (Dispatcher follows redirects and decompresses by
+  default); output options are ignored. Everything else (`-F` until
+  multipart lands, `-k`, proxies, `@file` data) is a warning, never a
+  failure. The query string is split into `query` entries; a literal
+  `{{name}}` in a command is a Dispatcher variable.
+- **Body detection.** A JSON `Content-Type` (or none and JSON-shaped data)
+  gives a JSON body; a form type (or none and `a=1&b=2` data) gives a form
+  body; anything else a text body carrying its type. A `Content-Type` the
+  body type implies exactly is dropped, so `to_curl` and `from_curl` round
+  trip: `from_curl(to_curl(r)) == r` for requests in that canonical shape.
+- **`request.to_curl`** keeps `{{variables}}` by default (literal query
+  parts are percent-encoded, placeholders kept). `resolve: true` runs
+  `prepare` like `request.send` (same errors, e.g. `details.missing`) and
+  masks secret values as `••••`; `reveal_secrets: true` shows them and is
+  refused (`denied`) to `Agent` and `Mcp` callers. Disabled entries are left
+  out; a non-direct send mode is a warning.
+- **HAR.** Entries become requests under `folder` (default `imported`).
+  Skipped by default, counted in `skipped` by reason: static assets (Chrome's
+  `_resourceType`, else the response type or URL extension), non-HTTP URLs,
+  WebSockets and exact duplicates (method, URL, body). `hosts` (suffix
+  match), `methods` and `content_types` (response type substrings) filter
+  further; `limit` (default 200) caps the count. HTTP/2 pseudo-headers and
+  `Host`, `Content-Length`, `Connection`, `Accept-Encoding` are dropped. A
+  `path` must be absolute (the action may run in the daemon); the CLI reads
+  the file and sends `content`.
+- **Credentials** are handled as described in §9.
+
 ## 5. Workspace file format
 
 TOML, one file per request:
@@ -918,6 +976,13 @@ pub trait Transport: Send + Sync {
     `request_id`, `env` and `path` from context. If required fields are
     still missing it opens a JSON input pre-filled with a skeleton of the
     schema's required properties. The result or error is a notification.
+    Two entries act on the clipboard (M3): "Copy as cURL" (the
+    `request.to_curl` spec; also `Invoke { id: "request.to_curl" }` without
+    input) renders the open request with `{{variables}}` kept and writes
+    the command to the clipboard; "Import cURL from Clipboard" (a UI
+    command) sends the clipboard's text to `request.from_curl` in the open
+    request's folder, then selects the new request and notifies the
+    variables its credentials became.
   - `ApprovalStack` (M2, `approvals.rs`): non-modal cards at the bottom
     right, one per pending approval from any caller. A card shows the caller
     (`Agent · <session title>`, `MCP client · <name>`), the action's spec
@@ -1003,6 +1068,12 @@ dispatch agent login [--provider P] [--stdin] | logout [--provider P] | status
 dispatch agent sessions [--json] | show <ID> [--json]
 dispatch approvals [list [--json] | watch | allow <ID> [--session] | deny <ID> [--reason R]
                     | grants [--json] | revoke <GRANT_ID>]
+dispatch import curl [COMMAND | -- WORDS... | -] [--folder F] [--name N]   # request.from_curl; stdin if no COMMAND
+dispatch import har FILE|- [--folder F] [--host H]... [--method M]... [--content-type T]...
+                    [--include-static] [--keep-duplicates] [--limit N]       # import.har (the CLI reads FILE)
+#   both: [--credentials variable|drop|keep] [--secret-env ENV] [--dry-run] [--json] [--workspace DIR]
+#   (`import curl --dry-run` is import.curl: nothing is saved)
+dispatch export curl <ID> [--resolve [--env E] [--var k=v]... [--reveal-secrets]] [--json]   # request.to_curl
 # global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
@@ -1221,6 +1292,10 @@ user didn't allow.
   `action::redact_action_input(action, &Value)` is the same, except that the
   input of an action in `SENSITIVE_ACTION_PREFIXES` (`secret.*`, whose
   `value` field the key rules can't recognize) becomes `"••••"` as a whole.
+  Imports carry credentials in free text the key rules can't see: for
+  `import.curl` and `request.from_curl` the `command` is shown re-rendered
+  with its credentials as `{{variables}}` (masked whole if it doesn't
+  parse), and `import.har`'s `content` is masked whole.
   Approval inputs (`PendingApproval`, `ApprovalRequested`) and the audit
   file use `redact_action_input`.
 - **Audit file.** `dispatcher_host::FileAudit`: `<state dir>` is
@@ -1505,6 +1580,29 @@ depends on core only; the host installs it.
 
 - **Cookies and tokens are credentials.** They live only in the OS keychain,
   never in workspace files or logs.
+- **Imported credentials (M3).** A pasted cURL command or a HAR file
+  usually carries a live session. `import.curl`, `request.from_curl` and
+  `import.har` look for `Authorization`, `Proxy-Authorization` and `Cookie`
+  headers, headers whose names hold `token`, `secret`, `password`,
+  `api_key`/`api-key`, `session` or `x-auth`, and query parameters or form
+  fields with sensitive names (`access_token`, `api_key`, `password`,
+  `key`, ...). `credentials` picks what happens:
+  - `variable` (default): the value becomes a `{{variable}}` (`Bearer
+    {{token}}`, `{{cookie}}`, `{{x_api_key}}`) and is not written anywhere.
+    The same value maps to the same variable across a HAR file; different
+    values get `_2`, `_3`. The output lists each credential (location,
+    name, variable, count), never its value.
+  - with `secret_env: "<env>"`, the values are also stored in the secret
+    store (keychain) under that environment and declared in its `[secrets]`
+    (comments kept). Names the environment already uses are avoided
+    (`token` becomes `token_2`), so an import never replaces a stored secret.
+  - `drop` removes them; `keep` writes them verbatim (the user's choice).
+
+  We chose placeholders over dropping by default because the request then
+  still documents which credential it needs, and the user can fill it in
+  from the environment. `keep` and `secret_env` are refused (`denied`) to
+  `Agent` and `Mcp` callers, consistent with `secret.*`: no agent can plant
+  a stored credential or write one into git-tracked files.
 - **Browser cookie sync (M3)** is opt-in per domain, with an allowlist stored in
   local config and explicit consent.
 - **Every agent and MCP invocation is audited** to an append-only JSONL file:

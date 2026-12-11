@@ -21,6 +21,8 @@ pub enum UiCommand {
     OpenWorkspace,
     ToggleAgentPanel,
     SetApiKey,
+    /// `request.from_curl` with the clipboard's text.
+    ImportCurlFromClipboard,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +50,10 @@ pub fn entries(specs: &[ActionSpec]) -> Vec<PaletteEntry> {
         ("Focus URL", UiCommand::FocusUrl),
         ("Toggle Agent Panel", UiCommand::ToggleAgentPanel),
         ("Set Anthropic API Key…", UiCommand::SetApiKey),
+        (
+            "Import cURL from Clipboard",
+            UiCommand::ImportCurlFromClipboard,
+        ),
     ]
     .into_iter()
     .map(|(title, command)| PaletteEntry {
@@ -333,6 +339,25 @@ mod tests {
         assert_eq!(filter(&entries, "zzz"), Vec::<usize>::new());
         // "re" matches all three; the word-start match wins.
         assert_eq!(filter(&entries, "res").first(), Some(&2));
+    }
+
+    #[test]
+    fn curl_entries() {
+        let entries = entries(&[]);
+        let import = entries
+            .iter()
+            .find(|e| e.title == "Import cURL from Clipboard")
+            .map(|e| e.command.clone());
+        assert_eq!(
+            import,
+            Some(PaletteCommand::Ui(UiCommand::ImportCurlFromClipboard))
+        );
+        assert_eq!(
+            filter(&entries, "curl")
+                .first()
+                .map(|ix| &entries[*ix].title),
+            Some(&"Import cURL from Clipboard".to_owned())
+        );
     }
 
     #[test]

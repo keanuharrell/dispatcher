@@ -176,7 +176,7 @@ fn redact_response(
     response
 }
 
-fn scope_error(err: ScopeError) -> ActionError {
+pub(super) fn scope_error(err: ScopeError) -> ActionError {
     let message = err.to_string();
     match err {
         ScopeError::UnknownEnvironment { name, available } => ActionError::invalid_input(message)
@@ -184,7 +184,7 @@ fn scope_error(err: ScopeError) -> ActionError {
     }
 }
 
-fn prepare_error(err: PrepareError) -> ActionError {
+pub(super) fn prepare_error(err: PrepareError) -> ActionError {
     let message = err.to_string();
     match err {
         PrepareError::MissingVariables(missing) => ActionError::invalid_input(format!(

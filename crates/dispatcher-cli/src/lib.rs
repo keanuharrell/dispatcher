@@ -26,6 +26,8 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Init(args) => commands::init::run(args),
         Command::Actions(args) => commands::actions::run(&cli.global, args),
         Command::Call(args) => commands::call::run(&cli.global, args),
+        Command::Import(args) => commands::import::run(&cli.global, args),
+        Command::Export(args) => commands::export::run(&cli.global, args),
         Command::Jobs(args) => commands::jobs::run(&cli.global, args),
         Command::Daemon(args) => commands::daemon::run(&cli.global, args),
         Command::Mcp(args) => commands::mcp::run(&cli.global, args),

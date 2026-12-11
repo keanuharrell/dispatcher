@@ -3,6 +3,7 @@
 //! module maps the tones to theme colors.
 
 use dispatcher_core::action::{ActionError, ErrorCode};
+use dispatcher_core::convert::CredentialReport;
 use dispatcher_core::transport::Header;
 use serde_json::Value;
 
@@ -188,6 +189,26 @@ pub fn error_summary(error: &ActionError) -> String {
     }
 }
 
+/// The notification after importing a cURL command: the new id, the
+/// variables credentials became, and the first warning (ignored options).
+pub fn import_summary(id: &str, warnings: &[String], credentials: &[CredentialReport]) -> String {
+    let mut message = format!("Imported {id}");
+    let variables: Vec<String> = credentials
+        .iter()
+        .filter_map(|c| c.variable.as_ref().map(|v| format!("{{{{{v}}}}}")))
+        .collect();
+    if !variables.is_empty() {
+        message.push_str(&format!("; credentials became {}", variables.join(", ")));
+    }
+    // The last warning is the credentials hint when there are variables.
+    let ignored = warnings.len() - usize::from(!variables.is_empty() && !warnings.is_empty());
+    if ignored > 0 {
+        let s = if ignored == 1 { "" } else { "s" };
+        message.push_str(&format!("; {ignored} warning{s}: {}", warnings[0]));
+    }
+    message
+}
+
 /// Whether the response's `Content-Type` says JSON (`application/json`,
 /// `application/problem+json`, ...).
 pub fn is_json_content_type(headers: &[Header]) -> bool {
@@ -211,6 +232,42 @@ pub fn is_json_content_type(headers: &[Header]) -> bool {
 pub fn pretty_json(text: &str) -> Option<String> {
     let value: Value = serde_json::from_str(text).ok()?;
     serde_json::to_string_pretty(&value).ok()
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    fn variable(name: &str) -> CredentialReport {
+        CredentialReport {
+            location: "header".into(),
+            name: "Authorization".into(),
+            variable: Some(name.into()),
+            action: "variable".into(),
+            count: 1,
+        }
+    }
+
+    #[test]
+    fn import_summaries() {
+        assert_eq!(import_summary("users/x", &[], &[]), "Imported users/x");
+        assert_eq!(
+            import_summary("x", &["hint".into()], &[variable("token")]),
+            "Imported x; credentials became {{token}}"
+        );
+        assert_eq!(
+            import_summary(
+                "x",
+                &["-k ignored".into(), "hint".into()],
+                &[variable("token")]
+            ),
+            "Imported x; credentials became {{token}}; 1 warning: -k ignored"
+        );
+        assert_eq!(
+            import_summary("x", &["a".into(), "b".into()], &[]),
+            "Imported x; 2 warnings: a"
+        );
+    }
 }
 
 #[cfg(test)]

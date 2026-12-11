@@ -15,17 +15,18 @@ use dispatcher_core::{
     action::{ActionError, ActionSpec, CancellationToken, PendingApproval},
     actions::ListApprovalsOutput,
     actions::{
-        CreateRequestOutput, OpenWorkspaceOutput, RequestOutput, ResponseView, SendRequestOutput,
-        WorkspaceSummary,
+        CreateRequestOutput, FromCurlOutput, OpenWorkspaceOutput, RequestOutput, ResponseView,
+        SendRequestOutput, ToCurlOutput, WorkspaceSummary,
     },
     events::Event,
 };
 use futures::StreamExt as _;
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, QuitMode, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, TaskExt as _, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, size,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, QuitMode, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TaskExt as _,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px,
+    size,
 };
 use serde_json::{Value, json};
 
@@ -598,10 +599,7 @@ impl DispatcherApp {
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
             return;
         };
-        let folder = self
-            .selected_request(cx)
-            .and_then(|id| RequestId::new(id).ok())
-            .and_then(|id| id.folder().map(str::to_owned));
+        let folder = self.selected_folder(cx);
         let create = self.api.call::<CreateRequestOutput>(
             "request.create",
             json!({ "workspace": workspace, "folder": folder, "name": "New request" }),
@@ -617,6 +615,108 @@ impl DispatcherApp {
             })
             .ok();
         });
+        self.tasks.push(task);
+    }
+
+    /// The folder of the open request, where new requests go.
+    fn selected_folder(&self, cx: &App) -> Option<String> {
+        self.selected_request(cx)
+            .and_then(|id| RequestId::new(id).ok())
+            .and_then(|id| id.folder().map(str::to_owned))
+    }
+
+    /// `request.to_curl` on the open request ({{variables}} kept), copied to
+    /// the clipboard.
+    fn copy_as_curl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(id)) = (
+            self.workspace.as_ref().map(|w| w.id.clone()),
+            self.selected_request(cx),
+        ) else {
+            self.notify(
+                NoticeKind::Info,
+                "Open a request to copy it as cURL".into(),
+                window,
+                cx,
+            );
+            return;
+        };
+        let call = self.api.call::<ToCurlOutput>(
+            "request.to_curl",
+            json!({ "workspace": workspace, "id": id }),
+        );
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(out) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(out.command));
+                    let mut message = format!("Copied {id} as cURL");
+                    if let Some(warning) = out.warnings.first() {
+                        message.push_str(&format!(" ({warning})"));
+                    }
+                    this.notify(NoticeKind::Success, message, window, cx);
+                }
+                Err(e) => {
+                    let message = format!("Copy as cURL: {}", present::error_summary(&e));
+                    this.notify(NoticeKind::Error, message, window, cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.retain(|t| !t.is_ready());
+        self.tasks.push(task);
+    }
+
+    /// `request.from_curl` with the clipboard's text, into the open
+    /// request's folder; then opens the new request.
+    fn import_curl_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
+            self.notify(
+                NoticeKind::Info,
+                "Open a workspace first".into(),
+                window,
+                cx,
+            );
+            return;
+        };
+        let Some(command) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|text| !text.trim().is_empty())
+        else {
+            self.notify(
+                NoticeKind::Warning,
+                "The clipboard has no text; copy a cURL command first".into(),
+                window,
+                cx,
+            );
+            return;
+        };
+        let call = self.api.call::<FromCurlOutput>(
+            "request.from_curl",
+            json!({ "workspace": workspace, "folder": self.selected_folder(cx), "command": command }),
+        );
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(out) => {
+                    let id = out.id.to_string();
+                    let message = present::import_summary(&id, &out.warnings, &out.credentials);
+                    let kind = if out.warnings.is_empty() {
+                        NoticeKind::Success
+                    } else {
+                        NoticeKind::Warning
+                    };
+                    this.notify(kind, message, window, cx);
+                    this.refresh_tree_then_select(id, window, cx);
+                }
+                Err(e) => {
+                    let message = format!("Import cURL: {}", present::error_summary(&e));
+                    this.notify(NoticeKind::Error, message, window, cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.retain(|t| !t.is_ready());
         self.tasks.push(task);
     }
 
@@ -748,6 +848,7 @@ impl DispatcherApp {
     fn on_invoke(&mut self, action: &Invoke, window: &mut Window, cx: &mut Context<Self>) {
         match &action.input {
             None if action.id == "request.send" => self.send(window, cx),
+            None if action.id == "request.to_curl" => self.copy_as_curl(window, cx),
             None => self.invoke_from_context(&action.id, window, cx),
             Some(input) => self.run_action(action.id.clone(), input.clone(), window, cx),
         }
@@ -837,6 +938,9 @@ impl DispatcherApp {
                 ui::close_dialog(window, cx);
                 match &entry.command {
                     PaletteCommand::Registry(id) if id == "request.send" => this.send(window, cx),
+                    PaletteCommand::Registry(id) if id == "request.to_curl" => {
+                        this.copy_as_curl(window, cx)
+                    }
                     PaletteCommand::Registry(id) => this.invoke_from_context(id, window, cx),
                     PaletteCommand::Ui(UiCommand::ToggleSidebar) => {
                         this.toggle_sidebar(&ToggleSidebar, window, cx)
@@ -852,6 +956,9 @@ impl DispatcherApp {
                     }
                     PaletteCommand::Ui(UiCommand::SetApiKey) => {
                         this.set_api_key(&SetApiKey, window, cx)
+                    }
+                    PaletteCommand::Ui(UiCommand::ImportCurlFromClipboard) => {
+                        this.import_curl_from_clipboard(window, cx)
                     }
                 }
             },
