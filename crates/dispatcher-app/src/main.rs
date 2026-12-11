@@ -5,6 +5,7 @@ mod agent_panel;
 mod api;
 mod app;
 mod approvals;
+mod browser_status;
 mod config;
 mod palette;
 mod present;

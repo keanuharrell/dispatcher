@@ -37,6 +37,7 @@ use crate::{
     agent_panel::{AgentPanel, AgentPanelEvent},
     api::{Api, decode},
     approvals::{ApprovalEvent, ApprovalStack},
+    browser_status::BrowserIndicator,
     config,
     palette::{self, InputContext, Palette, PaletteChosen, PaletteCommand, UiCommand},
     present,
@@ -201,6 +202,9 @@ pub struct DispatcherApp {
     agent_session: Option<String>,
     sending: Option<Sending>,
     specs: Option<Vec<ActionSpec>>,
+    /// The browser extension's state; `None` until known, or when the
+    /// backend has no browser module.
+    browser: Option<BrowserIndicator>,
     /// A tree refresh is in flight; `refresh_again` asks for one more.
     refreshing: bool,
     refresh_again: bool,
@@ -279,6 +283,7 @@ impl DispatcherApp {
         approvals.update(cx, |a, cx| a.resync(window, cx));
 
         let events = Self::listen(api.clone(), window, cx);
+        let api_for_browser = api.clone();
         let specs = api.specs();
         let load_specs = cx.spawn(async move |this, cx| {
             if let Ok(specs) = specs.await {
@@ -310,12 +315,27 @@ impl DispatcherApp {
             agent_session: None,
             sending: None,
             specs: None,
+            browser: None,
             refreshing: false,
             refresh_again: false,
             notices: Vec::new(),
-            tasks: vec![load_specs],
+            tasks: vec![load_specs, Self::load_browser(&api_for_browser, cx)],
             _events: events,
         }
+    }
+
+    /// Fetches `browser.status` for the status bar indicator.
+    fn load_browser(api: &Api, cx: &mut Context<Self>) -> Task<()> {
+        let status = api.call::<Value>("browser.status", json!({}));
+        cx.spawn(async move |this, cx| {
+            // `not_found`: a daemon without the browser module; no indicator.
+            let browser = status.await.ok().map(|s| BrowserIndicator::from_status(&s));
+            this.update(cx, |this, cx| {
+                this.browser = browser;
+                cx.notify();
+            })
+            .ok();
+        })
     }
 
     /// Forwards backend events into the app until the window closes.
@@ -340,6 +360,8 @@ impl DispatcherApp {
                         this.approvals.update(cx, |a, cx| a.resync(window, cx));
                         this.agent_panel
                             .update(cx, |p, cx| p.refresh_sessions(window, cx));
+                        let task = Self::load_browser(&this.api, cx);
+                        this.tasks.push(task);
                     }
                 });
                 if alive.is_err() {
@@ -350,6 +372,11 @@ impl DispatcherApp {
     }
 
     fn on_backend_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browser) = BrowserIndicator::from_event(&event) {
+            self.browser = Some(browser);
+            cx.notify();
+            return;
+        }
         match &event {
             Event::ApprovalRequested {
                 approval_id,
@@ -448,6 +475,11 @@ impl DispatcherApp {
             workspace_root: self.workspace.as_ref().map(|w| w.root.clone()),
             request_id: self.selected_request(cx),
             env: self.selected_env(cx),
+            domain: self
+                .request_editor
+                .read(cx)
+                .draft(cx)
+                .and_then(|r| palette::literal_host(&r.url)),
         }
     }
 
@@ -1049,6 +1081,22 @@ impl DispatcherApp {
                     .child(mode.label())
                     .tooltip(move |window, cx| ui::text_tooltip(note.clone(), window, cx)),
             )
+            .children(self.browser.map(|browser| {
+                let tooltip = SharedString::from(browser.tooltip());
+                let dot = if browser.capturing {
+                    theme.danger
+                } else if browser.connected {
+                    theme.success
+                } else {
+                    theme.muted_foreground
+                };
+                ui::h_flex()
+                    .id("browser-status")
+                    .gap_1()
+                    .child(div().size(px(6.)).rounded_full().bg(dot))
+                    .child(browser.label())
+                    .tooltip(move |window, cx| ui::text_tooltip(tooltip.clone(), window, cx))
+            }))
             .child(div().flex_1().truncate().child(root))
             .children(badge)
     }

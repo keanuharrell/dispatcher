@@ -917,7 +917,8 @@ pub trait Transport: Send + Sync {
     UI actions (Open Workspace, Toggle Sidebar, Focus URL), with our own
     fuzzy filter (gpui-component's `Command` with local filtering off). A
     chosen registry action gets `workspace`, `id` (for `request.*`),
-    `request_id`, `env` and `path` from context. If required fields are
+    `request_id`, `env`, `path` and, for `browser.*`, `domain` (the open
+    request's host, when its URL is literal) from context. If required fields are
     still missing it opens a JSON input pre-filled with a skeleton of the
     schema's required properties. The result or error is a notification.
   - `ApprovalStack` (M2, `approvals.rs`): non-modal cards at the bottom
@@ -932,6 +933,13 @@ pub trait Transport: Send + Sync {
     answered (another window, `dispatch approvals`, expiry); a `not_found`
     answer means someone was first and just drops the card. A status-bar
     badge shows the pending count and focuses the oldest card.
+  - **Browser indicator** (M3, `browser_status.rs`): a status-bar dot and
+    `browser` label (green when the extension is connected, grey when not,
+    red with `rec N` while capturing), with a tooltip saying what to do
+    next. It comes from `browser.status` at startup and after lagged
+    events, then from `BrowserChanged`; a daemon without the browser
+    module (`not_found`) shows none. Every `browser.*` action is in the
+    palette. A captures panel and domain toggles are deferred (§8c).
   - `AgentPanel` (M2, `agent_panel.rs`): a right-side resizable panel,
     toggled with ⌘I or the palette.
     - Header: a session select (`agent.sessions`, titles made unique),
