@@ -171,7 +171,8 @@ impl Action for PullImage {
     const ID: &'static str = "image.pull";
     const TITLE: &'static str = "Pull Image";
     const DESCRIPTION: &'static str = "Pull an image from its registry (`:latest` if no tag), \
-reporting layer progress when run as a job. Uses the engine's own registry credentials.";
+reporting layer progress when run as a job. No registry credentials are sent, so only \
+public images (or registries the engine itself trusts) can be pulled.";
     const SIDE_EFFECT: SideEffect = SideEffect::External;
     const LONG_RUNNING: bool = true;
     type Input = PullImageInput;

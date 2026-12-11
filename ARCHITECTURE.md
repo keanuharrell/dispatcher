@@ -1696,7 +1696,10 @@ or name (the engine resolves them). Errors: `EngineError` kinds map to
 - **Bounded for agents.** An agent or MCP follow is capped at `timeout_ms` ≤
   5 minutes (default 30 s), so a tool call always ends.
 - **Pull progress.** `image.pull` sums the layers' `current/total` bytes into
-  `JobProgress { message: "Downloading 3/7 layers", fraction }`.
+  `JobProgress { message: "3/7 layers", fraction }` (never decreasing: a
+  layer's size is only known once it starts). No `X-Registry-Auth` is sent
+  yet, so private registries need the `docker` CLI; reading credentials from
+  `~/.docker/config.json` and its helpers is deferred.
 - **Changes.** Start/stop/restart/remove/run/pull/image-remove emit
   `Event::ContainerChanged { engine, container?, image?, change }` so other
   windows refresh. Changes made outside Dispatcher (the `docker` CLI) are not
