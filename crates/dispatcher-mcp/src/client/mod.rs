@@ -268,7 +268,8 @@ pub fn bind(registry: &Arc<Registry>, handle: Handle) {
     }
 }
 
-/// [`McpClients::shutdown`] on the registry's service, if any.
+/// [`McpClients::shutdown`] on the registry's service, if any. Must be awaited
+/// on a tokio runtime (it uses tokio timers).
 pub async fn shutdown(registry: &Registry) {
     if let Some(clients) = registry.services().get::<McpClients>() {
         clients.shutdown().await;
@@ -347,7 +348,8 @@ impl McpClients {
 
     /// Stops every server: asks each connection to close (stdio: stdin is
     /// closed, then SIGTERM, then SIGKILL), waits up to the shutdown
-    /// timeout, then kills what is left. Later reloads do nothing.
+    /// timeout, then kills what is left. Later reloads do nothing. Await it
+    /// on a tokio runtime.
     pub async fn shutdown(&self) {
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
         let _guard = self.reloading.lock().await;

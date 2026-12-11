@@ -403,6 +403,26 @@ command = "x"
 }
 
 #[test]
+fn shutdown_closes_servers_and_stops_reloads() {
+    let f = host(&stdio_entry("test"));
+    let pid = wait_status(&f.host, "test", "ready")["pid"]
+        .as_u64()
+        .unwrap();
+    let started = Instant::now();
+    f.host
+        .handle()
+        .block_on(dispatcher_mcp::client::shutdown(f.host.registry()));
+    // The test server exits when its stdin closes, well before the
+    // SIGTERM/SIGKILL fallbacks.
+    assert!(started.elapsed() < Duration::from_secs(3));
+    wait_until("the server process to exit", || process_gone(pid));
+    assert!(f.host.registry().runtime_ids().is_empty());
+    assert!(servers(&f.host).is_empty());
+    let out = invoke(&f.host, "mcp.reload", json!({}), cli()).unwrap();
+    assert_eq!(out["servers"], json!([]), "no reconnect after shutdown");
+}
+
+#[test]
 fn reload_rereads_the_config() {
     let f = host(&stdio_entry("test"));
     let first = wait_status(&f.host, "test", "ready")["pid"]
