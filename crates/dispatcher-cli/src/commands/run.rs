@@ -1,0 +1,805 @@
+//! `dispatch run <TARGET>...`: send requests by id, file or folder.
+//!
+//! Every send is `request.send` (then `response.get` for `--show-body`), so
+//! the CLI behaves exactly like the app and agents.
+
+use std::collections::{BTreeSet, HashSet};
+use std::io::Write;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+use anstyle::{AnsiColor, Style};
+use clap::{Args, ValueEnum};
+use dispatcher_core::action::{ActionError, ErrorCode};
+use dispatcher_core::actions::{OpenWorkspaceOutput, SendRequestOutput};
+use dispatcher_core::{Method, RequestId, TreeNode};
+use dispatcher_protocol::Backend;
+use futures::StreamExt;
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::cli::GlobalArgs;
+use crate::commands::{block_on, code_for, invoke, open, open_workspace, workspace_root};
+use crate::exit::{Code, Exit};
+
+/// Bodies shown by `--show-body` are cut after this many bytes.
+pub const SHOW_BODY_MAX_BYTES: u64 = 64 * 1024;
+
+const SECRETS_HELP: &str = "\
+Secrets:
+  Values for an environment's [secrets] come from the OS keychain
+  (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from
+  DISPATCHER_SECRET_<NAME> environment variables (name uppercased, other
+  characters as _), which is how CI provides them. Set DISPATCHER_SECRETS=env
+  to skip the keychain entirely (embedded mode only).
+
+Exit codes:
+  0  every response had a status below --fail-on-status
+  1  a response had status >= --fail-on-status, or a transport error
+  2  usage or workspace error: unknown target, missing variable, bad file";
+
+#[derive(Debug, Args)]
+#[command(after_long_help = SECRETS_HELP)]
+pub struct RunArgs {
+    /// Request ids (`users/create-user`), request files
+    /// (`requests/users/create-user.toml`) or folders (`users`,
+    /// `requests/users`; every request inside, recursively, in path order).
+    /// Paths are resolved against the current directory, then the workspace.
+    #[arg(required = true, value_name = "TARGET")]
+    pub targets: Vec<String>,
+    /// Environment (file stem under environments/). Default: the
+    /// workspace's default_environment.
+    #[arg(long, short, value_name = "NAME")]
+    pub env: Option<String>,
+    /// A variable for this run; wins over every other source. Repeatable.
+    #[arg(long = "var", value_name = "NAME=VALUE", value_parser = parse_var)]
+    pub vars: Vec<(String, String)>,
+    /// The workspace (or a directory inside it). Default: found by walking
+    /// up from the current directory.
+    #[arg(long, short, value_name = "DIR")]
+    pub workspace: Option<PathBuf>,
+    /// A response with this status or higher counts as a failure.
+    #[arg(long, default_value_t = 400, value_name = "STATUS")]
+    pub fail_on_status: u16,
+    /// Output format.
+    #[arg(long, short, value_enum, default_value_t = OutputFormat::Human)]
+    pub output: OutputFormat,
+    /// Send up to N requests at once. Output keeps the input order.
+    #[arg(long, short, default_value = "1", value_name = "N")]
+    pub parallel: NonZeroUsize,
+    /// Print each response body (text, first 64 KiB).
+    #[arg(long)]
+    pub show_body: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// One line per request, then a summary.
+    Human,
+    /// One JSON document: `{ results, summary }`.
+    Json,
+}
+
+fn parse_var(s: &str) -> Result<(String, String), String> {
+    match s.split_once('=') {
+        Some((name, value)) if !name.trim().is_empty() => {
+            Ok((name.trim().to_owned(), value.to_owned()))
+        }
+        _ => Err(format!("expected NAME=VALUE, got {s:?}")),
+    }
+}
+
+pub fn run(global: &GlobalArgs, args: &RunArgs) -> anyhow::Result<Code> {
+    block_on(global, run_async(global, args))
+}
+
+async fn run_async(global: &GlobalArgs, args: &RunArgs) -> anyhow::Result<Code> {
+    let cwd = std::env::current_dir()?;
+    let root = workspace_root(args.workspace.as_deref(), &cwd)?;
+    let opened = open(global).await?;
+    let backend = opened.backend;
+    let ws = open_workspace(&*backend, &root).await?;
+    report_diagnostics(&ws);
+    let root = PathBuf::from(&ws.workspace.root);
+
+    let env = args
+        .env
+        .clone()
+        .or_else(|| ws.workspace.default_environment.clone());
+    if let Some(env) = &args.env
+        && !ws.workspace.environments.iter().any(|e| &e.key == env)
+    {
+        let available: Vec<&str> = ws
+            .workspace
+            .environments
+            .iter()
+            .map(|e| e.key.as_str())
+            .collect();
+        return Err(Exit::usage(format!(
+            "unknown environment {env:?}; available: {}",
+            if available.is_empty() {
+                "none (add a file under environments/)".to_owned()
+            } else {
+                available.join(", ")
+            }
+        ))
+        .into());
+    }
+
+    let index = Index::new(&ws.tree);
+    let plan = resolve_targets(&args.targets, &cwd, &root, &index)?;
+    let widths = (
+        plan.iter()
+            .map(|p| p.method.to_string().len())
+            .max()
+            .unwrap_or(0),
+        plan.iter().map(|p| p.id.as_str().len()).max().unwrap_or(0),
+    );
+
+    let shared = Arc::new(SendContext {
+        backend,
+        workspace: ws.workspace.root.clone(),
+        env: env.clone(),
+        vars: args
+            .vars
+            .iter()
+            .map(|(k, v)| (k.clone(), json!(v)))
+            .collect(),
+        show_body: args.show_body,
+    });
+    let started = Instant::now();
+    let mut results = futures::stream::iter(plan.into_iter().map(|planned| {
+        let shared = Arc::clone(&shared);
+        async move { shared.send(planned).await }
+    }))
+    .buffered(args.parallel.get());
+
+    let human = args.output == OutputFormat::Human;
+    let mut stdout = anstream::stdout();
+    let mut outcomes = Vec::new();
+    while let Some(outcome) = results.next().await {
+        if human {
+            print_human(&mut stdout, &outcome, args.fail_on_status, widths)?;
+        }
+        outcomes.push(outcome);
+    }
+    let summary = Summary::new(&outcomes, args.fail_on_status, started.elapsed());
+
+    if human {
+        print_summary(&mut stdout, &summary)?;
+    } else {
+        let results: Vec<Value> = outcomes
+            .iter()
+            .map(|o| o.to_json(args.fail_on_status))
+            .collect();
+        let doc = json!({
+            "results": results,
+            "summary": {
+                "total": summary.total,
+                "passed": summary.passed,
+                "failed": summary.failed,
+                "errors": summary.errors,
+                "duration_ms": summary.duration_ms,
+                "exit_code": summary.code.0,
+                "fail_on_status": args.fail_on_status,
+                "workspace": ws.workspace.root,
+                "env": env,
+                "backend": opened.kind.name(),
+            },
+        });
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&doc)?)?;
+    }
+    Ok(summary.code)
+}
+
+/// Prints the workspace's load errors (skipped files) to stderr.
+fn report_diagnostics(ws: &OpenWorkspaceOutput) {
+    for d in &ws.workspace.diagnostics {
+        if d.severity == dispatcher_core::Severity::Error {
+            let at = match (d.line, d.column) {
+                (Some(l), Some(c)) => format!(":{l}:{c}"),
+                (Some(l), None) => format!(":{l}"),
+                _ => String::new(),
+            };
+            eprintln!("warning: skipped {}{at}: {}", d.path.display(), d.message);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Targets
+
+/// The workspace's requests in path order, and its folders.
+#[derive(Debug)]
+struct Index {
+    requests: Vec<(RequestId, Method)>,
+    folders: BTreeSet<String>,
+}
+
+impl Index {
+    fn new(tree: &[TreeNode]) -> Self {
+        fn walk(nodes: &[TreeNode], index: &mut Index) {
+            for node in nodes {
+                match node {
+                    TreeNode::Folder { path, children, .. } => {
+                        index.folders.insert(path.clone());
+                        walk(children, index);
+                    }
+                    TreeNode::Request { id, method, .. } => {
+                        index.requests.push((id.clone(), method.clone()));
+                    }
+                }
+            }
+        }
+        let mut index = Self {
+            requests: Vec::new(),
+            folders: BTreeSet::new(),
+        };
+        walk(tree, &mut index);
+        // File order: by path, segment by segment.
+        index
+            .requests
+            .sort_by(|(a, _), (b, _)| a.segments().cmp(b.segments()));
+        index
+    }
+
+    fn find(&self, id: &str) -> Option<usize> {
+        self.requests.iter().position(|(r, _)| r.as_str() == id)
+    }
+
+    /// Every request under `folder` (`""` for all), in path order.
+    fn under(&self, folder: &str) -> Vec<usize> {
+        let prefix = format!("{folder}/");
+        (0..self.requests.len())
+            .filter(|&i| folder.is_empty() || self.requests[i].0.as_str().starts_with(&prefix))
+            .collect()
+    }
+
+    /// Up to five ids or folders that look like `target`.
+    fn suggestions(&self, target: &str) -> Vec<String> {
+        let target = normalize(target);
+        let last = target.rsplit('/').next().unwrap_or(&target).to_owned();
+        let mut scored: Vec<(f64, String)> = self
+            .requests
+            .iter()
+            .map(|(id, _)| id.as_str().to_owned())
+            .chain(self.folders.iter().map(|f| format!("{f}/")))
+            .filter_map(|candidate| {
+                let bare = candidate.trim_end_matches('/');
+                let mut score = strsim::normalized_damerau_levenshtein(&target, bare);
+                let candidate_last = bare.rsplit('/').next().unwrap_or(bare);
+                if !last.is_empty() && (candidate_last == last || bare.contains(target.as_str())) {
+                    score = score.max(0.9);
+                }
+                score = score.max(strsim::jaro_winkler(&last, candidate_last) - 0.15);
+                (score >= 0.6).then_some((score, candidate))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.into_iter().take(5).map(|(_, c)| c).collect()
+    }
+}
+
+/// A target as an id: no trailing `/`, `.toml` or leading `requests/`.
+fn normalize(target: &str) -> String {
+    let t = target.trim().trim_end_matches('/');
+    let t = t.strip_prefix("./").unwrap_or(t);
+    let t = t.strip_suffix(".toml").unwrap_or(t);
+    let t = t.strip_prefix("requests/").unwrap_or(t);
+    t.to_owned()
+}
+
+/// One request to send.
+#[derive(Debug, Clone)]
+struct Planned {
+    id: RequestId,
+    method: Method,
+}
+
+/// Resolves every target to requests, in order, without duplicates.
+fn resolve_targets(
+    targets: &[String],
+    cwd: &Path,
+    root: &Path,
+    index: &Index,
+) -> anyhow::Result<Vec<Planned>> {
+    let mut seen = HashSet::new();
+    let mut plan = Vec::new();
+    for target in targets {
+        for i in resolve_target(target, cwd, root, index)? {
+            if seen.insert(i) {
+                let (id, method) = &index.requests[i];
+                plan.push(Planned {
+                    id: id.clone(),
+                    method: method.clone(),
+                });
+            }
+        }
+    }
+    Ok(plan)
+}
+
+fn resolve_target(
+    target: &str,
+    cwd: &Path,
+    root: &Path,
+    index: &Index,
+) -> anyhow::Result<Vec<usize>> {
+    // A path, relative to the current directory, then to the workspace.
+    for base in [cwd, root] {
+        if let Ok(path) = std::fs::canonicalize(base.join(target)) {
+            return resolve_path(target, &path, root, index);
+        }
+    }
+    // An id or a folder path under requests/.
+    let name = normalize(target);
+    if let Some(i) = index.find(&name) {
+        return Ok(vec![i]);
+    }
+    if index.folders.contains(&name) {
+        return non_empty(target, index.under(&name));
+    }
+    Err(unknown_target(target, root, index).into())
+}
+
+fn resolve_path(
+    target: &str,
+    path: &Path,
+    root: &Path,
+    index: &Index,
+) -> anyhow::Result<Vec<usize>> {
+    if path == root {
+        return non_empty(target, index.under(""));
+    }
+    let requests_dir = root.join(dispatcher_core::workspace::REQUESTS_DIR);
+    let Ok(rel) = path.strip_prefix(&requests_dir) else {
+        return Err(Exit::usage(format!(
+            "{target:?} is not a request file or folder: it is outside {}",
+            requests_dir.display()
+        ))
+        .into());
+    };
+    let rel: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let rel = rel.join("/");
+    if path.is_dir() {
+        return non_empty(target, index.under(&rel));
+    }
+    let id = rel.strip_suffix(".toml").ok_or_else(|| {
+        Exit::usage(format!(
+            "{target:?} is not a request file (expected a .toml file)"
+        ))
+    })?;
+    index.find(id).map(|i| vec![i]).ok_or_else(|| {
+        Exit::usage(format!(
+            "{target:?} is not a loaded request (see the warnings above, or check the file)"
+        ))
+        .into()
+    })
+}
+
+fn non_empty(target: &str, found: Vec<usize>) -> anyhow::Result<Vec<usize>> {
+    if found.is_empty() {
+        return Err(Exit::usage(format!(
+            "no requests in {target:?}; add a .toml file under requests/"
+        ))
+        .into());
+    }
+    Ok(found)
+}
+
+fn unknown_target(target: &str, root: &Path, index: &Index) -> Exit {
+    if index.requests.is_empty() {
+        return Exit::usage(format!(
+            "unknown target {target:?}: the workspace at {} has no requests yet; \
+             add a .toml file under requests/",
+            root.display()
+        ));
+    }
+    let mut message = format!(
+        "unknown target {target:?}: not a request id, request file or folder in {}",
+        root.display()
+    );
+    let suggestions = index.suggestions(target);
+    if suggestions.is_empty() {
+        message.push_str("\n  list the requests with `dispatch call workspace.open`");
+    } else {
+        message.push_str("\n  did you mean:");
+        for s in suggestions {
+            message.push_str("\n    ");
+            message.push_str(&s);
+        }
+    }
+    Exit::usage(message)
+}
+
+// ---------------------------------------------------------------------------
+// Sending
+
+struct SendContext {
+    backend: Arc<dyn Backend>,
+    workspace: String,
+    env: Option<String>,
+    vars: serde_json::Map<String, Value>,
+    show_body: bool,
+}
+
+impl SendContext {
+    async fn send(&self, planned: Planned) -> Outcome {
+        let mut input = json!({
+            "workspace": self.workspace,
+            "id": planned.id,
+            "vars": self.vars,
+        });
+        if let Some(env) = &self.env {
+            input["env"] = json!(env);
+        }
+        let result = invoke(&*self.backend, "request.send", input)
+            .await
+            .and_then(|out| {
+                serde_json::from_value::<SendRequestOutput>(out).map_err(|e| {
+                    ActionError::internal(format!("unexpected request.send output: {e}"))
+                })
+            });
+        let body = match (&result, self.show_body) {
+            (Ok(out), true) => Some(
+                invoke(
+                    &*self.backend,
+                    "response.get",
+                    json!({
+                        "response_id": out.response_id,
+                        "body": "text",
+                        "max_bytes": SHOW_BODY_MAX_BYTES,
+                    }),
+                )
+                .await
+                .map(Body::from_view),
+            ),
+            _ => None,
+        };
+        Outcome {
+            id: planned.id,
+            method: planned.method,
+            result,
+            body,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Body {
+    text: String,
+    truncated: bool,
+    size: u64,
+}
+
+impl Body {
+    fn from_view(view: Value) -> Self {
+        Self {
+            text: view["body"].as_str().unwrap_or_default().to_owned(),
+            truncated: view["body_truncated"].as_bool().unwrap_or(false),
+            size: view["body_size"].as_u64().unwrap_or(0),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Outcome {
+    id: RequestId,
+    method: Method,
+    result: Result<SendRequestOutput, ActionError>,
+    body: Option<Result<Body, ActionError>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Passed,
+    /// Status >= fail-on-status, or a transport (or other runtime) error.
+    Failed,
+    /// Invalid input (missing variable, bad template) or not found: exit 2.
+    Error,
+}
+
+impl Outcome {
+    fn verdict(&self, fail_on_status: u16) -> Verdict {
+        match &self.result {
+            Ok(out) if out.status < fail_on_status => Verdict::Passed,
+            Ok(_) => Verdict::Failed,
+            Err(e) if code_for(e.code) == Code::USAGE => Verdict::Error,
+            Err(_) => Verdict::Failed,
+        }
+    }
+
+    fn to_json(&self, fail_on_status: u16) -> Value {
+        let ok = self.verdict(fail_on_status) == Verdict::Passed;
+        let mut v = json!({ "id": self.id, "method": self.method.to_string(), "ok": ok });
+        match &self.result {
+            Ok(out) => {
+                v["status"] = json!(out.status);
+                v["http_version"] = json!(out.http_version);
+                v["url"] = json!(out.url);
+                v["timing"] = json!(out.timing);
+                v["duration_ms"] = json!(out.duration_ms);
+                v["body_size"] = json!(out.body_size);
+                v["redirects"] = json!(out.redirects);
+                v["response_id"] = json!(out.response_id);
+            }
+            Err(e) => v["error"] = json!(e),
+        }
+        match &self.body {
+            Some(Ok(body)) => {
+                v["body"] = json!(body.text);
+                v["body_truncated"] = json!(body.truncated);
+            }
+            Some(Err(e)) => v["body_error"] = json!(e),
+            None => {}
+        }
+        v
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Output
+
+const GREEN: Style = AnsiColor::Green.on_default();
+const RED: Style = AnsiColor::Red.on_default();
+const YELLOW: Style = AnsiColor::Yellow.on_default();
+const DIM: Style = Style::new().dimmed();
+const BOLD: Style = Style::new().bold();
+
+/// `✓ 200 GET    users/list-users  123 ms  1.2 KB`, or `✗ ...` with the
+/// error; the body below it with `--show-body`.
+fn print_human(
+    w: &mut impl Write,
+    o: &Outcome,
+    fail_on_status: u16,
+    (method_width, id_width): (usize, usize),
+) -> std::io::Result<()> {
+    let verdict = o.verdict(fail_on_status);
+    let (mark, style) = match verdict {
+        Verdict::Passed => ("✓", GREEN),
+        Verdict::Failed | Verdict::Error => ("✗", RED),
+    };
+    let method = o.method.to_string();
+    let id = o.id.as_str();
+    let mw = method_width.max(method.len());
+    let iw = id_width.max(id.len());
+    match &o.result {
+        Ok(out) => writeln!(
+            w,
+            "{style}{mark} {status}{style:#} {method:<mw$} {id:<iw$}  {DIM}{time:>7}  {size:>8}{DIM:#}",
+            status = out.status,
+            time = format_duration(out.duration_ms),
+            size = format_size(out.body_size),
+        )?,
+        Err(e) => {
+            writeln!(
+                w,
+                "{style}{mark} ERR{style:#} {method:<mw$} {id:<iw$}  {style}{}{style:#}",
+                describe_error(e)
+            )?;
+            if let Some(missing) = missing_variables(e) {
+                let example = missing.first().map_or("name", String::as_str);
+                writeln!(
+                    w,
+                    "      {YELLOW}hint:{YELLOW:#} pass --var {example}=VALUE, define it in the environment file, \
+                     or for a secret set DISPATCHER_SECRET_{}",
+                    env_name(example)
+                )?;
+            }
+        }
+    }
+    match &o.body {
+        Some(Ok(body)) => {
+            if body.text.is_empty() {
+                writeln!(w, "    {DIM}(empty body){DIM:#}")?;
+            }
+            for line in body.text.lines() {
+                writeln!(w, "    {line}")?;
+            }
+            if body.truncated {
+                writeln!(
+                    w,
+                    "    {DIM}… truncated at {} of {}{DIM:#}",
+                    format_size(SHOW_BODY_MAX_BYTES),
+                    format_size(body.size)
+                )?;
+            }
+        }
+        Some(Err(e)) => writeln!(w, "    {RED}cannot read the body: {e}{RED:#}")?,
+        None => {}
+    }
+    Ok(())
+}
+
+/// `missing variables: a, b`, `transport: connect: ...`, `code: message`.
+fn describe_error(e: &ActionError) -> String {
+    if let Some(missing) = missing_variables(e) {
+        return format!("missing variables: {}", missing.join(", "));
+    }
+    format!("{}: {}", e.code, e.message)
+}
+
+fn missing_variables(e: &ActionError) -> Option<Vec<String>> {
+    if e.code != ErrorCode::InvalidInput {
+        return None;
+    }
+    let missing = e.details.as_ref()?.get("missing")?.as_array()?;
+    Some(
+        missing
+            .iter()
+            .filter_map(|m| m.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// The `DISPATCHER_SECRET_` suffix for a secret name.
+fn env_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+struct Summary {
+    total: usize,
+    passed: usize,
+    failed: usize,
+    errors: usize,
+    duration_ms: u64,
+    code: Code,
+}
+
+impl Summary {
+    fn new(outcomes: &[Outcome], fail_on_status: u16, elapsed: std::time::Duration) -> Self {
+        let count = |v| {
+            outcomes
+                .iter()
+                .filter(|o| o.verdict(fail_on_status) == v)
+                .count()
+        };
+        let (passed, failed, errors) = (
+            count(Verdict::Passed),
+            count(Verdict::Failed),
+            count(Verdict::Error),
+        );
+        let code = if errors > 0 {
+            Code::USAGE
+        } else if failed > 0 {
+            Code::FAILED
+        } else {
+            Code::OK
+        };
+        Self {
+            total: outcomes.len(),
+            passed,
+            failed,
+            errors,
+            duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            code,
+        }
+    }
+}
+
+fn print_summary(w: &mut impl Write, s: &Summary) -> std::io::Result<()> {
+    let noun = if s.total == 1 { "request" } else { "requests" };
+    let mut parts = vec![format!("{GREEN}{} passed{GREEN:#}", s.passed)];
+    if s.failed > 0 {
+        parts.push(format!("{RED}{} failed{RED:#}", s.failed));
+    }
+    if s.errors > 0 {
+        parts.push(format!("{RED}{} errored{RED:#}", s.errors));
+    }
+    writeln!(
+        w,
+        "\n{BOLD}{} {noun}{BOLD:#}: {}  {DIM}in {}{DIM:#}",
+        s.total,
+        parts.join(", "),
+        format_duration(s.duration_ms)
+    )
+}
+
+/// `123 ms`, `1.23 s`.
+fn format_duration(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else {
+        #[allow(clippy::cast_precision_loss)] // display only
+        let secs = ms as f64 / 1000.0;
+        format!("{secs:.2} s")
+    }
+}
+
+/// `512 B`, `1.2 KB`, `3.4 MB` (powers of 1024).
+fn format_size(bytes: u64) -> String {
+    #[allow(clippy::cast_precision_loss)] // display only
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", b / 1024.0)
+    } else {
+        format!("{:.1} MB", b / (1024.0 * 1024.0))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index(ids: &[&str]) -> Index {
+        let tree: Vec<TreeNode> = ids
+            .iter()
+            .map(|id| TreeNode::Request {
+                id: RequestId::new(*id).unwrap_or_else(|e| panic!("{e}")),
+                name: (*id).to_owned(),
+                method: Method::new("GET").unwrap_or_else(|e| panic!("{e}")),
+            })
+            .collect();
+        let mut index = Index::new(&tree);
+        index.folders.insert("users".to_owned());
+        index
+    }
+
+    #[test]
+    fn formats_sizes_and_durations() {
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(1229), "1.2 KB");
+        assert_eq!(format_size(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(format_duration(123), "123 ms");
+        assert_eq!(format_duration(1234), "1.23 s");
+    }
+
+    #[test]
+    fn parses_vars() {
+        assert_eq!(parse_var("a=b=c"), Ok(("a".into(), "b=c".into())));
+        assert_eq!(parse_var("a="), Ok(("a".into(), String::new())));
+        assert!(parse_var("novalue").is_err());
+        assert!(parse_var("=x").is_err());
+    }
+
+    #[test]
+    fn normalizes_targets() {
+        assert_eq!(
+            normalize("requests/users/create-user.toml"),
+            "users/create-user"
+        );
+        assert_eq!(normalize("./users/"), "users");
+        assert_eq!(normalize("health"), "health");
+    }
+
+    #[test]
+    fn sorts_and_selects_folders() {
+        let index = index(&["users/z", "health", "users/a", "users-old/x"]);
+        let ids: Vec<&str> = index.requests.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["health", "users/a", "users/z", "users-old/x"]);
+        assert_eq!(index.under("users"), [1, 2]);
+        assert_eq!(index.under("").len(), 4);
+    }
+
+    #[test]
+    fn suggests_close_matches() {
+        let index = index(&["users/create-user", "users/list-users", "health"]);
+        assert_eq!(
+            index.suggestions("users/creat-user")[0],
+            "users/create-user"
+        );
+        assert_eq!(index.suggestions("create-user")[0], "users/create-user");
+        assert_eq!(index.suggestions("helth")[0], "health");
+        assert!(index.suggestions("zzzzzzzz").is_empty());
+    }
+
+    #[test]
+    fn names_secret_env_vars() {
+        assert_eq!(env_name("api-token"), "API_TOKEN");
+    }
+}

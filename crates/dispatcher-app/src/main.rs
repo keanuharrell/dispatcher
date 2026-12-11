@@ -1,5 +1,16 @@
-//! Dispatcher desktop app. The GPUI shell lands in M1 step 8.
+//! Dispatcher desktop app.
+
+mod actions;
+mod api;
+mod app;
+mod config;
+mod palette;
+mod present;
+mod request_editor;
+mod response_viewer;
+mod sidebar;
+mod ui;
 
 fn main() {
-    println!("dispatcher-app {}", env!("CARGO_PKG_VERSION"));
+    app::run();
 }

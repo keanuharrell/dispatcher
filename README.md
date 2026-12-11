@@ -2,20 +2,91 @@
 
 **An AI-native, local-first developer workbench**, written in Rust with [GPUI](https://gpui.rs).
 
-Think Postman, an LLM playground and Docker Desktop in one fast native app, where **everything you can do, an AI agent can do too**.
+Dispatcher is an HTTP client today and grows into Postman, an LLM playground and
+Docker Desktop in one fast native app. Workspaces are plain TOML files you
+commit next to your code, secrets stay in your OS keychain, and **everything
+you can do, an AI agent can do too**: every capability is a typed action that
+the app, the `dispatch` CLI and (soon) agents over MCP all call the same way.
 
-> Status: early development (Milestone 1). Nothing here is stable yet.
+> **Status:** Milestone 1 is done: workspace format, action registry, direct
+> HTTP sending, the `dispatch` CLI, a background daemon and the desktop app.
+> It's early and nothing is stable yet. There are no binary releases; build
+> from source.
 
-## Why
+![The Dispatcher desktop app showing the Acme API workspace](docs/screenshot.png)
 
-- **AI-native.** Every capability is a typed action with a JSON schema. The command palette, keybindings, the CLI, the built-in agent and external agents (over MCP) all call the same action registry.
-- **Local-first and git-friendly.** A workspace is a folder of readable TOML files you commit next to your code. No account is required, and nothing syncs to a cloud.
-- **Secrets stay secret.** Tokens and cookies live in your OS keychain, never in workspace files.
-- **Headless core.** Everything works without the UI, so the same requests run in CI with `dispatch run`.
-- **Modular.** First-party modules use the same API that plugins will use.
-- **Fast.** Native GPU-rendered UI, built to stay smooth with huge responses and log streams.
+## Quickstart
 
-## A request is just a file
+**Install from source.** You need [rustup](https://rustup.rs); the toolchain is
+pinned in `rust-toolchain.toml` (Rust 1.100.0) and installed automatically. On
+Linux, also install the GPUI system packages:
+
+```sh
+sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+  libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+```
+
+```sh
+git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
+cargo install --locked --path crates/dispatcher-cli   # installs the `dispatch` binary
+```
+
+**Create a workspace and a request:**
+
+```sh
+dispatch init my-api && cd my-api     # dispatcher.toml, environments/dev.toml, requests/
+cat >> environments/dev.toml <<'EOF'
+
+[vars]
+base_url = "https://httpbin.org/anything"
+EOF
+mkdir -p requests/users
+cat > requests/users/list-users.toml <<'EOF'
+name = "List users"
+method = "GET"
+url = "{{base_url}}/users"
+EOF
+```
+
+**Run it:**
+
+```sh
+dispatch run users/list-users                                  # one request, by id (default env: dev)
+dispatch run users --var base_url=http://localhost:8080        # a folder, in path order, overriding a variable
+dispatch run . --env dev --output json --fail-on-status 500    # everything; JSON for CI
+```
+
+```
+✓ 200 GET users/list-users   445 ms     322 B
+
+1 request: 1 passed  in 448 ms
+```
+
+Exit codes: `0` all passed, `1` a status ≥ `--fail-on-status` (default 400) or
+a network error, `2` a usage or workspace problem such as a missing variable.
+
+**Open the app** on the workspace (from the repository checkout):
+
+```sh
+cargo run -p dispatcher-app -- path/to/my-api
+```
+
+The app has a request tree, an editor (method, URL, query, headers, body) that
+saves as you type, a response viewer (pretty JSON, raw, headers) and a command
+palette (⌘K) listing every action. ⌘↵ sends.
+
+## Workspace format at a glance
+
+A workspace is a folder you commit. Request ids are paths under `requests/`
+without the extension (`users/create-user`).
+
+```
+my-api/
+  dispatcher.toml          # manifest: name, id, default_environment, [vars]
+  environments/dev.toml    # variables and secret *names*
+  requests/users/create-user.toml
+  .dispatcher/             # local and gitignored
+```
 
 ```toml
 # requests/users/create-user.toml
@@ -25,24 +96,98 @@ url = "{{base_url}}/users"
 
 [[headers]]
 name = "Authorization"
-value = "Bearer {{token}}"   # `token` is resolved from the OS keychain
+value = "Bearer {{token}}"
 
 [body]
-type = "json"
+type = "json"              # none | json | text | form
 content = '''
 { "name": "Ada" }
 '''
 ```
 
-```sh
-dispatch run users/create-user --env dev
+```toml
+# environments/dev.toml
+name = "Development"
+
+[vars]
+base_url = "http://localhost:8080"
+
+[secrets]
+# Names only. Values live in the OS keychain, or DISPATCHER_SECRET_TOKEN in CI.
+token = { description = "API token for dev" }
 ```
+
+Variables resolve from `--var`, then `.dispatcher/local.toml`, then secrets,
+then the environment, then the manifest. An unresolved variable fails the send
+and names every missing variable; Dispatcher never sends `{{token}}` literally.
+Saves keep your comments and key order. Full details:
+[ARCHITECTURE.md §5](ARCHITECTURE.md#5-workspace-file-format).
+
+## One daemon, many clients
+
+Dispatcher can run as a per-user background daemon that owns the open
+workspaces, the action registry, responses and background jobs. The app and the
+CLI are clients of it over a local socket (JSON-RPC, user-only permissions), so
+a `dispatch run` in your terminal shows up live in the app window, and the
+daemon's file watcher turns hand edits and `git pull`s into the same events.
+
+```sh
+dispatch daemon start      # in the background; `status` and `stop` manage it
+dispatch daemon run -v     # or in the foreground, with logs
+```
+
+The daemon is optional. Without one, the CLI and the app run everything
+in-process ("embedded"); the CLI never starts a daemon unless you pass
+`--daemon`, and in CI (`$CI` set) it always runs embedded. See
+[ARCHITECTURE.md §2b](ARCHITECTURE.md#2b-process-model-one-daemon-many-clients).
+
+## Use in CI
+
+In CI there is no keychain, so secrets come from `DISPATCHER_SECRET_<NAME>`
+environment variables (the name uppercased). A GitHub Actions job that runs a
+whole workspace against an environment `environments/ci.toml`:
+
+```yaml
+jobs:
+  api-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: Install dispatch
+        run: cargo install --locked --git https://github.com/keanuharrell/dispatcher dispatcher-cli
+      - name: Run API requests
+        run: dispatch run . --env ci
+        env:
+          DISPATCHER_SECRET_TOKEN: ${{ secrets.API_TOKEN }}
+```
+
+Prebuilt binaries (and a setup action) are planned, which will make the install
+step fast. Add `--output json` for a machine-readable report.
+
+## Everything is an action
+
+Every capability is an action with an id, JSON schemas for its input and output
+and a side-effect level (`read`, `write`, `external`). The app's command
+palette, keybindings and the CLI all go through the same registry, and the CLI
+can call any of them directly:
+
+```sh
+dispatch actions list                    # id, side effect, title (--json for full schemas)
+dispatch call request.get --input '{"id":"users/list-users"}'
+dispatch call request.create --input '{"folder":"users","name":"Get user","url":"{{base_url}}/users/1"}'
+dispatch call request.send --input '{"id":"users/list-users","env":"dev"}'
+```
+
+In M2 the same registry is exposed over MCP, so any MCP-capable agent gets
+these actions as tools, with an approval policy and an audit log for every
+non-UI caller.
 
 ## Roadmap
 
 | Milestone | Scope |
 |-----------|-------|
-| **M1** | Workspace format, action registry, HTTP direct mode, `dispatch run` CLI, desktop app with editor, response viewer and command palette |
+| **M1** ✅ | Workspace format, action registry, HTTP direct mode, `dispatch` CLI and daemon, desktop app with editor, response viewer and command palette |
 | M2 | Agent panel; MCP server (expose actions) and client (consume tools) |
 | M3 | cURL/HAR import, Chrome extension: capture, cookie sync, in-page requests |
 | M4 | Impersonated mode (browser TLS/HTTP2 fingerprints), CDP agent-driven browsing |
@@ -50,18 +195,16 @@ dispatch run users/create-user --env dev
 | M6 | Containers module (Docker/Podman) |
 | M7 | Stable WASM component plugin API |
 
-Impersonated and in-page modes are meant for your own applications and for authorized testing.
+Impersonated and in-page modes are meant for your own applications and for
+authorized testing. See [CHANGELOG.md](CHANGELOG.md) for what shipped and
+[ARCHITECTURE.md](ARCHITECTURE.md) for the design.
 
-## Building
+## Contributing
 
-```sh
-cargo run -p dispatcher-app      # desktop app
-cargo run -p dispatcher-cli      # `dispatch` CLI
-```
-
-Building needs the Rust toolchain pinned in `rust-toolchain.toml`, which rustup installs automatically. On Linux, also install the [GPUI system packages](https://gpui.rs/docs/platforms/linux).
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
+Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) (dev
+setup, crate boundaries, DCO sign-off) and the
+[good first issues](https://github.com/keanuharrell/dispatcher/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
+Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

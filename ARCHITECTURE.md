@@ -47,8 +47,10 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 ```
 crates/
   dispatcher-core/      model, workspace I/O, interpolation, action registry, events, secrets trait. No UI, no HTTP client.
-  dispatcher-http/      transports (Direct now; Impersonated later behind a feature), registers request.send
+  dispatcher-http/      transports (Direct now; Impersonated later behind a feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
+  dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
+  dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
@@ -73,12 +75,214 @@ Dependency direction (arrows point at dependencies):
 cli ─┐
 app ─┼─> host ─> http ─> core
      │        └─> (agent, mcp, ... later) ─> core
+cli ───> daemon ─> host, protocol
+cli, app ─> protocol ─> core
 ```
 
 - `core` depends on no other workspace crate.
 - `http` depends only on `core`.
 - `app` must not reach past `host` into module internals for behavior. It may
   use `core` model types for rendering.
+
+## 2b. Process model: one daemon, many clients
+
+Dispatcher runs as a long-lived per-user **daemon** (`dispatch daemon run`;
+a separate `dispatcherd` binary may come later). It owns:
+- the open workspaces
+- the action registry
+- the response store
+- background jobs (monitors, long streams, agent runs, container log tails)
+- the event bus
+
+Every interface is a client of the daemon:
+
+```
+ GPUI window(s) ─┐
+ dispatch CLI ───┤  JSON-RPC 2.0 over a local socket       ┌──────────────── daemon ────────────────┐
+ MCP stdio shim ─┼────────────────────────────────────────▶│ Host: registry · jobs · workspaces ·   │
+ other tools ────┘   (invoke · subscribe · jobs)           │ event bus · secrets · transports       │
+ MCP clients ───── streamable HTTP on 127.0.0.1 ──────────▶│ (+ file watcher per open workspace)    │
+                                                           └────────────────────────────────────────┘
+```
+
+- **Multi-instance.** One daemon per user serves any number of clients and any
+  number of open workspaces, each keyed by its root path.
+  - Several app windows, a CLI in a terminal and an agent over MCP can share
+    the same workspace at the same time.
+  - Every change is broadcast as an event, so all windows update live.
+  - A file watcher turns manual edits and `git pull`s into the same events.
+- **Concurrent writers.** Files carry a content-hash `Revision`.
+  `request.update` accepts an expected revision and returns a `conflict` error
+  instead of silently overwriting.
+- **Background jobs.** Any action can run detached: `invoke` with `detach: true`
+  returns a `job_id`. Actions marked `long_running` report progress and logs.
+  `job.list`, `job.get`, `job.cancel` and `job.logs` are ordinary actions, so
+  agents and the CLI manage jobs the same way the UI does.
+- **Lifecycle.**
+  - The daemon starts on demand: the app or CLI spawns it if its socket isn't
+    answering, the way Docker and Gradle work.
+  - A lock file makes sure only one daemon runs per user. Later, it can also
+    be installed as a login item, LaunchAgent or systemd user service.
+  - It keeps running while jobs or clients exist, and can exit after an idle
+    timeout.
+  - `dispatch daemon start|stop|status` manage it.
+- **Embedded mode.** CI and one-shot scripts shouldn't need a daemon.
+  - `Host` is an ordinary library type. `dispatch --no-daemon` runs everything
+    in-process. That is also the default when `CI` is set or no daemon is
+    running: without `--daemon`, the CLI uses a daemon only if one already
+    answers, and never starts one (§8).
+  - Clients program against one `Backend` trait with two implementations,
+    `InProcess(Host)` and `Remote(Client)`. Behavior is identical either way,
+    because both go through `Registry::invoke`.
+- **Protocol** (`dispatcher-protocol` crate):
+  - JSON-RPC 2.0 framed as newline-delimited JSON, over a Unix domain socket
+    in a user-only directory (mode 0700). Windows will use a named pipe in a
+    later milestone; until then the transport is `cfg(unix)`.
+  - Methods: `initialize` (client name and kind, which yields the `Caller`),
+    `actions.list`, `actions.invoke`, `jobs.*`, `events.subscribe`. Events
+    arrive as notifications. See "Wire protocol" below.
+  - It is versioned in `initialize`.
+  - The MCP server is a thin adapter over the same Host:
+    - stdio: `dispatch mcp` proxies to the daemon, auto-starting it.
+    - HTTP: the daemon serves streamable HTTP on 127.0.0.1, with a bearer
+      token stored in the keychain.
+- **Security.**
+  - The socket is reachable only by the same OS user.
+  - Each connection declares a client kind. The approval policy and audit log
+    apply per `Caller`, so an MCP client is never treated as the UI.
+  - The local HTTP endpoint requires the token and rejects non-loopback origins
+    (DNS-rebinding protection).
+
+Crates added by this model:
+- `dispatcher-protocol`: wire types, plus a client with an auto-spawn helper.
+- `dispatcher-daemon`: socket server, lifecycle and file watching, built on
+  `dispatcher-host`.
+
+The CLI and the app depend on `protocol` (remote) and `host` (embedded).
+The CLI also depends on `daemon`, because the daemon process is
+`dispatch daemon run`.
+
+### Daemon lifecycle (as built, M1)
+
+`dispatcher_daemon::run(DaemonConfig, Host)` (or `run_blocking(config)`,
+which builds a multi-threaded runtime and a default `Host` on it with
+`HostBuilder::with_handle`):
+
+1. **Socket directory.** `prepare_socket_dir` (mode 0700, owned by us).
+2. **Single instance.** An advisory lock (std `File::try_lock`, i.e. `flock`)
+   on the socket path with a `.lock` extension (`daemon.lock` next to the
+   default `daemon.sock`). The holder writes its pid into it. If the lock is
+   held, `run` fails with `DaemonError::AlreadyRunning { pid }` and never
+   touches the socket. The OS drops the lock when the process dies, so a
+   crash leaves no stale lock; the file itself stays.
+3. **Stale socket.** Only after taking the lock, an existing socket file is
+   removed (its daemon must be dead). Then bind, and chmod the socket 0600.
+4. **Serve** with `serve_with_config`, the `Host` as `Arc<dyn Backend>`.
+   `ServerConfig::stats` (`ServerStats`) exposes the live client count.
+5. **Background tasks:**
+   - **File watcher** (`notify`, FSEvents on macOS, inotify on Linux). Each
+     open workspace root is watched recursively. `WorkspaceOpened` events
+     (plus a 1 s reconcile, which also unwatches closed workspaces) add
+     roots. Raw events are batched for 100 ms from the first one, then
+     applied on the blocking pool: a changed `.toml` is reloaded with
+     `Workspace::reload_file` under the workspace's write lock.
+     `.dispatcher/`, `.git/`, atomic-write temp files (`.<name>.tmp-*`) and
+     non-toml files are ignored; a directory event under `requests/` or
+     `environments/` reloads every file loaded from or now in it.
+     - An event is emitted only if the reload changed what is loaded: the
+       request's revision (`RequestChanged`), or the environment or manifest
+       value (`WorkspaceChanged { workspace_id, path }`). The daemon's own
+       saves already updated memory and emitted their event, so the watcher
+       stays silent for them: no duplicates.
+     - Not covered: `folder.toml` (folders aren't loaded yet) and
+       `.dispatcher/local.toml` (per-user, ignored on purpose).
+   - **Job GC.** Finished jobs are forgotten `job_retention` (default 1 h)
+     after they finish (`JobManager::remove_finished_before`).
+   - **Idle timer.** With no connected clients and no queued or running
+     jobs for `idle_timeout` (default 30 min, `None` = never), the daemon
+     exits.
+   - **Signals.** SIGINT and SIGTERM exit cleanly; SIGHUP is ignored so a
+     daemon started from a terminal survives it closing.
+6. **Exit** (signal, `daemon.shutdown`, idle): the server stops accepting
+   and cancels in-flight non-detached requests; then running jobs are
+   cancelled (logged at info, 2 s grace), and the socket file is removed.
+
+**Spawning.** `dispatch daemon start` (and any command that auto-starts the
+daemon, through `dispatcher_cli::daemon_spawn::connect_or_start`) runs
+`<current exe> daemon run --detached --socket <path>` in its own process
+group (`process_group(0)`; `setsid` would need `unsafe` in `pre_exec`), with
+stdin/stdout on `/dev/null` and stderr appended to the log file. It then
+waits up to 5 s via `connect_or_spawn`. A reaper thread waits on the child
+so a long-lived parent (the app) never keeps a zombie.
+
+**Logging.** `tracing` to stderr in the foreground. Detached, to the socket
+path with a `.log` extension (`daemon.log`), truncated once it passes
+10 MiB. `RUST_LOG` overrides `-v`.
+
+### Wire protocol
+
+`dispatcher-protocol` depends only on `dispatcher-core`.
+
+- **Framing.** One JSON-RPC 2.0 message per line. A message is capped at
+  64 MiB on both sides. An oversized request gets a `-32004` error with
+  `id: null` and the server skips to the next line. A response that would be
+  oversized is replaced by a `-32004` error for its id. Batches aren't
+  supported.
+- **Handshake.** `initialize` must be the first request (anything else gets
+  `-32001`), and it can't be sent twice (`-32002`).
+  - `protocol_version` is a major version, and any value other than the
+    server's is rejected with `-32003`. Additive changes don't bump it.
+  - The connection's `Caller` comes from `client.kind` and `client.name`:
+    `ui`, `cli` and `mcp` map to the variant of the same name, `agent` maps to
+    `Agent { session: name }`, and `other` maps to
+    `Mcp { client: "other:<name>" }`, the least trusted caller.
+  - Every invocation on the connection runs as that caller. There is no way
+    to pass another caller.
+- **Concurrency.** Every request runs on its own task, so responses can
+  arrive out of order and are matched by id.
+  - When a connection closes, its in-flight `actions.invoke` calls are
+    cancelled. Detached jobs keep running.
+  - `$/cancelRequest { id }` cancels a single call.
+- **Errors.** Standard JSON-RPC codes are used, plus `-32000`, whose `data` is
+  the `ActionError` `{ code, message, details? }`.
+- **`Backend` trait.** Clients program against `Backend`.
+  - `RegistryBackend` (registry + `Spawner`) and `Client` implement it, and
+    the host will too. `serve(listener, Arc<dyn Backend>, shutdown)` exposes
+    any implementation on a socket.
+  - Every method returns a `'static` `BoxFuture`, including `jobs` and
+    `spawn_job`. Over the socket each call is a round trip, and a sync
+    signature would block a thread (fatal on GPUI's executor).
+  - In-process implementations return ready futures.
+- **Socket path.**
+  - `$DISPATCHER_SOCKET` takes priority if it is set.
+  - Otherwise the path is `~/Library/Application Support/dispatcher/daemon.sock`
+    on macOS and `$XDG_RUNTIME_DIR/dispatcher/daemon.sock` on other Unix.
+  - If the path is unavailable or longer than 103 bytes (the `sun_path`
+    limit), it falls back to `<tmp>/dispatcher-<uid>/daemon.sock`.
+  - `prepare_socket_dir` creates the directory with mode 0700. It refuses a
+    directory owned by someone else.
+  - `connect_or_spawn(path, spawn)` connects. If that fails, it calls `spawn`
+    and retries with backoff for about 5 s.
+
+| method | params | result |
+|---|---|---|
+| `initialize` | `{ protocol_version, client: { name, kind: ui\|cli\|mcp\|agent\|other, version } }` | `{ protocol_version, server: { name, version, pid }, capabilities: { events, detach, cancel_request, max_message_bytes }, caller }` |
+| `actions.list` | none | `[ActionSpec]` |
+| `actions.invoke` | `{ action, input?, detach? }` | the output (or a `-32000` error); `{ job_id }` if `detach` |
+| `jobs.list` | none | `[Job]` |
+| `jobs.get` | `{ job_id }` | `Job` or `null` |
+| `jobs.cancel` | `{ job_id }` | `{ cancelled }` |
+| `events.subscribe` | `{ types?: [event type] }` (a repeat replaces the filter) | `{}` |
+| `events.unsubscribe` | none | `{}` |
+| `daemon.status` | none | `{ server, uptime_ms, clients, open_workspaces, jobs_running }` |
+| `daemon.shutdown` | none | `{}`, after which the server stops |
+| `$/cancelRequest` (client notification) | `{ id }` | none |
+| `event` (server notification) | an `Event`, `{ "type": ..., ... }` | none |
+| `events.lagged` (server notification) | `{ missed }` | none |
+
+The last notification goes to a subscriber that reads too slowly. Once its
+outgoing queue fills, the broadcast channel drops events for it, and it gets
+`events.lagged` instead of being disconnected.
 
 ## 3. Async model
 
@@ -89,6 +293,19 @@ app ─┼─> host ─> http ─> core
 - **The host owns one multi-threaded tokio runtime.** It exposes
   `Host::invoke(...)`, which spawns on that runtime and returns a future that
   any executor can await.
+  - `HostBuilder::with_handle(Handle)` uses an existing runtime instead (the
+    daemon, async tests); the host then never shuts it down.
+  - An owned runtime is shut down with `shutdown_background` when the last
+    `Host` clone drops. That never blocks, so it is safe even inside an async
+    task, and pending `invoke` futures resolve to `cancelled`.
+  - The work runs whether or not the returned future is polled. Dropping the
+    future doesn't cancel it; pass a `CancellationToken` in the `Invocation`.
+  - Handlers do small synchronous file I/O (workspace load and save). On a
+    multi-threaded runtime, local actions (side effect `read` or `write`, not
+    `long_running`) run on tokio's blocking pool, via `spawn_blocking` plus
+    `Handle::block_on`. `external` and long-running actions, and every
+    background job, run as ordinary tasks.
+  - Jobs use `TokioSpawner`, the host's `Spawner`.
 - **GPUI runs its own executor, not tokio.** The app calls host actions from
   `cx.spawn` and awaits the returned future. The future is a oneshot receiver,
   so awaiting it doesn't depend on which runtime polls it. Results come back
@@ -105,6 +322,7 @@ pub struct ActionSpec {
     pub title: String,              // "Send Request" (palette label)
     pub description: String,        // for agents / MCP tool descriptions
     pub side_effect: SideEffect,
+    pub long_running: bool,         // hint: run as a background job
     pub input_schema: serde_json::Value,   // JSON Schema 2020-12, generated by schemars
     pub output_schema: serde_json::Value,
 }
@@ -112,15 +330,32 @@ pub struct ActionSpec {
 /// Typed definition; most actions are written this way.
 pub trait Action: Send + Sync + 'static {
     const ID: &'static str;
+    const TITLE: &'static str;
+    const DESCRIPTION: &'static str;
     const SIDE_EFFECT: SideEffect;
-    type Input: DeserializeOwned + JsonSchema + Send;
-    type Output: Serialize + JsonSchema + Send;
-    fn title() -> &'static str;
-    fn description() -> &'static str;
+    type Input: DeserializeOwned + JsonSchema + Send + 'static;
+    type Output: Serialize + JsonSchema + Send + 'static;
     fn run(&self, cx: ActionContext, input: Self::Input) -> BoxFuture<'static, Result<Self::Output, ActionError>>;
 }
 ```
 
+- **Title and description are consts**, like the id. They are static text,
+  and consts let `ActionSpec::of::<A>()` build the spec without an instance.
+- **Schemas are inlined.** schemars runs with `inline_subschemas = true`, so a
+  root schema has no `$ref` or `$defs` (only recursive types keep `$defs`).
+  MCP clients and LLM tool APIs often don't resolve references. Input schemas
+  use the deserialize contract and output schemas the serialize contract. An
+  input schema's root must be `"type": "object"` (an MCP `inputSchema`), and
+  registration rejects anything else.
+- **`ActionContext`** gives a handler the shared `Services` (a type map of
+  `Arc<dyn Any + Send + Sync>` filled while the registry is built;
+  `cx.service::<T>()` returns `internal` when one is missing), the `Caller`,
+  the event bus and a `CancellationToken` (a `tokio::sync::watch` flag).
+- **Building.** `Registry::builder().service(x).policy(p).audit(a).events(bus)`,
+  then `register(action)` / `register_dynamic(spec, handler)` on the builder,
+  then `build()`, which returns an immutable `Arc<Registry>`. Duplicate ids,
+  bad ids and schemas that don't compile are `RegistryError`s. Validators are
+  compiled once, at registration.
 - **Two ways to register.** `registry.register(impl Action)` covers typed
   actions. `registry.register_dynamic(spec, handler)` covers actions whose
   schema is only known at runtime: MCP client tools and WASM plugins.
@@ -131,26 +366,60 @@ pub trait Action: Send + Sync + 'static {
   1. Look up the action.
   2. Validate the input against its schema with `jsonschema` (no default
      features).
-  3. Ask the **approval policy**. `Caller` is `Ui`, `Cli`, `Agent{..}` or
-     `Mcp{..}`. The policy sees the caller, the spec and the input, and returns
-     `Allow`, `Deny(reason)` or `AskUser(prompt)`.
+  3. Ask the **approval policy**. `Caller` is `Ui{client}`, `Cli{client}`,
+     `Agent{session}` or `Mcp{client}`. Every variant names its client,
+     because one long-lived daemon serves many app windows, CLI processes and
+     MCP clients. The policy sees the caller, the spec and the input, and returns
+     `Allow`, `Deny(reason)` or `Ask(prompt)`. In M1, `Ask` becomes an
+     `approval_required` error.
      - In M1 the policy allows `Ui` and `Cli` and denies everything else.
      - M2 adds the interactive policy and the approval UI.
   4. Run the handler.
   5. Emit `Event::ActionCompleted` / `ActionFailed`.
   6. Append to the **audit sink** (a trait; a no-op in M1, a JSONL file in
-     `.dispatcher/audit/` once agents exist).
-- **Typed convenience.** `host.call::<SendRequest>(input)` serializes the input
+     `.dispatcher/audit/` once agents exist). Every invocation is recorded,
+     including failures at any step. The input is recorded unredacted, so a
+     sink that persists records must mask sensitive fields itself.
+
+  In debug builds the handler's output is also validated against the output
+  schema; a mismatch is an `internal` error.
+- **Typed convenience.** `registry.invoke_typed::<SendRequest>(input, caller)`
+  (and `host.call::<SendRequest>(input)` on top of it) serializes the input
   and goes through the same pipeline, so Rust callers can't bypass validation,
   policy or audit.
 - **Errors.** `ActionError` has a stable `code`, a `message` and optional
-  `details: Value`. Codes are `not_found`, `invalid_input`, `denied`, `failed`,
-  `cancelled` and `transport`. Agents and MCP get the same structured error.
-- **Events.** The host has a `tokio::sync::broadcast` bus. Events include
-  `WorkspaceOpened`, `RequestChanged{id}`, `ResponseReceived{request_id, response_id}`
-  and `ActionCompleted{..}`. The app subscribes to the bus and refreshes the
-  views those events affect. This is also how the app picks up changes made by
-  the agent or an MCP client later.
+  `details: Value`. Codes are `not_found`, `invalid_input` (details: a list of
+  `{path, message}`), `denied`, `approval_required`, `failed`, `cancelled`,
+  `transport`, `internal`, `unsupported` and `conflict` (details:
+  `{id, current_revision}`). Agents and MCP get the same structured error.
+- **Cancellation.** Every `Invocation` carries a `CancellationToken`. The
+  registry races the handler future against it and drops the future on
+  cancellation (`cancelled` error). Handlers can also await `cx.cancelled()`.
+- **Jobs.** `Registry::spawn_job(invocation, &spawner)` returns a `JobId` at
+  once and runs the same pipeline in the background.
+  - The core stays runtime-agnostic: the `Spawner` trait
+    (`fn spawn(&self, BoxFuture<'static, ()>)`) is implemented by the host
+    with tokio.
+  - The `JobManager` (`registry.job_manager()`) tracks each job's state
+    (`Queued | Running | Succeeded(Value) | Failed(ActionError) | Cancelled`),
+    its caller and its timestamps, and offers `job(id)`, `jobs()`,
+    `cancel(id)` and `remove_finished()`.
+  - A handler reports through `cx.progress(ProgressUpdate { message, fraction })`
+    and `cx.log(level, msg)`. These emit `JobProgress` / `JobLog` when the call
+    runs as a job and do nothing otherwise.
+  - `ActionSpec.long_running` (`const LONG_RUNNING` on the trait, default
+    false) tells clients to prefer a job over awaiting the call inline.
+- **Events.** The host has a `tokio::sync::broadcast` bus (capacity 1024).
+  - The `Event` enum is `#[non_exhaustive]` and serializes as
+    `{"type": "...", ...}` for the wire.
+  - Events include `WorkspaceOpened{workspace_id, root}`,
+    `RequestChanged{workspace_id, id}`,
+    `ResponseReceived{workspace_id, request_id, response_id}`, `ActionCompleted{..}` /
+    `ActionFailed{..}`, and `JobStarted` / `JobProgress` / `JobLog` /
+    `JobFinished`.
+  - The app subscribes to the bus and refreshes the views those events affect.
+    This is also how the app picks up changes made by the agent or an MCP
+    client later.
 - **GPUI integration.** GPUI actions are Rust types registered at compile time,
   while ours are dynamic. They are bridged by one GPUI action:
 
@@ -170,20 +439,74 @@ pub trait Action: Send + Sync + 'static {
 
 ### M1 actions
 
+All of these live in `dispatcher_core::actions`. `actions::register(&mut builder)`
+installs the `Workspaces`, `ResponseStore`, `Transports` and `Arc<dyn SecretStore>`
+services (keeping any the host inserted first) and registers them. The secret
+store service is keyed by the type `Arc<dyn SecretStore>`, so the host installs
+the keychain chain with
+`builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(store))`; without one,
+an empty `MemorySecretStore` is used (headless, tests).
+
 | id                | effect   | input                                         | output                      |
 |-------------------|----------|-----------------------------------------------|-----------------------------|
-| `workspace.open`  | read     | `{ path }`                                    | workspace summary + tree    |
-| `request.create`  | write    | `{ folder?, name, method?, url? }`            | `{ id, request }`           |
-| `request.update`  | write    | `{ id, patch: RequestPatch }`                 | `{ request }`               |
-| `request.send`    | external | `{ id, env?, vars?, overrides?: RequestPatch }` | `{ response_id, summary }` |
-| `response.get`    | read     | `{ response_id? , request_id? , body?: "none" \| "text" \| "base64", max_bytes? }` | `Response` |
+| `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name}], diagnostics }, tree }` |
+| `workspace.list`  | read     | `{}`                                          | `{ workspaces: [{ id, name, root, request_count }] }` |
+| `request.get`     | read     | `{ workspace?, id }`                          | `{ request, revision }`     |
+| `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
+| `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
+| `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
+| `request.send`    | external, long-running | `{ workspace?, id, env?, vars?: {name: value}, overrides?: RequestPatch }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms }` |
+| `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated` |
 
+- **Many workspaces.** The `Workspaces` service holds every open workspace,
+  keyed by canonical root, each behind a `std::sync::RwLock` (no extra
+  dependency; its `!Send` guards can't be held across an `.await`). Actions
+  take `workspace: Option<String>`, an id (the manifest `id`) or a path. When
+  it's omitted and exactly one workspace is open, that one is used; otherwise
+  the error is `invalid_input` and lists the open workspaces.
+- **Request handlers re-read the file first,** under the workspace lock, so
+  outside edits (by hand, `git pull`, an agent editing files) are seen before
+  a file watcher exists, and announced with `RequestChanged`.
+- **`request.create` derives the id** as `folder/slugify(name)`, appending
+  `-2`, `-3`, … on collision (a broken file on disk also counts).
 - **`request.update` takes a patch, not the whole request.** Agents and the UI
-  can then change one field without racing each other.
-- **Field-by-field patches.** `RequestPatch` sets fields individually and gives
-  explicit `set`/`remove` operations for headers and query params.
+  can then change one field without racing each other. With
+  `expected_revision`, a stale revision is a `conflict` error carrying
+  `current_revision`. Without it, the patch applies on top of what is on disk.
+- **Field-by-field patches.** `RequestPatch` fields are all optional: `name`,
+  `method`, `url`, `mode` and `body` replace; `settings` merges field by field
+  (`null` resets one); `headers` and `query` take ops applied in order:
+  `{op:"set", name, value, enabled?}` replaces every entry with that name in
+  place of the first (headers match case-insensitively) or appends,
+  `{op:"remove", name}` and `{op:"replace_all", items}`.
+- **`request.send` lives in core,** not in `dispatcher-http`. It needs
+  interpolation, secrets, workspaces and the response store, which are all
+  core. The HTTP crate only provides `Transport` implementations and installs
+  them into the `Transports` service (`builder.get_service::<Transports>()`).
 - **`request.send` with overrides** sends a modified request without saving it,
   which agents need.
+- **`request.send` steps.** Re-read the request file under the lock, apply
+  `overrides` to the copy, build the `Scope` (`env`, `vars`, secrets) and
+  release the lock; `prepare` (secrets are looked up here, outside the lock),
+  pick the transport by mode, send with the invocation's cancel token
+  (progress `sending`, `receiving`), store the response and emit
+  `ResponseReceived`. Output `url` is the final URL with secrets masked
+  (`PreparedRequest::redact`); the stored response's URLs and redirect hops
+  are masked the same way, so `response.get` can't leak them. Environment
+  files are not re-read before a send (only the request is).
+- **`request.send` errors.** Missing variables: `invalid_input`,
+  `details: { missing: [names] }` (every name at once). Unknown environment:
+  `invalid_input`, `details: { environment, available: [keys] }`. Bad
+  template or URL, `{{$env.X}}` not allowed: `invalid_input`. No transport for
+  the mode, unsupported `{{$name}}`: `unsupported`. Transport failure:
+  `transport`, `details: { kind }` (`dns`, `connect`, `tls`, `timeout`,
+  `too_many_redirects`, `invalid_request`, `other`), message masked.
+  Cancellation: `cancelled`. Secret store failure: `failed`. An HTTP 4xx/5xx
+  is a successful send.
+- **Responses.** The `ResponseStore` service keeps the last 20 per
+  (workspace, request), ids time-ordered (ULID-like). `response.get` text mode
+  is lossy UTF-8 (`body_encoding: "utf8" | "utf8_lossy"`), and truncation to
+  `max_bytes` (default 1 MiB) never splits a character.
 
 ## 5. Workspace file format
 
@@ -295,12 +618,48 @@ base_url = "https://api.dev.example.com"
 token = { description = "API token for dev" }
 ```
 
+### Saving and concurrent edits
+
+- **Comment-preserving merge.** A save serializes the value with `toml`, parses
+  that into a `toml_edit` document and merges it into the file's document:
+  tables merge key by key (absent keys removed, new keys appended), changed
+  scalars keep their old decor, unchanged values keep their exact text, and
+  arrays of tables merge element-wise when the length is unchanged (otherwise
+  they are replaced, keeping the comment above the first header). Saving an
+  unchanged value is byte-identical.
+- **Unknown keys are kept.** Keys the model doesn't know (hand edits, files
+  from a newer version) survive saves: the merge only removes keys the type
+  knows, a set derived per table from the type's JSON schema (`KnownKeys`,
+  following `$ref`s, `items`, enum variants and map `additionalProperties`).
+  Loading reports each unknown key as a `Diagnostic` with severity `warning`.
+  One limit: when an array of tables changes length it is replaced, so unknown
+  keys inside its entries are lost.
+- **Multi-line strings** are written as `'''` literals when the content allows
+  it (the `toml` serializer alone would pick `"""`).
+- **Revisions.** Several clients (windows, CLI, agents) and hand edits can touch
+  the same file. Every loaded request carries a `Revision`, a stable FNV-1a
+  64-bit hash of its bytes on disk. `save_request(id, request, expected)`
+  refuses with `Conflict { current }` when the file no longer has the
+  `expected` revision; `None` writes unconditionally (create).
+  `Workspace::reload_file(path)` refreshes one entry for a file watcher.
+- **Broken files don't block a workspace.** A request or environment file that
+  fails to parse becomes a diagnostic (path, line, column) and is skipped. A
+  missing or invalid `dispatcher.toml` is an error.
+
 ### Interpolation
 
 **Syntax.** `{{ name }}`, with whitespace around the name allowed. Write `\{{`
-for a literal `{{`. The `$` prefix (as in `{{$uuid}}`, `{{$timestamp}}`,
-`{{$env.HOME}}`) is reserved for built-in dynamic values; M1 parses it and
-reports "unsupported".
+for a literal `{{` (the only escape). Names match `[A-Za-z_][A-Za-z0-9_.-]*`;
+an unterminated `{{` or an invalid name is an error with its byte position.
+The `$` prefix (as in `{{$uuid}}`, `{{$timestamp}}`, `{{$env.HOME}}`) is
+reserved for built-in dynamic values; M1 parses it and reports "unsupported",
+except `{{$env.NAME}}`, which reads the process environment only when the
+`Scope` allows it (off by default). `core::interpolate::parse` returns
+segments with byte ranges, so the UI can highlight variables.
+
+Values are inserted verbatim: they are not interpolated recursively (a var
+whose value is `{{x}}` produces `{{x}}`) and not JSON-escaped. JSON bodies
+are not validated before sending; the editor shows JSON errors.
 
 **Where it applies.** Interpolation runs on the URL, query, headers, body
 content, form fields and auth (later). It happens in one place,
@@ -317,13 +676,27 @@ every missing name, never a request sent with `{{token}}` in it.
 4. Environment `[vars]`.
 5. Workspace `[vars]`.
 
+The environment is the one passed in, else the manifest's
+`default_environment`, else none; an unknown environment name is an error.
+Only secrets the environment declares are looked up, lazily (only names a
+request uses, so the keychain prompts only when needed). A declared secret
+with no stored value doesn't resolve: lookup falls through to the lower
+layers, and if nothing defines it, it is missing (never an empty string).
+
 **Secret masking.** Secret values are wrapped in a `Secret` type. Its `Debug`
-and `Display` are redacted, and `PreparedRequest` records which spans came from
-secrets so the UI, logs and the agent see `••••`.
+and `Display` are redacted, and `PreparedRequest.secret_values` lists every
+secret value that went into the request, so the UI, logs and the agent can
+mask them as `••••` (`PreparedRequest::redact`).
 
 ### Secrets
 
-Core defines `trait SecretStore { get, set, delete, list }`. The host installs
+Core defines `trait SecretStore { get, set, delete }` (plus `is_writable`),
+keyed by `SecretKey { workspace_id, environment, name }`. Core ships
+`MemorySecretStore`, `EnvSecretStore` (read-only; `DISPATCHER_SECRET_<NAME>`
+with the name uppercased and non-alphanumerics replaced by `_`) and
+`ChainSecretStore` (first hit wins; writes go to the first writable store).
+Listing is left out: keychains can't enumerate reliably, and the environment
+file already declares the names. The host installs
 the platform store through `keyring-core` 1.x and the per-platform crates
 (`apple-native-keyring-store`, `zbus-secret-service-keyring-store`,
 `windows-native-keyring-store`). We don't use the `keyring` crate's `v1`
@@ -333,6 +706,30 @@ injection.
 Fallback chain: the OS keychain, then `DISPATCHER_SECRET_*` env vars (CI, where
 there is no keychain). Tests use `keyring_core::mock::Store` or an in-memory
 `SecretStore`.
+
+How the host does it (`dispatcher-host`, `keychain.rs`):
+- `KeychainSecretStore` holds an explicit `Arc<keyring_core::CredentialStore>`
+  and creates entries with `Entry::new_in_store`. It never sets keyring-core's
+  process-wide default store, so tests pass `mock::Store` to
+  `KeychainSecretStore::with_store`.
+- The platform store is chosen by `cfg(target_os)`: `apple-native-keyring-store`
+  (feature `keychain`, login keychain), `zbus-secret-service-keyring-store`
+  (feature `rt-tokio-crypto-rust`, so no OpenSSL) and
+  `windows-native-keyring-store`. Other OSes get no keychain.
+- A missing entry is `Ok(None)`; deleting a missing entry is not an error.
+  Other errors become `SecretError::Backend`, built from keyring's `Display`,
+  which never includes the secret bytes.
+- If the platform store can't be opened (for example, headless Linux with no
+  D-Bus Secret Service), the host logs a warning and uses an env-only chain:
+  reads work through `DISPATCHER_SECRET_*`, and writes fail with
+  `NoWritableStore`. It never panics.
+- Keychain calls block (a D-Bus round trip, an unlock prompt). Inside a
+  multi-threaded tokio runtime they run under `block_in_place`; inside a
+  current-thread runtime they run on a scoped thread. This also keeps the
+  Linux store's own internal tokio runtime from being started inside ours.
+- The store is the registry service keyed by the type `Arc<dyn SecretStore>`
+  (`builder.insert_service::<Arc<dyn SecretStore>>(..)`); `request.send`
+  reads it with `cx.service::<Arc<dyn SecretStore>>()`.
 
 Browser cookies (M3) go in the same store, scoped per domain.
 
@@ -362,11 +759,39 @@ pub trait Transport: Send + Sync {
   platform verifier, plus HTTP/2 and gzip/brotli/zstd decompression.
   Decompression can be toggled so the raw response stays viewable.
   - Redirects follow the request's `follow_redirects` setting (limit 10).
-  - The model records every hop, using a custom policy that logs each
-    `Attempt`.
+  - `DirectTransport` turns reqwest's redirects off (`Policy::none()`) and
+    follows them itself, one hop at a time. A shared redirect-policy closure
+    can't tell concurrent requests apart; following by hand gives exact
+    per-request hops and lets one pooled client serve both settings.
+  - It follows the same rules as reqwest and browsers. 301/302/303 become `GET`
+    (`HEAD` stays) and drop the body and its content headers. 307/308 keep the
+    method and body. A cross-origin hop (scheme, host or port) strips
+    `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and
+    `WWW-Authenticate`. A redirect without `Location`, and other 3xx, is the
+    final response. The 11th redirect fails with `too_many_redirects`.
+  - `timeout_ms` bounds the whole send: all hops plus the final body.
+  - The default `User-Agent` is `dispatcher/<version>`, added only if the
+    request has none. Decoded bodies are capped at 512 MiB by default (`other`).
+  - **Error mapping**, checked in this order:
+
+    | reqwest error | `TransportErrorKind` |
+    |---|---|
+    | `is_timeout()` | `timeout` |
+    | `is_builder()`, bad URL/scheme/method/header | `invalid_request` |
+    | `is_dns()` | `dns` |
+    | a `rustls::Error` in the cause chain (looking inside `io::Error`s), else the innermost message mentions tls/certificate/handshake | `tls` |
+    | `is_connect()` | `connect` |
+    | redirect limit | `too_many_redirects` |
+    | cancellation token fired | `cancelled` |
+    | anything else, body over the cap | `other` |
+
+    Error messages have the request's secret values masked, because reqwest
+    puts the URL in its messages.
 - **Timing.** reqwest has no per-phase timing API, and connection pooling makes
   per-request phase timing ambiguous anyway.
-  - M1 records `total`, `ttfb` (until headers) and `download` (body).
+  - M1 records `total`, `ttfb` (until headers) and `download` (body). With
+    redirects, `ttfb` runs from the first hop's start to the final response's
+    headers.
   - The `Timing` struct has optional `dns`, `connect`, `tls` fields, already in
     the model, so the UI and the format are ready.
   - A later "trace" path fills them by opening a fresh connection with
@@ -406,42 +831,145 @@ pub trait Transport: Send + Sync {
     MB.
   - It ships breaking releases weekly, so all use of it stays inside
     `dispatcher-app/src/ui/`, which keeps the blast radius small.
+- **Backend.** `DispatcherApp` holds an `Api`: an `Arc<dyn Backend>` plus the
+  window's `Caller::Ui`. At startup the app connects to the daemon socket
+  (`default_socket_path()`, client kind `ui`, 800 ms budget, on a small
+  tokio runtime of its own that drives the client). If no daemon answers it
+  falls back to an embedded `Host` with keychain secrets. It doesn't spawn
+  the daemon yet. A status bar shows `daemon` or `embedded`.
+  - The UI never mutates state itself: every change is an `Invocation`
+    through the backend.
+- **Startup workspace.** The first CLI argument, else `DISPATCHER_WORKSPACE`,
+  else the last opened workspace (remembered in
+  `<config dir>/dispatcher/app.json`), else an empty state with an
+  "Open Workspace…" button (native directory prompt). The startup workspace
+  and its first request are read before the event loop starts, so the first
+  frame shows them.
 - **Structure.**
-  - `DispatcherApp` (root): holds the `Host` handle and the open workspace
-    snapshot, and subscribes to the host event bus.
-  - `Sidebar`: the workspace tree, virtualized.
-  - `RequestEditor`: method select, URL input, and tabs for query, headers,
-    body and settings. Edits are debounced into `request.update` calls.
-  - `ResponseViewer`: status, timing and size; tabs for Pretty (JSON editor,
-    read-only, folding), Raw (virtualized lines) and Headers.
-  - `CommandPalette`: lists `host.registry().specs()` plus UI actions, with a
-    fuzzy filter. If the chosen action needs input the UI can't infer, it opens
-    a small JSON-schema-driven form, or a JSON input as the M1 fallback.
-- **Keymap.** Defaults are defined in code as `KeyBinding`s. A user keymap JSON
-  file in the platform config directory loads in M2.
+  - `DispatcherApp` (root): the backend handle, the open workspace summary,
+    the environment select, the send in flight. It subscribes to backend
+    events:
+    - `RequestChanged` for the open workspace refreshes the tree
+      (`workspace.open` again, coalesced) and tells the editor;
+    - `ResponseReceived` for the open request (sent by the CLI, an agent,
+      another window) loads it into the viewer.
+  - `Sidebar`: the tree `workspace.open` returns, virtualized, with a
+    "New request" button (`request.create`).
+  - `RequestEditor`: method select, URL input, and tabs for query, headers
+    (rows with enable checkboxes) and body (none / json / text / form).
+    - Edits are debounced (400 ms) into `request.update`: a `RequestPatch`
+      diffed against the last saved request (lists replaced whole) with
+      `expected_revision`. The returned revision is kept.
+    - A `conflict` reloads the request and shows "Request changed on disk;
+      reloaded".
+    - An external change never clobbers unsaved typing: while an edit is
+      pending or a save is in flight, the reload waits until the save
+      completes. A reload whose revision equals the editor's is a no-op, so
+      the editor's own saves don't reset the inputs.
+    - Sending while a save is pending passes the unsaved patch as
+      `overrides`.
+  - `ResponseViewer`: status, time and size; tabs for Pretty (JSON
+    formatted on the background executor, shown in a read-only JSON editor;
+    non-JSON bodies show the raw text), Raw and Headers. `response.get` is
+    called with `body: "text"` and `max_bytes` 2 MiB; a truncated body shows
+    a notice. Send errors are rendered readably (missing variables by name,
+    transport errors by kind).
+  - `CommandPalette`: lists `backend.specs()` (title, id, side effect) plus
+    UI actions (Open Workspace, Toggle Sidebar, Focus URL), with our own
+    fuzzy filter (gpui-component's `Command` with local filtering off). A
+    chosen registry action gets `workspace`, `id` (for `request.*`),
+    `request_id`, `env` and `path` from context. If required fields are
+    still missing it opens a JSON input pre-filled with a skeleton of the
+    schema's required properties. The result or error is a notification.
+- **Keymap.** Defaults are defined in code as `KeyBinding`s: ⌘↵ is
+  `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
+  the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B
+  toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace. A user
+  keymap JSON file in the platform config directory loads in M2.
 - **Large responses.** Pretty-printing and parsing run on the background
-  executor. Bodies over 2 MiB open in the virtualized raw view first.
+  executor. The viewer fetches at most 2 MiB of a body and says when it is
+  truncated.
+- **gpui-component notes.** `InputState::set_value` emits no `Change`
+  event, which is what lets programmatic loads skip the save path.
+  Notifications and dialogs need the window to be wrapped in `Root`, tests
+  included.
 
 ## 8. CLI
 
 ```
-dispatch run <request-or-folder>... [--env NAME] [--var k=v]... [--workspace DIR]
-             [--fail-on-status 400] [--output human|json] [--parallel N]
-dispatch actions list [--json]               # the registry, with schemas
-dispatch call <action-id> [--input JSON|-]   # invoke any action headlessly
+dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
+             [--fail-on-status 400] [--output human|json] [--parallel N] [--show-body]
+dispatch init [DIR] [--name NAME]            # Workspace::init, then next steps
+dispatch actions list [--json]               # id, side effect, title; --json: full specs
+dispatch call <ACTION_ID> [--input JSON|-] [--detach] [--workspace DIR]
+dispatch jobs list [--json] | get <ID> | cancel <ID>
+dispatch daemon run [--idle-timeout SECS|never]   # the daemon, in the foreground
+dispatch daemon start [--idle-timeout SECS|never] # in the background; no-op if running
+dispatch daemon stop                         # daemon.shutdown, then wait for the socket to go
+dispatch daemon status [--json]              # pid, version, uptime, clients, workspaces, jobs
+# global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
-- **Workspace discovery.** The workspace is found by walking up from the current
-  directory to `dispatcher.toml`, or set with `--workspace`.
-- **Path arguments.** `run` accepts request ids, file paths or folder paths;
-  folders run in file order.
+- **Backend selection** (`backend::open_backend`, `BackendMode`; `-v` logs
+  the choice as `backend: ...`):
+  - default (`Auto`): embedded if `$CI` is set; else the daemon if one
+    answers on the socket, so the app sees CLI sends live; else embedded.
+    Auto never spawns a daemon: a one-shot command must not leave a
+    background process behind.
+  - `--daemon`: connect, or start the daemon and connect.
+  - `--no-daemon`: always embedded.
+  - The embedded host uses the default secret chain (keychain, then
+    `DISPATCHER_SECRET_*`). `DISPATCHER_SECRETS=env` skips the keychain
+    (CI, tests); the daemon always uses the default chain.
+- **Workspace discovery.** `--workspace DIR` (or a directory inside it),
+  else walking up from the current directory to `dispatcher.toml`. It is
+  opened with `workspace.open`; sends name it by root path, so several open
+  workspaces in the daemon never make the choice ambiguous.
+- **Targets.** A request id (`users/create-user`), a request file (any path
+  to `requests/**/*.toml`) or a folder (`users`, `requests/users`, `.` for
+  the whole workspace; recursive, in path order). Paths are resolved against
+  the current directory first, then the workspace root; anything else is
+  tried as an id or folder. Duplicates run once. An unknown target is a
+  usage error listing up to five close matches (edit distance, same last
+  segment, substring).
+- **Sending.** Each request is one `request.send { workspace, id, env, vars }`
+  (plus `response.get { body: "text", max_bytes: 65536 }` for `--show-body`).
+  `--parallel N` runs up to N at once through `buffered(N)`, so results are
+  printed in input order as soon as their predecessors are done. `--env` is
+  checked against the workspace's environments up front.
+- **Output.**
+  - Human: `✓ 200 GET  users/list-users  123 ms  1.2 KB`, `✗ 500 ...`,
+    `✗ ERR GET health  transport: connect: ...`, or
+    `✗ ERR ... missing variables: token` with a hint naming `--var` and
+    `DISPATCHER_SECRET_TOKEN`; then `N requests: a passed, b failed, c errored`.
+    Colors via `anstream`/`anstyle`: only on a TTY, never with `NO_COLOR`.
+  - JSON (`--output json`): one document,
+    `{ results: [{ id, method, ok, status?, http_version?, url?, timing?, duration_ms?,
+    body_size?, redirects?, response_id?, error?: ActionError, body?, body_truncated? }],
+    summary: { total, passed, failed, errors, duration_ms, exit_code,
+    fail_on_status, workspace, env, backend } }`. Errors before any send
+    (no workspace, unknown target) are plain text on stderr.
 - **Exit codes.**
-  - `0`: all requests succeeded.
-  - `1`: any request got a status ≥ `--fail-on-status` (default 400), or a
-    transport error.
-  - `2`: a usage or workspace error, such as a missing variable or a bad file.
+  - `0`: every request got a status < `--fail-on-status` (default 400).
+  - `1`: any request got a status ≥ `--fail-on-status`, or a transport (or
+    other runtime) error.
+  - `2`: a usage or workspace error: bad flags, no workspace, unknown target
+    or environment, or a send that failed with `invalid_input`/`not_found`
+    (missing variables, bad template). Wins over `1`.
+  - `3`: the daemon is not running (`daemon status`, `daemon stop`, `jobs`
+    without `--daemon`/`--no-daemon`).
 - **`actions list` and `call`** make the CLI a complete headless client of the
   registry, and a fallback interface for agents before MCP exists.
+  - `call` reads `--input` (or stdin with `-`; default `{}`). If the
+    action's input schema has a `workspace` property and the input has none,
+    the discovered workspace is opened and its root filled in.
+  - Output is JSON, pretty on a TTY. Errors are the `ActionError` as JSON on
+    stderr; exit 2 for `invalid_input` and `not_found`, else 1.
+  - `--detach` starts a job (`spawn_job`) and prints its id. It needs the
+    daemon (an embedded job would die with the process), so it is a usage
+    error otherwise. `jobs list|get|cancel` manage jobs.
+- **`init`** calls `Workspace::init` directly: creating a workspace has no
+  action yet (nothing is open to act on). An existing workspace is exit 2.
 
 ## 9. Security model (forward-looking)
 

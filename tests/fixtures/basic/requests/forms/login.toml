@@ -1,0 +1,19 @@
+name = "Log in"
+method = "POST"
+url = "{{base_url}}/login"
+
+[body]
+type = "form"
+
+[[body.fields]]
+name = "username"
+value = "ada"
+
+[[body.fields]]
+name = "password"
+value = "{{password}}"
+
+[[body.fields]]
+name = "remember"
+value = "true"
+enabled = false

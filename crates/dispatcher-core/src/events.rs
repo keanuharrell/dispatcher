@@ -1,0 +1,184 @@
+//! The event bus: a broadcast channel the app (and later the agent and MCP
+//! server) subscribe to so they can refresh whatever an action changed.
+//!
+//! Ids are plain strings here so this module doesn't depend on the workspace
+//! model types.
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+
+use crate::action::{Caller, ErrorCode, JobId, JobStatus, LogLevel};
+
+/// Capacity of the broadcast channel. A subscriber that falls this far behind
+/// gets `RecvError::Lagged` and should resynchronize from the source of truth.
+pub const EVENT_BUS_CAPACITY: usize = 1024;
+
+/// Something that happened. Serialized as `{ "type": "action_completed", ... }`
+/// for the wire (daemon clients), and deserialized by them. Non-exhaustive:
+/// new events are added freely, so match with a wildcard arm (and a client
+/// should skip a `type` it doesn't know).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum Event {
+    /// An action ran to completion.
+    ActionCompleted {
+        id: String,
+        caller: Caller,
+        duration_ms: u64,
+    },
+    /// An invocation failed at any stage (lookup, validation, policy, handler).
+    ActionFailed {
+        id: String,
+        caller: Caller,
+        code: ErrorCode,
+    },
+    /// A workspace was opened (not emitted when an already open workspace is
+    /// opened again).
+    WorkspaceOpened {
+        /// The workspace id (the manifest `id`).
+        workspace_id: String,
+        /// Canonical root directory.
+        root: String,
+    },
+    /// A request was created, updated or deleted. Re-fetch it with
+    /// `request.get`; `not_found` means it was deleted.
+    RequestChanged {
+        /// The workspace id (the manifest `id`).
+        workspace_id: String,
+        /// The request id, such as `users/create-user`.
+        id: String,
+    },
+    /// A workspace file other than a request changed on disk: the manifest
+    /// (`dispatcher.toml`) or an environment (`environments/<key>.toml`).
+    /// Emitted by the daemon's file watcher; re-fetch the workspace with
+    /// `workspace.open`.
+    WorkspaceChanged {
+        /// The workspace id (the manifest `id`, as it was when opened).
+        workspace_id: String,
+        /// The changed file, relative to the workspace root, with `/`
+        /// separators, such as `environments/dev.toml`.
+        path: String,
+    },
+    /// `request.send` stored a response. Fetch it with `response.get`.
+    ResponseReceived {
+        /// The workspace id (the manifest `id`).
+        workspace_id: String,
+        /// The request id, such as `users/create-user`.
+        request_id: String,
+        /// The stored response's id.
+        response_id: String,
+    },
+    /// A background job began running.
+    JobStarted {
+        job_id: JobId,
+        action: String,
+        caller: Caller,
+    },
+    /// Progress reported by a job's handler.
+    JobProgress {
+        job_id: JobId,
+        message: Option<String>,
+        fraction: Option<f32>,
+    },
+    /// A log line from a job's handler.
+    JobLog {
+        job_id: JobId,
+        level: LogLevel,
+        message: String,
+    },
+    /// A job ended. Fetch its result with `JobManager::job`.
+    JobFinished {
+        job_id: JobId,
+        status: JobStatus,
+        /// Set when the job failed or was cancelled.
+        error_code: Option<ErrorCode>,
+    },
+}
+
+/// A cloneable handle to the broadcast channel. Clones share the channel.
+///
+/// Works without a tokio runtime (it only uses `tokio::sync`).
+#[derive(Debug, Clone)]
+pub struct EventBus {
+    tx: broadcast::Sender<Event>,
+}
+
+impl EventBus {
+    /// A bus with [`EVENT_BUS_CAPACITY`].
+    pub fn new() -> Self {
+        let (tx, _rx) = broadcast::channel(EVENT_BUS_CAPACITY);
+        Self { tx }
+    }
+
+    /// A new receiver that sees every event emitted after this call.
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.tx.subscribe()
+    }
+
+    /// Sends `event` to every current subscriber. Having no subscriber is not
+    /// an error: the event is dropped.
+    pub fn emit(&self, event: Event) {
+        let _ = self.tx.send(event);
+    }
+
+    /// Number of live subscribers.
+    pub fn receiver_count(&self) -> usize {
+        self.tx.receiver_count()
+    }
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn emit_without_subscribers_is_fine() {
+        EventBus::new().emit(Event::RequestChanged {
+            workspace_id: "w".into(),
+            id: "r".into(),
+        });
+    }
+
+    #[test]
+    fn subscribers_receive_events() {
+        let bus = EventBus::new();
+        let mut rx = bus.subscribe();
+        let clone = bus.clone();
+        let opened = Event::WorkspaceOpened {
+            workspace_id: "w".into(),
+            root: "/w".into(),
+        };
+        clone.emit(opened.clone());
+        assert_eq!(rx.try_recv().unwrap(), opened);
+    }
+
+    #[test]
+    fn serializes_tagged() {
+        let event = Event::ActionFailed {
+            id: "test.echo".into(),
+            caller: Caller::Agent {
+                session: "s1".into(),
+            },
+            code: ErrorCode::Denied,
+        };
+        assert_eq!(
+            serde_json::to_value(&event).unwrap(),
+            json!({
+                "type": "action_failed",
+                "id": "test.echo",
+                "caller": {"kind": "agent", "session": "s1"},
+                "code": "denied"
+            })
+        );
+        let back: Event = serde_json::from_value(serde_json::to_value(&event).unwrap()).unwrap();
+        assert_eq!(back, event);
+    }
+}

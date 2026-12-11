@@ -1,0 +1,262 @@
+//! The only module that imports `gpui-component` (and its asset crate).
+//!
+//! gpui-component ships breaking releases weekly, so views import widgets from
+//! here. When its API moves, the fix happens in this module. Types the views
+//! must name (widget states, events) are re-exported rather than wrapped.
+
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    AnyView, App, AppContext as _, Context, Entity, FocusHandle, Hsla, ParentElement as _,
+    SharedString, Styled as _, Window, px,
+};
+
+use crate::present::{BadgeTone, StatusClass};
+
+pub use gpui_component::{
+    ActiveTheme, Icon, IconName, Root, Sizable, StyledExt, h_flex,
+    resizable::{h_resizable, resizable_panel, v_resizable},
+    v_flex,
+};
+
+pub use gpui_component::{
+    WindowExt,
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    command::{Command, CommandItem, CommandState},
+    input::{Editor, EditorState, Input, InputEvent, InputState},
+    list::ListItem,
+    notification::Notification,
+    select::{Select, SelectEvent, SelectState},
+    tab::{Tab, TabBar},
+    tree::{TreeItem, TreeState, tree},
+};
+
+/// The asset source that provides gpui-component's icons.
+pub fn assets() -> gpui_kit_assets::Assets {
+    gpui_kit_assets::Assets
+}
+
+/// Initializes the widget library and selects the dark theme.
+pub fn init(cx: &mut App) {
+    gpui_component::init(cx);
+    gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+}
+
+/// Wraps a window's root view in gpui-component's `Root`, which hosts
+/// notifications, dialogs and popovers.
+pub fn root(view: impl Into<AnyView>, window: &mut Window, cx: &mut App) -> Entity<Root> {
+    cx.new(|cx| Root::new(view, window, cx))
+}
+
+/// How a notification is styled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// Shows a transient notification in `window`.
+pub fn notify(
+    window: &mut Window,
+    kind: NoticeKind,
+    message: impl Into<SharedString>,
+    cx: &mut App,
+) {
+    let message = message.into();
+    let note = match kind {
+        NoticeKind::Info => Notification::info(message),
+        NoticeKind::Success => Notification::success(message),
+        NoticeKind::Warning => Notification::warning(message),
+        NoticeKind::Error => Notification::error(message),
+    };
+    window.push_notification(note, cx);
+}
+
+/// Opens `view` in a borderless dialog (the command palette) and focuses
+/// `focus` once it is mounted.
+pub fn open_view_dialog(view: AnyView, focus: FocusHandle, window: &mut Window, cx: &mut App) {
+    let focus_on_mount = Rc::new(Cell::new(true));
+    window.open_dialog(cx, move |dialog, _, _| {
+        let view = view.clone();
+        let focus = focus.clone();
+        let focus_on_mount = focus_on_mount.clone();
+        dialog
+            .close_button(false)
+            .p_0()
+            .w(px(560.))
+            .content(move |content, window, cx| {
+                if focus_on_mount.replace(false) {
+                    let focus = focus.clone();
+                    window.defer(cx, move |window, cx| focus.focus(window, cx));
+                }
+                content.child(view.clone())
+            })
+    });
+}
+
+/// Closes the top dialog.
+pub fn close_dialog(window: &mut Window, cx: &mut App) {
+    window.close_dialog(cx);
+}
+
+/// Called with the JSON dialog's text when the user presses Run.
+pub type OnRun = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// Opens a dialog with a JSON editor and Run / Cancel buttons. `on_run`
+/// gets the editor's text; the dialog closes after it.
+pub fn open_json_dialog(
+    title: SharedString,
+    hint: SharedString,
+    editor: Entity<EditorState>,
+    on_run: OnRun,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let focus_on_mount = Rc::new(Cell::new(true));
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if focus_on_mount.replace(false) {
+            let focus = gpui::Focusable::focus_handle(editor.read(cx), cx);
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+        let run_editor = editor.clone();
+        let on_run = on_run.clone();
+        dialog
+            .title(title.clone())
+            .w(px(560.))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        gpui::div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(hint.clone()),
+                    )
+                    .child(
+                        gpui::div()
+                            .h(px(220.))
+                            .child(Editor::new(&editor).h(gpui::relative(1.))),
+                    ),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("json-cancel")
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(Button::new("json-run").primary().label("Run").on_click(
+                        move |_, window, cx| {
+                            let text = run_editor.read(cx).value().to_string();
+                            window.close_dialog(cx);
+                            on_run(text, window, cx);
+                        },
+                    )),
+            )
+    });
+}
+
+/// The theme color for a method badge.
+pub fn badge_color(tone: BadgeTone, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match tone {
+        BadgeTone::Green => theme.green,
+        BadgeTone::Yellow => theme.yellow,
+        BadgeTone::Blue => theme.blue,
+        BadgeTone::Magenta => theme.magenta,
+        BadgeTone::Red => theme.red,
+        BadgeTone::Cyan => theme.cyan,
+        BadgeTone::Muted => theme.muted_foreground,
+    }
+}
+
+/// The theme color for a response status code.
+pub fn status_color(class: StatusClass, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match class {
+        StatusClass::Success => theme.success,
+        StatusClass::Redirect => theme.info,
+        StatusClass::ClientError => theme.warning,
+        StatusClass::ServerError => theme.danger,
+    }
+}
+
+/// A single-line input state with a placeholder and an initial value.
+pub fn text_input<V: 'static>(
+    placeholder: &'static str,
+    value: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<InputState> {
+    let value = value.into();
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .default_value(value)
+    })
+}
+
+/// A multi-line JSON code editor state.
+pub fn json_editor<V: 'static>(
+    value: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<EditorState> {
+    let value = value.into();
+    cx.new(|cx| {
+        EditorState::new(window, cx)
+            .language("json")
+            .line_number(true)
+            .folding(true)
+            .default_value(value)
+    })
+}
+
+/// A multi-line plain-text editor state with soft wrap, for raw bodies.
+pub fn plain_editor<V: 'static>(window: &mut Window, cx: &mut Context<V>) -> Entity<EditorState> {
+    cx.new(|cx| {
+        EditorState::new(window, cx)
+            .line_number(true)
+            .soft_wrap(true)
+    })
+}
+
+/// A select over owned labels (environments), starting at `selected`.
+pub fn string_select<V: 'static>(
+    labels: Vec<SharedString>,
+    selected: Option<usize>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<SelectState<Vec<SharedString>>> {
+    cx.new(|cx| {
+        SelectState::new(
+            labels,
+            selected.map(|row| gpui_component::IndexPath::default().row(row)),
+            window,
+            cx,
+        )
+    })
+}
+
+/// A select over a fixed list of labels, starting at `selected`.
+pub fn label_select<V: 'static>(
+    labels: Vec<&'static str>,
+    selected: usize,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<SelectState<Vec<&'static str>>> {
+    cx.new(|cx| {
+        SelectState::new(
+            labels,
+            Some(gpui_component::IndexPath::default().row(selected)),
+            window,
+            cx,
+        )
+    })
+}

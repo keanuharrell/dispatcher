@@ -8,7 +8,11 @@ Dispatcher is an AI-native, local-first developer workbench (HTTP client + LLM p
 cargo fmt --all                                            # format
 cargo clippy --workspace --all-targets -- -D warnings      # lint (also our "typecheck")
 cargo test --workspace                                     # tests
-cargo run -p dispatcher-cli -- run <request> --env dev     # CLI (binary name: dispatch)
+cargo run -p dispatcher-cli -- run <id|file|folder>... --env dev  # CLI (binary name: dispatch)
+cargo run -p dispatcher-cli -- init my-api                 # new workspace
+cargo run -p dispatcher-cli -- actions list                # every action; `call <id> --input JSON` invokes one
+cargo run -p dispatcher-cli -- daemon start|status|stop    # background daemon (--socket PATH for a private one)
+cargo run -p dispatcher-cli -- daemon run -v               # daemon in the foreground, logging to stderr
 cargo run -p dispatcher-app                                # desktop app
 ```
 
@@ -21,12 +25,16 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 - **`dispatcher-core`** is the workspace model, TOML I/O, interpolation, action registry, events, and the `SecretStore`, `Transport` and `Entitlements` traits.
   - No UI dependencies, no HTTP client, no tokio runtime (only `tokio::sync`).
   - It depends on no other workspace crate.
-- **`dispatcher-http`** holds the transports. It registers `request.send` and depends only on core.
+- **`dispatcher-http`** holds the transports and installs them into core's `Transports` service. It depends only on core. `request.send` itself is a core action (ARCHITECTURE.md §4).
 - **`dispatcher-host`** is the composition root: it builds the registry with every first-party module and owns the tokio runtime.
   - The CLI and the app create a `Host`. Neither assembles modules itself.
+- **`dispatcher-protocol`** is the daemon wire protocol, `Backend` trait, server loop and client. It depends only on core.
+- **`dispatcher-daemon`** is the daemon process (lock, socket lifecycle, file watcher, job GC, idle exit), built on host and protocol. `dispatch daemon run` is its entry point.
 - **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
   - They invoke actions through the host and must not reimplement behavior.
   - The app may import core model types for rendering.
+  - The CLI is clap derive with one module per subcommand under `src/commands/`. Commands that invoke actions get their `Arc<dyn Backend>` from `commands::open` / `backend::open_backend`: by default a running daemon if one answers, else an embedded `Host` (never auto-started; `--daemon` starts it via `daemon_spawn::connect_or_start`, `--no-daemon` forces embedded, `$CI` means embedded). Exit codes: 0 ok, 1 failed, 2 usage/workspace (including `invalid_input`/`not_found` action errors), 3 daemon not running.
+  - CLI tests run with `--no-daemon` and `DISPATCHER_SECRETS=env` (no keychain access), against wiremock.
 - **All mutation goes through actions.** If the UI needs to change something and no action does it, add the action (with schemas) first. This keeps the agent, MCP and CLI at parity with the UI.
 - **`gpui-component` stays inside `dispatcher-app/src/ui/`.** It churns weekly, so keep the blast radius small.
 
@@ -54,7 +62,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 ## Layout
 
 ```
-crates/dispatcher-{core,http,host,cli,app}/
+crates/dispatcher-{core,http,host,protocol,daemon,cli,app}/
 tests/fixtures/            shared fixture workspaces
 ARCHITECTURE.md            decisions and reasons
 ```

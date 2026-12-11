@@ -1,0 +1,20 @@
+name = "List users"
+method = "GET"
+url = "{{base_url}}/users"
+
+[[query]]
+name = "page"
+value = "1"
+
+[[query]]
+name = "per_page"
+value = "20"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"
+
+[[headers]]
+name = "X-Debug"
+value = "1"
+enabled = false

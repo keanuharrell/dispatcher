@@ -9,10 +9,60 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/keanuharrell/dispatcher"
 homepage = "https://dispatche.rs"
+readme = "README.md"
 publish = false
 
 [workspace.dependencies]
 # Added as crates start using them.
+base64 = "0.22"
+dirs = "6"
+bytes = "1"
+form_urlencoded = "1.2"
+futures = "0.3"
+indexmap = { version = "2.14", features = ["serde"] }
+jsonschema = { version = "0.65", default-features = false }
+percent-encoding = "2.3"
+schemars = { version = "1.2", features = ["indexmap2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3.27"
+thiserror = "2"
+tokio = { version = "1", default-features = false }
+toml = "1.2"
+toml_edit = "0.25"
+url = "2.5"
+uuid = { version = "1.29", features = ["v4", "serde"] }
+reqwest = { version = "0.13", features = ["gzip", "brotli", "zstd", "deflate"] }
+wiremock = "0.6"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# Daemon file watcher. No debouncer crate: the daemon batches events itself.
+notify = "9.0"
+# CLI (binaries may use anyhow).
+anyhow = "1"
+clap = { version = "4.6", features = ["derive", "env"] }
+assert_cmd = "2.2"
+predicates = "3.1"
+# CLI output: colors (degrade on non-TTYs and NO_COLOR) and suggestions.
+anstream = "1.0"
+anstyle = "1.0"
+strsim = "0.11"
+# OS keychain (dispatcher-host only). Not the `keyring` crate: its `v1`
+# feature installs the platform store itself and blocks mock injection.
+keyring-core = "1.1"
+apple-native-keyring-store = { version = "1.0", default-features = false }
+zbus-secret-service-keyring-store = { version = "1.0", default-features = false }
+windows-native-keyring-store = { version = "1.1", default-features = false }
+
+# GPUI is pre-1.0 and breaks between minors, so it is pinned exactly
+# (ARCHITECTURE.md §7).
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+# gpui-component's crates.io release targets a different GPUI copy; its main
+# moved to gpui 0.3.0, so pin a main revision until 0.14 ships. Only
+# dispatcher-app/src/ui/ may use it.
+gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "c4e62e5", features = ["tree-sitter"] }
+gpui-kit-assets = { git = "https://github.com/longbridge/gpui-kit", rev = "c4e62e5" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -23,3 +73,23 @@ unwrap_used = "warn"
 expect_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
+
+# Debug builds of GPUI apps are unusably slow unless the hot rendering, layout
+# and text crates are optimized. Copied from gpui-kit's root Cargo.toml,
+# keeping only packages in our dependency tree.
+[profile.dev.package]
+resvg = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+smol = { opt-level = 3 }
+gpui = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
+gpui_platform_apple = { opt-level = 3 }
+png = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
+tree-sitter = { opt-level = 3 }
+gpui_sum_tree = { opt-level = 3 }
+ropey = { opt-level = 3 }
+lsp-types = { opt-level = 3 }

@@ -1,0 +1,387 @@
+//! End-to-end tests: a real daemon on a temp socket, real clients, real file
+//! watching. Filesystem events can lag (macOS FSEvents by up to ~500 ms), so
+//! waits are generous and disk edits are retried until the watcher reports
+//! them.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use dispatcher_core::events::Event;
+use dispatcher_daemon::{DaemonConfig, DaemonError, run};
+use dispatcher_host::Host;
+use dispatcher_protocol::{Client, ClientInfo, ClientKind};
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use serde_json::json;
+use tempfile::TempDir;
+use tokio::task::JoinHandle;
+
+const READY_TIMEOUT: Duration = Duration::from_secs(5);
+const EVENT_TIMEOUT: Duration = Duration::from_secs(10);
+
+type Events = BoxStream<'static, Event>;
+
+struct Daemon {
+    socket: PathBuf,
+    task: JoinHandle<Result<(), DaemonError>>,
+    _dir: TempDir,
+}
+
+impl Daemon {
+    async fn start() -> Self {
+        Self::start_with(|_| {}).await
+    }
+
+    async fn start_with(adjust: impl FnOnce(&mut DaemonConfig)) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("daemon.sock");
+        let task = spawn_daemon(config(&socket, adjust));
+        wait_ready(&socket).await;
+        Self {
+            socket,
+            task,
+            _dir: dir,
+        }
+    }
+
+    async fn client(&self) -> (Client, Events) {
+        let client = Client::connect(&self.socket).await.unwrap();
+        client
+            .initialize(ClientInfo::new("daemon-test", ClientKind::Cli, "0"))
+            .await
+            .unwrap();
+        // Created before subscribing so nothing is missed.
+        let events = client.events();
+        client.subscribe_events(None).await.unwrap();
+        (client, events)
+    }
+
+    async fn stopped(self) -> Result<(), DaemonError> {
+        tokio::time::timeout(Duration::from_secs(10), self.task)
+            .await
+            .expect("daemon exits in time")
+            .expect("daemon task doesn't panic")
+    }
+}
+
+fn config(socket: &Path, adjust: impl FnOnce(&mut DaemonConfig)) -> DaemonConfig {
+    let mut config = DaemonConfig::new(socket);
+    config.handle_signals = false;
+    config.idle_timeout = None;
+    config.debounce = Duration::from_millis(50);
+    adjust(&mut config);
+    config
+}
+
+fn spawn_daemon(config: DaemonConfig) -> JoinHandle<Result<(), DaemonError>> {
+    let host = Host::builder()
+        .memory_secrets()
+        .with_handle(tokio::runtime::Handle::current())
+        .build()
+        .unwrap();
+    tokio::spawn(run(config, host))
+}
+
+async fn wait_ready(socket: &Path) {
+    let deadline = tokio::time::Instant::now() + READY_TIMEOUT;
+    while Client::connect(socket).await.is_err() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "daemon didn't start listening"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A fresh copy of `tests/fixtures/basic`.
+fn workspace_copy() -> TempDir {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic");
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(&src, dir.path());
+    dir
+}
+
+fn copy_dir(src: &Path, dst: &Path) {
+    fs::create_dir_all(dst).unwrap();
+    for entry in fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let to = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+async fn open(client: &Client, root: &Path) {
+    client
+        .invoke("workspace.open", json!({ "path": root }))
+        .await
+        .unwrap();
+}
+
+/// Waits for an event matching `pred`, recording every event seen.
+async fn wait_for(
+    events: &mut Events,
+    timeout: Duration,
+    seen: &mut Vec<Event>,
+    pred: impl Fn(&Event) -> bool,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match tokio::time::timeout_at(deadline, events.next()).await {
+            Ok(Some(event)) => {
+                let hit = pred(&event);
+                seen.push(event);
+                if hit {
+                    return true;
+                }
+            }
+            Ok(None) | Err(_) => return false,
+        }
+    }
+}
+
+fn request_changed(event: &Event, request: &str) -> bool {
+    matches!(event, Event::RequestChanged { id, .. } if id == request)
+}
+
+/// Rewrites a request file on disk until the watcher reports it (the watch
+/// may not be installed yet right after `workspace.open`).
+async fn edit_until_reported(
+    events: &mut Events,
+    root: &Path,
+    request: &str,
+    seen: &mut Vec<Event>,
+) {
+    let file = root.join("requests").join(format!("{request}.toml"));
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    for attempt in 0.. {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no RequestChanged for {request} after editing it on disk"
+        );
+        let content = format!(
+            "name = \"Edited\"\nmethod = \"GET\"\nurl = \"http://example.test/{attempt}\"\n"
+        );
+        fs::write(&file, content).unwrap();
+        if wait_for(events, Duration::from_millis(1500), seen, |e| {
+            request_changed(e, request)
+        })
+        .await
+        {
+            return;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn external_edit_emits_request_changed() {
+    let daemon = Daemon::start().await;
+    let ws = workspace_copy();
+    let (client, mut events) = daemon.client().await;
+    open(&client, ws.path()).await;
+    let mut seen = Vec::new();
+    edit_until_reported(&mut events, ws.path(), "health", &mut seen).await;
+    // The daemon's copy was reloaded.
+    let got = client
+        .invoke("request.get", json!({ "id": "health" }))
+        .await
+        .unwrap();
+    assert_eq!(got["request"]["name"], "Edited");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn environment_edit_emits_workspace_changed() {
+    let daemon = Daemon::start().await;
+    let ws = workspace_copy();
+    let (client, mut events) = daemon.client().await;
+    open(&client, ws.path()).await;
+    let mut seen = Vec::new();
+    // Make sure the watch is live first.
+    edit_until_reported(&mut events, ws.path(), "health", &mut seen).await;
+    let file = ws.path().join("environments/dev.toml");
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    for attempt in 0.. {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no WorkspaceChanged"
+        );
+        fs::write(
+            &file,
+            format!("name = \"Dev {attempt}\"\n\n[vars]\nbase_url = \"http://x\"\n"),
+        )
+        .unwrap();
+        let hit = wait_for(&mut events, Duration::from_millis(1500), &mut seen, |e| {
+            matches!(e, Event::WorkspaceChanged { path, .. } if path == "environments/dev.toml")
+        })
+        .await;
+        if hit {
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn own_writes_are_not_reported_twice() {
+    let daemon = Daemon::start().await;
+    let ws = workspace_copy();
+    let (client, mut events) = daemon.client().await;
+    open(&client, ws.path()).await;
+    let mut warmup = Vec::new();
+    edit_until_reported(&mut events, ws.path(), "health", &mut warmup).await;
+
+    client
+        .invoke(
+            "request.update",
+            json!({ "id": "users/list-users", "patch": { "url": "http://changed.test" } }),
+        )
+        .await
+        .unwrap();
+    // Barrier: once the watcher reports a later disk edit, it has handled the
+    // update's file events too.
+    let mut seen = Vec::new();
+    edit_until_reported(&mut events, ws.path(), "forms/login", &mut seen).await;
+    // And a little extra for stragglers.
+    wait_for(&mut events, Duration::from_millis(500), &mut seen, |_| {
+        false
+    })
+    .await;
+    let count = seen
+        .iter()
+        .filter(|e| request_changed(e, "users/list-users"))
+        .count();
+    assert_eq!(count, 1, "events: {seen:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_clients_both_receive_events() {
+    let daemon = Daemon::start().await;
+    let ws = workspace_copy();
+    let (a, mut a_events) = daemon.client().await;
+    let (_b, mut b_events) = daemon.client().await;
+    open(&a, ws.path()).await;
+    a.invoke(
+        "request.update",
+        json!({ "id": "health", "patch": { "name": "Renamed" } }),
+    )
+    .await
+    .unwrap();
+    for events in [&mut a_events, &mut b_events] {
+        let mut seen = Vec::new();
+        assert!(
+            wait_for(events, EVENT_TIMEOUT, &mut seen, |e| request_changed(
+                e, "health"
+            ))
+            .await
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn second_daemon_on_the_same_socket_is_refused() {
+    let daemon = Daemon::start().await;
+    let second = spawn_daemon(config(&daemon.socket, |_| {}));
+    let result = tokio::time::timeout(READY_TIMEOUT, second)
+        .await
+        .unwrap()
+        .unwrap();
+    match result {
+        Err(DaemonError::AlreadyRunning { pid, .. }) => {
+            assert_eq!(pid, Some(std::process::id()));
+        }
+        other => panic!("expected AlreadyRunning, got {other:?}"),
+    }
+    // The first daemon still serves.
+    let (client, _) = daemon.client().await;
+    client.status().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stale_socket_file_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    // A socket file left behind by a daemon that died.
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    assert!(socket.exists());
+    assert!(Client::connect(&socket).await.is_err());
+    let task = spawn_daemon(config(&socket, |_| {}));
+    wait_ready(&socket).await;
+    let client = Client::connect(&socket).await.unwrap();
+    client
+        .initialize(ClientInfo::new("t", ClientKind::Cli, "0"))
+        .await
+        .unwrap();
+    client.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn socket_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let daemon = Daemon::start().await;
+    let mode = fs::metadata(&daemon.socket).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    let dir_mode = fs::metadata(daemon.socket.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(dir_mode, 0o700);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_timeout_fires_once_clients_leave() {
+    let daemon = Daemon::start_with(|c| c.idle_timeout = Some(Duration::from_millis(300))).await;
+    let (client, _) = daemon.client().await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert!(
+        !daemon.task.is_finished(),
+        "a connected client keeps the daemon alive"
+    );
+    drop(client);
+    let socket = daemon.socket.clone();
+    daemon.stopped().await.unwrap();
+    assert!(!socket.exists(), "the socket is removed on exit");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_removes_the_socket() {
+    let daemon = Daemon::start().await;
+    let (client, _) = daemon.client().await;
+    client.shutdown().await.unwrap();
+    let socket = daemon.socket.clone();
+    daemon.stopped().await.unwrap();
+    assert!(!socket.exists());
+    assert!(Client::connect(&socket).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn finished_jobs_are_collected_after_retention() {
+    let daemon = Daemon::start_with(|c| c.job_retention = Duration::from_millis(200)).await;
+    let (client, _) = daemon.client().await;
+    let job = client
+        .invoke_detached("workspace.list", json!({}))
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    let mut finished = false;
+    while tokio::time::Instant::now() < deadline {
+        match client.job(&job).await.unwrap() {
+            Some(j) if j.state.is_finished() => finished = true,
+            Some(_) => {}
+            None if finished => return,
+            None => panic!("job vanished before it was seen finished"),
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("finished job was never collected (finished: {finished})");
+}
