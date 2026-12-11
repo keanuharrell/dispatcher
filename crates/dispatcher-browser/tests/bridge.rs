@@ -648,6 +648,45 @@ async fn agents_need_approval_and_cannot_grant_consent() {
     assert_eq!(out["total"], 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_runs_allowlisted_actions_as_the_user() {
+    let fx = fixture(true).await;
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+    peer.send(
+        json!({"type": "action", "id": "x1", "action": "browser.in_page.allow",
+        "input": {"domain": "app.test"}}),
+    )
+    .await;
+    // The action pushes the new config, then answers.
+    assert_eq!(
+        peer.recv_type("config").await["domains"][0]["domain"],
+        "app.test"
+    );
+    let result = peer.recv_type("result").await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["settings"]["in_page"], true);
+    // The audit sees the extension as a UI caller.
+    let audited = fx.audit.0.lock().unwrap().iter().any(|r| {
+        r.action == "browser.in_page.allow"
+            && r.caller
+                == Caller::Ui {
+                    client: format!("browser-extension:{EXTENSION_ID}"),
+                }
+    });
+    assert!(audited);
+
+    for (action, code) in [
+        ("request.send", "not_allowed"),
+        ("browser.agents.allow", "not_allowed"),
+    ] {
+        peer.send(json!({"type": "action", "id": "x2", "action": action, "input": {}}))
+            .await;
+        let result = peer.recv_type("result").await;
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["error"]["code"], code, "{result}");
+    }
+}
+
 // --- the native-host relay ---------------------------------------------------
 
 /// Chrome's side of the native host's stdio.

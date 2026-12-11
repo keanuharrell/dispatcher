@@ -135,9 +135,10 @@ pub fn bridge(registry: &Registry) -> Option<Arc<BrowserBridge>> {
         .map(|b| Arc::clone(&*b))
 }
 
-/// Binds the bridge to the registry's events and secret store and to
-/// `runtime`. A no-op without the module.
-pub fn bind(registry: &Registry, runtime: Handle) {
+/// Binds the bridge to the registry (its events, its secret store, and
+/// itself for the popup's actions) and to `runtime`. A no-op without the
+/// module.
+pub fn bind(registry: &Arc<Registry>, runtime: Handle) {
     let Some(bridge) = bridge(registry) else {
         return;
     };
@@ -145,7 +146,7 @@ pub fn bind(registry: &Registry, runtime: Handle) {
         tracing::warn!("no secret store; cookie sync is unavailable");
         return;
     };
-    bridge.bind(registry.events().clone(), Arc::clone(&*secrets), runtime);
+    bridge.bind(registry, Arc::clone(&*secrets), runtime);
 }
 
 /// Serves the bridge socket next to `daemon_socket`

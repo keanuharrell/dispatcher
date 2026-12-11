@@ -79,10 +79,29 @@ pub enum ToDaemon {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<WireError>,
     },
+    /// The popup asks the daemon to run one of [`POPUP_ACTIONS`] for the
+    /// user; answered with a `result`.
+    Action {
+        id: String,
+        action: String,
+        #[serde(default)]
+        input: Value,
+    },
     /// A type this version doesn't know: ignored.
     #[serde(other)]
     Unknown,
 }
+
+/// The actions the extension's popup may run, as a `Ui` caller (the user
+/// clicked in the browser's own UI, which pages can't reach).
+pub const POPUP_ACTIONS: &[&str] = &[
+    "browser.cookies.allow",
+    "browser.cookies.revoke",
+    "browser.in_page.allow",
+    "browser.in_page.revoke",
+    "browser.capture.start",
+    "browser.capture.stop",
+];
 
 /// A message from the daemon to the extension (relayed by the native host).
 #[derive(Clone, Debug, Serialize, Deserialize)]

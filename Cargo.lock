@@ -1782,6 +1782,7 @@ dependencies = [
 name = "dispatcher-daemon"
 version = "0.1.0"
 dependencies = [
+ "dispatcher-browser",
  "dispatcher-core",
  "dispatcher-host",
  "dispatcher-mcp",
@@ -1804,6 +1805,7 @@ dependencies = [
  "apple-native-keyring-store",
  "dirs",
  "dispatcher-agent",
+ "dispatcher-browser",
  "dispatcher-core",
  "dispatcher-http",
  "dispatcher-mcp",

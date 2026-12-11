@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dispatcher_core::action::CancellationToken;
+use dispatcher_core::action::{Caller, CancellationToken, Invocation, Registry};
 use dispatcher_core::events::{Event, EventBus};
 use dispatcher_core::secrets::{Secret, SecretKey, SecretStore};
 use schemars::JsonSchema;
@@ -26,6 +26,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::capture::{CaptureBuffer, DEFAULT_MAX_CAPTURES, MAX_CAPTURE_BODY_BYTES};
 use crate::config::{ConfigStore, covers, normalize_domain};
 use crate::framing::{read_line, write_line};
+use crate::wire::POPUP_ACTIONS;
 use crate::wire::{
     Cookie, DaemonInfo, ExtensionInfo, MAX_FROM_EXTENSION_BYTES, MAX_TO_EXTENSION_BYTES,
     PROTOCOL_VERSION, PeerCapture, PeerConfig, ToDaemon, ToExtension, WireError, extension_id_of,
@@ -131,6 +132,8 @@ pub struct BrowserBridge {
     events: OnceLock<EventBus>,
     secrets: OnceLock<Arc<dyn SecretStore>>,
     runtime: OnceLock<Handle>,
+    /// Weak: the registry owns this service.
+    registry: OnceLock<Weak<Registry>>,
     socket: Mutex<Option<PathBuf>>,
     next_command: AtomicU64,
     me: Weak<BrowserBridge>,
@@ -154,16 +157,19 @@ impl BrowserBridge {
             events: OnceLock::new(),
             secrets: OnceLock::new(),
             runtime: OnceLock::new(),
+            registry: OnceLock::new(),
             socket: Mutex::new(None),
             next_command: AtomicU64::new(1),
             me: me.clone(),
         })
     }
 
-    /// Gives the bridge the registry's event bus, the secret store and the
-    /// runtime to serve on. The first call wins.
-    pub fn bind(&self, events: EventBus, secrets: Arc<dyn SecretStore>, runtime: Handle) {
-        let _ = self.events.set(events);
+    /// Gives the bridge the registry (for the popup's actions), its event
+    /// bus, the secret store and the runtime to serve on. The first call
+    /// wins.
+    pub fn bind(&self, registry: &Arc<Registry>, secrets: Arc<dyn SecretStore>, runtime: Handle) {
+        let _ = self.registry.set(Arc::downgrade(registry));
+        let _ = self.events.set(registry.events().clone());
         let _ = self.secrets.set(secrets);
         let _ = self.runtime.set(runtime);
     }
@@ -784,8 +790,60 @@ impl BrowserBridge {
                     let _ = tx.send(line.into());
                 }
             }
+            ToDaemon::Action { id, action, input } => {
+                let extension = self
+                    .lock()
+                    .peers
+                    .iter()
+                    .find(|p| p.id == peer)
+                    .map(|p| p.info.extension_id.clone())
+                    .unwrap_or_default();
+                let registry = self.registry.get().and_then(Weak::upgrade);
+                let tx = tx.clone();
+                // Run it off the read loop: an action may wait on the bridge.
+                let run = async move {
+                    let outcome = match registry {
+                        _ if !POPUP_ACTIONS.contains(&action.as_str()) => Err(WireError {
+                            code: "not_allowed".into(),
+                            message: format!("the extension may not run {action}"),
+                        }),
+                        None => Err(WireError {
+                            code: "failed".into(),
+                            message: "the daemon is shutting down".into(),
+                        }),
+                        Some(registry) => {
+                            let caller = Caller::Ui {
+                                client: format!("browser-extension:{extension}"),
+                            };
+                            registry
+                                .invoke(Invocation::new(action, input, caller))
+                                .await
+                                .map_err(|e| WireError {
+                                    code: e.code.as_str().to_owned(),
+                                    message: e.message,
+                                })
+                        }
+                    };
+                    let reply = json_result(&id, outcome);
+                    if let Ok(line) = serde_json::to_string(&reply) {
+                        let _ = tx.send(line.into());
+                    }
+                };
+                match self.runtime.get() {
+                    Some(handle) => drop(handle.spawn(run)),
+                    None => run.await,
+                }
+            }
             ToDaemon::NativeHello { .. } | ToDaemon::Unknown => {}
         }
+    }
+}
+
+/// A `result` message for the extension.
+fn json_result(id: &str, outcome: Result<Value, WireError>) -> Value {
+    match outcome {
+        Ok(result) => serde_json::json!({"type": "result", "id": id, "ok": true, "result": result}),
+        Err(error) => serde_json::json!({"type": "result", "id": id, "ok": false, "error": error}),
     }
 }
 
