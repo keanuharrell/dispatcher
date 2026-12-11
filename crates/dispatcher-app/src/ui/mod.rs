@@ -14,7 +14,8 @@ use gpui::{
 use crate::present::{BadgeTone, StatusClass};
 
 pub use gpui_component::{
-    ActiveTheme, Icon, IconName, Root, Sizable, StyledExt, h_flex,
+    ActiveTheme, Disableable, Icon, IconName, IndexPath, Root, Selectable, Sizable, StyledExt,
+    h_flex,
     resizable::{h_resizable, resizable_panel, v_resizable},
     v_flex,
 };
@@ -24,7 +25,7 @@ pub use gpui_component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     command::{Command, CommandItem, CommandState},
-    input::{Editor, EditorState, Input, InputEvent, InputState},
+    input::{Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState},
     list::ListItem,
     notification::Notification,
     select::{Select, SelectEvent, SelectState},
@@ -200,6 +201,107 @@ pub fn text_input<V: 'static>(
             .placeholder(placeholder)
             .default_value(value)
     })
+}
+
+/// A masked single-line input (API keys): the value is never drawn.
+pub fn masked_input<V: 'static>(
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .masked(true)
+    })
+}
+
+/// A chat prompt: multi-line, growing to `max_rows`. Enter submits
+/// (`InputEvent::PressEnter`), Shift-Enter inserts a newline.
+pub fn prompt_input<V: 'static>(
+    placeholder: &'static str,
+    max_rows: usize,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<TextareaState> {
+    cx.new(|cx| {
+        TextareaState::new(window, cx)
+            .placeholder(placeholder)
+            .auto_grow(1, max_rows)
+            .submit_on_enter(true)
+    })
+}
+
+/// Markdown, wrapped and selectable with the mouse. `id` keys the parsed
+/// document, so keep it stable for a given row.
+pub fn markdown(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>) -> gpui::AnyElement {
+    gpui::IntoElement::into_any_element(
+        gpui_component::text::TextView::markdown(id, text).selectable(true),
+    )
+}
+
+/// A plain text tooltip, for `.tooltip(..)` on any element.
+pub fn text_tooltip(text: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
+    gpui_component::tooltip::Tooltip::new(text).build(window, cx)
+}
+
+/// Called with the secret dialog's value when the user presses Save.
+pub type OnSave = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// A dialog with one masked input and Save / Cancel. The value goes to
+/// `on_save` and is never shown; the input is cleared on close.
+pub fn open_secret_dialog(
+    title: SharedString,
+    hint: SharedString,
+    input: Entity<InputState>,
+    on_save: OnSave,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let focus_on_mount = Rc::new(Cell::new(true));
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if focus_on_mount.replace(false) {
+            let focus = gpui::Focusable::focus_handle(input.read(cx), cx);
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
+        let save_input = input.clone();
+        let cancel_input = input.clone();
+        let on_save = on_save.clone();
+        dialog
+            .title(title.clone())
+            .w(px(480.))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        gpui::div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(hint.clone()),
+                    )
+                    .child(Input::new(&input)),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(Button::new("secret-cancel").label("Cancel").on_click(
+                        move |_, window, cx| {
+                            cancel_input.update(cx, |s, cx| s.set_value("", window, cx));
+                            window.close_dialog(cx);
+                        },
+                    ))
+                    .child(Button::new("secret-save").primary().label("Save").on_click(
+                        move |_, window, cx| {
+                            let value = save_input.read(cx).value().to_string();
+                            save_input.update(cx, |s, cx| s.set_value("", window, cx));
+                            window.close_dialog(cx);
+                            on_save(value, window, cx);
+                        },
+                    )),
+            )
+    });
 }
 
 /// A multi-line JSON code editor state.

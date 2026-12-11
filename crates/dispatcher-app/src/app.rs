@@ -6,9 +6,14 @@
 
 use std::{path::PathBuf, rc::Rc};
 
+use dispatcher_agent::{
+    AgentConfigOutput, AgentSessionsOutput,
+    session::{SessionSummary, SessionView},
+};
 use dispatcher_core::{
     RequestId, TreeNode,
-    action::{ActionError, ActionSpec, CancellationToken},
+    action::{ActionError, ActionSpec, CancellationToken, PendingApproval},
+    actions::ListApprovalsOutput,
     actions::{
         CreateRequestOutput, OpenWorkspaceOutput, RequestOutput, ResponseView, SendRequestOutput,
         WorkspaceSummary,
@@ -19,17 +24,19 @@ use futures::StreamExt as _;
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, QuitMode, Render, SharedString,
-    Styled as _, Task, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
-    prelude::FluentBuilder as _, px, size,
+    StatefulInteractiveElement as _, Styled as _, Task, TaskExt as _, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, size,
 };
 use serde_json::{Value, json};
 
 use crate::{
     actions::{
-        self, APP_CONTEXT, CancelSend, FocusUrl, Invoke, OpenCommandPalette, OpenWorkspace,
-        ToggleSidebar,
+        self, APP_CONTEXT, CancelSend, FocusApprovals, FocusUrl, Invoke, OpenCommandPalette,
+        OpenWorkspace, SetApiKey, ToggleAgentPanel, ToggleSidebar,
     },
+    agent_panel::{AgentPanel, AgentPanelEvent},
     api::{Api, decode},
+    approvals::{ApprovalEvent, ApprovalStack},
     config,
     palette::{self, InputContext, Palette, PaletteChosen, PaletteCommand, UiCommand},
     present,
@@ -38,7 +45,7 @@ use crate::{
     sidebar::{Sidebar, SidebarEvent},
     ui::{
         self, ActiveTheme as _, Button, ButtonVariants as _, IconName, NoticeKind, Select,
-        SelectState, Sizable as _,
+        SelectState, Selectable as _, Sizable as _,
     },
 };
 
@@ -55,13 +62,44 @@ pub fn run() {
     // first frame show it; GPUI's foreground executor isn't running yet, so
     // nothing is blocked.
     let preloaded = initial_workspace().map(|path| preload(&api, path));
+    let agent = preload_agent(&api);
     gpui_platform::application()
         .with_assets(ui::assets())
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             init(cx);
-            open_main_window(api, preloaded, cx);
+            open_main_window(api, preloaded, agent, cx);
         });
+}
+
+/// The agent panel's state and the pending approvals, read before the
+/// window opens so the first frame shows them (like the workspace).
+#[derive(Default)]
+pub struct AgentPreload {
+    open: bool,
+    session: Option<SessionView>,
+    sessions: Vec<SessionSummary>,
+    config: Option<AgentConfigOutput>,
+    approvals: Vec<PendingApproval>,
+}
+
+fn preload_agent(api: &Api) -> AgentPreload {
+    use futures::executor::block_on as block;
+    let (open, session) = config::agent_panel();
+    let session = session.and_then(|id| {
+        block(api.call::<SessionView>("agent.session", json!({ "session": id }))).ok()
+    });
+    AgentPreload {
+        open,
+        session,
+        sessions: block(api.call::<AgentSessionsOutput>("agent.sessions", json!({})))
+            .map(|o| o.sessions)
+            .unwrap_or_default(),
+        config: block(api.call::<AgentConfigOutput>("agent.config", json!({}))).ok(),
+        approvals: block(api.call::<ListApprovalsOutput>("approval.list", json!({})))
+            .map(|o| o.approvals)
+            .unwrap_or_default(),
+    }
 }
 
 /// The workspace to open at startup: the first argument, else
@@ -108,7 +146,7 @@ pub fn init(cx: &mut App) {
     actions::bind_keys(cx);
 }
 
-fn open_main_window(api: Api, preloaded: Option<Preloaded>, cx: &mut App) {
+fn open_main_window(api: Api, preloaded: Option<Preloaded>, agent: AgentPreload, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -129,6 +167,7 @@ fn open_main_window(api: Api, preloaded: Option<Preloaded>, cx: &mut App) {
                 Some(Preloaded::Failed(path)) => app.open_workspace(path, window, cx),
                 None => {}
             }
+            app.restore_agent_panel(agent, window, cx);
             app
         });
         let focus = app.read(cx).focus_handle.clone();
@@ -153,8 +192,13 @@ pub struct DispatcherApp {
     pub(crate) sidebar: Entity<Sidebar>,
     pub(crate) request_editor: Entity<RequestEditor>,
     pub(crate) response_viewer: Entity<ResponseViewer>,
+    pub(crate) agent_panel: Entity<AgentPanel>,
+    pub(crate) approvals: Entity<ApprovalStack>,
     env: Entity<SelectState<Vec<SharedString>>>,
     sidebar_visible: bool,
+    agent_visible: bool,
+    /// The session the agent panel shows, remembered with its visibility.
+    agent_session: Option<String>,
     sending: Option<Sending>,
     specs: Option<Vec<ActionSpec>>,
     /// A tree refresh is in flight; `refresh_again` asks for one more.
@@ -183,12 +227,71 @@ impl DispatcherApp {
             },
         )
         .detach();
+        let agent_panel = cx.new(|cx| AgentPanel::new(api.clone(), window, cx));
+        cx.subscribe_in(
+            &agent_panel,
+            window,
+            |this, _, event: &AgentPanelEvent, window, cx| match event {
+                AgentPanelEvent::Notify(kind, message) => {
+                    this.notify(*kind, message.clone(), window, cx);
+                }
+                AgentPanelEvent::SessionTitles(titles) => {
+                    let titles = titles.clone();
+                    this.approvals
+                        .update(cx, |a, cx| a.set_session_titles(titles, cx));
+                }
+                AgentPanelEvent::SessionShown(session) => {
+                    this.agent_session.clone_from(session);
+                    this.remember_agent_panel();
+                    // A loaded session may already be waiting on approvals.
+                    let pending = this.approvals.read(cx).pending().to_vec();
+                    this.agent_panel.update(cx, |p, cx| {
+                        for approval in &pending {
+                            p.approval_added(approval, cx);
+                        }
+                    });
+                }
+            },
+        )
+        .detach();
+        let approvals = cx.new(|_| ApprovalStack::new(api.clone()));
+        cx.subscribe_in(
+            &approvals,
+            window,
+            |this, _, event: &ApprovalEvent, window, cx| match event {
+                ApprovalEvent::Added(approval) => {
+                    this.agent_panel
+                        .update(cx, |p, cx| p.approval_added(approval, cx));
+                    cx.notify();
+                }
+                ApprovalEvent::Removed(id) => {
+                    this.agent_panel
+                        .update(cx, |p, cx| p.approval_removed(id, cx));
+                    cx.notify();
+                }
+                ApprovalEvent::Error(message) => {
+                    this.notify(NoticeKind::Error, message.clone(), window, cx);
+                }
+            },
+        )
+        .detach();
+        // Approvals raised before this window opened.
+        approvals.update(cx, |a, cx| a.resync(window, cx));
 
         let events = Self::listen(api.clone(), window, cx);
         let specs = api.specs();
         let load_specs = cx.spawn(async move |this, cx| {
             if let Ok(specs) = specs.await {
-                this.update(cx, |this, _| this.specs = Some(specs)).ok();
+                this.update(cx, |this, cx| {
+                    let titles = specs
+                        .iter()
+                        .map(|s| (s.id.to_string(), s.title.clone()))
+                        .collect();
+                    this.approvals
+                        .update(cx, |a, cx| a.set_action_titles(titles, cx));
+                    this.specs = Some(specs);
+                })
+                .ok();
             }
         });
         Self {
@@ -199,8 +302,12 @@ impl DispatcherApp {
             sidebar,
             request_editor,
             response_viewer,
+            agent_panel,
+            approvals,
             env,
             sidebar_visible: true,
+            agent_visible: false,
+            agent_session: None,
             sending: None,
             specs: None,
             refreshing: false,
@@ -230,6 +337,9 @@ impl DispatcherApp {
                         this.refresh_tree(window, cx);
                         this.request_editor
                             .update(cx, |e, cx| e.external_change(window, cx));
+                        this.approvals.update(cx, |a, cx| a.resync(window, cx));
+                        this.agent_panel
+                            .update(cx, |p, cx| p.refresh_sessions(window, cx));
                     }
                 });
                 if alive.is_err() {
@@ -240,6 +350,46 @@ impl DispatcherApp {
     }
 
     fn on_backend_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        match &event {
+            Event::ApprovalRequested {
+                approval_id,
+                caller,
+                action,
+                summary,
+                input,
+                created_ms,
+                expires_ms,
+            } => {
+                let approval = PendingApproval {
+                    approval_id: approval_id.clone(),
+                    caller: caller.clone(),
+                    action: action.clone(),
+                    summary: summary.clone(),
+                    input: input.clone(),
+                    created_ms: *created_ms,
+                    expires_ms: *expires_ms,
+                };
+                self.approvals
+                    .update(cx, |a, cx| a.requested(approval, window, cx));
+                return;
+            }
+            Event::ApprovalResolved { approval_id, .. } => {
+                self.approvals
+                    .update(cx, |a, cx| a.resolved(approval_id, cx));
+                return;
+            }
+            Event::AgentDelta { .. }
+            | Event::AgentThinking { .. }
+            | Event::AgentToolCall { .. }
+            | Event::AgentToolResult { .. }
+            | Event::AgentFinished { .. }
+            | Event::JobFinished { .. } => {
+                self.agent_panel
+                    .update(cx, |p, cx| p.on_event(&event, window, cx));
+                return;
+            }
+            _ => {}
+        }
         let open_ws = self.workspace.as_ref().map(|w| w.id.as_str());
         match event {
             Event::RequestChanged { workspace_id, id }
@@ -358,6 +508,9 @@ impl DispatcherApp {
         self.env = ui::string_select(envs, selected, window, cx);
         self.sidebar
             .update(cx, |s, cx| s.set_tree(&summary.name, &out.tree, cx));
+        let workspace_id = summary.id.clone();
+        self.agent_panel
+            .update(cx, |p, _| p.set_workspace(Some(workspace_id)));
         self.workspace = Some(summary);
         if !same {
             self.request_editor.update(cx, |e, cx| e.clear(window, cx));
@@ -694,6 +847,12 @@ impl DispatcherApp {
                     PaletteCommand::Ui(UiCommand::OpenWorkspace) => {
                         this.prompt_workspace(&OpenWorkspace, window, cx)
                     }
+                    PaletteCommand::Ui(UiCommand::ToggleAgentPanel) => {
+                        this.toggle_agent_panel(&ToggleAgentPanel, window, cx)
+                    }
+                    PaletteCommand::Ui(UiCommand::SetApiKey) => {
+                        this.set_api_key(&SetApiKey, window, cx)
+                    }
                 }
             },
         )
@@ -728,6 +887,61 @@ impl DispatcherApp {
     fn focus_url(&mut self, _: &FocusUrl, window: &mut Window, cx: &mut Context<Self>) {
         let handle = self.request_editor.read(cx).url_focus_handle(cx);
         handle.focus(window, cx);
+    }
+
+    pub(crate) fn toggle_agent_panel(
+        &mut self,
+        _: &ToggleAgentPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_visible = !self.agent_visible;
+        self.remember_agent_panel();
+        if self.agent_visible {
+            let focus = self.agent_panel.read(cx).prompt_focus(cx);
+            // Focus once the panel's input is laid out.
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        } else {
+            self.focus_handle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Reopens the agent panel where it was left (app config), with the
+    /// state read before the window opened.
+    fn restore_agent_panel(
+        &mut self,
+        agent: AgentPreload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_visible = agent.open;
+        self.agent_session = agent.session.as_ref().map(|s| s.summary.id.clone());
+        self.approvals.update(cx, |a, cx| {
+            for approval in agent.approvals {
+                a.requested(approval, window, cx);
+            }
+        });
+        self.agent_panel.update(cx, |p, cx| {
+            p.show_preloaded(agent.sessions, agent.config, agent.session, window, cx);
+        });
+    }
+
+    fn remember_agent_panel(&self) {
+        if self.remember {
+            config::remember_agent_panel(self.agent_visible, self.agent_session.clone());
+        }
+    }
+
+    fn set_api_key(&mut self, _: &SetApiKey, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_panel
+            .update(cx, |p, cx| p.prompt_api_key(window, cx));
+    }
+
+    fn focus_approvals(&mut self, _: &FocusApprovals, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(focus) = self.approvals.read(cx).first_focus() {
+            focus.focus(window, cx);
+        }
     }
 
     // ---- Rendering -------------------------------------------------------
@@ -774,16 +988,46 @@ impl DispatcherApp {
                         window.dispatch_action(Box::new(OpenCommandPalette), cx)
                     }),
             )
+            .child(
+                Button::new("agent-toggle")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Bot)
+                    .selected(self.agent_visible)
+                    .tooltip("Agent (⌘I)")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ToggleAgentPanel), cx)
+                    }),
+            )
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let pending = self.approvals.read(cx).count();
         let theme = cx.theme();
         let mode = self.api.mode();
+        let note = SharedString::from(self.api.note().to_owned());
         let root = self
             .workspace
             .as_ref()
             .map(|w| w.root.clone())
             .unwrap_or_else(|| "No workspace".into());
+        let badge = (pending > 0).then(|| {
+            ui::h_flex()
+                .id("approvals-badge")
+                .gap_1()
+                .px_1p5()
+                .rounded_full()
+                .bg(theme.warning)
+                .text_color(theme.warning_foreground)
+                .cursor_pointer()
+                .child(ui::Icon::new(IconName::Bell).xsmall())
+                .child(if pending == 1 {
+                    "1 approval".to_owned()
+                } else {
+                    format!("{pending} approvals")
+                })
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(FocusApprovals), cx))
+        });
         ui::h_flex()
             .h(px(24.))
             .px_3()
@@ -796,14 +1040,17 @@ impl DispatcherApp {
             .text_color(theme.muted_foreground)
             .child(
                 ui::h_flex()
+                    .id("backend-mode")
                     .gap_1()
                     .child(div().size(px(6.)).rounded_full().bg(match mode {
                         crate::api::BackendMode::Daemon => theme.success,
                         crate::api::BackendMode::Embedded => theme.info,
                     }))
-                    .child(mode.label()),
+                    .child(mode.label())
+                    .tooltip(move |window, cx| ui::text_tooltip(note.clone(), window, cx)),
             )
             .child(div().flex_1().truncate().child(root))
+            .children(badge)
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -857,40 +1104,42 @@ impl Focusable for DispatcherApp {
 
 impl Render for DispatcherApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.workspace.is_none() {
-            self.render_empty(cx).into_any_element()
+        let center = if self.workspace.is_none() {
+            ui::resizable_panel().child(self.render_empty(cx))
         } else {
-            div()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    ui::h_resizable("main")
-                        .child(
-                            ui::resizable_panel()
-                                .visible(self.sidebar_visible)
-                                .size(px(260.))
-                                .size_range(px(180.)..px(480.))
-                                .child(self.sidebar.clone()),
-                        )
-                        .child(
-                            ui::resizable_panel().child(
-                                ui::v_resizable("editor-response")
-                                    .child(
-                                        ui::resizable_panel()
-                                            .size(px(380.))
-                                            .size_range(px(160.)..px(2000.))
-                                            .child(self.request_editor.clone()),
-                                    )
-                                    .child(
-                                        ui::resizable_panel()
-                                            .size_range(px(120.)..px(2000.))
-                                            .child(self.response_viewer.clone()),
-                                    ),
-                            ),
-                        ),
-                )
-                .into_any_element()
+            ui::resizable_panel().child(
+                ui::v_resizable("editor-response")
+                    .child(
+                        ui::resizable_panel()
+                            .size(px(380.))
+                            .size_range(px(160.)..px(2000.))
+                            .child(self.request_editor.clone()),
+                    )
+                    .child(
+                        ui::resizable_panel()
+                            .size_range(px(120.)..px(2000.))
+                            .child(self.response_viewer.clone()),
+                    ),
+            )
         };
+        let body = div().flex_1().min_h_0().child(
+            ui::h_resizable("main")
+                .child(
+                    ui::resizable_panel()
+                        .visible(self.sidebar_visible && self.workspace.is_some())
+                        .size(px(260.))
+                        .size_range(px(180.)..px(480.))
+                        .child(self.sidebar.clone()),
+                )
+                .child(center)
+                .child(
+                    ui::resizable_panel()
+                        .visible(self.agent_visible)
+                        .size(px(400.))
+                        .size_range(px(300.)..px(800.))
+                        .child(self.agent_panel.clone()),
+                ),
+        );
         let toolbar = self.render_toolbar(cx).into_any_element();
         let status_bar = self.render_status_bar(cx).into_any_element();
         let theme = cx.theme();
@@ -904,6 +1153,10 @@ impl Render for DispatcherApp {
             .on_action(cx.listener(Self::focus_url))
             .on_action(cx.listener(Self::open_command_palette))
             .on_action(cx.listener(Self::prompt_workspace))
+            .on_action(cx.listener(Self::toggle_agent_panel))
+            .on_action(cx.listener(Self::set_api_key))
+            .on_action(cx.listener(Self::focus_approvals))
+            .relative()
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
@@ -911,6 +1164,14 @@ impl Render for DispatcherApp {
             .child(toolbar)
             .child(body)
             .child(status_bar)
+            // Non-modal: the rest of the window stays usable.
+            .child(
+                div()
+                    .absolute()
+                    .right(px(16.))
+                    .bottom(px(36.))
+                    .child(self.approvals.clone()),
+            )
     }
 }
 

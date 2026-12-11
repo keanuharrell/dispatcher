@@ -19,6 +19,8 @@ pub enum UiCommand {
     ToggleSidebar,
     FocusUrl,
     OpenWorkspace,
+    ToggleAgentPanel,
+    SetApiKey,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +46,8 @@ pub fn entries(specs: &[ActionSpec]) -> Vec<PaletteEntry> {
         ("Open Workspace…", UiCommand::OpenWorkspace),
         ("Toggle Sidebar", UiCommand::ToggleSidebar),
         ("Focus URL", UiCommand::FocusUrl),
+        ("Toggle Agent Panel", UiCommand::ToggleAgentPanel),
+        ("Set Anthropic API Key…", UiCommand::SetApiKey),
     ]
     .into_iter()
     .map(|(title, command)| PaletteEntry {

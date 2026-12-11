@@ -14,6 +14,7 @@ categories = ["development-tools", "gui", "web-programming::http-client"]
 
 [dependencies]
 dirs.workspace = true
+dispatcher-agent = { path = "../dispatcher-agent" }
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-host = { path = "../dispatcher-host" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }
@@ -22,6 +23,7 @@ schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time"] }
+uuid.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
@@ -30,6 +32,8 @@ gpui-kit-assets.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+wiremock.workspace = true
 
 [lints]
 workspace = true
