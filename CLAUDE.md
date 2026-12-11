@@ -93,4 +93,4 @@ ARCHITECTURE.md            decisions and reasons
 
 - On macOS, gpui uses the `runtime_shaders` feature, so the Xcode Metal Toolchain isn't required to build.
 - On Linux, CI installs these packages: `libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1`.
-- The Chrome extension (M3, `extension/`) will be TypeScript. It needs a `typecheck` script (`tsc --noEmit`), and that script must run before commits.
+- The Chrome extension (`extension/`) uses pnpm and Node ≥ 23.6 (tests run the `.ts` files directly): `pnpm install`, then `pnpm typecheck`, `pnpm test`, `pnpm build`. Typecheck and tests must pass before commits.

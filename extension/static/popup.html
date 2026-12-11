@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Dispatcher</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header>
+      <span class="mark">d</span>
+      <div>
+        <div id="status" data-kind="connecting">Connecting…</div>
+        <p id="detail" class="muted"></p>
+      </div>
+    </header>
+    <div class="row">
+      <button id="start-daemon" hidden>Start daemon</button>
+      <button id="retry" hidden>Retry</button>
+    </div>
+    <section id="site" hidden>
+      <h2 id="site-name"></h2>
+      <label><input type="checkbox" id="cookies" /> Sync cookies to the keychain</label>
+      <label><input type="checkbox" id="in-page" /> Allow in-page requests</label>
+      <button id="capture" data-active="false">Capture this site</button>
+      <p id="capture-note" class="muted"></p>
+    </section>
+    <p id="error"></p>
+    <footer class="muted">Agents need your approval unless you allow them per site (<code>dispatch browser agents allow</code>).</footer>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

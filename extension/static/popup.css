@@ -1,0 +1,33 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b0b0c;
+  --fg: #ededed;
+  --muted: #8a8a8f;
+  --line: #232326;
+  --accent: #f5d90a;
+  --ok: #3ecf8e;
+  --bad: #ff6369;
+  font: 13px/1.45 "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+body { margin: 0; width: 300px; padding: 14px; background: var(--bg); color: var(--fg); }
+header { display: flex; gap: 10px; align-items: flex-start; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.mark { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: var(--accent); color: #000; font-weight: 700; }
+#status { font-weight: 600; }
+#status::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--muted); vertical-align: 1px; }
+#status[data-kind="connected"]::before { background: var(--ok); }
+#status[data-kind="waiting"]::before, #status[data-kind="not_installed"]::before, #status[data-kind="refused"]::before { background: var(--bad); }
+.muted { color: var(--muted); margin: 2px 0 0; font-size: 12px; }
+.row { display: flex; gap: 8px; margin-top: 10px; }
+.row:empty, [hidden] { display: none !important; }
+section { margin-top: 12px; padding-top: 4px; }
+h2 { font-size: 12px; font-weight: 600; margin: 0 0 8px; color: var(--muted); font-family: ui-monospace, "Geist Mono", monospace; }
+label { display: flex; gap: 8px; align-items: center; padding: 4px 0; }
+input[type="checkbox"] { accent-color: var(--accent); }
+button { margin-top: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: #161618; color: var(--fg); font: inherit; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+button[data-active="true"] { border-color: var(--bad); color: var(--bad); }
+#error { color: var(--bad); font-size: 12px; margin: 8px 0 0; }
+#error:empty { display: none; }
+footer { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+code { font-family: ui-monospace, "Geist Mono", monospace; font-size: 11px; }

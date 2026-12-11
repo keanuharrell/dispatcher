@@ -1586,6 +1586,8 @@ Unknown `type`s are ignored (additive changes don't bump the version).
 | daemon → ext | `fetch` | `id`, `url`, `method`, `headers`, `body_base64?`, `timeout_ms?`, `redirect: "follow"\|"manual"` |
 | daemon → ext | `cookies.get` | `id`, `domain` |
 | ext → daemon | `result` | `id`, `ok`, `result?`, `error?: {code, message}` |
+| ext → daemon | `action` | `id`, `action`, `input`: the popup runs one of `browser.cookies.allow/revoke`, `browser.in_page.allow/revoke`, `browser.capture.start/stop`; answered with a `result` |
+| daemon → ext | `result` | the answer to an `action` |
 | host → ext | `bridge` | `state: "connected"\|"waiting"`, `detail?` |
 | ext → host | `start_daemon` | (none) |
 
@@ -1631,7 +1633,10 @@ agents = "allow"                   # "ask" (default) | "allow": see Policy
   specific matching entry wins.
 - Only the user grants consent: the `browser.*.allow` actions are denied to
   agents and MCP clients (like `secret.*`). Revoking is allowed (with
-  approval).
+  approval). The popup's toggles are `action` messages that the daemon
+  runs as `Caller::Ui { client: "browser-extension:<id>" }` (a click in the
+  browser's own UI, which pages can't reach), only for the actions listed
+  above.
 - The daemon re-reads the file when an action changes it and pushes the
   new `config` to every peer. Hand edits apply on the next daemon start (or
   the next `browser.*.allow`/`revoke`).
@@ -1660,10 +1665,11 @@ agents = "allow"                   # "ask" (default) | "allow": see Policy
 - `browser.capture.start { domains?, max? }` turns capture on in every
   peer. The extension listens with `chrome.webRequest` (no debugger, no
   content scripts): `onBeforeRequest` (body), `onSendHeaders`,
-  `onCompleted` / `onErrorOccurred`, for `xmlhttprequest` (which includes
-  `fetch`) and `other` resource types of the listed domains (all sites when
-  empty), skipping its own and `chrome-extension://` traffic. Bodies over
-  256 KB are dropped. It batches captures every 500 ms.
+  `onCompleted` / `onErrorOccurred`, for the `xmlhttprequest` resource type
+  (which includes `fetch`) on the listed domains (all sites when empty),
+  skipping extension traffic. Request bodies over 256 KB, and file
+  uploads, are left out; non-UTF-8 bodies are sent as base64. Captures are
+  batched every 500 ms.
 - The daemon keeps the last `max` (default 500, at most 5 000) in memory,
   with sensitive header values (`Cookie`, `Authorization`, `Set-Cookie`,
   and any name `redact` considers sensitive) replaced by `••••` **on
@@ -1776,6 +1782,36 @@ deferred with the Windows named pipe.
 | protocol mismatch | the popup shows the versions; update the extension or `dispatch` |
 | no tab for an in-page origin | `transport`, `kind: connect`, "open a tab on https://… first" |
 | service worker restarts | the extension reconnects with backoff; the daemon drops the old peer when its native host exits |
+
+### The extension (`extension/`)
+
+TypeScript, built with `tsc` only (no bundler): `pnpm build` compiles
+`src/` to `dist/` as ES modules and copies `static/` (manifest, popup).
+`pnpm typecheck` is `tsc --noEmit`; `pnpm test` runs `node:test` on the
+`.ts` files directly (Node's type stripping, hence `erasableSyntaxOnly`
+and `.ts` import specifiers that `rewriteRelativeImportExtensions` turns
+into `.js`).
+
+- `bridge.ts`: the protocol state machine (hello on `bridge: connected`,
+  welcome and config, `fetch` and `cookies.get` answered with consent
+  re-checked, popup actions with a 30 s timeout), with Chrome's APIs
+  injected so it runs under `node:test`.
+- `capture.ts`: correlates `webRequest` events into captures and batches
+  them. `fetch.ts`: tab choice (exact origin; the active tab, else the most
+  recently used) and `pageFetch`, which `executeScript` serializes, so it
+  uses nothing from its module. `cookies.ts`: `chrome.cookies` mapping.
+- `background.ts` wires them to Chrome: `connectNative` with reconnect
+  backoff (1 s doubling to 60 s; 30 s while the host isn't installed), the
+  listeners at top level (MV3 service workers restart), the badge (`REC`
+  while capturing, `off` when not connected).
+- `popup.ts`: status, **Start daemon** / **Retry**, and for the current
+  tab's site the cookie and in-page toggles and **Capture this site**.
+- Permissions: `nativeMessaging`, `cookies`, `webRequest`, `scripting`, and
+  `<all_urls>` host access. Capture, cookie reads and in-page fetches all
+  need site access; requesting it per site would need a click in the popup
+  for every domain an agent works on. `browser.toml` is the consent layer:
+  nothing is read or sent for a domain the user didn't allow (capture
+  only runs while the user or an approved agent started it).
 
 ### Deferred
 
