@@ -1,0 +1,412 @@
+//! Host integration tests. They use the in-memory secret store and never
+//! touch the OS keychain.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use dispatcher_core::action::{
+    Action, ActionContext, ActionError, AuditRecord, AuditSink, Caller, CancellationToken,
+    ErrorCode, Invocation, JobState, JobStatus, RegistryError,
+};
+use dispatcher_core::actions::{OpenWorkspace, OpenWorkspaceInput};
+use dispatcher_core::entitlements::Entitlements;
+use dispatcher_core::events::Event;
+use dispatcher_core::model::SendMode;
+use dispatcher_core::secrets::{MemorySecretStore, SecretKey, SecretStore};
+use dispatcher_core::transport::Transports;
+use dispatcher_host::{Host, HostBuilder};
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::TryRecvError;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn caller() -> Caller {
+    Caller::Cli {
+        client: "host-test".into(),
+    }
+}
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic")
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A temp copy of `tests/fixtures/basic`; the `TempDir` must outlive its use.
+fn temp_workspace() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("basic");
+    copy_dir(&fixture(), &root);
+    (dir, root)
+}
+
+fn memory_host() -> HostBuilder {
+    Host::builder().memory_secrets().worker_threads(2)
+}
+
+fn open(root: &Path) -> Invocation {
+    Invocation::new(
+        "workspace.open",
+        json!({ "path": root.to_string_lossy() }),
+        caller(),
+    )
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct Empty {}
+
+/// Waits until cancelled.
+struct Wait;
+
+impl Action for Wait {
+    const ID: &'static str = "test.wait";
+    const TITLE: &'static str = "Wait";
+    const DESCRIPTION: &'static str = "Never finishes on its own.";
+    const SIDE_EFFECT: dispatcher_core::action::SideEffect =
+        dispatcher_core::action::SideEffect::External;
+    const LONG_RUNNING: bool = true;
+    type Input = Empty;
+    type Output = Empty;
+
+    fn run(
+        &self,
+        _cx: ActionContext,
+        _input: Empty,
+    ) -> BoxFuture<'static, Result<Empty, ActionError>> {
+        futures::future::pending().boxed()
+    }
+}
+
+fn with_wait(builder: HostBuilder) -> HostBuilder {
+    builder.module(|b| -> Result<(), RegistryError> {
+        b.register(Wait)?;
+        Ok(())
+    })
+}
+
+/// Receives events until `pred` matches one, without any async runtime.
+fn wait_for(rx: &mut broadcast::Receiver<Event>, pred: impl Fn(&Event) -> bool) -> Event {
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match rx.try_recv() {
+            Ok(event) if pred(&event) => return event,
+            Ok(_) => {}
+            Err(TryRecvError::Empty) => {
+                assert!(Instant::now() < deadline, "timed out waiting for an event");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("event bus: {e}"),
+        }
+    }
+}
+
+#[test]
+fn invoke_from_a_non_tokio_executor() {
+    let (_dir, root) = temp_workspace();
+    let host = memory_host().build().unwrap();
+    // No tokio runtime on this thread: the future is a oneshot receiver.
+    let out = futures::executor::block_on(host.invoke(open(&root))).unwrap();
+    assert_eq!(out["workspace"]["name"], "Basic API");
+    assert_eq!(
+        out["workspace"]["id"],
+        "6f1c2d7e-3b4a-4c5d-8e9f-0a1b2c3d4e5f"
+    );
+    assert!(!out["tree"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn typed_call() {
+    let (_dir, root) = temp_workspace();
+    let host = memory_host().build().unwrap();
+    let out = futures::executor::block_on(
+        host.call::<OpenWorkspace>(OpenWorkspaceInput { path: root }, caller()),
+    )
+    .unwrap();
+    assert_eq!(out.workspace.name, "Basic API");
+}
+
+#[test]
+fn unknown_action_is_not_found() {
+    let host = memory_host().build().unwrap();
+    let err = futures::executor::block_on(host.invoke(Invocation::new(
+        "nope.nothing",
+        json!({}),
+        caller(),
+    )))
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_handle_on_a_multi_thread_runtime() {
+    let (_dir, root) = temp_workspace();
+    let host = Host::builder()
+        .memory_secrets()
+        .with_handle(tokio::runtime::Handle::current())
+        .build()
+        .unwrap();
+    let out = host.invoke(open(&root)).await.unwrap();
+    assert_eq!(out["workspace"]["name"], "Basic API");
+    // Dropping a host that borrows a runtime must not shut that runtime down.
+    drop(host);
+    tokio::task::yield_now().await;
+}
+
+#[tokio::test]
+async fn with_handle_on_a_current_thread_runtime() {
+    let (_dir, root) = temp_workspace();
+    let host = Host::builder()
+        .memory_secrets()
+        .with_handle(tokio::runtime::Handle::current())
+        .build()
+        .unwrap();
+    let out = host.invoke(open(&root)).await.unwrap();
+    assert_eq!(out["workspace"]["name"], "Basic API");
+}
+
+#[test]
+fn events_reach_subscribers() {
+    let (_dir, root) = temp_workspace();
+    let host = memory_host().build().unwrap();
+    let mut rx = host.subscribe();
+    futures::executor::block_on(host.invoke(open(&root))).unwrap();
+
+    let mut seen = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        seen.push(event);
+    }
+    assert!(
+        seen.iter().any(|e| matches!(
+            e,
+            Event::WorkspaceOpened { workspace_id, .. }
+                if workspace_id == "6f1c2d7e-3b4a-4c5d-8e9f-0a1b2c3d4e5f"
+        )),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, Event::ActionCompleted { id, .. } if id == "workspace.open")),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn run_and_cancel_a_job() {
+    let host = with_wait(memory_host()).build().unwrap();
+    let mut rx = host.subscribe();
+    let id = host.spawn_job(Invocation::new("test.wait", json!({}), caller()));
+
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::JobStarted { job_id, .. } if *job_id == id),
+    );
+    assert_eq!(host.job(&id).unwrap().state, JobState::Running);
+    assert!(host.jobs().iter().any(|j| j.id == id));
+
+    assert!(host.cancel_job(&id));
+    let finished = wait_for(
+        &mut rx,
+        |e| matches!(e, Event::JobFinished { job_id, .. } if *job_id == id),
+    );
+    assert!(matches!(
+        finished,
+        Event::JobFinished {
+            status: JobStatus::Cancelled,
+            ..
+        }
+    ));
+    assert_eq!(host.job(&id).unwrap().state, JobState::Cancelled);
+    assert!(!host.cancel_job(&id), "already finished");
+}
+
+#[test]
+fn a_job_runs_to_completion() {
+    let (_dir, root) = temp_workspace();
+    let host = memory_host().build().unwrap();
+    let mut rx = host.subscribe();
+    let id = host.spawn_job(open(&root));
+    wait_for(
+        &mut rx,
+        |e| matches!(e, Event::JobFinished { job_id, .. } if *job_id == id),
+    );
+    match host.job(&id).unwrap().state {
+        JobState::Succeeded(out) => assert_eq!(out["workspace"]["name"], "Basic API"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn cancel_an_invocation() {
+    let host = with_wait(memory_host()).build().unwrap();
+    let cancel = CancellationToken::new();
+    let pending =
+        host.invoke(Invocation::new("test.wait", json!({}), caller()).with_cancel(cancel.clone()));
+    cancel.cancel();
+    let err = futures::executor::block_on(pending).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Cancelled);
+}
+
+#[test]
+fn dropping_the_host_shuts_the_runtime_down() {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let host = with_wait(memory_host()).build().unwrap();
+        let pending = host.invoke(Invocation::new("test.wait", json!({}), caller()));
+        drop(host);
+        // The runtime is gone, so the pending invocation resolves at once.
+        let _ = tx.send(futures::executor::block_on(pending));
+    });
+    let result = rx.recv_timeout(TIMEOUT).expect("dropping the host hung");
+    assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+}
+
+#[test]
+fn dropping_the_last_clone_inside_the_runtime_does_not_panic() {
+    let host = memory_host().build().unwrap();
+    let handle = host.handle().clone();
+    let (tx, rx) = mpsc::channel();
+    handle.spawn(async move {
+        drop(host);
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(TIMEOUT)
+        .expect("the task dropping the host never finished");
+}
+
+#[test]
+fn services_are_installed() {
+    let store = Arc::new(MemorySecretStore::new());
+    let host = memory_host()
+        .secret_store(Arc::clone(&store) as Arc<dyn SecretStore>)
+        .build()
+        .unwrap();
+    let services = host.registry().services();
+
+    let key = SecretKey::new("ws", "dev", "token");
+    store.set(&key, &"s3cret".into()).unwrap();
+    // request.send reads `cx.service::<Arc<dyn SecretStore>>()`: it must be
+    // exactly the store the host was given, not core's empty fallback.
+    let shared = services.get::<Arc<dyn SecretStore>>().unwrap();
+    assert!(std::ptr::addr_eq(
+        Arc::as_ptr(&*shared),
+        Arc::as_ptr(&store)
+    ));
+    assert_eq!(shared.get(&key).unwrap().unwrap().expose(), "s3cret");
+    assert_eq!(
+        host.secrets().get(&key).unwrap().unwrap().expose(),
+        "s3cret"
+    );
+
+    let entitlements = services.get::<Arc<dyn Entitlements>>().unwrap();
+    assert!(entitlements.has("anything"));
+
+    let transports = services.get::<Transports>().unwrap();
+    assert!(transports.get(SendMode::Direct).is_ok());
+}
+
+#[test]
+fn http_can_be_disabled() {
+    let host = memory_host().http(false).build().unwrap();
+    let transports = host.registry().services().get::<Transports>().unwrap();
+    assert!(transports.get(SendMode::Direct).is_err());
+}
+
+#[test]
+fn specs_list_the_core_actions() {
+    let host = memory_host().build().unwrap();
+    let ids: Vec<String> = host
+        .specs()
+        .into_iter()
+        .map(|s| s.id.as_str().to_owned())
+        .collect();
+    for id in [
+        "workspace.open",
+        "workspace.list",
+        "request.get",
+        "response.get",
+    ] {
+        assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
+    }
+}
+
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<String>>>);
+
+impl AuditSink for Recorder {
+    fn record(&self, record: &AuditRecord) {
+        self.0.lock().unwrap().push(record.action.clone());
+    }
+}
+
+#[test]
+fn custom_policy_and_audit() {
+    struct DenyAll;
+    impl dispatcher_core::action::ApprovalPolicy for DenyAll {
+        fn check(
+            &self,
+            _caller: &Caller,
+            _spec: &dispatcher_core::action::ActionSpec,
+            _input: &Value,
+        ) -> dispatcher_core::action::Decision {
+            dispatcher_core::action::Decision::Deny("no".into())
+        }
+    }
+
+    let recorder = Recorder::default();
+    let host = memory_host()
+        .policy(DenyAll)
+        .audit(recorder.clone())
+        .build()
+        .unwrap();
+    let err = futures::executor::block_on(host.invoke(Invocation::new(
+        "workspace.list",
+        json!({}),
+        caller(),
+    )))
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert_eq!(
+        *recorder.0.lock().unwrap(),
+        vec!["workspace.list".to_owned()]
+    );
+}
+
+/// `request.send` is added to core concurrently; when it is registered, make
+/// sure it resolves through the host (the HTTP round trip itself is covered
+/// in core and dispatcher-http).
+#[test]
+fn request_send_is_registered_when_available() {
+    let host = memory_host().build().unwrap();
+    let Some(spec) = host
+        .specs()
+        .into_iter()
+        .find(|s| s.id.as_str() == "request.send")
+    else {
+        eprintln!("request.send is not registered yet; skipping");
+        return;
+    };
+    assert_eq!(
+        spec.side_effect,
+        dispatcher_core::action::SideEffect::External
+    );
+}
