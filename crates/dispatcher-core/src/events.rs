@@ -133,6 +133,19 @@ pub enum Event {
         /// The responder's reason, or why it ended without an answer.
         reason: Option<String>,
     },
+    /// The browser bridge changed (ARCHITECTURE.md §8c): an extension
+    /// connected or left, capture started or stopped, or captures arrived
+    /// (at most every 500 ms). Re-fetch details with `browser.status`.
+    BrowserChanged {
+        /// Whether any extension is connected.
+        connected: bool,
+        /// How many extensions (browser profiles) are connected.
+        peers: usize,
+        /// Whether capture is on.
+        capturing: bool,
+        /// Captures held by the daemon.
+        captured: usize,
+    },
     /// The built-in agent streamed answer text (`agent.run`).
     AgentDelta { session: String, text: String },
     /// The agent streamed a progress update between tool calls (never its

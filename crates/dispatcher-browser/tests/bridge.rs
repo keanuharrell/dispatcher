@@ -1,0 +1,819 @@
+//! The bridge end to end, without a browser: a registry with the browser
+//! module, the bridge socket in a temp dir, and a fake extension peer
+//! speaking the protocol (directly, or through the native-host relay).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use dispatcher_browser::native_host::{self, NativeHostOptions};
+use dispatcher_browser::wire::{EXTENSION_ID, MAX_TO_EXTENSION_BYTES, extension_origin};
+use dispatcher_browser::{BridgeServer, BrowserOptions, BrowserPolicy, cookie_key};
+use dispatcher_core::action::{
+    ActionError, AllowAll, ApprovalBroker, AuditRecord, AuditSink, BrokerMode, Caller, ErrorCode,
+    InteractivePolicy, Invocation, Registry,
+};
+use dispatcher_core::events::Event;
+use dispatcher_core::secrets::{MemorySecretStore, SecretStore};
+use serde_json::{Value, json};
+use tokio::io::{AsyncWriteExt, BufReader, DuplexStream};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+
+const WAIT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+struct Audit(Mutex<Vec<AuditRecord>>);
+
+impl AuditSink for Audit {
+    fn record(&self, record: &AuditRecord) {
+        self.0.lock().unwrap().push(record.clone());
+    }
+}
+
+struct Fixture {
+    registry: Arc<Registry>,
+    secrets: Arc<MemorySecretStore>,
+    audit: Arc<Audit>,
+    socket: PathBuf,
+    workspace: PathBuf,
+    _server: BridgeServer,
+    _dir: tempfile::TempDir,
+}
+
+fn cli() -> Caller {
+    Caller::Cli {
+        client: "test".into(),
+    }
+}
+
+fn agent() -> Caller {
+    Caller::Agent {
+        session: "s1".into(),
+    }
+}
+
+/// A registry like the host's: core actions, the browser module, the
+/// browser policy around `InteractivePolicy` (or `AllowAll`), a
+/// no-responder broker, an audit collector, in-memory secrets.
+async fn fixture(interactive: bool) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let audit = Arc::new(Audit::default());
+    let mut builder = Registry::builder()
+        .approvals(ApprovalBroker::new(BrokerMode::NoResponder))
+        .audit(SharedAudit(Arc::clone(&audit)));
+    builder.insert_service::<Arc<dyn SecretStore>>(secrets.clone());
+    dispatcher_core::actions::register(&mut builder).unwrap();
+    let bridge = dispatcher_browser::register(
+        &mut builder,
+        BrowserOptions {
+            config_path: Some(dir.path().join("browser.toml")),
+            audit: Some(audit.clone()),
+        },
+    )
+    .unwrap();
+    let inner: Arc<dyn dispatcher_core::action::ApprovalPolicy> = if interactive {
+        Arc::new(InteractivePolicy::new())
+    } else {
+        Arc::new(AllowAll)
+    };
+    let mut policy = BrowserPolicy::new(inner, bridge);
+    if let Some(ws) = builder.get_service::<dispatcher_core::state::Workspaces>() {
+        policy = policy.with_workspaces(ws);
+    }
+    let registry = builder.policy(policy).build();
+    dispatcher_browser::bind(&registry, tokio::runtime::Handle::current());
+    let daemon_socket = dir.path().join("daemon.sock");
+    let server = dispatcher_browser::serve(&registry, &daemon_socket)
+        .unwrap()
+        .unwrap();
+    let socket = server.path().to_owned();
+
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(workspace.join("requests")).unwrap();
+    std::fs::write(
+        workspace.join("dispatcher.toml"),
+        "format = 1\nname = \"Test\"\nid = \"0f6c2d7e-1111-4222-8333-444455556666\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("requests/me.toml"),
+        "name = \"Me\"\nmethod = \"POST\"\nurl = \"https://app.test/api/me\"\nmode = \"in_page\"\n\n\
+         [[headers]]\nname = \"Authorization\"\nvalue = \"Bearer {{token}}\"\n\n[body]\ntype = \"text\"\ncontent = \"hi\"\n",
+    )
+    .unwrap();
+    let fx = Fixture {
+        registry,
+        secrets,
+        audit,
+        socket,
+        workspace,
+        _server: server,
+        _dir: dir,
+    };
+    fx.call(cli(), "workspace.open", json!({ "path": fx.workspace }))
+        .await
+        .unwrap();
+    fx
+}
+
+struct SharedAudit(Arc<Audit>);
+impl AuditSink for SharedAudit {
+    fn record(&self, record: &AuditRecord) {
+        self.0.record(record);
+    }
+}
+
+impl Fixture {
+    async fn call(&self, caller: Caller, action: &str, input: Value) -> Result<Value, ActionError> {
+        self.registry
+            .invoke(Invocation::new(action, input, caller))
+            .await
+    }
+
+    /// Calls `action` on a separate task, so a fake peer can answer the
+    /// command it sends.
+    fn spawn_call(
+        &self,
+        caller: Caller,
+        action: &str,
+        input: Value,
+    ) -> tokio::task::JoinHandle<Result<Value, ActionError>> {
+        let registry = Arc::clone(&self.registry);
+        let invocation = Invocation::new(action, input, caller);
+        tokio::spawn(async move { registry.invoke(invocation).await })
+    }
+}
+
+/// A fake extension on the bridge socket (as if relayed by a native host).
+struct Peer {
+    reader: BufReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+}
+
+impl Peer {
+    async fn raw(socket: &Path) -> Self {
+        let stream = UnixStream::connect(socket).await.unwrap();
+        let (read, writer) = stream.into_split();
+        Self {
+            reader: BufReader::new(read),
+            writer,
+        }
+    }
+
+    async fn connect(socket: &Path) -> (Self, Value) {
+        let mut peer = Self::raw(socket).await;
+        peer.hello(EXTENSION_ID, EXTENSION_ID, 1).await;
+        let welcome = peer.recv().await.expect("welcome");
+        assert_eq!(welcome["type"], "welcome", "{welcome}");
+        (peer, welcome)
+    }
+
+    async fn hello(&mut self, origin_id: &str, id: &str, protocol: u32) {
+        self.send(json!({"type": "native_hello", "protocol": 1,
+            "origin": extension_origin(origin_id),
+            "native_host": {"version": "0.1.0", "pid": 1}}))
+            .await;
+        self.send(json!({"type": "hello", "protocol": protocol,
+            "extension": {"id": id, "version": "0.1.0", "user_agent": "test"}}))
+            .await;
+    }
+
+    async fn send(&mut self, message: Value) {
+        let mut line = serde_json::to_vec(&message).unwrap();
+        line.push(b'\n');
+        self.writer.write_all(&line).await.unwrap();
+    }
+
+    /// The next message, or `None` when the bridge closed the connection.
+    async fn recv(&mut self) -> Option<Value> {
+        let line = tokio::time::timeout(
+            WAIT,
+            dispatcher_browser::framing::read_line(&mut self.reader, 1 << 26),
+        )
+        .await
+        .expect("timed out waiting for the bridge")
+        .unwrap()?;
+        Some(serde_json::from_slice(&line).unwrap())
+    }
+
+    /// The next message of `kind`, skipping config pushes and the like.
+    async fn recv_type(&mut self, kind: &str) -> Value {
+        loop {
+            let message = self.recv().await.expect("connection closed");
+            if message["type"] == kind {
+                return message;
+            }
+        }
+    }
+}
+
+async fn wait_connected(fx: &Fixture, want: bool) {
+    for _ in 0..100 {
+        let status = fx.call(cli(), "browser.status", json!({})).await.unwrap();
+        if status["connected"] == want {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("connected never became {want}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn handshake_status_and_events() {
+    let fx = fixture(false).await;
+    let mut events = fx.registry.events().subscribe();
+    let status = fx.call(cli(), "browser.status", json!({})).await.unwrap();
+    assert_eq!(status["connected"], false);
+    assert!(
+        status["hint"]
+            .as_str()
+            .unwrap()
+            .contains("no extension connected")
+    );
+
+    let (peer, welcome) = Peer::connect(&fx.socket).await;
+    assert_eq!(welcome["protocol"], 1);
+    assert_eq!(welcome["config"]["capture"]["active"], false);
+    wait_connected(&fx, true).await;
+    let status = fx.call(cli(), "browser.status", json!({})).await.unwrap();
+    assert_eq!(status["peers"][0]["extension_id"], EXTENSION_ID);
+    assert!(status.get("hint").is_none());
+    let event = loop {
+        let event = tokio::time::timeout(WAIT, events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if matches!(event, Event::BrowserChanged { .. }) {
+            break event;
+        }
+    };
+    assert!(
+        matches!(
+            event,
+            Event::BrowserChanged {
+                connected: true,
+                peers: 1,
+                ..
+            }
+        ),
+        "{event:?}"
+    );
+
+    drop(peer);
+    wait_connected(&fx, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn untrusted_and_mismatched_peers_are_refused() {
+    let fx = fixture(false).await;
+    let other = "abcdefghijklmnopabcdefghijklmnop";
+    for (origin, id, protocol, code) in [
+        (other, other, 1, "untrusted_extension"),
+        (other, EXTENSION_ID, 1, "untrusted_extension"),
+        (EXTENSION_ID, EXTENSION_ID, 2, "protocol_mismatch"),
+    ] {
+        let mut peer = Peer::raw(&fx.socket).await;
+        peer.hello(origin, id, protocol).await;
+        let error = peer.recv().await.expect("an error");
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["code"], code, "{error}");
+        assert!(peer.recv().await.is_none(), "closed after the error");
+    }
+    // A message before native_hello is refused too.
+    let mut peer = Peer::raw(&fx.socket).await;
+    peer.send(
+        json!({"type": "hello", "protocol": 1, "extension": {"id": EXTENSION_ID, "version": "1"}}),
+    )
+    .await;
+    assert_eq!(peer.recv().await.unwrap()["code"], "bad_request");
+
+    // Trusting the id in browser.toml lets it in.
+    dispatcher_browser::config::add_extension_id(
+        fx.registry
+            .services()
+            .get::<Arc<dispatcher_browser::BrowserBridge>>()
+            .unwrap()
+            .config()
+            .path()
+            .unwrap(),
+        other,
+    )
+    .unwrap();
+    let mut peer = Peer::raw(&fx.socket).await;
+    peer.hello(other, other, 1).await;
+    assert_eq!(peer.recv().await.unwrap()["type"], "welcome");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn in_page_send_runs_fetch_in_the_extension() {
+    let fx = fixture(false).await;
+    let send = json!({"id": "me", "vars": {"token": "s3cret"}});
+
+    // Not enabled for the domain: refused before anything is sent.
+    let err = fx
+        .call(cli(), "request.send", send.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Transport);
+    assert_eq!(err.details.as_ref().unwrap()["kind"], "invalid_request");
+    assert!(
+        err.message.contains("in-page allow app.test"),
+        "{}",
+        err.message
+    );
+
+    fx.call(
+        cli(),
+        "browser.in_page.allow",
+        json!({"domain": "https://App.test/"}),
+    )
+    .await
+    .unwrap();
+    // Enabled, but no extension.
+    let err = fx
+        .call(cli(), "request.send", send.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.details.as_ref().unwrap()["kind"], "connect");
+
+    let (mut peer, welcome) = Peer::connect(&fx.socket).await;
+    assert_eq!(welcome["config"]["domains"][0]["in_page"], true);
+    let call = fx.spawn_call(cli(), "request.send", send.clone());
+    let fetch = peer.recv_type("fetch").await;
+    assert_eq!(fetch["url"], "https://app.test/api/me");
+    assert_eq!(fetch["method"], "POST");
+    assert_eq!(fetch["redirect"], "follow");
+    assert_eq!(fetch["headers"][0]["value"], "Bearer s3cret");
+    assert_eq!(fetch["body_base64"], "aGk=");
+    peer.send(json!({"type": "result", "id": fetch["id"], "ok": true, "result": {
+        "status": 201, "url": "https://app.test/api/me", "headers": [{"name": "content-type", "value": "application/json"}],
+        "body_base64": "eyJvayI6dHJ1ZX0=", "duration_ms": 12.0, "tab_id": 7
+    }}))
+    .await;
+    let output = call.await.unwrap().unwrap();
+    assert_eq!(output["status"], 201);
+    assert_eq!(output["http_version"], "in-page");
+    let response = fx
+        .call(
+            cli(),
+            "response.get",
+            json!({"response_id": output["response_id"], "body": "text"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response["body"], r#"{"ok":true}"#);
+
+    // No tab on the origin.
+    let call = fx.spawn_call(cli(), "request.send", send.clone());
+    let fetch = peer.recv_type("fetch").await;
+    peer.send(json!({"type": "result", "id": fetch["id"], "ok": false,
+        "error": {"code": "no_tab", "message": "no tab"}}))
+        .await;
+    let err = call.await.unwrap().unwrap_err();
+    assert_eq!(err.details.as_ref().unwrap()["kind"], "connect");
+    assert!(err.message.contains("open one first"), "{}", err.message);
+
+    // The peer leaves mid-request.
+    let call = fx.spawn_call(cli(), "request.send", send);
+    peer.recv_type("fetch").await;
+    drop(peer);
+    let err = call.await.unwrap().unwrap_err();
+    assert_eq!(err.details.as_ref().unwrap()["kind"], "connect");
+
+    // Every in-page fetch was audited with its caller, without the secret.
+    let records: Vec<AuditRecord> = fx
+        .audit
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.action == "browser.in_page.fetch")
+        .cloned()
+        .collect();
+    // Refused sends are audited too.
+    assert_eq!(records.len(), 5, "{records:?}");
+    assert!(records.iter().all(|r| r.caller == cli()));
+    assert!(!format!("{records:?}").contains("s3cret"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn oversized_commands_are_refused_before_sending() {
+    let fx = fixture(false).await;
+    fx.call(
+        cli(),
+        "browser.in_page.allow",
+        json!({"domain": "app.test"}),
+    )
+    .await
+    .unwrap();
+    let (_peer, _) = Peer::connect(&fx.socket).await;
+    let big = "x".repeat(MAX_TO_EXTENSION_BYTES);
+    let err = fx
+        .call(
+            cli(),
+            "request.send",
+            json!({"id": "me", "vars": {"token": "t"}, "overrides": {"body": {"type": "text", "content": big}}}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.details.as_ref().unwrap()["kind"], "invalid_request");
+    assert!(err.message.contains("1 MiB"), "{}", err.message);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cookies_sync_into_the_secret_store_only() {
+    let fx = fixture(false).await;
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+
+    // Not allowed yet: sync is refused, pushed cookies are dropped.
+    let err = fx
+        .call(
+            cli(),
+            "browser.cookies.sync",
+            json!({"domain": "example.com"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    let cookie = json!({"name": "sid", "value": "s3cret", "domain": ".example.com", "path": "/",
+        "secure": true, "http_only": true});
+    peer.send(json!({"type": "cookies", "domain": "example.com", "cookies": [cookie.clone()]}))
+        .await;
+    // Messages on one connection are handled in order: a second hello's
+    // welcome means the push was handled.
+    peer.send(json!({"type": "hello", "protocol": 1, "extension": {"id": EXTENSION_ID, "version": "0.1.0"}}))
+        .await;
+    peer.recv_type("welcome").await;
+
+    let allowed = fx
+        .call(
+            cli(),
+            "browser.cookies.allow",
+            json!({"domain": "example.com"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(allowed["settings"]["cookies"], true);
+    let config = peer.recv_type("config").await;
+    assert_eq!(config["domains"][0]["domain"], "example.com");
+    assert_eq!(
+        fx.secrets.get(&cookie_key("example.com")).unwrap(),
+        None,
+        "the earlier push was dropped"
+    );
+
+    let call = fx.spawn_call(cli(), "browser.cookies.sync", json!({}));
+    let get = peer.recv_type("cookies.get").await;
+    assert_eq!(get["domain"], "example.com");
+    let stray = json!({"name": "x", "value": "other", "domain": "evil.org"});
+    peer.send(json!({"type": "result", "id": get["id"], "ok": true,
+        "result": {"cookies": [cookie, stray]}}))
+        .await;
+    let output = call.await.unwrap().unwrap();
+    assert_eq!(
+        output,
+        json!({"domains": [{"domain": "example.com", "count": 1}]})
+    );
+
+    let stored = fx.secrets.get(&cookie_key("example.com")).unwrap().unwrap();
+    assert!(stored.expose().contains("s3cret") && !stored.expose().contains("evil.org"));
+    assert!(!format!("{stored:?}").contains("s3cret"));
+
+    let list = fx
+        .call(cli(), "browser.cookies.list", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(list["domains"][0]["synced"]["count"], 1);
+    let status = fx.call(cli(), "browser.status", json!({})).await.unwrap();
+    for value in [&list, &status, &output] {
+        assert!(!value.to_string().contains("s3cret"), "{value}");
+        assert!(!value.to_string().contains("sid"), "{value}");
+    }
+
+    let revoked = fx
+        .call(
+            cli(),
+            "browser.cookies.revoke",
+            json!({"domain": "example.com"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revoked["deleted"], true);
+    assert_eq!(fx.secrets.get(&cookie_key("example.com")).unwrap(), None);
+    let toml = std::fs::read_to_string(fx._dir.path().join("browser.toml")).unwrap();
+    assert!(!toml.contains("s3cret"), "{toml}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn capture_masks_credentials_and_saves_requests() {
+    let fx = fixture(false).await;
+    let err = fx
+        .call(cli(), "browser.capture.start", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.details.as_ref().unwrap()["kind"], "not_connected");
+
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+    let started = fx
+        .call(
+            cli(),
+            "browser.capture.start",
+            json!({"domains": ["api.example.com"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started["active"], true);
+    let config = peer.recv_type("config").await;
+    assert_eq!(config["capture"]["active"], true);
+    assert_eq!(config["capture"]["domains"], json!(["api.example.com"]));
+
+    peer.send(json!({"type": "captured", "requests": [
+        {"method": "POST", "url": "https://api.example.com/v1/users?api_token=s3cret&x=1",
+         "resource_type": "xmlhttprequest",
+         "request_headers": [
+            {"name": "Cookie", "value": "sid=s3cret"},
+            {"name": "Authorization", "value": "Bearer s3cret"},
+            {"name": "Content-Type", "value": "application/json"},
+            {"name": "X-Trace", "value": "abc"}],
+         "request_body": "{\"name\":\"Ada\",\"password\":\"s3cret\"}", "body_encoding": "utf8",
+         "status": 201, "response_headers": [{"name": "Set-Cookie", "value": "sid=s3cret"}]},
+        {"method": "GET", "url": "https://other.org/", "request_headers": []}
+    ]}))
+    .await;
+
+    let mut captures = json!(null);
+    for _ in 0..100 {
+        captures = fx.call(cli(), "browser.captures", json!({})).await.unwrap();
+        if captures["total"] == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(captures["total"], 1, "{captures}");
+    assert!(!captures.to_string().contains("s3cret"), "{captures}");
+    let id = captures["captures"][0]["id"].as_str().unwrap().to_owned();
+
+    let saved = fx
+        .call(
+            cli(),
+            "browser.capture.save",
+            json!({"capture_id": id, "folder": "captured"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["id"], "captured/post-v1-users");
+    let request = &saved["request"];
+    assert_eq!(request["method"], "POST");
+    assert_eq!(
+        request["headers"],
+        json!([{"name": "X-Trace", "value": "abc"}])
+    );
+    assert_eq!(request["body"]["type"], "json");
+    let file =
+        std::fs::read_to_string(fx.workspace.join("requests/captured/post-v1-users.toml")).unwrap();
+    assert!(
+        !file.contains("s3cret") && !file.contains("Cookie"),
+        "{file}"
+    );
+
+    let stopped = fx
+        .call(cli(), "browser.capture.stop", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(stopped["active"], false);
+    assert_eq!(peer.recv_type("config").await["capture"]["active"], false);
+    let cleared = fx
+        .call(cli(), "browser.capture.clear", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(cleared["cleared"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_need_approval_and_cannot_grant_consent() {
+    let fx = fixture(true).await;
+    let (_peer, _) = Peer::connect(&fx.socket).await;
+
+    for action in [
+        "browser.cookies.allow",
+        "browser.in_page.allow",
+        "browser.agents.allow",
+    ] {
+        let err = fx
+            .call(agent(), action, json!({"domain": "example.com"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Denied, "{action}: {err:?}");
+        assert!(
+            err.message.contains("only you can grant"),
+            "{}",
+            err.message
+        );
+    }
+    // Reads that don't touch the session are allowed.
+    fx.call(agent(), "browser.status", json!({})).await.unwrap();
+    // Session actions are asked; the no-responder broker denies at once.
+    let err = fx
+        .call(agent(), "browser.captures", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(err.message.contains("approve"), "{}", err.message);
+    // An in-page send is asked too.
+    fx.call(
+        cli(),
+        "browser.in_page.allow",
+        json!({"domain": "app.test"}),
+    )
+    .await
+    .unwrap();
+    let err = fx
+        .call(agent(), "request.send", json!({"id": "me"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied, "{err:?}");
+
+    // A per-domain policy lets agents through without approval.
+    fx.call(cli(), "browser.agents.allow", json!({"domain": "app.test"}))
+        .await
+        .unwrap();
+    let out = fx
+        .call(agent(), "browser.captures", json!({"domain": "app.test"}))
+        .await
+        .unwrap();
+    assert_eq!(out["total"], 0);
+}
+
+// --- the native-host relay ---------------------------------------------------
+
+/// Chrome's side of the native host's stdio.
+struct Chrome {
+    to_host: DuplexStream,
+    from_host: DuplexStream,
+}
+
+impl Chrome {
+    async fn send(&mut self, message: Value) {
+        let bytes = serde_json::to_vec(&message).unwrap();
+        dispatcher_browser::framing::write_frame(&mut self.to_host, &bytes, 1 << 26)
+            .await
+            .unwrap();
+    }
+
+    async fn recv(&mut self) -> Value {
+        let frame = tokio::time::timeout(
+            WAIT,
+            dispatcher_browser::framing::read_frame(&mut self.from_host, MAX_TO_EXTENSION_BYTES),
+        )
+        .await
+        .expect("timed out waiting for the native host")
+        .unwrap()
+        .expect("the native host closed stdout");
+        serde_json::from_slice(&frame).unwrap()
+    }
+
+    async fn recv_type(&mut self, kind: &str) -> Value {
+        loop {
+            let message = self.recv().await;
+            if message["type"] == kind {
+                return message;
+            }
+        }
+    }
+}
+
+fn start_relay(
+    socket: PathBuf,
+    starts: Arc<Mutex<usize>>,
+) -> (Chrome, tokio::task::JoinHandle<std::io::Result<()>>) {
+    let (to_host, host_stdin) = tokio::io::duplex(1 << 20);
+    let (host_stdout, from_host) = tokio::io::duplex(1 << 20);
+    let options = NativeHostOptions {
+        bridge_socket: socket,
+        origin: extension_origin(EXTENSION_ID),
+        retry: Duration::from_millis(50),
+        start_daemon: Some(Box::new(move || {
+            *starts.lock().unwrap() += 1;
+            Box::pin(async { Ok(()) })
+        })),
+    };
+    let task = tokio::spawn(native_host::run(host_stdin, host_stdout, options));
+    (Chrome { to_host, from_host }, task)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_connects_an_extension_to_the_daemon() {
+    let fx = fixture(false).await;
+    fx.call(
+        cli(),
+        "browser.in_page.allow",
+        json!({"domain": "app.test"}),
+    )
+    .await
+    .unwrap();
+    let (mut chrome, relay) = start_relay(fx.socket.clone(), Arc::default());
+    assert_eq!(
+        chrome.recv().await,
+        json!({"type": "bridge", "state": "connected"})
+    );
+    chrome
+        .send(json!({"type": "hello", "protocol": 1,
+            "extension": {"id": EXTENSION_ID, "version": "0.1.0", "user_agent": "Chrome"}}))
+        .await;
+    let welcome = chrome.recv_type("welcome").await;
+    assert_eq!(welcome["config"]["domains"][0]["domain"], "app.test");
+    wait_connected(&fx, true).await;
+
+    let call = fx.spawn_call(
+        cli(),
+        "request.send",
+        json!({"id": "me", "vars": {"token": "t"}}),
+    );
+    let fetch = chrome.recv_type("fetch").await;
+    chrome
+        .send(json!({"type": "result", "id": fetch["id"], "ok": true,
+            "result": {"status": 204, "url": "https://app.test/api/me"}}))
+        .await;
+    assert_eq!(call.await.unwrap().unwrap()["status"], 204);
+
+    // Chrome closes the port: the relay ends and the peer leaves.
+    drop(chrome);
+    tokio::time::timeout(WAIT, relay)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    wait_connected(&fx, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_waits_for_the_daemon_and_can_start_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("missing.browser.sock");
+    let starts = Arc::new(Mutex::new(0));
+    let (mut chrome, relay) = start_relay(socket, Arc::clone(&starts));
+    let waiting = chrome.recv().await;
+    assert_eq!(waiting["state"], "waiting");
+    assert!(waiting["detail"].as_str().unwrap().contains("not running"));
+    chrome.send(json!({"type": "start_daemon"})).await;
+    let started = chrome.recv().await;
+    assert!(
+        started["detail"].as_str().unwrap().contains("starting"),
+        "{started}"
+    );
+    assert_eq!(*starts.lock().unwrap(), 1);
+    // Messages for the daemon are dropped meanwhile, not queued forever.
+    chrome
+        .send(json!({"type": "captured", "requests": []}))
+        .await;
+    drop(chrome);
+    tokio::time::timeout(WAIT, relay)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_refuses_messages_over_chromes_limit() {
+    // A fake daemon that sends one oversized command.
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("fake.browser.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let daemon = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let hello = dispatcher_browser::framing::read_line(&mut reader, 1 << 20)
+            .await
+            .unwrap()
+            .unwrap();
+        let hello: Value = serde_json::from_slice(&hello).unwrap();
+        assert_eq!(hello["type"], "native_hello");
+        assert_eq!(hello["origin"], extension_origin(EXTENSION_ID));
+        let big = json!({"type": "fetch", "id": "9", "url": "x".repeat(MAX_TO_EXTENSION_BYTES)});
+        let mut line = serde_json::to_vec(&big).unwrap();
+        line.push(b'\n');
+        write.write_all(&line).await.unwrap();
+        let answer = dispatcher_browser::framing::read_line(&mut reader, 1 << 20)
+            .await
+            .unwrap()
+            .unwrap();
+        serde_json::from_slice::<Value>(&answer).unwrap()
+    });
+    let (mut chrome, relay) = start_relay(socket, Arc::default());
+    assert_eq!(chrome.recv().await["state"], "connected");
+    let answer = tokio::time::timeout(WAIT, daemon).await.unwrap().unwrap();
+    assert_eq!(answer["id"], "9");
+    assert_eq!(answer["error"]["code"], "too_large");
+    drop(chrome);
+    tokio::time::timeout(WAIT, relay)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}

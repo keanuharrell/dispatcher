@@ -1,0 +1,336 @@
+//! [`BrowserPolicy`]: browser sessions always need the user's approval
+//! unless a per-domain policy allows (ARCHITECTURE.md §8c, "Policy and
+//! audit"; §9).
+
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision};
+use dispatcher_core::state::Workspaces;
+use dispatcher_core::{RequestId, SendMode};
+use serde_json::Value;
+
+use crate::bridge::BrowserBridge;
+use crate::config::{AgentAccess, normalize_domain};
+
+/// Consent actions only the user may run.
+pub const USER_ONLY_ACTIONS: &[&str] = &[
+    "browser.cookies.allow",
+    "browser.in_page.allow",
+    "browser.agents.allow",
+];
+
+/// Browser actions that touch the browser session: always asked for agents
+/// and MCP clients unless every domain involved allows agents.
+pub const SESSION_ACTIONS: &[&str] = &[
+    "browser.capture.start",
+    "browser.captures",
+    "browser.capture.save",
+    "browser.cookies.sync",
+];
+
+/// Wraps the host's policy. `Ui` and `Cli` callers go straight to it; for
+/// agents and MCP clients:
+///
+/// - [`USER_ONLY_ACTIONS`] are denied;
+/// - [`SESSION_ACTIONS`] and in-page `request.send` are asked (even when a
+///   user rule would allow them), unless every domain they name has
+///   `agents = "allow"`, which allows them. A `deny` from the inner policy
+///   always wins.
+pub struct BrowserPolicy {
+    inner: Arc<dyn ApprovalPolicy>,
+    bridge: Arc<BrowserBridge>,
+    workspaces: OnceLock<Arc<Workspaces>>,
+}
+
+impl fmt::Debug for BrowserPolicy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BrowserPolicy").finish_non_exhaustive()
+    }
+}
+
+/// What the policy found out about an invocation.
+enum Target {
+    /// Not a browser-session action: the inner policy decides.
+    Other,
+    /// Touches the browser session on these hosts (`None`: unknown).
+    Session(Option<Vec<String>>),
+}
+
+impl BrowserPolicy {
+    pub fn new(inner: Arc<dyn ApprovalPolicy>, bridge: Arc<BrowserBridge>) -> Self {
+        Self {
+            inner,
+            bridge,
+            workspaces: OnceLock::new(),
+        }
+    }
+
+    /// Lets the policy look up a request's mode and URL for `request.send`.
+    /// Without it, in-page sends are only recognized by `overrides.mode`.
+    pub fn with_workspaces(self, workspaces: Arc<Workspaces>) -> Self {
+        let _ = self.workspaces.set(workspaces);
+        self
+    }
+
+    fn target(&self, id: &str, input: &Value) -> Target {
+        if id == "request.send" {
+            return self.send_target(input);
+        }
+        if !SESSION_ACTIONS.contains(&id) {
+            return Target::Other;
+        }
+        let mut hosts = Vec::new();
+        if let Some(domain) = input.get("domain").and_then(Value::as_str) {
+            hosts.push(domain.to_owned());
+        }
+        if let Some(domains) = input.get("domains").and_then(Value::as_array) {
+            hosts.extend(domains.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+        if let Some(capture) = input.get("capture_id").and_then(Value::as_str) {
+            match self
+                .bridge
+                .with_captures(|c| c.get(capture).map(|c| c.host.clone()))
+            {
+                Some(host) => hosts.push(host),
+                None => return Target::Session(None),
+            }
+        }
+        let hosts: Option<Vec<String>> = hosts.iter().map(|h| normalize_domain(h).ok()).collect();
+        match hosts {
+            // No domain named: every site.
+            Some(hosts) if hosts.is_empty() => Target::Session(None),
+            other => Target::Session(other),
+        }
+    }
+
+    /// `request.send`: is the request (after `overrides`) in-page, and to
+    /// which host?
+    fn send_target(&self, input: &Value) -> Target {
+        let overrides = input.get("overrides");
+        let override_mode = overrides
+            .and_then(|o| o.get("mode"))
+            .and_then(|m| serde_json::from_value::<SendMode>(m.clone()).ok());
+        let override_url = overrides
+            .and_then(|o| o.get("url"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let saved = self.saved_request(input);
+        let mode = override_mode.or_else(|| saved.as_ref().map(|(mode, _)| *mode));
+        if mode != Some(SendMode::InPage) {
+            // Unknown mode (request not loaded): the inner policy decides,
+            // and the transport still enforces in-page consent per domain.
+            return Target::Other;
+        }
+        let url = override_url.or_else(|| saved.map(|(_, url)| url));
+        let host = url
+            .as_deref()
+            .filter(|u| !u.contains("{{"))
+            .and_then(|u| url::Url::parse(u).ok())
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+        Target::Session(host.map(|h| vec![h]))
+    }
+
+    fn saved_request(&self, input: &Value) -> Option<(SendMode, String)> {
+        let workspaces = self.workspaces.get()?;
+        let id: RequestId = input.get("id")?.as_str()?.parse().ok()?;
+        let selector = input.get("workspace").and_then(Value::as_str);
+        let handle = workspaces.resolve(selector).ok()?;
+        let ws = handle.read();
+        let (request, _) = ws.request(&id)?;
+        Some((request.mode, request.url.clone()))
+    }
+
+    fn agents_allowed(&self, hosts: &[String]) -> bool {
+        let config = self.bridge.config().get();
+        !hosts.is_empty()
+            && hosts
+                .iter()
+                .all(|h| config.settings_for_host(h).agents == AgentAccess::Allow)
+    }
+}
+
+impl ApprovalPolicy for BrowserPolicy {
+    fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision {
+        let who = match caller {
+            Caller::Ui { .. } | Caller::Cli { .. } => return self.inner.check(caller, spec, input),
+            Caller::Agent { session } => format!("Agent session {session:?}"),
+            Caller::Mcp { client } => format!("MCP client {client:?}"),
+        };
+        let id = spec.id.as_str();
+        if USER_ONLY_ACTIONS.contains(&id) {
+            return Decision::Deny(format!(
+                "{who} cannot run {id}: only you can grant browser access, with `dispatch browser` \
+                 or in the Dispatcher app"
+            ));
+        }
+        let inner = self.inner.check(caller, spec, input);
+        if matches!(inner, Decision::Deny(_)) {
+            return inner;
+        }
+        match self.target(id, input) {
+            Target::Other => inner,
+            Target::Session(Some(hosts)) if self.agents_allowed(&hosts) => Decision::Allow,
+            Target::Session(hosts) => {
+                let place = match hosts {
+                    Some(hosts) => hosts.join(", "),
+                    None => "your browser".into(),
+                };
+                Decision::Ask(format!(
+                    "{who} wants to run {id} ({}) in your browser session on {place}",
+                    spec.title
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{BrowserConfig, ConfigStore, DomainSettings};
+    use dispatcher_core::action::{ActionId, AllowAll, SideEffect};
+    use serde_json::json;
+
+    fn spec(id: &str) -> ActionSpec {
+        ActionSpec {
+            id: ActionId::new(id).unwrap(),
+            title: id.into(),
+            description: String::new(),
+            side_effect: SideEffect::External,
+            long_running: false,
+            input_schema: json!({"type": "object"}),
+            output_schema: json!({}),
+        }
+    }
+
+    fn policy() -> BrowserPolicy {
+        let mut config = BrowserConfig::default();
+        config.domains.insert(
+            "trusted.dev".into(),
+            DomainSettings {
+                cookies: true,
+                in_page: true,
+                agents: AgentAccess::Allow,
+            },
+        );
+        config.domains.insert(
+            "bank.com".into(),
+            DomainSettings {
+                in_page: true,
+                ..DomainSettings::default()
+            },
+        );
+        let bridge = BrowserBridge::new(Arc::new(ConfigStore::fixed(config)));
+        // AllowAll stands in for a user rule allowing everything.
+        BrowserPolicy::new(Arc::new(AllowAll), bridge)
+    }
+
+    fn agent() -> Caller {
+        Caller::Agent {
+            session: "s".into(),
+        }
+    }
+
+    #[test]
+    fn consent_is_user_only() {
+        let p = policy();
+        for id in USER_ONLY_ACTIONS {
+            assert!(matches!(
+                p.check(&agent(), &spec(id), &json!({"domain": "trusted.dev"})),
+                Decision::Deny(_)
+            ));
+            let ui = Caller::Ui { client: "w".into() };
+            assert_eq!(p.check(&ui, &spec(id), &json!({})), Decision::Allow);
+        }
+    }
+
+    #[test]
+    fn session_actions_are_asked_unless_the_domain_allows_agents() {
+        let p = policy();
+        let mcp = Caller::Mcp { client: "c".into() };
+        let ask = |input: Value| {
+            matches!(
+                p.check(&mcp, &spec("browser.cookies.sync"), &input),
+                Decision::Ask(_)
+            )
+        };
+        assert!(ask(json!({"domain": "bank.com"})));
+        assert!(ask(json!({})), "no domain: every site");
+        assert!(!ask(json!({"domain": "app.trusted.dev"})));
+        assert_eq!(
+            p.check(
+                &mcp,
+                &spec("browser.capture.start"),
+                &json!({"domains": ["trusted.dev"]})
+            ),
+            Decision::Allow
+        );
+        assert!(matches!(
+            p.check(
+                &mcp,
+                &spec("browser.capture.start"),
+                &json!({"domains": ["trusted.dev", "bank.com"]})
+            ),
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            p.check(&mcp, &spec("browser.captures"), &json!({})),
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            p.check(
+                &mcp,
+                &spec("browser.capture.save"),
+                &json!({"capture_id": "c9"})
+            ),
+            Decision::Ask(_)
+        ));
+        // Not a session action: the inner policy decides.
+        assert_eq!(
+            p.check(&mcp, &spec("browser.status"), &json!({})),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn in_page_sends_are_asked_by_host() {
+        let p = policy();
+        let send = |overrides: Value| {
+            p.check(
+                &agent(),
+                &spec("request.send"),
+                &json!({"id": "x", "overrides": overrides}),
+            )
+        };
+        assert!(matches!(
+            send(json!({"mode": "in_page", "url": "https://bank.com/api"})),
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            send(json!({"mode": "in_page", "url": "https://{{host}}/api"})),
+            Decision::Ask(_)
+        ));
+        assert_eq!(
+            send(json!({"mode": "in_page", "url": "https://trusted.dev/api"})),
+            Decision::Allow
+        );
+        assert_eq!(send(json!({"mode": "direct"})), Decision::Allow, "inner");
+    }
+
+    #[test]
+    fn inner_denials_win() {
+        struct DenyAll;
+        impl ApprovalPolicy for DenyAll {
+            fn check(&self, _: &Caller, _: &ActionSpec, _: &Value) -> Decision {
+                Decision::Deny("no".into())
+            }
+        }
+        let bridge = BrowserBridge::new(Arc::new(ConfigStore::fixed(BrowserConfig::default())));
+        let p = BrowserPolicy::new(Arc::new(DenyAll), bridge);
+        assert!(matches!(
+            p.check(&agent(), &spec("browser.captures"), &json!({})),
+            Decision::Deny(_)
+        ));
+    }
+}

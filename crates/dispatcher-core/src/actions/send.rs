@@ -128,7 +128,11 @@ Secret values are masked as •••• in everything returned.";
             cx.progress(ProgressUpdate::message("sending"));
             let started = Instant::now();
             let result = transport
-                .send(prepared.clone(), cx.cancellation().clone())
+                .send_as(
+                    prepared.clone(),
+                    cx.caller().clone(),
+                    cx.cancellation().clone(),
+                )
                 .await;
             let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             let response = result.map_err(|e| transport_error(&prepared, e))?;

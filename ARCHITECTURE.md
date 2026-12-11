@@ -53,7 +53,7 @@ crates/
   dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
   dispatcher-mcp/       M2: rmcp server (any Backend's actions as MCP tools; stdio helper, the daemon's HTTP router) and MCP client (external servers' tools as mcp.<server>.<tool> runtime actions; installed by host). Depends on core + protocol.
   dispatcher-agent/     M2: LLM providers, tool loop over the registry (`agent.*`). Depends on core + protocol.
-  dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport. Depends on core + protocol. (CDP: M4)
+  dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport. Depends on core only. (CDP: M4)
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
@@ -77,7 +77,7 @@ app ─┼─> host ─> http ─> core
      │        └─> agent, mcp (client), browser ─> core
 cli ───> daemon ─> host, protocol, mcp, browser
 cli ───> mcp ─> protocol, core
-cli ───> browser ─> protocol, core
+cli ───> browser ─> core
 cli, app ─> protocol ─> core
 ```
 
