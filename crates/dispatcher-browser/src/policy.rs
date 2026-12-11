@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision};
 use dispatcher_core::state::Workspaces;
-use dispatcher_core::{RequestId, SendMode};
+use dispatcher_core::{CookieSource, RequestId, SendMode};
 use serde_json::Value;
 
 use crate::bridge::BrowserBridge;
@@ -17,6 +17,7 @@ use crate::config::{AgentAccess, normalize_domain};
 pub const USER_ONLY_ACTIONS: &[&str] = &[
     "browser.cookies.allow",
     "browser.in_page.allow",
+    "browser.impersonate.allow",
     "browser.agents.allow",
 ];
 
@@ -33,8 +34,9 @@ pub const SESSION_ACTIONS: &[&str] = &[
 /// agents and MCP clients:
 ///
 /// - [`USER_ONLY_ACTIONS`] are denied;
-/// - [`SESSION_ACTIONS`] and in-page `request.send` are asked (even when a
-///   user rule would allow them), unless every domain they name has
+/// - [`SESSION_ACTIONS`], in-page `request.send` and `request.send` with
+///   `cookies = "browser"` are asked (even when a user rule would allow
+///   them), unless every domain they name has
 ///   `agents = "allow"`, which allows them. A `deny` from the inner policy
 ///   always wins.
 pub struct BrowserPolicy {
@@ -47,6 +49,13 @@ impl fmt::Debug for BrowserPolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BrowserPolicy").finish_non_exhaustive()
     }
+}
+
+/// What `request.send`'s saved request says.
+struct Saved {
+    mode: SendMode,
+    cookies: CookieSource,
+    url: String,
 }
 
 /// What the policy found out about an invocation.
@@ -104,25 +113,31 @@ impl BrowserPolicy {
         }
     }
 
-    /// `request.send`: is the request (after `overrides`) in-page, and to
-    /// which host?
+    /// `request.send`: does the request (after `overrides`) use the browser
+    /// session (in-page, or browser cookies), and on which host?
     fn send_target(&self, input: &Value) -> Target {
         let overrides = input.get("overrides");
         let override_mode = overrides
             .and_then(|o| o.get("mode"))
             .and_then(|m| serde_json::from_value::<SendMode>(m.clone()).ok());
+        let override_cookies = overrides
+            .and_then(|o| o.get("cookies"))
+            .and_then(|m| serde_json::from_value::<CookieSource>(m.clone()).ok());
         let override_url = overrides
             .and_then(|o| o.get("url"))
             .and_then(Value::as_str)
             .map(str::to_owned);
         let saved = self.saved_request(input);
-        let mode = override_mode.or_else(|| saved.as_ref().map(|(mode, _)| *mode));
-        if mode != Some(SendMode::InPage) {
-            // Unknown mode (request not loaded): the inner policy decides,
-            // and the transport still enforces in-page consent per domain.
+        let mode = override_mode.or_else(|| saved.as_ref().map(|s| s.mode));
+        let cookies = override_cookies.or_else(|| saved.as_ref().map(|s| s.cookies));
+        let session = mode == Some(SendMode::InPage) || cookies == Some(CookieSource::Browser);
+        if !session {
+            // Unknown mode or cookies (request not loaded): the inner policy
+            // decides, and request.send and the transport still enforce
+            // consent per domain.
             return Target::Other;
         }
-        let url = override_url.or_else(|| saved.map(|(_, url)| url));
+        let url = override_url.or_else(|| saved.map(|s| s.url));
         let host = url
             .as_deref()
             .filter(|u| !u.contains("{{"))
@@ -131,14 +146,18 @@ impl BrowserPolicy {
         Target::Session(host.map(|h| vec![h]))
     }
 
-    fn saved_request(&self, input: &Value) -> Option<(SendMode, String)> {
+    fn saved_request(&self, input: &Value) -> Option<Saved> {
         let workspaces = self.workspaces.get()?;
         let id: RequestId = input.get("id")?.as_str()?.parse().ok()?;
         let selector = input.get("workspace").and_then(Value::as_str);
         let handle = workspaces.resolve(selector).ok()?;
         let ws = handle.read();
         let (request, _) = ws.request(&id)?;
-        Some((request.mode, request.url.clone()))
+        Some(Saved {
+            mode: request.mode,
+            cookies: request.cookies,
+            url: request.url.clone(),
+        })
     }
 
     fn agents_allowed(&self, hosts: &[String]) -> bool {
@@ -211,6 +230,7 @@ mod tests {
             DomainSettings {
                 cookies: true,
                 in_page: true,
+                impersonate: true,
                 agents: AgentAccess::Allow,
             },
         );
@@ -316,6 +336,41 @@ mod tests {
             Decision::Allow
         );
         assert_eq!(send(json!({"mode": "direct"})), Decision::Allow, "inner");
+    }
+
+    #[test]
+    fn browser_cookie_sends_are_asked_by_host() {
+        let p = policy();
+        let send = |overrides: Value| {
+            p.check(
+                &agent(),
+                &spec("request.send"),
+                &json!({"id": "x", "overrides": overrides}),
+            )
+        };
+        assert!(matches!(
+            send(json!({"cookies": "browser", "url": "https://bank.com/api"})),
+            Decision::Ask(_)
+        ));
+        assert!(matches!(
+            send(json!({"mode": "impersonated", "cookies": "browser", "url": "https://bank.com/"})),
+            Decision::Ask(_)
+        ));
+        assert_eq!(
+            send(json!({"cookies": "browser", "url": "https://api.trusted.dev/"})),
+            Decision::Allow
+        );
+        assert_eq!(
+            send(json!({"cookies": "none", "url": "https://bank.com/"})),
+            Decision::Allow,
+            "inner"
+        );
+        // Impersonation alone doesn't touch the browser session: the inner
+        // policy decides (request.send checks the per-domain enablement).
+        assert_eq!(
+            send(json!({"mode": "impersonated", "url": "https://bank.com/"})),
+            Decision::Allow
+        );
     }
 
     #[test]

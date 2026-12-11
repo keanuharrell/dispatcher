@@ -95,9 +95,11 @@ pub enum HostError {
 type Module = Box<dyn FnOnce(&mut RegistryBuilder) -> Result<(), RegistryError> + Send>;
 
 /// Configures a [`Host`]. The default is what the CLI and app use: the core
-/// actions, the direct HTTP transport, the built-in agent (`agent.*`), the
-/// browser bridge (`browser.*`, the in-page transport and `BrowserPolicy`;
-/// only the daemon serves its socket), the keychain-then-env secret store,
+/// actions, the HTTP transports (direct, and impersonated with the
+/// `impersonate` feature), the built-in agent (`agent.*`), the browser
+/// bridge (`browser.*`, the in-page transport, the `BrowserSession` service
+/// for impersonation consent and synced cookies, and `BrowserPolicy`; only
+/// the daemon serves its socket), the keychain-then-env secret store,
 /// `InteractivePolicy` with the user's policy file ([`load_policy`]),
 /// [`ApprovalMode::NoResponder`], no audit sink, `AllFeatures`, and an owned
 /// multi-threaded tokio runtime.

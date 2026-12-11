@@ -19,12 +19,15 @@ the app, the `dispatch` CLI and (soon) agents over MCP all call the same way.
 ## Quickstart
 
 **Install from source.** You need [rustup](https://rustup.rs); the toolchain is
-pinned in `rust-toolchain.toml` (Rust 1.100.0) and installed automatically. On
-Linux, also install the GPUI system packages:
+pinned in `rust-toolchain.toml` (Rust 1.100.0) and installed automatically.
+You also need cmake, which builds BoringSSL for the impersonated send mode
+(`brew install cmake` on macOS; build with `--no-default-features` to leave
+that mode out). On Linux, also install the GPUI system packages:
 
 ```sh
 sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
-  libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+  libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 \
+  cmake clang libclang-dev
 ```
 
 ```sh
@@ -123,6 +126,33 @@ then the environment, then the manifest. An unresolved variable fails the send
 and names every missing variable; Dispatcher never sends `{{token}}` literally.
 Saves keep your comments and key order. Full details:
 [ARCHITECTURE.md §5](ARCHITECTURE.md#5-workspace-file-format).
+
+## Send modes
+
+A request's `mode` picks how it goes out (`dispatch run --mode` overrides it):
+
+| mode | what it does | needs |
+|---|---|---|
+| `direct` (default) | a plain HTTP client request from Dispatcher (reqwest, rustls) | nothing |
+| `impersonated` | the TLS handshake, HTTP/2 settings and default headers of a real browser (`profile = "chrome"`, `"firefox"`, `"safari"`, `"edge"`, or a version such as `"chrome_149"`; `dispatch call transport.list` lists them) | `dispatch browser impersonate allow <domain>` |
+| `in_page` | `fetch` from inside an open tab of the site, with its session (see [Browser extension](#browser-extension)) | the extension, `dispatch browser in-page allow <domain>` |
+
+```toml
+mode = "impersonated"
+profile = "firefox"
+cookies = "browser"     # also send the cookies synced from your browser for this domain
+```
+
+`cookies = "browser"` (or `dispatch run --browser-cookies`) works with
+`direct` and `impersonated` for domains whose cookie sync you allowed
+(`dispatch browser cookies allow <domain>`). The cookies are read from the
+keychain at send time and masked like secrets in every output, and agents
+must ask first. Same redirect, timeout and error behavior in every mode:
+[ARCHITECTURE.md §6](ARCHITECTURE.md#6-http-engine-and-send-modes).
+
+Impersonated and in-page modes are **for your own apps and authorized
+testing**, which is why each domain has to be enabled by you, never by an
+agent.
 
 ## One daemon, many clients
 
@@ -304,7 +334,8 @@ is audited. See [ARCHITECTURE.md §8c](ARCHITECTURE.md#8c-browser-bridge-m3).
 | M5 | Stable WASM component plugin API |
 
 Impersonated and in-page modes are meant for your own applications and for
-authorized testing. See [CHANGELOG.md](CHANGELOG.md) for what shipped and
+authorized testing; each needs you to enable it per domain. See
+[CHANGELOG.md](CHANGELOG.md) for what shipped and
 [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
 
 ## Contributing

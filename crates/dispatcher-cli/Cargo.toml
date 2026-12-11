@@ -20,6 +20,12 @@ path = "src/lib.rs"
 name = "dispatch"
 path = "src/main.rs"
 
+[features]
+# `mode = "impersonated"` (ARCHITECTURE.md §6). On in the shipped binaries;
+# build with `--no-default-features` where cmake is unavailable.
+default = ["impersonate"]
+impersonate = ["dispatcher-host/impersonate"]
+
 [dependencies]
 anstream.workspace = true
 anstyle.workspace = true

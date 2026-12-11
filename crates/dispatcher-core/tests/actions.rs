@@ -149,6 +149,7 @@ fn register_installs_services_and_actions() {
             "response.get",
             "secret.delete",
             "secret.set",
+            "transport.list",
             "workspace.list",
             "workspace.open",
         ]

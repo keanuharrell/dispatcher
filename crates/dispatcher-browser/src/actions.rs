@@ -34,6 +34,8 @@ pub struct DomainEntry {
     pub cookies: bool,
     /// request.send with mode "in_page" is allowed.
     pub in_page: bool,
+    /// request.send with mode "impersonated" is allowed.
+    pub impersonate: bool,
     /// "allow": agents and MCP clients may use the browser here without approval.
     pub agents: AgentAccess,
 }
@@ -44,6 +46,7 @@ impl DomainEntry {
             domain,
             cookies: s.cookies,
             in_page: s.in_page,
+            impersonate: s.impersonate,
             agents: s.agents,
         }
     }
@@ -182,7 +185,7 @@ pub struct Domains;
 impl Action for Domains {
     const ID: &'static str = "browser.domains";
     const TITLE: &'static str = "Browser: Domain Settings";
-    const DESCRIPTION: &'static str = "The per-domain browser settings from browser.toml: cookie sync, in-page requests and whether agents need approval.";
+    const DESCRIPTION: &'static str = "The per-domain browser settings from browser.toml: cookie sync, in-page requests, impersonated requests and whether agents need approval.";
     const SIDE_EFFECT: SideEffect = SideEffect::Read;
     type Input = Empty;
     type Output = DomainsOutput;
@@ -203,7 +206,7 @@ impl Action for Domains {
     }
 }
 
-// --- consent: browser.{cookies,in_page,agents}.{allow,revoke} -------------
+// --- consent: browser.{cookies,in_page,impersonate,agents}.{allow,revoke} --
 
 /// Input of the `browser.*.allow` / `browser.*.revoke` actions.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -308,10 +311,26 @@ domain_action!(
     false
 );
 domain_action!(
+    AllowImpersonate,
+    "browser.impersonate.allow",
+    "Browser: Allow Impersonated Requests for a Domain",
+    "Allow request.send with mode \"impersonated\" to this domain: Dispatcher sends it with a real browser's TLS and HTTP/2 fingerprint and headers. For your own apps and authorized testing. Only the user can grant this; agents and MCP clients are denied.",
+    Setting::Impersonate,
+    true
+);
+domain_action!(
+    RevokeImpersonate,
+    "browser.impersonate.revoke",
+    "Browser: Revoke Impersonated Requests for a Domain",
+    "Stop allowing impersonated requests to this domain.",
+    Setting::Impersonate,
+    false
+);
+domain_action!(
     AllowAgents,
     "browser.agents.allow",
     "Browser: Let Agents Use the Browser on a Domain",
-    "Let agents and MCP clients capture, sync cookies and send in-page requests on this domain without asking each time. Only the user can grant this.",
+    "Let agents and MCP clients capture, sync cookies, send in-page requests and send requests with browser cookies on this domain without asking each time. Only the user can grant this.",
     Setting::Agents,
     true
 );

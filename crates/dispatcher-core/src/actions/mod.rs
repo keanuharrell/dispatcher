@@ -46,7 +46,10 @@ pub use response::{
 pub use secret::{
     DeleteSecret, DeleteSecretInput, DeleteSecretOutput, SetSecret, SetSecretInput, SetSecretOutput,
 };
-pub use send::{SendRequest, SendRequestInput, SendRequestOutput};
+pub use send::{
+    ListTransports, ListTransportsInput, ListTransportsOutput, SendRequest, SendRequestInput,
+    SendRequestOutput, TransportInfo,
+};
 pub use workspace::{
     EnvironmentSummary, ListWorkspaces, ListWorkspacesInput, ListWorkspacesOutput, OpenWorkspace,
     OpenWorkspaceInput, OpenWorkspaceOutput, WorkspaceListItem, WorkspaceSummary,
@@ -95,6 +98,7 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(UpdateRequest)?
         .register(DeleteRequest)?
         .register(SendRequest)?
+        .register(ListTransports)?
         .register(GetResponse)?
         .register(ListApprovals)?
         .register(RespondApproval)?

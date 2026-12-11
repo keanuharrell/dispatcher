@@ -40,6 +40,14 @@ brotli-decompressor = "6"
 brotli = "9"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 reqwest = { version = "0.13", features = ["gzip", "brotli", "zstd", "deflate"] }
+# The impersonated transport (dispatcher-http feature `impersonate`, ARCHITECTURE.md §6).
+# wreq-util must stay at 0.2+: 0.1 and the 2.x/3.0 RCs before rc.12 were (L)GPL-3.0.
+# Both build BoringSSL from source (cmake, a C/C++ compiler and perl).
+wreq = { version = "0.16.5", features = ["gzip", "brotli", "zstd", "deflate", "stream"] }
+wreq-util = { version = "0.2.1", default-features = false, features = ["emulation", "emulation-serde"] }
+# Only to recognize TLS errors in wreq's source chain; the copy wreq uses.
+btls = "0.5.6"
+http = "1.4"
 wiremock = "0.6"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

@@ -323,6 +323,11 @@ fn services_are_installed() {
 
     let transports = services.get::<Transports>().unwrap();
     assert!(transports.get(SendMode::Direct).is_ok());
+    // The impersonated transport comes with the `impersonate` feature.
+    assert_eq!(
+        transports.get(SendMode::Impersonated).is_ok(),
+        cfg!(feature = "impersonate")
+    );
 }
 
 #[test]
@@ -357,6 +362,13 @@ fn browser_module_is_installed_and_can_be_disabled() {
     );
     let transports = host.registry().services().get::<Transports>().unwrap();
     assert!(transports.get(SendMode::InPage).is_ok());
+    // request.send's per-domain consent and synced cookies.
+    assert!(
+        host.registry()
+            .services()
+            .get::<Arc<dyn dispatcher_core::session::BrowserSession>>()
+            .is_some()
+    );
     // Embedded: no bridge socket, so the status says to start the daemon.
     let status = call(&host, "browser.status", json!({})).unwrap();
     assert_eq!(status["connected"], false);

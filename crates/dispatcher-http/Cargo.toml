@@ -1,6 +1,6 @@
 [package]
 name = "dispatcher-http"
-description = "HTTP transports for Dispatcher (direct mode on reqwest)"
+description = "HTTP transports for Dispatcher (direct mode on reqwest, impersonated mode on wreq)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,13 +12,27 @@ readme.workspace = true
 keywords = ["http-client", "http", "api", "reqwest"]
 categories = ["web-programming::http-client", "network-programming"]
 
+[features]
+# `mode = "impersonated"`: browser TLS/HTTP2 fingerprints on wreq (BoringSSL,
+# built from source: needs cmake). Off by default here; the host turns it on
+# for the shipped binaries (ARCHITECTURE.md §6).
+impersonate = ["dep:wreq", "dep:wreq-util", "dep:btls", "dep:serde_json"]
+
 [dependencies]
+# Only to recognize TLS errors in wreq's source chain; the copy wreq uses.
+btls = { workspace = true, optional = true }
 bytes.workspace = true
 dispatcher-core = { path = "../dispatcher-core" }
 futures.workspace = true
+# The types reqwest and wreq share (both use http 1.x), for the common engine.
+http.workspace = true
 reqwest.workspace = true
 # Only to recognize TLS errors in reqwest's source chain; same copy reqwest uses.
 rustls = { version = "0.23", default-features = false, features = ["std"] }
+serde_json = { workspace = true, optional = true }
+url.workspace = true
+wreq = { workspace = true, optional = true }
+wreq-util = { workspace = true, optional = true }
 
 [dev-dependencies]
 flate2 = "1"

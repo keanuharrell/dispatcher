@@ -2,7 +2,8 @@
 //!
 //! - `status`, `domains`: what is connected and allowed;
 //! - `cookies list|allow|revoke|sync`, `in-page allow|revoke`,
-//!   `agents allow|revoke`: per-domain consent (`browser.*` actions);
+//!   `impersonate allow|revoke`, `agents allow|revoke`: per-domain consent
+//!   (`browser.*` actions);
 //! - `capture ...` ([`super::browser_capture`]);
 //! - `install`, `uninstall`, `native-host` ([`super::browser_host`]).
 //!
@@ -38,6 +39,11 @@ pub enum BrowserCommand {
     /// In-page requests (`mode = "in_page"`), per domain.
     #[command(name = "in-page", subcommand)]
     InPage(ConsentCommand),
+    /// Impersonated requests (`mode = "impersonated"`: a browser's TLS and
+    /// HTTP/2 fingerprint), per domain. For your own apps and authorized
+    /// testing.
+    #[command(subcommand)]
+    Impersonate(ConsentCommand),
     /// Whether agents and MCP clients may use the browser on a domain
     /// without asking.
     #[command(subcommand)]
@@ -123,6 +129,10 @@ pub fn run(global: &GlobalArgs, args: &BrowserArgs) -> anyhow::Result<Code> {
         }
         C::InPage(ConsentCommand::Allow(d)) => consent(global, "browser.in_page.allow", d),
         C::InPage(ConsentCommand::Revoke(d)) => consent(global, "browser.in_page.revoke", d),
+        C::Impersonate(ConsentCommand::Allow(d)) => consent(global, "browser.impersonate.allow", d),
+        C::Impersonate(ConsentCommand::Revoke(d)) => {
+            consent(global, "browser.impersonate.revoke", d)
+        }
         C::Agents(ConsentCommand::Allow(d)) => consent(global, "browser.agents.allow", d),
         C::Agents(ConsentCommand::Revoke(d)) => consent(global, "browser.agents.revoke", d),
         C::Capture(c) => browser_capture::run(global, c),
@@ -184,7 +194,7 @@ fn consent(global: &GlobalArgs, action: &str, domain: &DomainArg) -> anyhow::Res
     })
 }
 
-/// `cookies, in-page, agents: allow` or `nothing allowed`.
+/// `cookie sync, in-page requests, ...` or `nothing allowed`.
 fn describe(settings: &Value) -> String {
     let mut parts = Vec::new();
     if settings["cookies"] == true {
@@ -192,6 +202,9 @@ fn describe(settings: &Value) -> String {
     }
     if settings["in_page"] == true {
         parts.push("in-page requests");
+    }
+    if settings["impersonate"] == true {
+        parts.push("impersonated requests");
     }
     if settings["agents"] == "allow" {
         parts.push("agents without approval");
@@ -252,7 +265,7 @@ fn print_domains(output: &Value) {
     let domains = output["domains"].as_array().cloned().unwrap_or_default();
     if domains.is_empty() {
         println!(
-            "domains    none allowed (`dispatch browser cookies allow <domain>`, `in-page allow <domain>`)"
+            "domains    none allowed (`dispatch browser cookies|in-page|impersonate allow <domain>`)"
         );
         return;
     }

@@ -4,7 +4,9 @@
 //!
 //! - [`register`] installs the [`BrowserBridge`] service (keyed
 //!   `Arc<BrowserBridge>`), the [`InPageTransport`] for
-//!   `mode = "in_page"` and the `browser.*` actions;
+//!   `mode = "in_page"`, core's `BrowserSession` service ([`SyncedSession`]:
+//!   per-domain enablement and synced cookies for `request.send`) and the
+//!   `browser.*` actions;
 //! - [`BrowserPolicy`] wraps the host's approval policy so browser sessions
 //!   always need approval unless a domain allows agents;
 //! - [`bind`] (after the registry is built) gives the bridge the event bus,
@@ -23,6 +25,7 @@ pub mod framing;
 pub mod install;
 pub mod native_host;
 pub mod policy;
+pub mod session;
 pub mod transport;
 pub mod wire;
 
@@ -35,6 +38,7 @@ use dispatcher_core::action::{
     ApprovalPolicy, AuditSink, Registry, RegistryBuilder, RegistryError,
 };
 use dispatcher_core::secrets::SecretStore;
+use dispatcher_core::session::BrowserSession;
 use dispatcher_core::state::Workspaces;
 use dispatcher_core::transport::Transports;
 use tokio::runtime::Handle;
@@ -44,6 +48,7 @@ pub use bridge::{
 };
 pub use config::{AgentAccess, BrowserConfig, ConfigStore, DomainSettings, default_config_path};
 pub use policy::BrowserPolicy;
+pub use session::SyncedSession;
 pub use transport::InPageTransport;
 
 /// How [`register`] sets the module up.
@@ -75,14 +80,18 @@ impl fmt::Debug for BrowserOptions {
 }
 
 /// Installs the bridge service, the in-page transport (into core's
-/// `Transports`, which must be installed first) and the `browser.*`
-/// actions. Returns the bridge.
+/// `Transports`, which must be installed first), the `BrowserSession`
+/// service and the `browser.*` actions. Returns the bridge.
 pub fn register(
     builder: &mut RegistryBuilder,
     options: BrowserOptions,
 ) -> Result<Arc<BrowserBridge>, RegistryError> {
     let bridge = BrowserBridge::new(Arc::new(ConfigStore::open(options.config_path)));
     builder.insert_service::<Arc<BrowserBridge>>(Arc::clone(&bridge));
+    builder.insert_service::<Arc<dyn BrowserSession>>(Arc::new(SyncedSession::new(
+        Arc::clone(&bridge),
+        options.audit.clone(),
+    )));
     match builder.get_service::<Transports>() {
         Some(transports) => transports.install(Arc::new(InPageTransport::new(
             Arc::clone(&bridge),
@@ -100,6 +109,8 @@ pub fn register(
         .register(SyncCookies)?
         .register(AllowInPage)?
         .register(RevokeInPage)?
+        .register(AllowImpersonate)?
+        .register(RevokeImpersonate)?
         .register(AllowAgents)?
         .register(RevokeAgents)?
         .register(StartCapture)?
