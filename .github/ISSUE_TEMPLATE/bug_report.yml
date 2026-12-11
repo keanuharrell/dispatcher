@@ -1,0 +1,60 @@
+name: Bug report
+description: Something doesn't work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report! Please **don't paste secrets, tokens or cookies**: redact them as `••••`.
+        Security problems go to a [private advisory](https://github.com/keanuharrell/dispatcher/security/advisories/new) instead.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - CLI (dispatch)
+        - Desktop app
+        - Daemon
+        - Workspace format / core
+        - HTTP sending
+        - Docs
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands, a minimal request file, or the steps in the app.
+      placeholder: |
+        1. `dispatch init demo && cd demo`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output and logs
+      description: CLI output, or logs from `dispatch -v ...` / `dispatch daemon run -v`.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: "`dispatch --version` and/or the git commit you built from."
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS
+      placeholder: macOS 26.1, Ubuntu 24.04 (Wayland), ...
+    validations:
+      required: true
