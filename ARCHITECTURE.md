@@ -1196,3 +1196,45 @@ cost money to run or serve teams:
   - fmt: `cargo fmt --check`
   - clippy: `cargo clippy --workspace --all-targets -- -D warnings`
   - tests: `cargo test --workspace`
+
+## 12. Website and generated docs
+
+The website, dispatche.rs, is a static Astro + Starlight site in `site/`
+(pnpm, TypeScript strict). Hosting (Cloudflare) is not set up yet.
+
+- **Reference pages come from the code, so they can't go stale.** The hidden
+  `dispatch docs export --out DIR` (`dispatcher-cli/src/commands/docs.rs`)
+  writes:
+  - `actions.json`: every `ActionSpec` from an embedded host with in-memory
+    secrets, sorted by id (the same data as `dispatch actions list --json`).
+  - `cli.json`: the clap tree from `Cli::command()`, walked without building
+    it, so global flags appear once on the root and clap's own
+    `--help`/`--version` are left out. Hidden commands and args are skipped.
+  - `schemas/{manifest,request,environment,local}.json`: the deserialize
+    schemas of the core model types, with `$id`
+    `https://dispatche.rs/schema/<name>.json` and the file pattern in
+    `x-dispatcher-file`.
+  The output is deterministic (sorted keys, pretty, newline-terminated, no
+  paths or timestamps). `scripts/docs-export.sh` writes it to
+  `site/generated/`, which is committed.
+- **Pages are generated at build time.** `site/scripts/gen-reference.ts`
+  (run by `pnpm gen`, before `dev`, `build` and `typecheck`) turns the JSON
+  into one page per action (side effect, field tables built from the schema,
+  a `dispatch call` example, the raw schemas), one page per top-level CLI
+  command plus a `dispatch` overview, and one page per workspace file. It
+  copies the schemas to `public/schema/`, so editors can use
+  `#:schema https://dispatche.rs/schema/request.json`. Generated pages and
+  `public/schema/` are gitignored.
+- **Drift check.** `.github/workflows/site.yml` reruns the export and fails
+  if `site/generated/` changed, then typechecks and builds the site. When it
+  fails, run `scripts/docs-export.sh` and commit. Weak doc comments on
+  actions, schema fields and clap args show up directly on the site, so
+  write them for users.
+- **Design.** A railway dispatch office: enamel cobalt, enamel white, one
+  signal-yellow accent, a board-slate dark mode, Overpass and Overpass Mono
+  (self-hosted via `@fontsource`). Tokens live in `site/src/styles/tokens.css`
+  and are mapped onto Starlight's variables in `starlight.css`. No component
+  library and no Tailwind; docs pages ship only Starlight's own scripts, and
+  the landing page (`src/pages/index.astro`) has one inline script for the
+  split-flap board, skipped under `prefers-reduced-motion`. The logo is a
+  placeholder wordmark referenced only from `src/components/Logo.astro`.
