@@ -10,6 +10,7 @@ pub mod daemon;
 pub mod init;
 pub mod jobs;
 pub mod mcp;
+pub mod mcp_servers;
 pub mod run;
 
 use std::future::Future;
