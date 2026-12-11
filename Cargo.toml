@@ -40,6 +40,11 @@ notify = "9.0"
 anyhow = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
 assert_cmd = "2.2"
+predicates = "3.1"
+# CLI output: colors (degrade on non-TTYs and NO_COLOR) and suggestions.
+anstream = "1.0"
+anstyle = "1.0"
+strsim = "0.11"
 # OS keychain (dispatcher-host only). Not the `keyring` crate: its `v1`
 # feature installs the platform store itself and blocks mock injection.
 keyring-core = "1.1"

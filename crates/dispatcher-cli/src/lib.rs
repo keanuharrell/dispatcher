@@ -22,6 +22,11 @@ use crate::cli::{Cli, Command};
 /// printed to stderr.
 pub fn run(cli: Cli) -> ExitCode {
     let result = match &cli.command {
+        Command::Run(args) => commands::run::run(&cli.global, args),
+        Command::Init(args) => commands::init::run(args),
+        Command::Actions(args) => commands::actions::run(&cli.global, args),
+        Command::Call(args) => commands::call::run(&cli.global, args),
+        Command::Jobs(args) => commands::jobs::run(&cli.global, args),
         Command::Daemon(args) => commands::daemon::run(&cli.global, args),
     };
     match result {
