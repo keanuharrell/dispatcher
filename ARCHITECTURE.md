@@ -1232,7 +1232,11 @@ dispatch browser uninstall [--browser B]...
   steps; `--print` shows the files instead. `native-host` (hidden) is what
   Chrome runs: it takes the origin from its arguments (exit 2 without
   one), logs to stderr only, relays until Chrome closes stdin, and starts
-  the daemon with `spawn_daemon` when the popup asks.
+  the daemon with `spawn_daemon` when the popup asks. `capture list` prints
+  one line per capture (id, status, method, host and path, the query
+  elided as `?…`) cut to the terminal's width on a TTY (`terminal_size`,
+  then `$COLUMNS`); `--json` keeps full URLs, headers and bodies.
+  `capture save` prints the output's `warnings` on stderr.
 
 ## 8b. Agents, approvals and MCP (M2)
 

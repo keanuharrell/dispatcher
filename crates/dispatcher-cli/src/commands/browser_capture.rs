@@ -20,7 +20,8 @@ pub enum CaptureCommand {
     Start(StartArgs),
     /// Stop recording; captures are kept.
     Stop,
-    /// List captures (credentials are masked).
+    /// List captures: status, method, host and path (credentials are masked;
+    /// `--json` has full URLs, headers and bodies).
     List(ListArgs),
     /// Save a capture as a workspace request.
     Save(SaveArgs),
@@ -171,23 +172,102 @@ fn print_list(out: &Value) {
         println!("no captures (capture is {state})");
         return;
     }
+    let width = stdout_is_tty().then(terminal_width);
     for c in &captures {
-        let status = match (c["status"].as_u64(), c["error"].as_str()) {
-            (Some(s), _) => s.to_string(),
-            (None, Some(_)) => "ERR".into(),
-            (None, None) => "-".into(),
-        };
-        println!(
-            "{:<6} {:<3} {:<6} {}",
-            c["id"].as_str().unwrap_or("?"),
-            status,
-            c["method"].as_str().unwrap_or("?"),
-            c["url"].as_str().unwrap_or("?"),
-        );
+        println!("{}", list_line(c, width));
     }
     let total = out["total"].as_u64().unwrap_or(0);
     if total as usize > captures.len() {
         println!("({} of {total}; --limit for more)", captures.len());
     }
     println!("save one with `dispatch browser capture save <id>`");
+}
+
+/// The terminal's width: its size, else `$COLUMNS`, else 100.
+fn terminal_width() -> usize {
+    terminal_size::terminal_size()
+        .map(|(w, _)| usize::from(w.0))
+        .or_else(|| std::env::var("COLUMNS").ok()?.parse().ok())
+        .filter(|w| *w > 0)
+        .unwrap_or(100)
+}
+
+/// `https://host:8080/a/b?q=1#x` as `host:8080/a/b?…`: the query (often
+/// long analytics parameters) and fragment are elided.
+fn short_url(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    let mut out = rest[..end].to_owned();
+    if rest[end..].starts_with('?') && rest.len() > end + 1 {
+        out.push_str("?…");
+    }
+    out
+}
+
+/// One line of `capture list`, cut to `width` characters when given.
+fn list_line(c: &Value, width: Option<usize>) -> String {
+    let status = match (c["status"].as_u64(), c["error"].as_str()) {
+        (Some(s), _) => s.to_string(),
+        (None, Some(_)) => "ERR".into(),
+        (None, None) => "-".into(),
+    };
+    let line = format!(
+        "{:<6} {:<3} {:<6} {}",
+        c["id"].as_str().unwrap_or("?"),
+        status,
+        c["method"].as_str().unwrap_or("?"),
+        short_url(c["url"].as_str().unwrap_or("?")),
+    );
+    match width {
+        Some(w) if line.chars().count() > w => {
+            let mut cut: String = line.chars().take(w.saturating_sub(1)).collect();
+            cut.push('…');
+            cut
+        }
+        _ => line,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urls_are_shortened_to_host_and_path() {
+        assert_eq!(
+            short_url("https://www.youtube.com/youtubei/v1/next?prettyPrint=false"),
+            "www.youtube.com/youtubei/v1/next?…"
+        );
+        assert_eq!(
+            short_url("https://api.example.com:8443/v1/users"),
+            "api.example.com:8443/v1/users"
+        );
+        assert_eq!(short_url("https://example.com/a?"), "example.com/a");
+        assert_eq!(short_url("https://example.com/a#frag"), "example.com/a");
+        assert_eq!(short_url("https://example.com"), "example.com");
+    }
+
+    #[test]
+    fn list_lines_elide_queries_and_fit_the_terminal() {
+        let c = json!({
+            "id": "c11",
+            "method": "POST",
+            "status": 204,
+            "url": format!("https://play.google.com/log?format=json&{}", "x=1&".repeat(500)),
+        });
+        assert_eq!(
+            list_line(&c, None),
+            "c11    204 POST   play.google.com/log?…"
+        );
+        let cut = list_line(&c, Some(24));
+        assert_eq!(cut.chars().count(), 24);
+        assert_eq!(cut, "c11    204 POST   play.…");
+
+        let failed = json!({"id": "c2", "method": "GET", "error": "net::ERR_FAILED",
+                            "url": "https://example.com/x"});
+        assert_eq!(
+            list_line(&failed, Some(80)),
+            "c2     ERR GET    example.com/x"
+        );
+    }
 }

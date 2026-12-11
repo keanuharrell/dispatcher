@@ -53,6 +53,9 @@ Milestone 3: the browser bridge and cURL/HAR import.
   the CLI prints) a warning instead of a silently empty request.
   `X-Goog-Api-Key` is masked like other API key headers, and Chrome's
   `X-Client-Data` is no longer copied into saved requests.
+- **Readable `dispatch browser capture list`.** It prints the host and path
+  with the query string elided (`?…`) instead of full URLs, and cuts lines
+  to the terminal's width when stdout is a terminal. `--json` is unchanged.
 
 ## [Unreleased] — M1
 

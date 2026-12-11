@@ -38,6 +38,7 @@ serde.workspace = true
 serde_json.workspace = true
 rpassword.workspace = true
 strsim.workspace = true
+terminal_size.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 uuid.workspace = true
 tracing.workspace = true
