@@ -311,7 +311,13 @@ fn cmd_enter_sends_the_selected_request(cx: &mut TestAppContext) {
     let mut h = open(cx);
     h.select("health");
     h.type_in_url("");
-    h.cx.simulate_keystrokes("cmd-enter");
+    // The app binds send to cmd on macOS and ctrl elsewhere (actions.rs).
+    let send = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    h.cx.simulate_keystrokes(send);
     let app = h.app.clone();
     wait_until(h.cx, |cx| {
         app.read_with(cx, |app, cx| {
