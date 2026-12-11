@@ -2,7 +2,7 @@
 //! `daemon.log` when detached.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,6 +27,9 @@ pub enum LogTarget<'a> {
 
 /// Installs the global `tracing` subscriber. `RUST_LOG` overrides `level`.
 /// Does nothing if a subscriber is already installed (tests).
+///
+/// Stderr output is colored only when stderr is a terminal and `NO_COLOR` is
+/// unset or empty (<https://no-color.org>); file output never is.
 pub fn init_logging(level: LevelFilter, target: LogTarget<'_>) -> io::Result<()> {
     let filter = EnvFilter::builder()
         .with_default_directive(level.into())
@@ -34,7 +37,14 @@ pub fn init_logging(level: LevelFilter, target: LogTarget<'_>) -> io::Result<()>
     let registry = tracing_subscriber::registry().with(filter);
     let _ = match target {
         LogTarget::Stderr => registry
-            .with(tracing_subscriber::fmt::layer().with_writer(io::stderr))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(ansi_enabled(
+                        io::stderr().is_terminal(),
+                        std::env::var_os("NO_COLOR").as_deref(),
+                    ))
+                    .with_writer(io::stderr),
+            )
             .try_init(),
         LogTarget::File(path) => {
             let file = RotatingFile::open(path, MAX_LOG_BYTES)?;
@@ -48,6 +58,12 @@ pub fn init_logging(level: LevelFilter, target: LogTarget<'_>) -> io::Result<()>
         }
     };
     Ok(())
+}
+
+/// Whether log output should carry ANSI colors: only on a terminal, and
+/// never when `NO_COLOR` is set to a non-empty value.
+fn ansi_enabled(is_terminal: bool, no_color: Option<&std::ffi::OsStr>) -> bool {
+    is_terminal && no_color.is_none_or(|v| v.is_empty())
 }
 
 /// An append-only file that truncates itself once it exceeds `max` bytes.
@@ -107,6 +123,16 @@ impl Write for RotatingFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ansi_only_on_a_terminal_without_no_color() {
+        use std::ffi::OsStr;
+        assert!(ansi_enabled(true, None));
+        assert!(ansi_enabled(true, Some(OsStr::new(""))));
+        assert!(!ansi_enabled(true, Some(OsStr::new("1"))));
+        assert!(!ansi_enabled(false, None));
+        assert!(!ansi_enabled(false, Some(OsStr::new("1"))));
+    }
 
     #[test]
     fn truncates_past_the_limit() {
