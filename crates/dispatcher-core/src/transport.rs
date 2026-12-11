@@ -20,7 +20,9 @@ use crate::model::{Method, SendMode};
 /// One header or form field after interpolation. Order and duplicates are kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Header {
+    /// The header or field name.
     pub name: String,
+    /// The header or field value.
     pub value: String,
 }
 
@@ -116,6 +118,7 @@ pub struct Timing {
 /// One redirect that was followed on the way to the final response.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RedirectHop {
+    /// The redirect status, such as 301 or 302.
     pub status: u16,
     /// The URL that answered with the redirect.
     pub url: String,

@@ -2762,9 +2762,11 @@
             "description": "One header or form field after interpolation. Order and duplicates are kept.",
             "properties": {
               "name": {
+                "description": "The header or field name.",
                 "type": "string"
               },
               "value": {
+                "description": "The header or field value.",
                 "type": "string"
               }
             },
@@ -2801,6 +2803,7 @@
                 "type": "string"
               },
               "status": {
+                "description": "The redirect status, such as 301 or 302.",
                 "format": "uint16",
                 "maximum": 65535,
                 "minimum": 0,
