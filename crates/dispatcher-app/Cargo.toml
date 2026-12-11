@@ -15,6 +15,7 @@ categories = ["development-tools", "gui", "web-programming::http-client"]
 [dependencies]
 dirs.workspace = true
 dispatcher-agent = { path = "../dispatcher-agent" }
+dispatcher-ai = { path = "../dispatcher-ai" }
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-host = { path = "../dispatcher-host" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }

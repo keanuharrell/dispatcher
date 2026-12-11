@@ -1709,6 +1709,7 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "dispatcher-agent",
+ "dispatcher-ai",
  "dispatcher-core",
  "dispatcher-host",
  "dispatcher-protocol",

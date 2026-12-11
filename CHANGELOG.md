@@ -35,6 +35,10 @@ once it has releases.
   capabilities, tools with full schemas, resources and prompts;
   `mcp.call`, `mcp.read_resource` and `mcp.get_prompt` show the raw JSON-RPC
   exchange.
+- **Playground (app).** ⌘⇧A shows the prompt playground: pick a prompt,
+  edit its system prompt, user message and vars, run it on one model or
+  compare several side by side with streamed output, tokens, latency, time
+  to first token, stop reason and tool calls.
 - **CLI.** `dispatch prompt list|run|compare`, `dispatch eval list|run`
   (exit 1 when an eval fails, for CI) and `dispatch mcp inspect <server>
   [--call TOOL --args JSON]`.

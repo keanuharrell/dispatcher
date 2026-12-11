@@ -973,8 +973,8 @@ pub trait Transport: Send + Sync {
   `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
   the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B
   toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace, ⌘I toggles
-  the agent panel. In a focused approval card (context `ApprovalCard`) ⌘↵
-  allows once and ⌘⌫ denies; in the agent panel (`AgentPanel`) ⌘↵ sends
+  the agent panel, ⌘⇧A toggles the prompt playground (§8c). In a focused
+  approval card (context `ApprovalCard`) ⌘↵ allows once and ⌘⌫ denies; in the agent panel (`AgentPanel`) ⌘↵ sends
   the prompt. These nested contexts win over the app's ⌘↵. Ctrl replaces ⌘
   off macOS. A user keymap JSON file in the platform config directory loads
   later.
@@ -1803,16 +1803,37 @@ passed by root path).
   errors, unknown prompt/eval/server ids, missing variables (with a `--var`
   hint), bad `--args`, `no_credentials` (with the setup steps).
 
-### App
+### App (as built)
 
-A **Playground** panel (`playground.rs`, toggled with ⌘⇧A or the palette):
-a prompt select (`prompt.list`), the system prompt and messages as editable
-text, vars, model(s), Run (a detached `prompt.run` job; deltas stream in),
-Compare (several models, one column each), and per run: tokens, latency,
-time to first token, stop reason and the tool-call list. Edits save through
-`prompt.update` (debounced, `expected_revision`). Evals and the MCP inspector
-start as a results table and a server/tool tree in the same panel's tabs;
-see the as-built notes for what landed.
+- **Playground** (`playground.rs`, with the GPUI-free view model in
+  `playground_model.rs`). Toggled with ⌘⇧A, the toolbar's terminal button or
+  "Toggle Prompt Playground" in the palette; it takes the place of the
+  request editor and response viewer (so the sidebar and agent panel stay
+  where they are).
+  - Header: a prompt select (`prompt.list`, refreshed on
+    `WorkspaceChanged` under `prompts/`), reload, a models input (one model
+    to run, several comma-separated to compare; empty uses the prompt's),
+    Run, Compare, and Stop while running.
+  - Left: editors for the system prompt, the last user message and the
+    vars (`NAME=VALUE` lines); earlier messages are shown read-only. A run
+    first saves edits with `prompt.update` (`expected_revision`; a
+    `conflict` asks to reload), so runs are of the file on disk and keep its
+    id in the history.
+  - Right: one column per run. `prompt.run` / `prompt.compare` are inline
+    invocations with a client-chosen `run_id` / `group_id` and a cancel
+    token (Stop). `PromptRunStarted` maps a compare's run ids to columns
+    (by model), `PromptRunDelta` streams text (markdown), `PromptRunToolCall`
+    lists calls live; the returned record then fills the stop reason, the
+    tool calls with input and output, and a stats line (`end_turn · 812 ms ·
+    ttft 240 ms · 30 in / 6 out`).
+  - Hooks in `app.rs` are small: a field, `PromptRun*`/`WorkspaceChanged`
+    forwarding, `set_workspace` on open, the center-panel swap, the toolbar
+    button and the action.
+- **Deferred** (headless parts are complete and reachable from the palette
+  and CLI): an eval results table (`eval.run` / `eval.result`), the MCP
+  inspector view (`mcp.inspect` / `mcp.call`), editing tools, params and
+  earlier messages in the playground, a run-history browser
+  (`prompt.runs`), and showing the raw request/response JSON of each turn.
 
 ## 9. Security model (forward-looking)
 
