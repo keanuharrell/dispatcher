@@ -1742,6 +1742,12 @@ A **run record** keeps everything needed to inspect a call:
   assigns the id on the wire) and `response` the raw result object.
   `mcp.call` reaches tools by their server name, so it also works for tools
   Dispatcher couldn't register as actions (a non-object schema).
+  Dispatcher's own MCP server offers the inspector actions like
+  `mcp.servers` (they are not `mcp.<server>.<tool>` ids), so an MCP client
+  can reach an external tool through `mcp.call` even without
+  `expose_mcp_client_tools`; being `external`, each call needs approval.
+  The live rmcp `Peer` is kept in the server's slot while it is `ready`
+  (`McpClients::peer`).
 - **Approval.** Under `InteractivePolicy`, agents and MCP clients need
   approval for `prompt.run`, `prompt.compare`, `eval.run` (external) and the
   prompt writes; the MCP server offers them like any action.
