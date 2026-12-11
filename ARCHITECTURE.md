@@ -52,7 +52,7 @@ crates/
   dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
   dispatcher-mcp/       M2: rmcp server (any Backend's actions as MCP tools; stdio helper, the daemon's HTTP router) and MCP client (external servers' tools as mcp.<server>.<tool> runtime actions; installed by host). Depends on core + protocol.
   dispatcher-agent/     M2: LLM providers, tool loop over the registry (`agent.*`). Depends on core + protocol.
-  dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport. Depends on core only. (CDP: M4)
+  dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport, CDP sessions for agent browsing (M4). Depends on core only.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
@@ -1943,15 +1943,251 @@ into `.js`).
 
 ### Deferred
 
-- CDP (M4): full-fidelity capture (bodies of every type, timings,
-  WebSockets), in-page without an open tab, and Chrome without the
-  extension.
+- CDP (M4, §8d): full-fidelity capture, in-page without an open tab and
+  Chrome without the extension are built on a Dispatcher-launched Chrome;
+  `chrome.debugger` in the extension (the real profile) is deferred there.
 - Using synced cookies in direct/impersonated sends (M4, with the
   impersonated transport's jar).
 - Windows native-host registration; Firefox (`runtime.connectNative` works,
   but its manifest format and ids differ).
 - App UI beyond a status indicator and the palette: a captures panel with
   "save as request", and domain toggles.
+
+## 8d. Agent browsing over CDP (M4)
+
+Agents (the built-in one, Claude Code through `dispatch mcp`) can drive a
+browser: open a page, read it as an accessibility snapshot, click, type,
+take screenshots. The same Chrome DevTools Protocol (CDP) connection also
+closes M3's gaps: full-fidelity capture, in-page requests without an open
+tab, and page-computed auth headers.
+
+### Decision: a Dispatcher-launched Chrome over a pipe
+
+Two ways to get a CDP session were considered:
+
+- **A. A dedicated Chrome that Dispatcher launches**, with its own profile
+  directory and `--remote-debugging-pipe`, driven from Rust.
+- **B. The extension's `chrome.debugger` API** on the user's real profile.
+
+**A is built; B is deferred.** Reasons:
+
+- **Isolation is the safe default for agents.** An agent browsing in the
+  user's real profile acts with every session the user has (mail, bank,
+  admin consoles). The dedicated profile starts logged out; the user logs in
+  there only where they want the agent to act (the window is visible by
+  default). Recent Chrome also refuses remote debugging on the default
+  profile, so A is the only way to use CDP outside the extension.
+- **A works without the extension** (and headless, for CI-like use), and
+  gives the whole protocol: accessibility tree, input events, screenshots,
+  response bodies.
+- **B costs every extension user** the `debugger` permission (Chrome's
+  scariest install warning, "read and change all your data") and shows a
+  "being debugged" infobar while attached. Its value, full-fidelity capture
+  of the user's *real* session, is real but narrower; it is recorded under
+  "Deferred".
+
+**Pipe, not port.** `--remote-debugging-port` opens a TCP listener on
+loopback that any local process, of any user, can drive without
+authentication: the whole browser, its cookies included.
+`--remote-debugging-pipe` uses two inherited file descriptors (Chrome reads
+commands on fd 3 and writes on fd 4, each message a JSON object followed by
+a NUL byte), so only the daemon can talk to the browser. It also needs no
+WebSocket dependency. The workspace forbids `unsafe`, so the fds are not
+mapped with `pre_exec`/`dup2`: Chrome is started through
+`/bin/sh -c 'exec "$0" "$@" 3<&0 4>&1 </dev/null >/dev/null'`, which turns
+the child's stdin/stdout pipes into fds 3 and 4 (`exec` keeps the pid, so
+killing the child kills Chrome).
+
+**A small hand-rolled client, not `chromiumoxide`.** chromiumoxide connects
+over the WebSocket port (the attack surface above), generates bindings for
+the entire protocol (a large, slow-compiling crate that churns with every
+Chrome release) and brings its own runtime glue. Dispatcher uses about 30
+methods. `dispatcher_browser::cdp` is a client over `serde_json::Value`
+(commands with ids, responses matched by id, events broadcast with their
+`sessionId`), generic over `AsyncRead`/`AsyncWrite`, so the tests drive it
+with an in-memory fake browser.
+
+### Sessions
+
+- **`CdpSessions`** is a registry service in `dispatcher-browser`
+  (keyed `Arc<CdpSessions>`, next to the bridge). A session (`s1`, `s2`, …)
+  is one Chrome process, its CDP client, one **page** (the tab the agent
+  drives) and any background tabs it opened for in-page requests.
+- **Where it lives.** In the process that hosts the registry, i.e. the
+  daemon. The CLI's `dispatch browser session|navigate|…` commands use the
+  daemon and start it if needed (like `dispatch agent`); with `--no-daemon`
+  a session ends with the command. A running session counts as work, so an
+  idle daemon doesn't exit under it. Daemon shutdown closes every session
+  (`Browser.close`, then a kill after 3 s); a session whose Chrome exits
+  (the user closed the window) is dropped and announced.
+- **Executable.** `$DISPATCHER_CHROME`, else the first of Google Chrome,
+  Chrome for Testing, Chromium, Brave, Edge in the usual macOS and Linux
+  locations. Never from action input: an agent must not choose a program
+  to run.
+- **Profiles.** `browser.session.start { profile? }` (default `default`,
+  `[a-z0-9_-]{1,32}`) uses `<data dir>/dispatcher/browser/profiles/<name>`
+  (mode 0700; `$DISPATCHER_BROWSER_PROFILES` overrides the parent). A
+  profile persists across sessions (logins survive); one running session
+  per profile (Chrome locks it). `--no-first-run`,
+  `--no-default-browser-check`, `--disable-sync`; the window is visible
+  unless `headless: true` (`--headless=new`).
+- **Events.** `BrowserChanged` gains `sessions` (running CDP sessions);
+  `browser.status` reports them too.
+
+### Actions
+
+| id | effect | input → output |
+|---|---|---|
+| `browser.session.start` | write | `{ profile?, headless?, url? }` → `{ session, profile, profile_dir, headless, browser_version, url }` |
+| `browser.session.stop` | write | `{ session? }` → `{ session, stopped }` |
+| `browser.session.list` | read | `{}` → `{ sessions: [{ session, profile, headless, url, title, started_ms, approved_hosts }] }` |
+| `browser.navigate` | external | `{ session?, url, wait?: "load"\|"domcontentloaded"\|"none", timeout_ms? }` → `{ session, url, title, status? }` |
+| `browser.snapshot` | read | `{ session?, max_chars? }` → `{ session, url, title, snapshot, refs, truncated }` |
+| `browser.click` | external | `{ session?, ref }` → `{ session, url, title, navigated }` |
+| `browser.type` | external | `{ session?, ref, text, clear?, submit? }` → `{ session, url, title }` |
+| `browser.screenshot` | read | `{ session?, format?: "png"\|"jpeg", full_page?, inline? }` → `{ session, path, mime_type, bytes, base64? }` |
+| `browser.wait_for` | read | `{ session?, text?, selector?, url_contains?, timeout_ms? }` → `{ session, url, title, elapsed_ms }` |
+| `browser.eval` | external | `{ session?, expression }` → `{ session, value, type }` |
+| `browser.page_auth.allow` / `.revoke` | write | `{ domain }` → `{ domain, settings }` |
+
+`session` may be omitted when exactly one session runs (like `workspace`).
+
+- **Snapshots are for LLM context, not HTML dumps.** `browser.snapshot`
+  reads `Accessibility.getFullAXTree` and renders an indented outline:
+  one line per meaningful node (`- link "Sign in" [ref=e42]`,
+  `- heading "Docs" [level=2]`, `- textbox "Email" [ref=e57]: ada@…`),
+  skipping ignored and purely structural nodes and folding static text into
+  its parent. Interactive roles (links, buttons, text fields, checkboxes,
+  options, tabs, …) get a `ref`: `e<backendDOMNodeId>`, stable for the
+  document and needing no table; after a navigation an old ref fails with
+  "take a new snapshot". Output is capped at `max_chars` (default 12 000,
+  at most 100 000) with `truncated: true`. Password fields never show a
+  value.
+- **Click** resolves the ref (`DOM.resolveNode`), scrolls it into view,
+  and dispatches a real mouse press/release at the centre of its content
+  quad (`Input.dispatchMouseEvent`), falling back to `element.click()` when
+  it has no box. **Type** focuses the element and uses `Input.insertText`
+  (`clear` selects the content first; `submit` presses Enter).
+- **Screenshots** are written to `<data dir>/dispatcher/browser/screenshots/`
+  (0700, files 0600; the 50 newest are kept) and returned as a path, which
+  agents on the same machine (Claude Code) can open. `inline: true` adds
+  base64 when the image is at most 1 MiB.
+- **Only `http(s)` and `about:blank`** can be navigated to, for every
+  caller: `file:` would read local files, `javascript:`/`data:` would run
+  arbitrary code, `chrome:` reaches browser settings.
+
+### Policy (agents and MCP clients)
+
+`BrowserPolicy` extends to these actions. `Ui` and `Cli` callers are
+allowed (except the hard refusals below, which apply to everyone).
+
+- **`browser.navigate` is approved per host.** Allowed when the URL's host
+  has `agents = "allow"` in `browser.toml`, or was already approved in this
+  browser session; otherwise asked, naming the URL. An approval adds the
+  host to the session's approved hosts. `allow_session` remembers the grant
+  for that caller, `browser.navigate` **and that host only** (a scoped
+  grant, below), so approving `docs.rs` never approves `bank.com`.
+- **Page actions** (`snapshot`, `click`, `type`, `screenshot`, `wait_for`)
+  are allowed when the page's current host is approved in the session (or
+  `agents = "allow"`) and **denied** otherwise, with a hint to call
+  `browser.navigate` for that URL (which asks). A link or redirect that
+  leaves the approved hosts therefore stops the agent until the user
+  approves the new host. Handlers re-check the host when they run, since
+  the page can navigate between the policy check and the action.
+- **`browser.eval` is always asked and never grantable** (`allow_session`
+  counts as `allow_once`), even on `agents = "allow"` domains: arbitrary
+  script can read tokens from storage and act as the page. It is offered
+  because some pages can't be driven otherwise, and every call is visible.
+- **`browser.session.start`/`stop`** follow the inner policy (write: asked
+  by default; a `policy.toml` rule can allow them).
+- **`browser.page_auth.allow`** is user-only, like the other consents.
+- **Typing credentials is refused** for every caller: `browser.type` into
+  an `<input type=password>`, or a field whose `autocomplete` is
+  `current-password`, `new-password`, `one-time-code` or a `cc-*` value,
+  fails with `denied` ("type it yourself in the Dispatcher browser
+  window"). Agents never handle the user's credentials (§9).
+- **Audit.** Every `browser.*` call is already audited for every caller.
+
+**Scoped approvals (core).** `Decision::AskScoped { prompt, scope }` joins
+`Ask(prompt)`. With `scope: Some(key)`, `allow_session` stores a grant for
+(caller, action, key) and only that triple skips the prompt later; with
+`None` nothing is remembered and `allow_session` acts as `allow_once`.
+`PendingApproval` and `ApprovalRequested` carry `grantable` and
+`grant_scope`, so the app and `dispatch approvals` offer "allow for the
+session" only when it means something and say what it covers;
+`SessionGrant` carries its `scope`.
+
+### Full-fidelity capture over CDP
+
+While capture is on (`browser.capture.start`), every CDP session feeds the
+same capture buffer as the extension, through the same masking on arrival:
+
+- `Network.requestWillBeSent` (+ `…ExtraInfo`: every header the network
+  stack sent, cookies included, which `webRequest` hides) for XHR and
+  fetch requests on the capture's domains; request bodies via
+  `Network.getRequestPostData`;
+- `Network.responseReceived` (+ `…ExtraInfo`) for status and headers;
+- on `Network.loadingFinished`, the **response body**
+  (`Network.getResponseBody`, at most 256 KiB, text only; sensitive JSON and
+  form fields masked like request bodies) in the new `response_body`
+  field, with `response_body_omitted` saying why when it is missing.
+
+Captures record their `source` (`extension` or `cdp:<session>`).
+`browser.capture.start` works with a CDP session and no extension.
+
+### In-page requests without an open tab
+
+`InPageTransport` tries the extension first (the user's real session, M3).
+When no extension is connected or none has a tab on the origin (`no_tab`),
+and a CDP session runs, it uses the session's tab on that origin, or opens
+a **background tab** on the origin (`Target.createTarget`,
+`background: true`, kept for later sends and closed with the session). The
+`fetch` runs in an isolated world (`Page.createIsolatedWorld`), like the
+extension's, so page scripts can't patch it. Consent (`in_page = true`),
+policy and audit are unchanged. Responses are capped at 32 MiB.
+
+### Page-computed auth headers (`page_auth`)
+
+Some sites authenticate API calls with a header their own JavaScript
+computes from a cookie at send time: Google's
+`Authorization: SAPISIDHASH <ts>_<sha1(ts SAPISID origin)>`. Capture masks
+it (correctly), so a replayed in-page request comes back logged out. With
+the user's per-domain opt-in, an in-page send over CDP can borrow the
+page's latest such header:
+
+- **Consent.** `page_auth = true` in `browser.toml`, set only by the user
+  (`browser.page_auth.allow`, `dispatch browser page-auth allow <domain>`).
+- **Observation.** For hosts with `page_auth`, the session watches the
+  page's own requests (`Network.requestWillBeSent`, which already reports
+  headers set by script) and keeps the latest `Authorization` value per
+  request origin, in memory only, as a `Secret`, for 5 minutes. Nothing is
+  observed for other hosts.
+- **Use.** An in-page send over CDP to an origin with `page_auth`, whose
+  request has no `Authorization` of its own, gets the borrowed value added
+  to its `fetch`. The response, `request.send`'s output, captures, events,
+  logs and the audit never contain it; the audit record says
+  `page_auth: true`.
+- **Why this is safe enough.** It grants nothing in-page mode doesn't
+  already: the header is derived from cookies the in-page `fetch` sends
+  anyway, it goes only to the origin the page itself sent it to, it lives
+  minutes in memory, and both `in_page` and `page_auth` are the user's
+  per-domain choices (agents still need approval for in-page sends). The
+  value is never persisted: a saved request can't replay it later.
+- **Why not `Fetch` interception.** Pausing requests (`Fetch.enable`) to copy
+  the header would stall every request of the page for a round trip to the
+  daemon; observing `Network` events is passive and sees the same headers.
+
+### Deferred
+
+- **Option B** (`chrome.debugger` in the extension): full-fidelity capture
+  and page-auth borrowing in the user's real profile, behind an optional
+  permission requested at first use, attached only while a capture runs on
+  allowed domains.
+- Page-auth borrowing over the extension path (the extension could keep the
+  latest header per origin from `webRequest.onSendHeaders` the same way).
+- Several pages per session for agents (`browser.tab.*`), file uploads,
+  dialogs (`Page.javascriptDialogOpening` is auto-dismissed), downloads,
+  WebSocket capture, MCP image content for screenshots, Windows.
 
 ## 9. Security model (forward-looking)
 
@@ -1987,6 +2223,10 @@ into `.js`).
   timestamp, caller, action, redacted input, outcome. Actions that touch a
   browser session are always audited and always need approval, unless the user
   sets a per-domain policy (`agents = "allow"` in `browser.toml`, §8c).
+- **Agent browsing (M4)** runs in a Dispatcher-launched Chrome with its own
+  profile, reached over a pipe rather than a debugging port (§8d). Agents
+  are approved per host, `browser.eval` is asked every time, and nobody can
+  type into password or one-time-code fields through Dispatcher.
 - **Impersonation and in-page modes** are for the user's own apps and authorized
   testing. The README says so, and the modes need explicit per-domain
   enablement.
