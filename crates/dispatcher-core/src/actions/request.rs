@@ -59,6 +59,47 @@ fn conflict(id: &RequestId, current: Revision) -> ActionError {
     })
 }
 
+/// A free id for a new request named `name` in `folder`:
+/// `folder/slugify(name)`, with `-2`, `-3`, … appended on collision (a
+/// broken file on disk counts too).
+pub(super) fn unique_id(
+    ws: &Workspace,
+    folder: Option<&str>,
+    name: &str,
+) -> Result<RequestId, ActionError> {
+    let folder = folder
+        .map(|f| f.trim_matches('/'))
+        .filter(|f| !f.is_empty());
+    let slug = RequestId::slugify(name);
+    let make_id = |stem: &str| {
+        let raw = match folder {
+            Some(folder) => format!("{folder}/{stem}"),
+            None => stem.to_owned(),
+        };
+        RequestId::new(raw).map_err(|e| {
+            ActionError::invalid_input(format!("invalid folder: {e}"))
+                .with_details(json!([{ "path": "/folder", "message": e.to_string() }]))
+        })
+    };
+    let mut id = make_id(&slug)?;
+    let mut suffix = 1;
+    while ws.request(&id).is_some()
+        || ws
+            .store()
+            .exists(&id.to_workspace_path())
+            .map_err(WorkspaceError::from)?
+    {
+        suffix += 1;
+        if suffix > MAX_SLUG_SUFFIX {
+            return Err(ActionError::failed(format!(
+                "too many requests named like {slug:?}; pick another name"
+            )));
+        }
+        id = make_id(&format!("{slug}-{suffix}"))?;
+    }
+    Ok(id)
+}
+
 /// A request and the revision of its file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RequestOutput {
@@ -163,23 +204,6 @@ afterwards with request.update.";
     ) -> BoxFuture<'static, Result<CreateRequestOutput, ActionError>> {
         async move {
             let handle = resolve(&cx, input.workspace.as_deref())?;
-            let folder = input
-                .folder
-                .as_deref()
-                .map(|f| f.trim_matches('/'))
-                .filter(|f| !f.is_empty());
-            let slug = RequestId::slugify(&input.name);
-            let make_id = |stem: &str| {
-                let raw = match folder {
-                    Some(folder) => format!("{folder}/{stem}"),
-                    None => stem.to_owned(),
-                };
-                RequestId::new(raw).map_err(|e| {
-                    ActionError::invalid_input(format!("invalid folder: {e}")).with_details(json!(
-                        [{ "path": "/folder", "message": e.to_string() }]
-                    ))
-                })
-            };
             let request = Request::new(
                 input.name,
                 input.method.unwrap_or_default(),
@@ -187,22 +211,7 @@ afterwards with request.update.";
             );
 
             let mut ws = handle.write();
-            let mut id = make_id(&slug)?;
-            let mut suffix = 1;
-            while ws.request(&id).is_some()
-                || ws
-                    .store()
-                    .exists(&id.to_workspace_path())
-                    .map_err(WorkspaceError::from)?
-            {
-                suffix += 1;
-                if suffix > MAX_SLUG_SUFFIX {
-                    return Err(ActionError::failed(format!(
-                        "too many requests named like {slug:?}; pick another name"
-                    )));
-                }
-                id = make_id(&format!("{slug}-{suffix}"))?;
-            }
+            let id = unique_id(&ws, input.folder.as_deref(), &request.name)?;
             let revision = ws.save_request(&id, &request, None)?;
             drop(ws);
             request_changed(&cx, &handle, &id);

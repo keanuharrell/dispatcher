@@ -45,6 +45,16 @@ app. Nothing is published yet; build from source.
   viewer (pretty JSON, raw, headers), environment select, command palette
   over every action, keybindings, and live updates from other clients through
   the daemon.
+- **cURL and HAR import, cURL export (M3).** `import.curl` parses a cURL
+  command (Chrome/Firefox "Copy as cURL", docs snippets: quoting, `$'...'`,
+  line continuations, `-X -H -d --data-* --data-urlencode --json -G -I -u -b`
+  and more; unsupported options are warnings) and `request.from_curl` saves
+  it. `request.to_curl` renders a saved request, keeping `{{variables}}` or
+  resolving them with secrets masked. `import.har` turns a HAR file into
+  requests, skipping static assets and duplicates, with host, method and
+  content-type filters. Credentials in imports (`Authorization`, `Cookie`,
+  API keys) become `{{variables}}` instead of landing in workspace files, and
+  can be stored as environment secrets.
 - Contributor docs: `CONTRIBUTING.md`, `SECURITY.md`, issue forms and a pull
   request template.
 

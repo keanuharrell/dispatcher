@@ -2,6 +2,7 @@
 
 pub mod action;
 pub mod actions;
+pub mod convert;
 pub mod entitlements;
 pub mod error;
 pub mod events;

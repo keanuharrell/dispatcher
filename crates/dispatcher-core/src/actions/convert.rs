@@ -1,0 +1,665 @@
+//! Import and export: `import.curl`, `request.from_curl`, `request.to_curl`
+//! and `import.har` (ARCHITECTURE.md §4, "Import and export actions").
+//!
+//! The parsing lives in [`crate::convert`]; these handlers add workspaces,
+//! credentials handling and the caller checks:
+//!
+//! - Credentials found in an import (`Authorization`, `Cookie`, API keys)
+//!   become `{{variables}}` by default. `secret_env` stores their values in
+//!   the secret store and declares them in that environment; `credentials:
+//!   "keep"` writes them verbatim. Both are refused to agents and MCP
+//!   clients, like `secret.*`: no agent can plant a stored credential.
+//! - `request.to_curl` keeps `{{variables}}` by default. `resolve: true`
+//!   interpolates with secret values masked; `reveal_secrets: true` shows
+//!   them, and is refused to agents and MCP clients.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use futures::future::{BoxFuture, FutureExt};
+use indexmap::IndexMap;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::request::{refresh, unique_id};
+use super::send::{prepare_error, scope_error};
+use super::{request_changed, resolve};
+use crate::action::{Action, ActionContext, ActionError, Caller, SideEffect};
+use crate::convert::{
+    self, CredentialMode, CredentialReport, CredentialScrubber, CurlError, ExtractedSecret,
+    HarFilter,
+};
+use crate::id::RequestId;
+use crate::interpolate::{Scope, prepare};
+use crate::model::{Method, Request, SecretSpec};
+use crate::secrets::{SecretKey, SecretStore};
+use crate::state::WorkspaceHandle;
+use crate::workspace::Revision;
+
+/// HAR imports create at most this many requests unless `limit` says otherwise.
+const DEFAULT_HAR_LIMIT: usize = 200;
+
+fn is_agent(caller: &Caller) -> bool {
+    matches!(caller, Caller::Agent { .. } | Caller::Mcp { .. })
+}
+
+/// Refuses credential handling that only the user may ask for.
+fn check_credentials(
+    cx: &ActionContext,
+    mode: CredentialMode,
+    secret_env: Option<&str>,
+) -> Result<(), ActionError> {
+    if !is_agent(cx.caller()) {
+        return Ok(());
+    }
+    if mode == CredentialMode::Keep {
+        return Err(ActionError::denied(
+            "agents and MCP clients can't write imported credentials verbatim \
+             (credentials: \"keep\"); use \"variable\" or \"drop\"",
+        ));
+    }
+    if secret_env.is_some() {
+        return Err(ActionError::denied(
+            "agents and MCP clients can't store imported credentials as secrets (secret_env); \
+             the user can do it from the app or the CLI",
+        ));
+    }
+    Ok(())
+}
+
+fn curl_error(err: CurlError) -> ActionError {
+    ActionError::invalid_input(err.to_string()).with_details(json!([{
+        "path": "/command",
+        "message": err.to_string(),
+    }]))
+}
+
+/// Names `secret_env` already uses, so imported values never replace them;
+/// `invalid_input` if the environment doesn't exist.
+fn environment_names(
+    handle: &WorkspaceHandle,
+    env: &str,
+) -> Result<(String, Vec<String>), ActionError> {
+    let ws = handle.read();
+    let Some(environment) = ws.environment(env) else {
+        let available: Vec<String> = ws.environments().map(|(k, _)| k.to_owned()).collect();
+        return Err(ActionError::invalid_input(format!(
+            "unknown environment {env:?} for secret_env (available: {})",
+            available.join(", ")
+        ))
+        .with_details(json!({ "environment": env, "available": available })));
+    };
+    let names = environment
+        .secrets
+        .keys()
+        .chain(environment.vars.keys())
+        .cloned()
+        .collect();
+    Ok((ws.manifest().id.clone(), names))
+}
+
+/// Stores `secrets` in the secret store under `env`, then declares them in
+/// `environments/<env>.toml`. Values never appear in errors.
+fn store_secrets(
+    cx: &ActionContext,
+    handle: &WorkspaceHandle,
+    workspace_id: &str,
+    env: &str,
+    secrets: &[ExtractedSecret],
+) -> Result<(), ActionError> {
+    if secrets.is_empty() {
+        return Ok(());
+    }
+    let store = cx.service::<Arc<dyn SecretStore>>()?;
+    if !store.is_writable() {
+        return Err(ActionError::unsupported(
+            "no writable secret store (keychain) is available to store imported credentials; \
+             import without secret_env and set the variables yourself",
+        ));
+    }
+    // Outside the workspace lock: a keychain may prompt.
+    for secret in secrets {
+        let key = SecretKey::new(workspace_id, env, &secret.variable);
+        store.set(&key, &secret.value).map_err(|e| {
+            ActionError::failed(format!(
+                "cannot store {} ({}): {e}",
+                secret.variable,
+                key.account()
+            ))
+        })?;
+    }
+    let mut ws = handle.write();
+    let mut environment = ws.environment(env).cloned().unwrap_or_default();
+    for secret in secrets {
+        environment
+            .secrets
+            .entry(secret.variable.clone())
+            .or_insert_with(|| SecretSpec {
+                description: Some(format!("Imported ({})", secret.source)),
+            });
+    }
+    ws.save_environment(env, &environment)?;
+    Ok(())
+}
+
+/// Hints for credentials that became variables but weren't stored.
+fn variable_hint(reports: &[CredentialReport], stored_in: Option<&str>) -> Option<String> {
+    let names: Vec<&str> = reports
+        .iter()
+        .filter_map(|r| r.variable.as_deref())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let list = names
+        .iter()
+        .map(|n| format!("{{{{{n}}}}}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(match stored_in {
+        Some(env) => format!("credentials became {list}, stored as secrets of environment {env:?}"),
+        None => format!(
+            "credentials became {list}; their values were not saved. Define them in an \
+             environment (or pass secret_env to store them in the keychain)"
+        ),
+    })
+}
+
+// ---- import.curl --------------------------------------------------------
+
+/// Input of `import.curl`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportCurlInput {
+    /// The cURL command, e.g. from a browser's "Copy as cURL (bash)".
+    #[schemars(length(min = 1))]
+    pub command: String,
+    /// Display name. Default: the method and path, e.g. "POST /users".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What to do with credentials (Authorization, Cookie, API-key headers
+    /// and parameters): "variable" (default) replaces each value with a
+    /// {{variable}}, "drop" removes it, "keep" leaves it as is.
+    #[serde(default)]
+    pub credentials: CredentialMode,
+}
+
+/// Output of `import.curl`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ImportCurlOutput {
+    /// The parsed request (not saved).
+    pub request: Request,
+    /// What was ignored or approximated.
+    pub warnings: Vec<String>,
+    /// Credentials found, and what happened to them. Values are never shown.
+    pub credentials: Vec<CredentialReport>,
+}
+
+/// `import.curl`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ImportCurl;
+
+fn parse_curl(
+    command: &str,
+    name: Option<String>,
+    mode: CredentialMode,
+    reserved: Vec<String>,
+) -> Result<(Request, Vec<String>, CredentialScrubber), ActionError> {
+    let parsed = convert::from_curl(command).map_err(curl_error)?;
+    let mut request = parsed.request;
+    if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
+        request.name = name;
+    }
+    let mut scrubber = CredentialScrubber::new(mode);
+    scrubber.reserve(reserved);
+    scrubber.scrub(&mut request);
+    Ok((request, parsed.warnings, scrubber))
+}
+
+impl Action for ImportCurl {
+    const ID: &'static str = "import.curl";
+    const TITLE: &'static str = "Parse cURL Command";
+    const DESCRIPTION: &'static str = "Parse a cURL command (bash syntax, e.g. a browser's \"Copy as cURL\") into a request \
+without saving it; use request.from_curl to save one. Understands -X, -H, -d/--data/--data-raw/--data-binary, \
+--data-urlencode, --json, -G, -I, -u, -b, -A, -e, --url, -m, -L, --compressed, quoting, $'...' strings and line \
+continuations. Unsupported options (-F multipart, -k, @file data, proxies) become `warnings`, not errors. \
+Credentials (Authorization, Cookie, API-key headers and parameters) become {{variables}} by default \
+(`credentials`: \"variable\" | \"drop\" | \"keep\"); `credentials` in the output lists them, never their values. \
+Shell variables ($TOKEN) become {{TOKEN}}.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Read;
+    type Input = ImportCurlInput;
+    type Output = ImportCurlOutput;
+
+    fn run(
+        &self,
+        _cx: ActionContext,
+        input: ImportCurlInput,
+    ) -> BoxFuture<'static, Result<ImportCurlOutput, ActionError>> {
+        async move {
+            let (request, mut warnings, scrubber) =
+                parse_curl(&input.command, input.name, input.credentials, Vec::new())?;
+            let (credentials, _) = scrubber.finish();
+            warnings.extend(variable_hint(&credentials, None));
+            Ok(ImportCurlOutput {
+                request,
+                warnings,
+                credentials,
+            })
+        }
+        .boxed()
+    }
+}
+
+// ---- request.from_curl --------------------------------------------------
+
+/// Input of `request.from_curl`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FromCurlInput {
+    /// Workspace id or root path. Optional when exactly one workspace is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Folder under requests/, e.g. "users". Created if missing. Omit for the
+    /// top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$"))]
+    pub folder: Option<String>,
+    /// Display name (the id is derived from it). Default: the method and
+    /// path, e.g. "POST /users".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The cURL command.
+    #[schemars(length(min = 1))]
+    pub command: String,
+    /// "variable" (default), "drop" or "keep"; see import.curl.
+    #[serde(default)]
+    pub credentials: CredentialMode,
+    /// Store the credential values as secrets of this environment (OS
+    /// keychain) and declare them in its file, so the request works as
+    /// imported. Not available to agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<String>,
+}
+
+/// Output of `request.from_curl`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FromCurlOutput {
+    /// The new request's id.
+    pub id: RequestId,
+    pub request: Request,
+    pub revision: Revision,
+    /// What was ignored or approximated.
+    pub warnings: Vec<String>,
+    /// Credentials found, and what happened to them. Values are never shown.
+    pub credentials: Vec<CredentialReport>,
+}
+
+/// `request.from_curl`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FromCurl;
+
+impl Action for FromCurl {
+    const ID: &'static str = "request.from_curl";
+    const TITLE: &'static str = "Import cURL Command";
+    const DESCRIPTION: &'static str = "Save a cURL command (bash syntax, e.g. a browser's \"Copy as cURL\") as a new request. \
+Parsing is import.curl's; the id is derived from `name` (default: method and path) like request.create's, so use the \
+returned `id`. Credentials (Authorization, Cookie, API keys) are not written to the file: they become {{variables}} \
+(listed in `credentials`, without values) unless `credentials` is \"drop\" or \"keep\". `secret_env` also stores \
+the values as that environment's secrets (not available to agents). Unsupported cURL options are `warnings`.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    type Input = FromCurlInput;
+    type Output = FromCurlOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: FromCurlInput,
+    ) -> BoxFuture<'static, Result<FromCurlOutput, ActionError>> {
+        async move {
+            check_credentials(&cx, input.credentials, input.secret_env.as_deref())?;
+            let handle = resolve(&cx, input.workspace.as_deref())?;
+            let env = match &input.secret_env {
+                Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
+                None => None,
+            };
+            let reserved = env
+                .as_ref()
+                .map(|(_, (_, names))| names.clone())
+                .unwrap_or_default();
+            let (request, mut warnings, scrubber) =
+                parse_curl(&input.command, input.name, input.credentials, reserved)?;
+            let (credentials, secrets) = scrubber.finish();
+            if let Some((env, (workspace_id, _))) = &env {
+                store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
+            }
+            warnings.extend(variable_hint(
+                &credentials,
+                env.as_ref().map(|(e, _)| e.as_str()),
+            ));
+
+            let mut ws = handle.write();
+            let id = unique_id(&ws, input.folder.as_deref(), &request.name)?;
+            let revision = ws.save_request(&id, &request, None)?;
+            drop(ws);
+            request_changed(&cx, &handle, &id);
+            Ok(FromCurlOutput {
+                id,
+                request,
+                revision,
+                warnings,
+                credentials,
+            })
+        }
+        .boxed()
+    }
+}
+
+// ---- request.to_curl ----------------------------------------------------
+
+/// Input of `request.to_curl`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToCurlInput {
+    /// Workspace id or root path. Optional when exactly one workspace is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Request id, e.g. "users/create-user".
+    pub id: RequestId,
+    /// Resolve {{variables}} (default false: they are kept as written).
+    /// Secret values are masked as "••••".
+    #[serde(default)]
+    pub resolve: bool,
+    /// Environment for `resolve`. Default: the workspace's default_environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// Variables for `resolve`, highest precedence (as in request.send).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub vars: IndexMap<String, String>,
+    /// With `resolve`, show secret values instead of "••••". Only the user's
+    /// own clients (app, CLI) may ask; agents and MCP clients are refused.
+    #[serde(default)]
+    pub reveal_secrets: bool,
+}
+
+/// Output of `request.to_curl`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ToCurlOutput {
+    /// The cURL command (bash quoting, one option per line).
+    pub command: String,
+    /// What cURL can't express (a send mode), or that secrets are masked.
+    pub warnings: Vec<String>,
+}
+
+/// `request.to_curl`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ToCurl;
+
+impl Action for ToCurl {
+    const ID: &'static str = "request.to_curl";
+    const TITLE: &'static str = "Copy as cURL";
+    const DESCRIPTION: &'static str = "Render a saved request as a cURL command (bash quoting). By default {{variables}} \
+stay as written; `resolve: true` interpolates them with `env` and `vars` like request.send (missing variables are an \
+invalid_input error with details.missing) and masks secret values as ••••. Only enabled headers, query params and \
+form fields are included.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Read;
+    type Input = ToCurlInput;
+    type Output = ToCurlOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: ToCurlInput,
+    ) -> BoxFuture<'static, Result<ToCurlOutput, ActionError>> {
+        async move {
+            if input.reveal_secrets && is_agent(cx.caller()) {
+                return Err(ActionError::denied(
+                    "agents and MCP clients can't reveal secret values (reveal_secrets)",
+                ));
+            }
+            let handle = resolve(&cx, input.workspace.as_deref())?;
+            if !input.resolve {
+                let mut ws = handle.write();
+                let (request, _) = refresh(&cx, &handle, &mut ws, &input.id)?;
+                drop(ws);
+                let (command, warnings) = convert::to_curl(&request);
+                return Ok(ToCurlOutput { command, warnings });
+            }
+            let secrets = cx.service::<Arc<dyn SecretStore>>()?;
+            let (request, scope) = {
+                let mut ws = handle.write();
+                let (request, _) = refresh(&cx, &handle, &mut ws, &input.id)?;
+                let scope = Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &**secrets)
+                    .map_err(scope_error)?;
+                (request, scope)
+            };
+            let prepared = prepare(&request, &scope).map_err(prepare_error)?;
+            let (command, warnings) = convert::prepared_to_curl(&prepared, input.reveal_secrets);
+            Ok(ToCurlOutput { command, warnings })
+        }
+        .boxed()
+    }
+}
+
+// ---- import.har ---------------------------------------------------------
+
+/// Input of `import.har`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ImportHarInput {
+    /// Workspace id or root path. Optional when exactly one workspace is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Absolute path of the .har file. Give this or `content`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The HAR JSON itself. Give this or `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    /// Folder under requests/ for the new requests. Default "imported".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$"))]
+    pub folder: Option<String>,
+    /// Only these hosts ("example.com" also matches subdomains).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+    /// Only these methods, e.g. ["GET", "POST"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<String>,
+    /// Only entries whose response content type contains one of these,
+    /// e.g. ["json"].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_types: Vec<String>,
+    /// Also import scripts, styles, images, fonts and media (skipped by default).
+    #[serde(default)]
+    pub include_static: bool,
+    /// Also import exact repeats (same method, URL and body; skipped by default).
+    #[serde(default)]
+    pub keep_duplicates: bool,
+    /// Create at most this many requests (default 200).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub limit: Option<usize>,
+    /// "variable" (default), "drop" or "keep"; see import.curl.
+    #[serde(default)]
+    pub credentials: CredentialMode,
+    /// Store credential values as secrets of this environment; see
+    /// request.from_curl. Not available to agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<String>,
+    /// Report what would be imported without writing anything.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// One request created (or, with `dry_run`, that would be).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct HarImported {
+    /// The new request's id (absent with `dry_run`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<RequestId>,
+    pub name: String,
+    pub method: Method,
+    pub url: String,
+    /// The entry's index in the HAR log.
+    pub entry: usize,
+}
+
+/// Output of `import.har`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ImportHarOutput {
+    pub imported: Vec<HarImported>,
+    /// Entries in the HAR log.
+    pub total: usize,
+    /// Skipped entries by reason (static, scheme, websocket, host, method,
+    /// content_type, duplicate, invalid, limit).
+    pub skipped: IndexMap<String, usize>,
+    pub warnings: Vec<String>,
+    /// Credentials found, and what happened to them. Values are never shown.
+    pub credentials: Vec<CredentialReport>,
+    pub dry_run: bool,
+}
+
+/// `import.har`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ImportHar;
+
+impl Action for ImportHar {
+    const ID: &'static str = "import.har";
+    const TITLE: &'static str = "Import HAR File";
+    const DESCRIPTION: &'static str = "Create one request per entry of a HAR file (browser devtools \"Save all as HAR\") \
+under `folder` (default \"imported\"). Give `path` (absolute) or `content`. By default static assets, non-HTTP URLs, \
+WebSockets and exact duplicates are skipped; filter further with `hosts`, `methods` and `content_types` (response \
+type substrings such as \"json\"). Credentials (Cookie, Authorization, API keys) become {{variables}} shared across \
+entries with the same value, never written to files (`credentials`, `secret_env` as in request.from_curl). \
+`dry_run: true` reports what would be created without writing.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    type Input = ImportHarInput;
+    type Output = ImportHarOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: ImportHarInput,
+    ) -> BoxFuture<'static, Result<ImportHarOutput, ActionError>> {
+        async move {
+            check_credentials(&cx, input.credentials, input.secret_env.as_deref())?;
+            let text = match (&input.path, &input.content) {
+                (Some(path), None) => read_har(path)?,
+                (None, Some(content)) => content.clone(),
+                _ => {
+                    return Err(ActionError::invalid_input("give exactly one of path or content")
+                        .with_details(json!([{ "path": "", "message": "give exactly one of path or content" }])));
+                }
+            };
+            let filter = HarFilter {
+                hosts: input.hosts,
+                methods: input.methods,
+                content_types: input.content_types,
+                include_static: input.include_static,
+                keep_duplicates: input.keep_duplicates,
+            };
+            let parsed = convert::from_har(&text, &filter).map_err(|e| {
+                ActionError::invalid_input(e.to_string())
+                    .with_details(json!([{ "path": "/content", "message": e.to_string() }]))
+            })?;
+            drop(text);
+
+            let handle = resolve(&cx, input.workspace.as_deref())?;
+            let env = match &input.secret_env {
+                Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
+                None => None,
+            };
+            let mut scrubber = CredentialScrubber::new(input.credentials);
+            scrubber.reserve(env.as_ref().map(|(_, (_, n))| n.clone()).unwrap_or_default());
+
+            let limit = input.limit.unwrap_or(DEFAULT_HAR_LIMIT);
+            let mut skipped: IndexMap<String, usize> = parsed.skipped.into_iter().collect();
+            let mut warnings = parsed.warnings;
+            let over = parsed.entries.len().saturating_sub(limit);
+            if over > 0 {
+                skipped.insert("limit".into(), over);
+                warnings.push(format!(
+                    "only the first {limit} entries were imported; raise `limit` or filter by host, method or content type"
+                ));
+            }
+            let mut entries = parsed.entries;
+            entries.truncate(limit);
+            for entry in &mut entries {
+                scrubber.scrub(&mut entry.request);
+            }
+            let (credentials, secrets) = scrubber.finish();
+
+            let folder = input.folder.as_deref().unwrap_or("imported");
+            let mut imported = Vec::with_capacity(entries.len());
+            if input.dry_run {
+                for entry in entries {
+                    imported.push(HarImported {
+                        id: None,
+                        name: entry.request.name,
+                        method: entry.request.method,
+                        url: entry.request.url,
+                        entry: entry.index,
+                    });
+                }
+            } else {
+                if let Some((env, (workspace_id, _))) = &env {
+                    store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
+                }
+                for entry in entries {
+                    if cx.is_cancelled() {
+                        return Err(ActionError::cancelled(format!(
+                            "cancelled after importing {} requests",
+                            imported.len()
+                        )));
+                    }
+                    let mut ws = handle.write();
+                    let id = unique_id(&ws, Some(folder), &entry.request.name)?;
+                    ws.save_request(&id, &entry.request, None)?;
+                    drop(ws);
+                    request_changed(&cx, &handle, &id);
+                    imported.push(HarImported {
+                        id: Some(id),
+                        name: entry.request.name,
+                        method: entry.request.method,
+                        url: entry.request.url,
+                        entry: entry.index,
+                    });
+                }
+            }
+            let stored = env
+                .as_ref()
+                .filter(|_| !input.dry_run)
+                .map(|(e, _)| e.as_str());
+            warnings.extend(variable_hint(&credentials, stored));
+            Ok(ImportHarOutput {
+                imported,
+                total: parsed.total,
+                skipped,
+                warnings,
+                credentials,
+                dry_run: input.dry_run,
+            })
+        }
+        .boxed()
+    }
+}
+
+fn read_har(path: &str) -> Result<String, ActionError> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return Err(ActionError::invalid_input(format!(
+            "path must be absolute (the action may run in the daemon): {}",
+            path.display()
+        ))
+        .with_details(json!([{ "path": "/path", "message": "not an absolute path" }])));
+    }
+    std::fs::read_to_string(path).map_err(|e| {
+        let message = format!("cannot read {}: {e}", path.display());
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ActionError::not_found(message)
+        } else {
+            ActionError::failed(message)
+        }
+    })
+}
