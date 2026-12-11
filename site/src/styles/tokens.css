@@ -1,47 +1,58 @@
 /*
- * Design tokens for dispatche.rs: a railway dispatch office.
- * Enamel-sign colours and a departure board. The palette lives here;
- * Starlight's variables are mapped onto it in starlight.css.
+ * Design tokens for dispatche.rs.
  *
- * Contrast (WCAG AA, 4.5:1 for body text) was checked for every text pair:
- *   cobalt on enamel white      9.3:1   ink on enamel white    15.4:1
- *   muted on enamel white       6.1:1   flap ink on slate      11.8:1
- *   muted-dark on slate         6.3:1   cobalt-tint on slate    6.5:1
- *   signal yellow on slate      8.2:1   white on cobalt        10.1:1
- *   signal yellow on cobalt     5.5:1 (focus rings in the header)
- * Rail grey itself is 4.5:1 on enamel, so text uses the darkened variant.
- * Signal yellow is never used for text on a light background, and focus
- * rings on light backgrounds use ink instead (yellow on enamel is < 3:1).
+ * Dark first: a near-black page, raised panels and 1px hairlines, Geist and
+ * Geist Mono, large light-weight headlines. Signal yellow is the only accent
+ * and stays small (the logo lamp, status dots, focus rings, active markers);
+ * it is never a large fill. Cobalt survives only inside the blurred mesh
+ * gradient behind the product screenshot.
+ *
+ * Contrast (WCAG AA), checked:
+ *   text   #EDEEF0 on page #0A0B0D  17.0:1   on panel #121317  16.0:1
+ *   muted  #8B909A on page           6.1:1   on panel           5.8:1
+ *   signal #F2B705 on page          10.8:1
+ *   light: ink #0A0B0D on white     19.7:1   muted #5E636C on white 6.0:1
  */
 
 :root {
-  /* Palette */
-  --dr-cobalt: #1f3a93; /* Enamel cobalt: brand, links, header */
-  --dr-cobalt-deep: #162a6b;
-  --dr-cobalt-tint: #93a9ee; /* cobalt lightened for dark backgrounds */
-  --dr-cobalt-wash: #dfe5f6;
-  --dr-enamel: #f5f6f1; /* Enamel white: light background */
-  --dr-signal: #f2b705; /* Signal yellow: the one accent */
-  --dr-slate: #23272f; /* Board slate: board surface, dark background */
-  --dr-slate-raised: #2c313b;
-  --dr-slate-deep: #1a1d23;
-  --dr-flap-ink: #e9e4d4; /* Flap ink: text on the board */
-  --dr-rail: #6b7280; /* Rail grey: rules and icons */
-  --dr-rail-text: #575d69; /* rail grey, darkened for AA text on enamel */
-  --dr-rail-text-dark: #a3a9b4; /* rail grey, lightened for AA text on slate */
-  --dr-ink: #1b1e24; /* body text on enamel */
+  /* Dark (default) */
+  --dr-page: #0a0b0d;
+  --dr-panel: #121317;
+  --dr-panel-2: #17181d;
+  --dr-hairline: #23252b;
+  --dr-hairline-strong: #33363e;
+  --dr-text: #edeef0;
+  --dr-muted: #8b909a;
+  --dr-faint: #5a5f69; /* decorative only (grid lines, ticks), never text */
+  --dr-signal: #f2b705;
   --dr-white: #ffffff;
 
-  /* Type */
-  --dr-font: 'Overpass', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --dr-font-mono: 'Overpass Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-  --dr-heading-weight: 800;
-  --dr-heading-tracking: -0.02em;
+  /* The one gradient: cobalt into violet, blurred, behind the screenshot. */
+  --dr-cobalt: #1f3a93;
+  --dr-violet: #4b2a8c;
 
-  /* Shape and focus. Focus rings are ink on light surfaces and signal
-     yellow on dark ones (cobalt, slate), so they always reach 3:1. */
-  --dr-radius: 4px;
+  /* Light (docs only) */
+  --dr-light-page: #ffffff;
+  --dr-light-panel: #f6f7f8;
+  --dr-light-hairline: #e4e5e8;
+  --dr-light-text: #0a0b0d;
+  --dr-light-muted: #5e636c;
+
+  /* Type */
+  --dr-font: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --dr-font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --dr-display-weight: 450;
+  --dr-display-tracking: -0.04em;
+  --dr-heading-weight: 500;
+  --dr-heading-tracking: -0.025em;
+
+  /* Shape */
+  --dr-radius-sm: 6px;
+  --dr-radius-lg: 16px;
+  --dr-max: 80rem; /* 1280px */
+
+  /* Focus: a signal-yellow ring on dark, ink on light. */
   --dr-focus-color: var(--dr-signal);
-  --dr-focus: 3px solid var(--dr-focus-color);
+  --dr-focus: 2px solid var(--dr-focus-color);
   --dr-focus-offset: 2px;
 }
