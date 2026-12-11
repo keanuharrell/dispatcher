@@ -127,8 +127,10 @@ Every interface is a client of the daemon:
     timeout.
   - `dispatch daemon start|stop|status` manage it.
 - **Embedded mode.** CI and one-shot scripts shouldn't need a daemon.
-  - `Host` is an ordinary library type. `dispatch run --no-daemon` (the default
-    when `CI` is set or no daemon is running) runs everything in-process.
+  - `Host` is an ordinary library type. `dispatch --no-daemon` runs everything
+    in-process. That is also the default when `CI` is set or no daemon is
+    running: without `--daemon`, the CLI uses a daemon only if one already
+    answers, and never starts one (§8).
   - Clients program against one `Backend` trait with two implementations,
     `InProcess(Host)` and `Remote(Client)`. Behavior is identical either way,
     because both go through `Registry::invoke`.
@@ -848,29 +850,79 @@ pub trait Transport: Send + Sync {
 ## 8. CLI
 
 ```
-dispatch run <request-or-folder>... [--env NAME] [--var k=v]... [--workspace DIR]
-             [--fail-on-status 400] [--output human|json] [--parallel N]
-dispatch actions list [--json]               # the registry, with schemas
-dispatch call <action-id> [--input JSON|-]   # invoke any action headlessly
+dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
+             [--fail-on-status 400] [--output human|json] [--parallel N] [--show-body]
+dispatch init [DIR] [--name NAME]            # Workspace::init, then next steps
+dispatch actions list [--json]               # id, side effect, title; --json: full specs
+dispatch call <ACTION_ID> [--input JSON|-] [--detach] [--workspace DIR]
+dispatch jobs list [--json] | get <ID> | cancel <ID>
 dispatch daemon run [--idle-timeout SECS|never]   # the daemon, in the foreground
 dispatch daemon start [--idle-timeout SECS|never] # in the background; no-op if running
 dispatch daemon stop                         # daemon.shutdown, then wait for the socket to go
 dispatch daemon status [--json]              # pid, version, uptime, clients, workspaces, jobs
-# global: --socket PATH (env DISPATCHER_SOCKET), -v/--verbose
+# global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
-- **Workspace discovery.** The workspace is found by walking up from the current
-  directory to `dispatcher.toml`, or set with `--workspace`.
-- **Path arguments.** `run` accepts request ids, file paths or folder paths;
-  folders run in file order.
+- **Backend selection** (`backend::open_backend`, `BackendMode`; `-v` logs
+  the choice as `backend: ...`):
+  - default (`Auto`): embedded if `$CI` is set; else the daemon if one
+    answers on the socket, so the app sees CLI sends live; else embedded.
+    Auto never spawns a daemon: a one-shot command must not leave a
+    background process behind.
+  - `--daemon`: connect, or start the daemon and connect.
+  - `--no-daemon`: always embedded.
+  - The embedded host uses the default secret chain (keychain, then
+    `DISPATCHER_SECRET_*`). `DISPATCHER_SECRETS=env` skips the keychain
+    (CI, tests); the daemon always uses the default chain.
+- **Workspace discovery.** `--workspace DIR` (or a directory inside it),
+  else walking up from the current directory to `dispatcher.toml`. It is
+  opened with `workspace.open`; sends name it by root path, so several open
+  workspaces in the daemon never make the choice ambiguous.
+- **Targets.** A request id (`users/create-user`), a request file (any path
+  to `requests/**/*.toml`) or a folder (`users`, `requests/users`, `.` for
+  the whole workspace; recursive, in path order). Paths are resolved against
+  the current directory first, then the workspace root; anything else is
+  tried as an id or folder. Duplicates run once. An unknown target is a
+  usage error listing up to five close matches (edit distance, same last
+  segment, substring).
+- **Sending.** Each request is one `request.send { workspace, id, env, vars }`
+  (plus `response.get { body: "text", max_bytes: 65536 }` for `--show-body`).
+  `--parallel N` runs up to N at once through `buffered(N)`, so results are
+  printed in input order as soon as their predecessors are done. `--env` is
+  checked against the workspace's environments up front.
+- **Output.**
+  - Human: `✓ 200 GET  users/list-users  123 ms  1.2 KB`, `✗ 500 ...`,
+    `✗ ERR GET health  transport: connect: ...`, or
+    `✗ ERR ... missing variables: token` with a hint naming `--var` and
+    `DISPATCHER_SECRET_TOKEN`; then `N requests: a passed, b failed, c errored`.
+    Colors via `anstream`/`anstyle`: only on a TTY, never with `NO_COLOR`.
+  - JSON (`--output json`): one document,
+    `{ results: [{ id, method, ok, status?, http_version?, url?, timing?, duration_ms?,
+    body_size?, redirects?, response_id?, error?: ActionError, body?, body_truncated? }],
+    summary: { total, passed, failed, errors, duration_ms, exit_code,
+    fail_on_status, workspace, env, backend } }`. Errors before any send
+    (no workspace, unknown target) are plain text on stderr.
 - **Exit codes.**
-  - `0`: all requests succeeded.
-  - `1`: any request got a status ≥ `--fail-on-status` (default 400), or a
-    transport error.
-  - `2`: a usage or workspace error, such as a missing variable or a bad file.
-  - `3`: the daemon is not running (`daemon status`, `daemon stop`).
+  - `0`: every request got a status < `--fail-on-status` (default 400).
+  - `1`: any request got a status ≥ `--fail-on-status`, or a transport (or
+    other runtime) error.
+  - `2`: a usage or workspace error: bad flags, no workspace, unknown target
+    or environment, or a send that failed with `invalid_input`/`not_found`
+    (missing variables, bad template). Wins over `1`.
+  - `3`: the daemon is not running (`daemon status`, `daemon stop`, `jobs`
+    without `--daemon`/`--no-daemon`).
 - **`actions list` and `call`** make the CLI a complete headless client of the
   registry, and a fallback interface for agents before MCP exists.
+  - `call` reads `--input` (or stdin with `-`; default `{}`). If the
+    action's input schema has a `workspace` property and the input has none,
+    the discovered workspace is opened and its root filled in.
+  - Output is JSON, pretty on a TTY. Errors are the `ActionError` as JSON on
+    stderr; exit 2 for `invalid_input` and `not_found`, else 1.
+  - `--detach` starts a job (`spawn_job`) and prints its id. It needs the
+    daemon (an embedded job would die with the process), so it is a usage
+    error otherwise. `jobs list|get|cancel` manage jobs.
+- **`init`** calls `Workspace::init` directly: creating a workspace has no
+  action yet (nothing is open to act on). An existing workspace is exit 2.
 
 ## 9. Security model (forward-looking)
 
