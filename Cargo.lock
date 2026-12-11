@@ -1660,6 +1660,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "dispatcher-agent"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "dispatcher-core",
+ "dispatcher-protocol",
+ "futures",
+ "reqwest 0.13.5",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "tracing",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
 name = "dispatcher-app"
 version = "0.1.0"
 dependencies = [
