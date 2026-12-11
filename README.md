@@ -183,6 +183,67 @@ In M2 the same registry is exposed over MCP, so any MCP-capable agent gets
 these actions as tools, with an approval policy and an audit log for every
 non-UI caller.
 
+## Agent
+
+The built-in agent works on your workspaces through the same actions. Reads run
+at once; anything that writes or touches the network waits for your approval.
+
+```sh
+dispatch agent login                    # store an Anthropic API key in the keychain (or: ant auth login, ANTHROPIC_API_KEY)
+dispatch agent status                   # which credential would be used (never the value)
+dispatch agent "add a health check request"   # one turn; `dispatch agent` alone opens a REPL
+echo "summarize users/" | dispatch agent      # the prompt from stdin
+dispatch agent --session 3f2a… "now send it"   # continue a session (dispatch agent sessions | show <id>)
+```
+
+```text
+$ dispatch agent "Add a health check request"
+I'll create it.
+→ request.create {"method":"GET","name":"Health","url":"{{base_url}}/health"}
+? agent:3f2a… wants request.create {"method":"GET","name":"Health","url":"{{base_url}}/health"}
+Allow request.create? [y]es once / [s]ession / [n]o: y
+✓ ok: {"id":"health","request":{…},"revision":"6690abfb2f47e928"}
+Created the health request.
+end_turn · 1 tool call · 1624 in / 58 out tokens · session 3f2a…
+continue with `dispatch agent --session 3f2a…`
+```
+
+Answer text goes to stdout and everything else to stderr; `--json` prints only
+the final result. The agent uses the daemon (and starts it), so the app and
+`dispatch approvals` see its approvals too. Exit codes: 0 done, 1 refused or
+failed, 2 usage or no credentials, 130 Ctrl-C.
+
+## Use with Claude Code
+
+Dispatcher is an MCP server, so Claude Code can use your workspaces as tools:
+
+```sh
+dispatch mcp config --client claude-code   # prints the snippet below for your install
+claude mcp add dispatcher -- dispatch mcp
+```
+
+or in `.mcp.json` at the project root:
+
+```json
+{
+  "mcpServers": {
+    "dispatcher": { "type": "stdio", "command": "dispatch", "args": ["mcp"] }
+  }
+}
+```
+
+Claude Code's writes and sends wait for your approval. Answer them in the app,
+or keep a terminal approval console open:
+
+```sh
+dispatch approvals watch    # prompts for each request: [y]es once / [s]ession / [n]o
+dispatch approvals          # list what's pending; allow <id> [--session] | deny <id> | grants | revoke <id>
+```
+
+Rules in `policy.toml` can allow trusted actions up front
+([ARCHITECTURE.md §8b](ARCHITECTURE.md#8b-agents-approvals-and-mcp-m2)).
+Agents and MCP clients can never answer approvals or write stored secrets.
+
 ## Roadmap
 
 | Milestone | Scope |
