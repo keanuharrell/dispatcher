@@ -124,6 +124,17 @@ pub struct Connected {
 /// and initializes the connection. Waits up to [`START_TIMEOUT`] for a new
 /// daemon. This is the auto-spawn path for every remote command.
 pub async fn connect_or_start(socket: &Path, options: &SpawnOptions) -> anyhow::Result<Connected> {
+    connect_or_start_as(socket, options, cli_client_info()).await
+}
+
+/// [`connect_or_start`], initializing the connection as `client` instead of
+/// the CLI. `dispatch mcp` connects as `mcp` with the MCP client's name, so
+/// the daemon's policy and audit see that client.
+pub async fn connect_or_start_as(
+    socket: &Path,
+    options: &SpawnOptions,
+    client: ClientInfo,
+) -> anyhow::Result<Connected> {
     let mut spawned = None;
     let connected = connect_or_spawn_with(
         socket,
@@ -134,8 +145,8 @@ pub async fn connect_or_start(socket: &Path, options: &SpawnOptions) -> anyhow::
         START_TIMEOUT,
     )
     .await;
-    let client = match connected {
-        Ok(client) => client,
+    let connection = match connected {
+        Ok(connection) => connection,
         Err(e) => {
             let log = dispatcher_daemon::log_path(socket);
             let exited = spawned.as_ref().and_then(|s| s.exited.get().copied());
@@ -153,12 +164,12 @@ pub async fn connect_or_start(socket: &Path, options: &SpawnOptions) -> anyhow::
             });
         }
     };
-    let init = client
-        .initialize(cli_client_info())
+    let init = connection
+        .initialize(client)
         .await
         .context("the daemon refused the handshake")?;
     Ok(Connected {
-        client,
+        client: connection,
         init,
         spawned,
     })

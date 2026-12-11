@@ -1,13 +1,14 @@
 //! `dispatch daemon run|start|stop|status`.
 
 use std::fmt;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Args, Subcommand};
-use dispatcher_daemon::{DaemonConfig, LogTarget, init_logging, run_blocking};
+use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging, run_blocking};
 use dispatcher_protocol::{DaemonStatus, prepare_socket_dir};
 use tracing::level_filters::LevelFilter;
 
@@ -48,6 +49,18 @@ pub struct RunArgs {
     /// `daemon start`).
     #[arg(long, hide = true)]
     pub detached: bool,
+    /// Also serve MCP over streamable HTTP on this loopback address
+    /// (default 127.0.0.1:7377; port 0 picks one, logged as `mcp http
+    /// listening`). Clients need the bearer token in `mcp-token` next to the
+    /// socket; `dispatch mcp config --http` prints it. Implies
+    /// `--idle-timeout never` unless given.
+    #[arg(
+        long,
+        value_name = "ADDR",
+        num_args = 0..=1,
+        default_missing_value = "127.0.0.1:7377"
+    )]
+    pub mcp_http: Option<SocketAddr>,
 }
 
 #[derive(Debug, Args)]
@@ -103,6 +116,12 @@ pub fn run(global: &GlobalArgs, args: &DaemonArgs) -> anyhow::Result<Code> {
 
 fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow::Result<Code> {
     let mut config = DaemonConfig::new(socket);
+    if let Some(bind) = args.mcp_http {
+        config.mcp_http = Some(McpHttpConfig::new(bind, socket));
+        // HTTP clients don't hold a connection, so the idle timer can't see
+        // them: keep serving.
+        config.idle_timeout = None;
+    }
     if let Some(idle) = args.idle_timeout {
         config.idle_timeout = idle.0;
     }

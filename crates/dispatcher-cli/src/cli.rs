@@ -13,6 +13,7 @@ use crate::commands::call::CallArgs;
 use crate::commands::daemon::DaemonArgs;
 use crate::commands::init::InitArgs;
 use crate::commands::jobs::JobsArgs;
+use crate::commands::mcp::McpArgs;
 use crate::commands::run::RunArgs;
 
 /// Dispatcher from the command line.
@@ -87,4 +88,7 @@ pub enum Command {
     Jobs(JobsArgs),
     /// Manage the background daemon.
     Daemon(DaemonArgs),
+    /// Serve Dispatcher's actions to MCP clients over stdio, or print
+    /// client config (`mcp config`).
+    Mcp(McpArgs),
 }
