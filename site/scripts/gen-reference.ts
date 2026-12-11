@@ -119,6 +119,63 @@ function firstSentence(text: string): string {
   return (match?.[1] ?? flat).replace(/`/g, '');
 }
 
+/**
+ * Splits prose into sentences: at `.`, `!` or `?` followed by a space and a
+ * capital, backtick, quote or brace, but not after abbreviations like "e.g.".
+ */
+function sentences(text: string): string[] {
+  const flat = prose(text).replace(/\n\n/g, ' ');
+  const out: string[] = [];
+  let start = 0;
+  const boundary = /[.!?](?=\s+[A-Z`"{])/g;
+  for (let m = boundary.exec(flat); m; m = boundary.exec(flat)) {
+    const before = flat.slice(Math.max(0, m.index - 4), m.index + 1);
+    if (/\b(e\.g|i\.e|etc|vs)\.$/i.test(before)) continue;
+    out.push(flat.slice(start, m.index + 1).trim());
+    start = m.index + 1;
+  }
+  const last = flat.slice(start).trim();
+  if (last) out.push(last);
+  return out;
+}
+
+/** Wraps a leading JSON object (`{"op":"set",...} does x`) in a code span. */
+function codeLeadingJson(part: string): string {
+  if (!part.startsWith('{')) return part;
+  let depth = 0;
+  for (let i = 0; i < part.length; i++) {
+    if (part[i] === '{') depth++;
+    else if (part[i] === '}' && --depth === 0) return `\`${part.slice(0, i + 1)}\`${part.slice(i + 1)}`;
+  }
+  return part;
+}
+
+/**
+ * One sentence as Markdown. "Label: a; b; c." (two or more `;`-separated
+ * parts after a short label) becomes the label and a nested list.
+ */
+function enumerated(sentence: string, indent: string): string {
+  const colon = sentence.indexOf(': ');
+  if (colon > 0 && colon <= 80 && !sentence.slice(0, colon).includes('{')) {
+    const parts = sentence
+      .slice(colon + 2)
+      .replace(/\.$/, '')
+      .split(/;\s+/);
+    if (parts.length >= 3) {
+      return [`${sentence.slice(0, colon)}:`, ...parts.map((p) => `${indent}  - ${codeLeadingJson(p)}`)].join('\n');
+    }
+  }
+  return sentence;
+}
+
+/** An action description: the first sentence, and the rest as Markdown (bullets when there are several). */
+function splitDescription(text: string): { lead: string; details: string } {
+  const [lead = '', ...rest] = sentences(text);
+  if (rest.length === 0) return { lead, details: '' };
+  if (rest.length === 1) return { lead, details: enumerated(rest[0]!, '') };
+  return { lead, details: rest.map((s) => `- ${enumerated(s, '')}`).join('\n') };
+}
+
 function yamlString(text: string): string {
   return JSON.stringify(text);
 }
@@ -350,6 +407,7 @@ const EFFECTS: Record<ActionSpec['side_effect'], string> = {
 function actionPage(spec: ActionSpec, order: number): string {
   const example = exampleInput(spec.input_schema);
   const input = Object.keys(example).length > 0 ? ` --input ${shellQuote(JSON.stringify(example))}` : '';
+  const { lead, details } = splitDescription(spec.description);
   const parts = [
     frontmatter({
       title: spec.id,
@@ -363,8 +421,9 @@ function actionPage(spec: ActionSpec, order: number): string {
       spec.long_running ? ' Long-running: clients may run it as a background job.' : ''
     }</p>`,
     '',
-    `**${spec.title}.** ${prose(spec.description)}`,
+    `<p class="dr-lead"><strong>${spec.title}.</strong> ${lead.replace(/`([^`]+)`/g, '<code>$1</code>')}</p>`,
     '',
+    ...(details ? ['## Details', '', details, ''] : []),
     '## Example',
     '',
     '```sh',
