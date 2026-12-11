@@ -1196,7 +1196,7 @@ impl DispatcherApp {
                 let tooltip = SharedString::from(browser.tooltip());
                 let dot = if browser.capturing {
                     theme.danger
-                } else if browser.connected {
+                } else if browser.active() {
                     theme.success
                 } else {
                     theme.muted_foreground

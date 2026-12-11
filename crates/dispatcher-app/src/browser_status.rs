@@ -1,5 +1,6 @@
-//! The status bar's browser indicator (ARCHITECTURE.md §8c): whether the
-//! extension is connected and whether it captures. Fed by `browser.status`
+//! The status bar's browser indicator (ARCHITECTURE.md §8c, §8d): whether
+//! the extension is connected, whether it captures, and how many
+//! Dispatcher browser sessions (CDP) run. Fed by `browser.status`
 //! at startup (and after lagged events) and by `BrowserChanged` events.
 //! Pure view-model; the status bar renders it.
 
@@ -12,6 +13,8 @@ pub struct BrowserIndicator {
     pub peers: usize,
     pub capturing: bool,
     pub captured: usize,
+    /// Running Dispatcher browser sessions.
+    pub sessions: usize,
 }
 
 impl BrowserIndicator {
@@ -26,6 +29,10 @@ impl BrowserIndicator {
                 .as_u64()
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(0),
+            sessions: status["sessions"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0),
         }
     }
 
@@ -37,12 +44,13 @@ impl BrowserIndicator {
                 peers,
                 capturing,
                 captured,
-                ..
+                sessions,
             } => Some(Self {
                 connected,
                 peers,
                 capturing,
                 captured,
+                sessions,
             }),
             _ => None,
         }
@@ -50,11 +58,21 @@ impl BrowserIndicator {
 
     /// The status bar text.
     pub fn label(&self) -> String {
-        if self.capturing {
-            format!("browser · rec {}", self.captured)
-        } else {
-            "browser".to_owned()
+        let mut label = "browser".to_owned();
+        match self.sessions {
+            0 => {}
+            1 => label.push_str(" · 1 session"),
+            n => label.push_str(&format!(" · {n} sessions")),
         }
+        if self.capturing {
+            label.push_str(&format!(" · rec {}", self.captured));
+        }
+        label
+    }
+
+    /// Whether anything is live (the dot is green).
+    pub fn active(&self) -> bool {
+        self.connected || self.sessions > 0
     }
 
     /// The tooltip.
@@ -65,6 +83,15 @@ impl BrowserIndicator {
                 .to_owned(),
             (true, 1) => "Browser extension connected.".to_owned(),
             (true, n) => format!("Browser extension connected in {n} profiles."),
+        };
+        let state = match self.sessions {
+            0 => state,
+            1 => format!(
+                "{state} 1 Dispatcher browser session running (Browser: Browser Sessions in the palette)."
+            ),
+            n => format!(
+                "{state} {n} Dispatcher browser sessions running (Browser: Browser Sessions in the palette)."
+            ),
         };
         if self.capturing {
             format!(
@@ -88,6 +115,7 @@ mod tests {
             "connected": true,
             "peers": [{"extension_id": "x"}],
             "capture": {"active": true, "domains": [], "count": 4},
+            "sessions": 1,
         });
         let s = BrowserIndicator::from_status(&status);
         assert_eq!(
@@ -96,10 +124,12 @@ mod tests {
                 connected: true,
                 peers: 1,
                 capturing: true,
-                captured: 4
+                captured: 4,
+                sessions: 1,
             }
         );
-        assert_eq!(s.label(), "browser · rec 4");
+        assert_eq!(s.label(), "browser · 1 session · rec 4");
+        assert!(s.tooltip().contains("1 Dispatcher browser session"));
         assert!(s.tooltip().contains("Capturing: 4"));
 
         let off = BrowserIndicator::from_event(&Event::BrowserChanged {
