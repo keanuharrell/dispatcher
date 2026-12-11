@@ -1668,6 +1668,7 @@ name = "dispatcher-host"
 version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
+ "dirs",
  "dispatcher-core",
  "dispatcher-http",
  "dispatcher-protocol",

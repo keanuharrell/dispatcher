@@ -16,12 +16,13 @@ categories = ["development-tools"]
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-http = { path = "../dispatcher-http" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }
+dirs.workspace = true
 futures.workspace = true
 keyring-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
 
 # OS keychains through keyring-core 1.x (ARCHITECTURE.md §5, Secrets). Each
