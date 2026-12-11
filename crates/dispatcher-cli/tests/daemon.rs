@@ -224,3 +224,31 @@ fn run_goes_through_a_running_daemon() {
 fn socket_exists(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
+
+/// A daemon started with a test secret store must be the same host as the
+/// real one apart from secrets: it once lost the MCP client actions because
+/// the CLI kept its own copy of the daemon's host setup.
+#[test]
+fn test_secret_daemon_has_the_full_daemon_host() {
+    let sandbox = Sandbox::new();
+    let started = sandbox
+        .dispatch(&["daemon", "start"])
+        .env("DISPATCHER_SECRETS", "memory")
+        .output()
+        .unwrap();
+    assert!(started.status.success(), "{started:?}");
+
+    let servers = sandbox
+        .dispatch(&["call", "mcp.servers", "--daemon"])
+        .output()
+        .unwrap();
+    assert!(servers.status.success(), "{servers:?}");
+    let out: serde_json::Value = serde_json::from_slice(&servers.stdout).unwrap();
+    assert_eq!(out["servers"], serde_json::json!([]));
+
+    let status = sandbox.dispatch(&["approvals", "list"]).output().unwrap();
+    assert!(
+        status.status.success(),
+        "approvals need the interactive broker: {status:?}"
+    );
+}

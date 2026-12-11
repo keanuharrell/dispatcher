@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Args, Subcommand};
 use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging, run_blocking};
-use dispatcher_host::{ApprovalMode, FileAudit, Host, SecretStoreChoice};
+use dispatcher_host::SecretStoreChoice;
 use dispatcher_protocol::{DaemonStatus, prepare_socket_dir};
 use tracing::level_filters::LevelFilter;
 
@@ -146,26 +146,12 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
 }
 
 /// `run_blocking` with another secret store (`DISPATCHER_SECRETS=env` or
-/// `memory`), so tests and CI daemons never touch the keychain. Otherwise
-/// the same host: interactive approvals and the default audit log.
+/// `memory`), so tests and CI daemons never touch the keychain. Everything
+/// else comes from `dispatcher_daemon::daemon_host_builder`.
 fn run_with_secrets(config: DaemonConfig, secrets: SecretStoreChoice) -> anyhow::Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_name("dispatcher-daemon")
-        .build()
-        .context("cannot start the tokio runtime")?;
-    let mut builder = Host::builder()
-        .with_handle(runtime.handle().clone())
-        .approvals(ApprovalMode::Interactive)
-        .secrets(secrets);
-    match FileAudit::open_default() {
-        Ok(audit) => builder = builder.audit(audit),
-        Err(e) => tracing::warn!(error = %e, "cannot open the audit log; auditing is off"),
-    }
-    let host = builder.build()?;
-    let result = runtime.block_on(dispatcher_daemon::run(config, host));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    Ok(result?)
+    Ok(dispatcher_daemon::run_blocking_with(config, |builder| {
+        builder.secrets(secrets)
+    })?)
 }
 
 async fn start_daemon(

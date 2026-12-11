@@ -44,7 +44,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dispatcher_core::action::{CancellationToken, JobState};
-use dispatcher_host::{ApprovalMode, FileAudit, Host, HostError};
+use dispatcher_host::{ApprovalMode, FileAudit, Host, HostBuilder, HostError};
 use dispatcher_protocol::{
     Backend, ServerConfig, ServerStats, default_socket_path, prepare_socket_dir, serve_with_config,
 };
@@ -312,28 +312,45 @@ async fn bind_mcp_http(
     Ok((listener, token))
 }
 
-/// Builds a multi-threaded tokio runtime and a [`Host`] on it (interactive
-/// approvals, the JSONL audit log at `dispatcher_host::default_audit_path`,
-/// MCP clients for the servers in `mcp.toml`), then runs the daemon. For
-/// `dispatch daemon run`.
-pub fn run_blocking(config: DaemonConfig) -> Result<(), DaemonError> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_name("dispatcher-daemon")
-        .build()
-        .map_err(DaemonError::Runtime)?;
-    let mut builder = Host::builder()
-        .with_handle(runtime.handle().clone())
+/// The host every daemon runs: interactive approvals, the JSONL audit log at
+/// `dispatcher_host::default_audit_path`, and MCP clients for the servers in
+/// `mcp.toml`. Callers may still adjust it (the CLI swaps the secret store
+/// for tests) before building; keeping one builder stops daemon variants
+/// from drifting apart.
+pub fn daemon_host_builder(handle: tokio::runtime::Handle) -> HostBuilder {
+    let builder = Host::builder()
+        .with_handle(handle)
         .approvals(ApprovalMode::Interactive)
         .mcp_clients(true);
     match FileAudit::open_default() {
         Ok(audit) => {
             tracing::info!(path = %audit.path().display(), "auditing agent and MCP invocations");
-            builder = builder.audit(audit);
+            builder.audit(audit)
         }
-        Err(e) => tracing::warn!(error = %e, "cannot open the audit log; auditing is off"),
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot open the audit log; auditing is off");
+            builder
+        }
     }
-    let host = builder.build()?;
+}
+
+/// Builds a multi-threaded tokio runtime and a [`daemon_host_builder`] host
+/// on it, then runs the daemon. For `dispatch daemon run`.
+pub fn run_blocking(config: DaemonConfig) -> Result<(), DaemonError> {
+    run_blocking_with(config, |builder| builder)
+}
+
+/// [`run_blocking`], letting the caller adjust the daemon host builder first.
+pub fn run_blocking_with(
+    config: DaemonConfig,
+    adjust: impl FnOnce(HostBuilder) -> HostBuilder,
+) -> Result<(), DaemonError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("dispatcher-daemon")
+        .build()
+        .map_err(DaemonError::Runtime)?;
+    let host = adjust(daemon_host_builder(runtime.handle().clone())).build()?;
     let result = runtime.block_on(run(config, host));
     // Blocking tasks (a slow reload) must not hold up exit forever.
     runtime.shutdown_timeout(Duration::from_secs(1));
