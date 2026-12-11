@@ -50,6 +50,7 @@ crates/
   dispatcher-http/      transports (Direct now; Impersonated later behind a feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
   dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
+  dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
@@ -74,6 +75,8 @@ Dependency direction (arrows point at dependencies):
 cli ─┐
 app ─┼─> host ─> http ─> core
      │        └─> (agent, mcp, ... later) ─> core
+cli ───> daemon ─> host, protocol
+cli, app ─> protocol ─> core
 ```
 
 - `core` depends on no other workspace crate.
@@ -83,8 +86,8 @@ app ─┼─> host ─> http ─> core
 
 ## 2b. Process model: one daemon, many clients
 
-Dispatcher runs as a long-lived per-user **daemon** (`dispatch daemon`, or the
-`dispatcherd` binary). It owns:
+Dispatcher runs as a long-lived per-user **daemon** (`dispatch daemon run`;
+a separate `dispatcherd` binary may come later). It owns:
 - the open workspaces
 - the action registry
 - the response store
@@ -154,6 +157,65 @@ Crates added by this model:
   `dispatcher-host`.
 
 The CLI and the app depend on `protocol` (remote) and `host` (embedded).
+The CLI also depends on `daemon`, because the daemon process is
+`dispatch daemon run`.
+
+### Daemon lifecycle (as built, M1)
+
+`dispatcher_daemon::run(DaemonConfig, Host)` (or `run_blocking(config)`,
+which builds a multi-threaded runtime and a default `Host` on it with
+`HostBuilder::with_handle`):
+
+1. **Socket directory.** `prepare_socket_dir` (mode 0700, owned by us).
+2. **Single instance.** An advisory lock (std `File::try_lock`, i.e. `flock`)
+   on the socket path with a `.lock` extension (`daemon.lock` next to the
+   default `daemon.sock`). The holder writes its pid into it. If the lock is
+   held, `run` fails with `DaemonError::AlreadyRunning { pid }` and never
+   touches the socket. The OS drops the lock when the process dies, so a
+   crash leaves no stale lock; the file itself stays.
+3. **Stale socket.** Only after taking the lock, an existing socket file is
+   removed (its daemon must be dead). Then bind, and chmod the socket 0600.
+4. **Serve** with `serve_with_config`, the `Host` as `Arc<dyn Backend>`.
+   `ServerConfig::stats` (`ServerStats`) exposes the live client count.
+5. **Background tasks:**
+   - **File watcher** (`notify`, FSEvents on macOS, inotify on Linux). Each
+     open workspace root is watched recursively. `WorkspaceOpened` events
+     (plus a 1 s reconcile, which also unwatches closed workspaces) add
+     roots. Raw events are batched for 100 ms from the first one, then
+     applied on the blocking pool: a changed `.toml` is reloaded with
+     `Workspace::reload_file` under the workspace's write lock.
+     `.dispatcher/`, `.git/`, atomic-write temp files (`.<name>.tmp-*`) and
+     non-toml files are ignored; a directory event under `requests/` or
+     `environments/` reloads every file loaded from or now in it.
+     - An event is emitted only if the reload changed what is loaded: the
+       request's revision (`RequestChanged`), or the environment or manifest
+       value (`WorkspaceChanged { workspace_id, path }`). The daemon's own
+       saves already updated memory and emitted their event, so the watcher
+       stays silent for them: no duplicates.
+     - Not covered: `folder.toml` (folders aren't loaded yet) and
+       `.dispatcher/local.toml` (per-user, ignored on purpose).
+   - **Job GC.** Finished jobs are forgotten `job_retention` (default 1 h)
+     after they finish (`JobManager::remove_finished_before`).
+   - **Idle timer.** With no connected clients and no queued or running
+     jobs for `idle_timeout` (default 30 min, `None` = never), the daemon
+     exits.
+   - **Signals.** SIGINT and SIGTERM exit cleanly; SIGHUP is ignored so a
+     daemon started from a terminal survives it closing.
+6. **Exit** (signal, `daemon.shutdown`, idle): the server stops accepting
+   and cancels in-flight non-detached requests; then running jobs are
+   cancelled (logged at info, 2 s grace), and the socket file is removed.
+
+**Spawning.** `dispatch daemon start` (and any command that auto-starts the
+daemon, through `dispatcher_cli::daemon_spawn::connect_or_start`) runs
+`<current exe> daemon run --detached --socket <path>` in its own process
+group (`process_group(0)`; `setsid` would need `unsafe` in `pre_exec`), with
+stdin/stdout on `/dev/null` and stderr appended to the log file. It then
+waits up to 5 s via `connect_or_spawn`. A reaper thread waits on the child
+so a long-lived parent (the app) never keeps a zombie.
+
+**Logging.** `tracing` to stderr in the foreground. Detached, to the socket
+path with a `.log` extension (`daemon.log`), truncated once it passes
+10 MiB. `RUST_LOG` overrides `-v`.
 
 ### Wire protocol
 
@@ -790,6 +852,11 @@ dispatch run <request-or-folder>... [--env NAME] [--var k=v]... [--workspace DIR
              [--fail-on-status 400] [--output human|json] [--parallel N]
 dispatch actions list [--json]               # the registry, with schemas
 dispatch call <action-id> [--input JSON|-]   # invoke any action headlessly
+dispatch daemon run [--idle-timeout SECS|never]   # the daemon, in the foreground
+dispatch daemon start [--idle-timeout SECS|never] # in the background; no-op if running
+dispatch daemon stop                         # daemon.shutdown, then wait for the socket to go
+dispatch daemon status [--json]              # pid, version, uptime, clients, workspaces, jobs
+# global: --socket PATH (env DISPATCHER_SOCKET), -v/--verbose
 ```
 
 - **Workspace discovery.** The workspace is found by walking up from the current
@@ -801,6 +868,7 @@ dispatch call <action-id> [--input JSON|-]   # invoke any action headlessly
   - `1`: any request got a status ≥ `--fail-on-status` (default 400), or a
     transport error.
   - `2`: a usage or workspace error, such as a missing variable or a bad file.
+  - `3`: the daemon is not running (`daemon status`, `daemon stop`).
 - **`actions list` and `call`** make the CLI a complete headless client of the
   registry, and a fallback interface for agents before MCP exists.
 

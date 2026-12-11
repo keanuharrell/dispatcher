@@ -1,0 +1,165 @@
+//! Finding, starting and connecting to the daemon. `dispatch daemon start`
+//! uses this, and so does any command that auto-starts the daemon
+//! ([`connect_or_start`]).
+//!
+//! The daemon is this same binary: `dispatch daemon run --detached`, in its
+//! own process group (so a Ctrl-C in the terminal doesn't reach it), with
+//! stdin/stdout on `/dev/null` and stderr appended to `daemon.log` next to
+//! the socket (panics land there; `tracing` output goes to the same file).
+
+use std::fs::OpenOptions;
+use std::io;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use anyhow::Context;
+use dispatcher_protocol::{
+    Client, ClientError, ClientInfo, ClientKind, InitializeResult, connect_or_spawn_with,
+    prepare_socket_dir,
+};
+
+/// How long [`connect_or_start`] waits for a freshly spawned daemon.
+pub const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How the daemon is spawned.
+#[derive(Debug, Clone, Default)]
+pub struct SpawnOptions {
+    /// The binary to run; defaults to the current executable. The app sets
+    /// this to the bundled `dispatch`.
+    pub exe: Option<PathBuf>,
+    /// Passed as `--idle-timeout` (seconds or `never`); `None` keeps the
+    /// daemon's default.
+    pub idle_timeout: Option<String>,
+    /// Passed as that many `-v` flags.
+    pub verbose: u8,
+}
+
+/// A daemon process started by [`spawn_daemon`].
+#[derive(Debug, Clone)]
+pub struct SpawnedDaemon {
+    pub pid: u32,
+    /// Set if the process has exited (a reaper thread waits on it, so it
+    /// never lingers as a zombie in a long-lived parent such as the app).
+    pub exited: Arc<OnceLock<ExitStatus>>,
+}
+
+/// The identity the CLI uses in `initialize`.
+pub fn cli_client_info() -> ClientInfo {
+    ClientInfo::new("dispatch-cli", ClientKind::Cli, env!("CARGO_PKG_VERSION"))
+}
+
+/// Starts `dispatch daemon run --detached --socket <socket>` in the
+/// background and returns at once (it does not wait for the socket).
+pub fn spawn_daemon(socket: &Path, options: &SpawnOptions) -> io::Result<SpawnedDaemon> {
+    let exe = match &options.exe {
+        Some(exe) => exe.clone(),
+        None => std::env::current_exe()?,
+    };
+    prepare_socket_dir(socket)?;
+    let log = dispatcher_daemon::log_path(socket);
+    let stderr = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&log)
+        .map_or_else(|_| Stdio::null(), Stdio::from);
+    let mut command = Command::new(exe);
+    command
+        .args(["daemon", "run", "--detached", "--socket"])
+        .arg(socket);
+    if let Some(idle) = &options.idle_timeout {
+        command.args(["--idle-timeout", idle]);
+    }
+    for _ in 0..options.verbose {
+        command.arg("-v");
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .process_group(0)
+        .spawn()?;
+    let pid = child.id();
+    let exited: Arc<OnceLock<ExitStatus>> = Arc::default();
+    let reaped = Arc::clone(&exited);
+    std::thread::Builder::new()
+        .name("dispatcher-daemon-reaper".into())
+        .spawn(move || {
+            if let Ok(status) = child.wait() {
+                let _ = reaped.set(status);
+            }
+        })?;
+    Ok(SpawnedDaemon { pid, exited })
+}
+
+/// Connects to a running daemon and initializes the connection. `None` if
+/// nothing is listening on `socket`.
+pub async fn connect(socket: &Path) -> anyhow::Result<Option<(Client, InitializeResult)>> {
+    let client = match Client::connect(socket).await {
+        Ok(client) => client,
+        Err(ClientError::Connect { .. }) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let init = client
+        .initialize(cli_client_info())
+        .await
+        .context("the daemon refused the handshake")?;
+    Ok(Some((client, init)))
+}
+
+/// A connection from [`connect_or_start`].
+#[derive(Debug)]
+pub struct Connected {
+    pub client: Client,
+    pub init: InitializeResult,
+    /// The daemon this call started, if it wasn't already running.
+    pub spawned: Option<SpawnedDaemon>,
+}
+
+/// Connects to the daemon on `socket`, starting it first if nothing answers,
+/// and initializes the connection. Waits up to [`START_TIMEOUT`] for a new
+/// daemon. This is the auto-spawn path for every remote command.
+pub async fn connect_or_start(socket: &Path, options: &SpawnOptions) -> anyhow::Result<Connected> {
+    let mut spawned = None;
+    let connected = connect_or_spawn_with(
+        socket,
+        || {
+            spawned = Some(spawn_daemon(socket, options)?);
+            Ok(())
+        },
+        START_TIMEOUT,
+    )
+    .await;
+    let client = match connected {
+        Ok(client) => client,
+        Err(e) => {
+            let log = dispatcher_daemon::log_path(socket);
+            let exited = spawned.as_ref().and_then(|s| s.exited.get().copied());
+            return Err(match exited {
+                Some(status) => anyhow::anyhow!(
+                    "the daemon exited ({status}) before it was ready; see {}",
+                    log.display()
+                ),
+                None => anyhow::Error::new(e).context(format!(
+                    "the daemon didn't answer on {} within {}s; see {}",
+                    socket.display(),
+                    START_TIMEOUT.as_secs(),
+                    log.display()
+                )),
+            });
+        }
+    };
+    let init = client
+        .initialize(cli_client_info())
+        .await
+        .context("the daemon refused the handshake")?;
+    Ok(Connected {
+        client,
+        init,
+        spawned,
+    })
+}

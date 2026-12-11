@@ -43,6 +43,27 @@ pub struct ServerConfig {
     /// Reported in `initialize` and `daemon.status`.
     pub server_name: String,
     pub server_version: String,
+    /// Live counters the owner can read while the server runs (the daemon's
+    /// idle timer uses the client count). Clone it before passing the config.
+    pub stats: ServerStats,
+}
+
+/// Counters shared between a running server and its owner. Cheap to clone;
+/// clones share the counters.
+#[derive(Debug, Clone, Default)]
+pub struct ServerStats {
+    clients: Arc<AtomicUsize>,
+}
+
+impl ServerStats {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Open connections, as `daemon.status` reports them.
+    pub fn clients(&self) -> usize {
+        self.clients.load(Ordering::SeqCst)
+    }
 }
 
 impl Default for ServerConfig {
@@ -52,6 +73,7 @@ impl Default for ServerConfig {
             write_queue: 256,
             server_name: "dispatcher".into(),
             server_version: env!("CARGO_PKG_VERSION").into(),
+            stats: ServerStats::default(),
         }
     }
 }
@@ -82,7 +104,6 @@ pub async fn serve_with_config(
         backend,
         config,
         started: Instant::now(),
-        clients: AtomicUsize::new(0),
         shutdown: shutdown.clone(),
     });
     let mut connections = JoinSet::new();
@@ -112,7 +133,6 @@ struct Shared {
     backend: Arc<dyn Backend>,
     config: ServerConfig,
     started: Instant,
-    clients: AtomicUsize,
     shutdown: CancellationToken,
 }
 
@@ -185,7 +205,7 @@ impl Conn {
 }
 
 async fn connection(stream: UnixStream, shared: Arc<Shared>) {
-    shared.clients.fetch_add(1, Ordering::SeqCst);
+    shared.config.stats.clients.fetch_add(1, Ordering::SeqCst);
     let (read, write) = stream.into_split();
     let (out, out_rx) = mpsc::channel(shared.config.write_queue.max(1));
     let writer = tokio::spawn(write_loop(write, out_rx));
@@ -313,7 +333,7 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     if tokio::time::timeout(DRAIN_TIMEOUT, writer).await.is_err() {
         // Peer isn't reading; dropping the task closes the socket.
     }
-    shared.clients.fetch_sub(1, Ordering::SeqCst);
+    shared.config.stats.clients.fetch_sub(1, Ordering::SeqCst);
 }
 
 async fn write_loop(mut write: OwnedWriteHalf, mut rx: mpsc::Receiver<Vec<u8>>) {
@@ -436,7 +456,7 @@ async fn dispatch(
                     server: shared.server_info(),
                     uptime_ms: u64::try_from(shared.started.elapsed().as_millis())
                         .unwrap_or(u64::MAX),
-                    clients: shared.clients.load(Ordering::SeqCst),
+                    clients: shared.config.stats.clients(),
                     open_workspaces: backend.open_workspaces(),
                     jobs_running: jobs.iter().filter(|j| is_running(j)).count(),
                 })

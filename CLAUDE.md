@@ -9,6 +9,8 @@ cargo fmt --all                                            # format
 cargo clippy --workspace --all-targets -- -D warnings      # lint (also our "typecheck")
 cargo test --workspace                                     # tests
 cargo run -p dispatcher-cli -- run <request> --env dev     # CLI (binary name: dispatch)
+cargo run -p dispatcher-cli -- daemon start|status|stop    # background daemon (--socket PATH for a private one)
+cargo run -p dispatcher-cli -- daemon run -v               # daemon in the foreground, logging to stderr
 cargo run -p dispatcher-app                                # desktop app
 ```
 
@@ -24,9 +26,12 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 - **`dispatcher-http`** holds the transports and installs them into core's `Transports` service. It depends only on core. `request.send` itself is a core action (ARCHITECTURE.md §4).
 - **`dispatcher-host`** is the composition root: it builds the registry with every first-party module and owns the tokio runtime.
   - The CLI and the app create a `Host`. Neither assembles modules itself.
+- **`dispatcher-protocol`** is the daemon wire protocol, `Backend` trait, server loop and client. It depends only on core.
+- **`dispatcher-daemon`** is the daemon process (lock, socket lifecycle, file watcher, job GC, idle exit), built on host and protocol. `dispatch daemon run` is its entry point.
 - **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
   - They invoke actions through the host and must not reimplement behavior.
   - The app may import core model types for rendering.
+  - The CLI is clap derive with one module per subcommand under `src/commands/`. Commands that invoke actions get their `Arc<dyn Backend>` from `backend::open_backend` (embedded `Host` or the daemon, auto-started via `daemon_spawn::connect_or_start`). Exit codes: 0 ok, 1 failed, 2 usage/workspace, 3 daemon not running.
 - **All mutation goes through actions.** If the UI needs to change something and no action does it, add the action (with schemas) first. This keeps the agent, MCP and CLI at parity with the UI.
 - **`gpui-component` stays inside `dispatcher-app/src/ui/`.** It churns weekly, so keep the blast radius small.
 
@@ -54,7 +59,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 ## Layout
 
 ```
-crates/dispatcher-{core,http,host,protocol,cli,app}/
+crates/dispatcher-{core,http,host,protocol,daemon,cli,app}/
 tests/fixtures/            shared fixture workspaces
 ARCHITECTURE.md            decisions and reasons
 ```
