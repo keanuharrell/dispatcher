@@ -47,6 +47,9 @@ pub struct DomainSettings {
     /// Allow `request.send` with `mode = "in_page"` to this domain.
     #[serde(default)]
     pub in_page: bool,
+    /// Allow `request.send` with `mode = "impersonated"` to this domain.
+    #[serde(default)]
+    pub impersonate: bool,
     /// Whether agents and MCP clients need approval here.
     #[serde(default)]
     pub agents: AgentAccess,
@@ -239,6 +242,7 @@ pub fn normalize_domain(input: &str) -> Result<String, DomainError> {
 pub enum Setting {
     Cookies,
     InPage,
+    Impersonate,
     Agents,
 }
 
@@ -248,6 +252,7 @@ impl Setting {
         match self {
             Self::Cookies => "cookies",
             Self::InPage => "in_page",
+            Self::Impersonate => "impersonate",
             Self::Agents => "agents",
         }
     }
@@ -256,6 +261,7 @@ impl Setting {
         match self {
             Self::Cookies => settings.cookies = on,
             Self::InPage => settings.in_page = on,
+            Self::Impersonate => settings.impersonate = on,
             Self::Agents => {
                 settings.agents = if on {
                     AgentAccess::Allow
@@ -309,6 +315,9 @@ pub fn set_domain(
         match setting {
             Setting::Cookies => table.insert("cookies", toml_edit::value(settings.cookies)),
             Setting::InPage => table.insert("in_page", toml_edit::value(settings.in_page)),
+            Setting::Impersonate => {
+                table.insert("impersonate", toml_edit::value(settings.impersonate))
+            }
             Setting::Agents => table.insert(
                 "agents",
                 toml_edit::value(match settings.agents {
@@ -559,6 +568,8 @@ mod tests {
         assert!(text.contains("[domains.\"Example.com\"]"), "{text}");
 
         set_domain(&path, "new.org", Setting::Agents, true).unwrap();
+        set_domain(&path, "new.org", Setting::Impersonate, true).unwrap();
+        assert!(BrowserConfig::load(&path).unwrap().domains["new.org"].impersonate);
         let config = BrowserConfig::load(&path).unwrap();
         assert_eq!(config.domains["new.org"].agents, AgentAccess::Allow);
 

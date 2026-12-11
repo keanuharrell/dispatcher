@@ -509,6 +509,90 @@ async fn cookies_sync_into_the_secret_store_only() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn synced_cookies_and_impersonation_consent_serve_request_send() {
+    use dispatcher_core::session::{BrowserSession, DomainUse, SessionError, cookie_header};
+
+    let fx = fixture(false).await;
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+    let session = fx
+        .registry
+        .services()
+        .get::<Arc<dyn BrowserSession>>()
+        .unwrap();
+
+    // Nothing enabled yet.
+    assert!(matches!(
+        session.check("api.example.com", DomainUse::Impersonate),
+        Err(SessionError::NotEnabled { .. })
+    ));
+    let err = session
+        .cookies("https://api.example.com/v1", &cli())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("cookies allow"), "{err}");
+
+    fx.call(
+        cli(),
+        "browser.impersonate.allow",
+        json!({"domain": "example.com"}),
+    )
+    .await
+    .unwrap();
+    session
+        .check("api.example.com", DomainUse::Impersonate)
+        .unwrap();
+    let domains = fx.call(cli(), "browser.domains", json!({})).await.unwrap();
+    assert_eq!(domains["domains"][0]["impersonate"], true);
+
+    fx.call(
+        cli(),
+        "browser.cookies.allow",
+        json!({"domain": "example.com"}),
+    )
+    .await
+    .unwrap();
+    let cookies = json!([
+        {"name": "sid", "value": "s3cret", "domain": ".example.com", "path": "/", "secure": true},
+        {"name": "lang", "value": "en", "domain": ".example.com", "path": "/v1"},
+        {"name": "www", "value": "w", "domain": "www.example.com", "path": "/"},
+        {"name": "old", "value": "o", "domain": ".example.com", "path": "/", "expires": 1.0}
+    ]);
+    peer.send(json!({"type": "cookies", "domain": "example.com", "cookies": cookies}))
+        .await;
+    peer.send(json!({"type": "hello", "protocol": 1, "extension": {"id": EXTENSION_ID, "version": "0.1.0"}}))
+        .await;
+    peer.recv_type("welcome").await;
+
+    let picked = session
+        .cookies("https://api.example.com/v1/users", &agent())
+        .await
+        .unwrap();
+    // Longest path first; host-only, expired and other-host cookies left out.
+    assert_eq!(cookie_header(&picked), "lang=en; sid=s3cret");
+    assert!(!format!("{picked:?}").contains("s3cret"));
+    // Secure cookies only over https.
+    let plain = session
+        .cookies("http://api.example.com/", &agent())
+        .await
+        .unwrap();
+    assert!(plain.is_empty(), "{plain:?}");
+
+    let audit = fx.audit.0.lock().unwrap().clone();
+    let uses: Vec<_> = audit
+        .iter()
+        .filter(|r| r.action == "browser.cookies.use")
+        .collect();
+    assert_eq!(uses.len(), 3);
+    assert_eq!(uses[1].caller, agent());
+    assert_eq!(
+        uses[1].input,
+        json!({"host": "api.example.com", "count": 2})
+    );
+    let all = serde_json::to_string(&audit).unwrap();
+    assert!(!all.contains("s3cret"), "{all}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn capture_masks_credentials_and_saves_requests() {
     let fx = fixture(false).await;
     let err = fx
@@ -695,6 +779,7 @@ async fn agents_need_approval_and_cannot_grant_consent() {
     for action in [
         "browser.cookies.allow",
         "browser.in_page.allow",
+        "browser.impersonate.allow",
         "browser.agents.allow",
     ] {
         let err = fx
