@@ -1,0 +1,406 @@
+//! `dispatch run|actions|call|init` end to end, embedded (`--no-daemon`),
+//! against wiremock and a temp copy of `tests/fixtures/basic`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use assert_cmd::Command;
+use predicates::prelude::*;
+use serde_json::Value;
+use tempfile::TempDir;
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic")
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A temp copy of the fixture workspace and a wiremock server, kept alive
+/// on its own runtime while the (blocking) commands run.
+struct Env {
+    dir: TempDir,
+    server: MockServer,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Env {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        copy_dir(&fixture(), &dir.path().join("ws"));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let server = runtime.block_on(MockServer::start());
+        Self {
+            dir,
+            server,
+            runtime,
+        }
+    }
+
+    fn ws(&self) -> PathBuf {
+        self.dir.path().join("ws")
+    }
+
+    fn mock(&self, mock: Mock) {
+        self.runtime.block_on(mock.mount(&self.server));
+    }
+
+    /// `dispatch --no-daemon <args>` in the workspace, secrets from env only.
+    fn dispatch(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::cargo_bin("dispatch").unwrap();
+        cmd.current_dir(self.ws())
+            .env_remove("DISPATCHER_SOCKET")
+            .env_remove("RUST_LOG")
+            .env("NO_COLOR", "1")
+            .env("DISPATCHER_SECRETS", "env")
+            .env("DISPATCHER_SECRET_TOKEN", "t0ken")
+            .env("DISPATCHER_SECRET_PASSWORD", "hunter2")
+            .arg("--no-daemon")
+            .arg("--socket")
+            .arg(self.dir.path().join("unused.sock"))
+            .args(args)
+            .timeout(Duration::from_secs(60));
+        cmd
+    }
+
+    /// `dispatch run <args> --var base_url=<mock>`.
+    fn run(&self, args: &[&str]) -> Command {
+        let mut cmd = self.dispatch(&["run"]);
+        cmd.args(args)
+            .arg("--var")
+            .arg(format!("base_url={}", self.server.uri()));
+        cmd
+    }
+}
+
+fn ok_mocks(env: &Env) {
+    env.mock(
+        Mock::given(method("GET"))
+            .and(path("/health"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok")),
+    );
+    env.mock(
+        Mock::given(method("GET"))
+            .and(path("/users"))
+            .and(header("authorization", "Bearer t0ken"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]")),
+    );
+    env.mock(
+        Mock::given(method("POST"))
+            .and(path("/users"))
+            .respond_with(ResponseTemplate::new(201).set_body_string("{\"id\":1}")),
+    );
+}
+
+fn stdout(out: &assert_cmd::assert::Assert) -> String {
+    String::from_utf8_lossy(&out.get_output().stdout).into_owned()
+}
+
+fn json(out: &assert_cmd::assert::Assert) -> Value {
+    serde_json::from_slice(&out.get_output().stdout).unwrap()
+}
+
+#[test]
+fn runs_a_request_by_id() {
+    let env = Env::new();
+    ok_mocks(&env);
+    let out = env.run(&["health"]).assert().success();
+    let text = stdout(&out);
+    assert!(text.contains("✓ 200 GET health"), "{text}");
+    assert!(text.contains("1 request: 1 passed"), "{text}");
+    assert!(!text.contains('\u{1b}'), "NO_COLOR: {text:?}");
+}
+
+#[test]
+fn runs_a_request_by_file_path() {
+    let env = Env::new();
+    ok_mocks(&env);
+    let out = env
+        .run(&["requests/users/list-users.toml"])
+        .assert()
+        .success();
+    assert!(stdout(&out).contains("✓ 200 GET users/list-users"));
+
+    // Relative to the current directory too.
+    let mut cmd = env.run(&["list-users.toml"]);
+    cmd.current_dir(env.ws().join("requests/users"));
+    let out = cmd.assert().success();
+    assert!(stdout(&out).contains("users/list-users"));
+}
+
+#[test]
+fn runs_a_folder_in_path_order() {
+    let env = Env::new();
+    ok_mocks(&env);
+    for target in ["users", "requests/users", "users/"] {
+        let out = env.run(&[target]).assert().success();
+        let text = stdout(&out);
+        let create = text.find("users/create-user").expect(&text);
+        let list = text.find("users/list-users").expect(&text);
+        assert!(create < list, "{text}");
+        assert!(text.contains("2 requests: 2 passed"), "{text}");
+    }
+}
+
+#[test]
+fn exit_1_on_server_error_unless_fail_on_status_allows_it() {
+    let env = Env::new();
+    env.mock(
+        Mock::given(path("/health"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom")),
+    );
+    let out = env.run(&["health"]).assert().code(1);
+    assert!(stdout(&out).contains("✗ 500 GET health"));
+    env.run(&["health", "--fail-on-status", "600"])
+        .assert()
+        .success();
+}
+
+#[test]
+fn exit_1_on_connection_refused() {
+    let env = Env::new();
+    let out = env
+        .dispatch(&["run", "health", "--var", "base_url=http://127.0.0.1:9"])
+        .assert()
+        .code(1);
+    let text = stdout(&out);
+    assert!(text.contains("✗ ERR GET health"), "{text}");
+    assert!(text.contains("transport: connect"), "{text}");
+}
+
+#[test]
+fn exit_2_on_missing_variable_and_names_it() {
+    let env = Env::new();
+    let out = env
+        .dispatch(&["run", "users/list-users", "--var", "base_url=http://x"])
+        .env_remove("DISPATCHER_SECRET_TOKEN")
+        .assert()
+        .code(2);
+    let text = stdout(&out);
+    assert!(text.contains("missing variables: token"), "{text}");
+    assert!(text.contains("DISPATCHER_SECRET_TOKEN"), "{text}");
+}
+
+#[test]
+fn exit_2_on_unknown_target_with_suggestions() {
+    let env = Env::new();
+    env.run(&["users/creat-user"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "unknown target \"users/creat-user\"",
+        ))
+        .stderr(predicate::str::contains("did you mean"))
+        .stderr(predicate::str::contains("users/create-user"));
+    env.run(&["health", "--env", "staging"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("available: dev, prod"));
+}
+
+#[test]
+fn json_output_shape() {
+    let env = Env::new();
+    ok_mocks(&env);
+    env.mock(Mock::given(path("/login")).respond_with(ResponseTemplate::new(404)));
+    let out = env
+        .run(&["health", "forms/login", "--output", "json", "--show-body"])
+        .assert()
+        .code(1);
+    let doc = json(&out);
+    let results = doc["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["id"], "health");
+    assert_eq!(results[0]["ok"], true);
+    assert_eq!(results[0]["status"], 200);
+    assert_eq!(results[0]["body"], "ok");
+    assert!(results[0]["response_id"].is_string());
+    assert!(results[0]["timing"]["total_ms"].is_number());
+    assert_eq!(results[1]["id"], "forms/login");
+    assert_eq!(results[1]["ok"], false);
+    assert_eq!(results[1]["status"], 404);
+    let summary = &doc["summary"];
+    assert_eq!(summary["total"], 2);
+    assert_eq!(summary["passed"], 1);
+    assert_eq!(summary["failed"], 1);
+    assert_eq!(summary["exit_code"], 1);
+    assert_eq!(summary["backend"], "embedded");
+    assert_eq!(summary["env"], "dev");
+}
+
+#[test]
+fn parallel_keeps_input_order() {
+    let env = Env::new();
+    // The first request is the slowest; output must still start with it.
+    env.mock(
+        Mock::given(path("/health"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(400))),
+    );
+    env.mock(Mock::given(path("/users")).respond_with(ResponseTemplate::new(200)));
+    env.mock(Mock::given(path("/login")).respond_with(ResponseTemplate::new(200)));
+    let out = env
+        .run(&[
+            "health",
+            "users",
+            "forms",
+            "--parallel",
+            "4",
+            "--output",
+            "json",
+        ])
+        .assert()
+        .success();
+    let doc = json(&out);
+    let ids: Vec<&str> = doc["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "health",
+            "users/create-user",
+            "users/list-users",
+            "forms/login"
+        ]
+    );
+    // Concurrent: well under the sequential 4 x 400 ms if they all waited.
+    assert!(doc["summary"]["duration_ms"].as_u64().unwrap() < 1500);
+}
+
+#[test]
+fn actions_list_contains_request_send() {
+    let env = Env::new();
+    env.dispatch(&["actions", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_match(r"(?m)^request\.send\s+external\s+").unwrap());
+    let out = env
+        .dispatch(&["actions", "list", "--json"])
+        .assert()
+        .success();
+    let specs = json(&out);
+    let send = specs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "request.send")
+        .unwrap();
+    assert!(send["input_schema"]["properties"]["id"].is_object());
+}
+
+#[test]
+fn call_workspace_list() {
+    let env = Env::new();
+    let out = env.dispatch(&["call", "workspace.list"]).assert().success();
+    assert_eq!(json(&out), serde_json::json!({ "workspaces": [] }));
+}
+
+#[test]
+fn call_fills_in_the_workspace() {
+    let env = Env::new();
+    let out = env
+        .dispatch(&["call", "request.get", "--input", r#"{"id":"health"}"#])
+        .assert()
+        .success();
+    assert_eq!(json(&out)["request"]["name"], "Health");
+
+    let mut cmd = env.dispatch(&["call", "request.get", "--input", "-"]);
+    cmd.write_stdin(r#"{"id":"users/list-users"}"#);
+    let out = cmd.assert().success();
+    assert_eq!(json(&out)["request"]["method"], "GET");
+}
+
+#[test]
+fn call_with_invalid_input_is_a_json_error() {
+    let env = Env::new();
+    let out = env
+        .dispatch(&["call", "request.get", "--input", r#"{"nope":1}"#])
+        .assert()
+        .code(2);
+    let error: Value = serde_json::from_slice(&out.get_output().stderr).unwrap();
+    assert_eq!(error["code"], "invalid_input");
+
+    let out = env
+        .dispatch(&["call", "workspace.list", "--input", "{not json"])
+        .assert()
+        .code(2);
+    let error: Value = serde_json::from_slice(&out.get_output().stderr).unwrap();
+    assert_eq!(error["code"], "invalid_input");
+
+    env.dispatch(&["call", "no.such"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not_found"));
+}
+
+#[test]
+fn call_detach_needs_the_daemon() {
+    let env = Env::new();
+    env.dispatch(&["call", "workspace.list", "--detach"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("--detach needs the daemon"));
+}
+
+#[test]
+fn init_then_run_fails_cleanly() {
+    let env = Env::new();
+    let mut cmd = env.dispatch(&["init", "fresh", "--name", "Fresh API"]);
+    cmd.current_dir(env.dir.path());
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("Created workspace \"Fresh API\""))
+        .stdout(predicate::str::contains("Next steps"));
+    let root = env.dir.path().join("fresh");
+    assert!(root.join("dispatcher.toml").is_file());
+    assert!(root.join("environments/dev.toml").is_file());
+
+    let mut cmd = env.dispatch(&["run", "."]);
+    cmd.current_dir(&root);
+    cmd.assert()
+        .code(2)
+        .stderr(predicate::str::contains("no requests"));
+    let mut cmd = env.dispatch(&["run", "hello"]);
+    cmd.current_dir(&root);
+    cmd.assert()
+        .code(2)
+        .stderr(predicate::str::contains("has no requests yet"));
+
+    // A second init is a usage error.
+    let mut cmd = env.dispatch(&["init", "fresh"]);
+    cmd.current_dir(env.dir.path());
+    cmd.assert()
+        .code(2)
+        .stderr(predicate::str::contains("already a Dispatcher workspace"));
+}
+
+#[test]
+fn no_workspace_is_a_usage_error() {
+    let env = Env::new();
+    let mut cmd = env.dispatch(&["run", "health"]);
+    cmd.current_dir(env.dir.path());
+    cmd.assert()
+        .code(2)
+        .stderr(predicate::str::contains("dispatch init"));
+}

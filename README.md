@@ -35,8 +35,20 @@ content = '''
 ```
 
 ```sh
-dispatch run users/create-user --env dev
+dispatch init my-api && cd my-api                  # dispatcher.toml, environments/dev.toml, requests/
+dispatch run users/create-user --env dev           # one request, by id
+dispatch run users --var base_url=http://localhost:8080   # a whole folder, in path order
+dispatch run . --output json --fail-on-status 500  # everything; JSON for CI
 ```
+
+```
+✓ 201 POST users/create-user    48 ms      12 B
+✓ 200 GET  users/list-users     12 ms    1.2 KB
+
+2 requests: 2 passed  in 61 ms
+```
+
+Exit codes: `0` all passed, `1` a status ≥ `--fail-on-status` (default 400) or a network error, `2` a usage or workspace problem such as a missing variable. In CI there is no keychain, so secrets come from `DISPATCHER_SECRET_<NAME>` environment variables. `dispatch actions list` and `dispatch call <action> --input JSON` reach every action the app has.
 
 ## Roadmap
 
