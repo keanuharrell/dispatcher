@@ -1,0 +1,64 @@
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'crates/**'
+      - 'scripts/docs-export.sh'
+      - 'Cargo.lock'
+      - '.github/workflows/site.yml'
+  pull_request:
+    paths:
+      - 'site/**'
+      - 'crates/**'
+      - 'scripts/docs-export.sh'
+      - 'Cargo.lock'
+      - '.github/workflows/site.yml'
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Export reference data from the code
+        run: ./scripts/docs-export.sh
+      - name: Check site/generated is up to date
+        run: |
+          if ! git diff --exit-code --stat site/generated || [ -n "$(git status --porcelain site/generated)" ]; then
+            git status --porcelain site/generated
+            echo "::error title=Reference docs are stale::site/generated/ no longer matches the code (an action, CLI flag or workspace file type changed). Run ./scripts/docs-export.sh and commit the result."
+            exit 1
+          fi
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+
+      - name: Install site dependencies
+        working-directory: site
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        working-directory: site
+        run: pnpm typecheck
+      - name: Build
+        working-directory: site
+        run: pnpm build
