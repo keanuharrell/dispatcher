@@ -60,6 +60,20 @@ pub fn is_client_tool(id: &str) -> bool {
         .is_some_and(|rest| rest.contains('.'))
 }
 
+/// Inspector actions that reach an external server's tools, resources or
+/// prompts (not just list them). Treated like client tools: hidden from
+/// Dispatcher's MCP server unless it exposes client tools.
+pub const CLIENT_PASSTHROUGH_ACTIONS: &[&str] =
+    &["mcp.call", "mcp.read_resource", "mcp.get_prompt"];
+
+/// Whether `id` reaches an external MCP server's tools, resources or
+/// prompts: a client tool (`mcp.<server>.<tool>`) or one of
+/// [`CLIENT_PASSTHROUGH_ACTIONS`]. Listing actions (`mcp.servers`,
+/// `mcp.server_tools`, `mcp.inspect`) don't.
+pub fn reaches_client_tools(id: &str) -> bool {
+    is_client_tool(id) || CLIENT_PASSTHROUGH_ACTIONS.contains(&id)
+}
+
 /// The tool segments of one server, both ways.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolNames {
@@ -174,6 +188,13 @@ mod tests {
         assert!(!is_client_tool("mcp.reload"));
         assert!(!is_client_tool("request.send"));
         assert!(!is_client_tool("mcpx.a.b"));
+        assert!(reaches_client_tools("mcp.github.list_issues"));
+        assert!(reaches_client_tools("mcp.call"));
+        assert!(reaches_client_tools("mcp.read_resource"));
+        assert!(reaches_client_tools("mcp.get_prompt"));
+        assert!(!reaches_client_tools("mcp.inspect"));
+        assert!(!reaches_client_tools("mcp.servers"));
+        assert!(!reaches_client_tools("mcp.server_tools"));
         assert_eq!(action_prefix("github"), "mcp.github.");
     }
 }

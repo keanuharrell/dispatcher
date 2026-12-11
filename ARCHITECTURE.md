@@ -1362,7 +1362,8 @@ each request's `_meta`). We read the client name with
     change); it ends when the client disconnects. Clients on `2026-07-28`
     without the `initialize` handshake don't get pushes yet.
   - **Not offered:** `approval.*`, `agent.*`, `secret.*`, and the MCP client
-    tools `mcp.<server>.<tool>` unless
+    tools `mcp.<server>.<tool>` (and, since M5, the inspector's `mcp.call`,
+    `mcp.read_resource` and `mcp.get_prompt`, which reach the same servers) unless
     `DispatcherMcpServer::expose_mcp_client_tools(true)` (default false: a
     client such as Claude Code connected to Dispatcher would otherwise see a
     proxy of servers it usually runs itself). `mcp.servers`, `mcp.reload`
@@ -1742,10 +1743,13 @@ A **run record** keeps everything needed to inspect a call:
   assigns the id on the wire) and `response` the raw result object.
   `mcp.call` reaches tools by their server name, so it also works for tools
   Dispatcher couldn't register as actions (a non-object schema).
-  Dispatcher's own MCP server offers the inspector actions like
-  `mcp.servers` (they are not `mcp.<server>.<tool>` ids), so an MCP client
-  can reach an external tool through `mcp.call` even without
-  `expose_mcp_client_tools`; being `external`, each call needs approval.
+  Dispatcher's own MCP server treats the actions that reach an external
+  server's tools, resources or prompts (`mcp.call`, `mcp.read_resource`,
+  `mcp.get_prompt`) like the `mcp.<server>.<tool>` actions: hidden from
+  `tools/list` and refused on `tools/call` unless
+  `expose_mcp_client_tools(true)` (`client::reaches_client_tools`).
+  Approval is not the gate for this. `mcp.inspect`, `mcp.servers`,
+  `mcp.server_tools` and `mcp.reload` are offered either way.
   The live rmcp `Peer` is kept in the server's slot while it is `ready`
   (`McpClients::peer`).
 - **Approval.** Under `InteractivePolicy`, agents and MCP clients need

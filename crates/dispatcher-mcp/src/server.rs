@@ -31,7 +31,9 @@
 //! MCP servers, see [`crate::client`]) are not offered unless
 //! [`DispatcherMcpServer::expose_mcp_client_tools`] is set, so a client
 //! connected to Dispatcher doesn't get a proxy of servers it likely runs
-//! itself.
+//! itself. Neither are the inspector actions that reach those servers
+//! (`mcp.call`, `mcp.read_resource`, `mcp.get_prompt`): hidden from
+//! `tools/list` and refused on `tools/call` like any tool not offered.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -54,7 +56,7 @@ use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ErrorData, Peer, RoleServer, ServerHandler};
 use serde_json::Value;
 
-use crate::client::is_client_tool;
+use crate::client::reaches_client_tools;
 use crate::tools::{action_id, error_result, is_exposed, success_result, tool_for};
 
 /// The client name used when an MCP client sent none.
@@ -199,8 +201,10 @@ impl DispatcherMcpServer {
     /// MCP servers (`mcp.<server>.<tool>`). Default `false`: an MCP client
     /// connected to Dispatcher (say Claude Code) usually has those servers
     /// configured itself, and a proxy of its own tools would only confuse
-    /// it. The built-in agent always sees them; `mcp.servers` and the other
-    /// management actions are offered either way.
+    /// it. The same goes for the inspector actions that reach those servers
+    /// (`mcp.call`, `mcp.read_resource`, `mcp.get_prompt`). The built-in
+    /// agent always sees them; `mcp.servers`, `mcp.server_tools`,
+    /// `mcp.inspect` and `mcp.reload` are offered either way.
     #[must_use]
     pub fn expose_mcp_client_tools(mut self, expose: bool) -> Self {
         self.expose_mcp_client_tools = expose;
@@ -209,7 +213,7 @@ impl DispatcherMcpServer {
 
     /// Whether the action `id` is offered as a tool.
     fn offers(&self, id: &str) -> bool {
-        is_exposed(id) && (self.expose_mcp_client_tools || !is_client_tool(id))
+        is_exposed(id) && (self.expose_mcp_client_tools || !reaches_client_tools(id))
     }
 
     /// Sends `notifications/tools/list_changed` to the client, if it has

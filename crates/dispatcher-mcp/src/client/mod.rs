@@ -73,7 +73,9 @@ pub use inspect::{
     McpInspectAction, McpInspectInput, McpInspectOutput, McpReadResourceAction,
     McpReadResourceInput,
 };
-pub use names::{ToolNames, is_client_tool, sanitize_segment};
+pub use names::{
+    CLIENT_PASSTHROUGH_ACTIONS, ToolNames, is_client_tool, reaches_client_tools, sanitize_segment,
+};
 
 /// How long the last stderr lines of a stdio server are kept, for errors.
 const STDERR_TAIL: usize = 5;

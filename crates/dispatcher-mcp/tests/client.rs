@@ -603,6 +603,26 @@ mod own_server {
             !names.iter().any(|n| n.starts_with("mcp.test.")),
             "{names:?}"
         );
+        // Listing inspector actions stay; the ones that reach the external
+        // server's tools, resources and prompts are hidden too...
+        for listed in ["mcp.inspect", "mcp.server_tools"] {
+            assert!(names.iter().any(|n| n == listed), "{names:?}");
+        }
+        for passthrough in ["mcp.call", "mcp.read_resource", "mcp.get_prompt"] {
+            assert!(!names.iter().any(|n| n == passthrough), "{names:?}");
+        }
+        // ...and refused when called anyway.
+        let refused = client
+            .call_tool(
+                rmcp::model::CallToolRequestParams::new("mcp.call").with_arguments(
+                    json!({"server": "test", "tool": "echo", "arguments": {"text": "x"}})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await;
+        assert!(refused.is_err(), "{refused:?}");
 
         // Opted in: they are offered.
         let (exposed, exposed_client, exposed_changed) = tool_names(
@@ -610,6 +630,9 @@ mod own_server {
         )
         .await;
         assert!(exposed.iter().any(|n| n == "mcp.test.echo"), "{exposed:?}");
+        for passthrough in ["mcp.call", "mcp.read_resource", "mcp.get_prompt"] {
+            assert!(exposed.iter().any(|n| n == passthrough), "{exposed:?}");
+        }
 
         // A change to the client tools reaches the client that sees them...
         let host = f.host.clone();
