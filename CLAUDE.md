@@ -20,7 +20,8 @@ cargo run -p dispatcher-cli -- agent "PROMPT"              # built-in agent, one
 cargo run -p dispatcher-cli -- agent login|logout|status   # provider key in the keychain (secret.set); which credential is used
 cargo run -p dispatcher-cli -- agent sessions | show <id>  # transcripts
 cargo run -p dispatcher-cli -- approvals [watch|allow <id>|deny <id>|grants|revoke <id>]  # answer approvals (needs the daemon)
-cargo run -p dispatcher-app                                # desktop app
+cargo run -p dispatcher-app                                # desktop app (uses or starts the daemon)
+DISPATCHER_NO_DAEMON=1 cargo run -p dispatcher-app         # ... embedded host, interactive approvals
 ```
 
 Run fmt, clippy and tests before every commit. Commits are small and focused, with an imperative subject line.
