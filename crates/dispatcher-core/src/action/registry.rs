@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::approval::ApprovalBroker;
 use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
@@ -118,6 +119,15 @@ impl RegistryBuilder {
     #[must_use]
     pub fn audit(mut self, audit: impl AuditSink + 'static) -> Self {
         self.audit = Arc::new(audit);
+        self
+    }
+
+    /// Installs `broker` as the [`ApprovalBroker`] service, so
+    /// [`Decision::Ask`] waits for an answer instead of failing with
+    /// `approval_required`.
+    #[must_use]
+    pub fn approvals(mut self, broker: ApprovalBroker) -> Self {
+        self.services.insert(broker);
         self
     }
 
@@ -255,7 +265,8 @@ impl Registry {
         &self.jobs
     }
 
-    /// Runs the pipeline: lookup, input validation, approval policy, handler,
+    /// Runs the pipeline: lookup, input validation, approval policy (waiting
+    /// on the [`ApprovalBroker`] service for an `Ask`, if one is installed), handler,
     /// (debug builds) output validation, event, audit record.
     ///
     /// The returned future borrows `self`; with an `Arc<Registry>`, clone the
@@ -405,10 +416,24 @@ impl Registry {
         match self.policy.check(&inv.caller, &entry.spec, &inv.input) {
             Decision::Allow => {}
             Decision::Deny(reason) => return Err(ActionError::denied(reason)),
-            Decision::Ask(prompt) => {
-                return Err(ActionError::approval_required(prompt.clone())
-                    .with_details(json!({ "prompt": prompt })));
-            }
+            Decision::Ask(prompt) => match self.services.get::<ApprovalBroker>() {
+                Some(broker) => {
+                    broker
+                        .request(
+                            &self.events,
+                            &inv.caller,
+                            &entry.spec,
+                            &inv.input,
+                            prompt,
+                            &inv.cancel,
+                        )
+                        .await?;
+                }
+                None => {
+                    return Err(ActionError::approval_required(prompt.clone())
+                        .with_details(json!({ "prompt": prompt })));
+                }
+            },
         }
 
         // 4. Handler, raced against cancellation.
