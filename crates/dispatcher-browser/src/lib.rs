@@ -18,6 +18,7 @@
 pub mod actions;
 pub mod bridge;
 pub mod capture;
+pub mod cdp;
 pub mod config;
 pub mod framing;
 pub mod install;
