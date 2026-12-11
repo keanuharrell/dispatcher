@@ -1,5 +1,6 @@
 [package]
 name = "dispatcher-http"
+description = "HTTP transports for Dispatcher (direct mode on reqwest)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
+readme.workspace = true
+keywords = ["http-client", "http", "api", "reqwest"]
+categories = ["web-programming::http-client", "network-programming"]
 
 [dependencies]
 bytes.workspace = true

@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
+readme.workspace = true
+keywords = ["json-rpc", "daemon", "ipc", "protocol"]
+categories = ["network-programming", "development-tools"]
 
 [dependencies]
 dispatcher-core = { path = "../dispatcher-core" }

@@ -1,6 +1,6 @@
 [package]
 name = "dispatcher-app"
-description = "Dispatcher desktop app (GPUI)"
+description = "Dispatcher desktop app: an AI-native, local-first developer workbench built with GPUI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
+readme.workspace = true
+keywords = ["http-client", "api", "gpui", "desktop", "ai"]
+categories = ["development-tools", "gui", "web-programming::http-client"]
 
 [dependencies]
 dirs.workspace = true
