@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -21,7 +22,7 @@ use crate::events::{Event, EventBus};
 /// long-lived daemon serves many GUI windows, CLI processes and MCP clients.
 ///
 /// Serialized as `{ "kind": "agent", "session": "..." }`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Caller {
     /// The desktop app (palette, keybinding, button); `client` identifies

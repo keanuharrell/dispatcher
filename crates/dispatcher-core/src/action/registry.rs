@@ -4,7 +4,7 @@ use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
 
 use futures::future::{Either, select};
@@ -13,6 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use super::approval::ApprovalBroker;
 use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
@@ -63,10 +64,45 @@ struct Entry {
     type_id: Option<TypeId>,
 }
 
+impl Entry {
+    /// Checks that the input root is an object schema and compiles both
+    /// validators.
+    fn compile(
+        spec: ActionSpec,
+        handler: Arc<dyn ErasedHandler>,
+        type_id: Option<TypeId>,
+    ) -> Result<Self, RegistryError> {
+        let id = spec.id.as_str().to_owned();
+        if spec.input_schema.get("type") != Some(&json!("object")) {
+            return Err(RegistryError::InvalidSchema {
+                id,
+                which: "input",
+                message: "the root must be an object schema (\"type\": \"object\")".into(),
+            });
+        }
+        let compile = |which: &'static str, schema: &Value| {
+            jsonschema::validator_for(schema).map_err(|e| RegistryError::InvalidSchema {
+                id: id.clone(),
+                which,
+                message: e.to_string(),
+            })
+        };
+        let input_validator = compile("input", &spec.input_schema)?;
+        let output_validator = compile("output", &spec.output_schema)?;
+        Ok(Self {
+            spec,
+            handler,
+            input_validator,
+            output_validator,
+            type_id,
+        })
+    }
+}
+
 /// Collects actions, services, the policy, the audit sink and the event bus,
 /// then produces an immutable, shareable [`Registry`].
 pub struct RegistryBuilder {
-    entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<String, Arc<Entry>>,
     services: Services,
     policy: Arc<dyn ApprovalPolicy>,
     audit: Arc<dyn AuditSink>,
@@ -121,6 +157,15 @@ impl RegistryBuilder {
         self
     }
 
+    /// Installs `broker` as the [`ApprovalBroker`] service, so
+    /// [`Decision::Ask`] waits for an answer instead of failing with
+    /// `approval_required`.
+    #[must_use]
+    pub fn approvals(mut self, broker: ApprovalBroker) -> Self {
+        self.services.insert(broker);
+        self
+    }
+
     /// Uses an existing event bus (default: a new one).
     #[must_use]
     pub fn events(mut self, events: EventBus) -> Self {
@@ -156,32 +201,8 @@ impl RegistryBuilder {
         if self.entries.contains_key(&id) {
             return Err(RegistryError::Duplicate(id));
         }
-        if spec.input_schema.get("type") != Some(&json!("object")) {
-            return Err(RegistryError::InvalidSchema {
-                id,
-                which: "input",
-                message: "the root must be an object schema (\"type\": \"object\")".into(),
-            });
-        }
-        let compile = |which: &'static str, schema: &Value| {
-            jsonschema::validator_for(schema).map_err(|e| RegistryError::InvalidSchema {
-                id: id.clone(),
-                which,
-                message: e.to_string(),
-            })
-        };
-        let input_validator = compile("input", &spec.input_schema)?;
-        let output_validator = compile("output", &spec.output_schema)?;
-        self.entries.insert(
-            id.clone(),
-            Entry {
-                spec,
-                handler,
-                input_validator,
-                output_validator,
-                type_id,
-            },
-        );
+        let entry = Entry::compile(spec, handler, type_id)?;
+        self.entries.insert(id, Arc::new(entry));
         Ok(self)
     }
 
@@ -190,6 +211,7 @@ impl RegistryBuilder {
     pub fn build(self) -> Arc<Registry> {
         Arc::new(Registry {
             entries: self.entries,
+            runtime: RwLock::default(),
             services: self.services,
             policy: self.policy,
             audit: self.audit,
@@ -209,9 +231,21 @@ impl fmt::Debug for RegistryBuilder {
 }
 
 /// The set of registered actions plus everything the pipeline needs.
-/// Immutable after [`RegistryBuilder::build`].
+///
+/// The actions registered on the [`RegistryBuilder`] are fixed once
+/// [`build`](RegistryBuilder::build) returns. A second, small table holds
+/// **runtime actions**, added and removed after the build by modules whose
+/// actions come and go (MCP client tools): see
+/// [`register_runtime`](Self::register_runtime),
+/// [`unregister_runtime`](Self::unregister_runtime) and
+/// [`replace_runtime`](Self::replace_runtime). Lookups check the built table
+/// first, and a runtime action can't take a built action's id. Every change
+/// emits [`Event::ActionsChanged`].
 pub struct Registry {
-    entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<String, Arc<Entry>>,
+    /// Runtime actions. Lock held only for map operations, never across an
+    /// await.
+    runtime: RwLock<BTreeMap<String, Arc<Entry>>>,
     services: Services,
     policy: Arc<dyn ApprovalPolicy>,
     audit: Arc<dyn AuditSink>,
@@ -223,6 +257,7 @@ impl fmt::Debug for Registry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Registry")
             .field("actions", &self.entries.keys().collect::<Vec<_>>())
+            .field("runtime_actions", &self.runtime_ids())
             .field("services", &self.services)
             .finish_non_exhaustive()
     }
@@ -233,13 +268,145 @@ impl Registry {
         RegistryBuilder::new()
     }
 
-    /// Every spec, sorted by id.
-    pub fn specs(&self) -> Vec<&ActionSpec> {
-        self.entries.values().map(|e| &e.spec).collect()
+    /// Every spec, built and runtime, sorted by id. Owned, because runtime
+    /// actions may change while the caller holds the list.
+    pub fn specs(&self) -> Vec<ActionSpec> {
+        let runtime = self.read_runtime();
+        let mut specs: Vec<ActionSpec> = self
+            .entries
+            .values()
+            .chain(runtime.values())
+            .map(|e| e.spec.clone())
+            .collect();
+        specs.sort_by(|a, b| a.id.cmp(&b.id));
+        specs
     }
 
-    pub fn spec(&self, id: &str) -> Option<&ActionSpec> {
-        self.entries.get(id).map(|e| &e.spec)
+    /// One action's spec, built or runtime.
+    pub fn spec(&self, id: &str) -> Option<ActionSpec> {
+        self.entry(id).map(|e| e.spec.clone())
+    }
+
+    /// Adds a runtime action (see the type docs). The checks of
+    /// [`RegistryBuilder::register_dynamic`] apply, and an id already taken
+    /// by a built or runtime action is a [`RegistryError::Duplicate`].
+    /// Emits [`Event::ActionsChanged`].
+    pub fn register_runtime(
+        &self,
+        spec: ActionSpec,
+        handler: Arc<dyn ErasedHandler>,
+    ) -> Result<(), RegistryError> {
+        let id = spec.id.as_str().to_owned();
+        let entry = Arc::new(Entry::compile(spec, handler, None)?);
+        {
+            let mut runtime = self.write_runtime();
+            if self.entries.contains_key(&id) || runtime.contains_key(&id) {
+                return Err(RegistryError::Duplicate(id));
+            }
+            runtime.insert(id.clone(), entry);
+        }
+        self.actions_changed(vec![id], Vec::new());
+        Ok(())
+    }
+
+    /// Removes a runtime action and returns whether it existed. Built
+    /// actions can't be removed. Invocations already running finish
+    /// normally. Emits [`Event::ActionsChanged`] when something was removed.
+    pub fn unregister_runtime(&self, id: &str) -> bool {
+        let removed = self.write_runtime().remove(id).is_some();
+        if removed {
+            self.actions_changed(Vec::new(), vec![id.to_owned()]);
+        }
+        removed
+    }
+
+    /// Atomically replaces every runtime action whose id starts with
+    /// `prefix` with `actions`, so a module can swap a whole group (one MCP
+    /// server's tools after a re-list or a reconnect). An empty `actions`
+    /// removes the group.
+    ///
+    /// Every new action is checked first, and on an error nothing changes.
+    /// An id outside the group that is already taken is a `Duplicate`.
+    /// Handlers are always replaced. [`Event::ActionsChanged`] is emitted
+    /// only if some spec was added, removed or changed; a changed id is
+    /// listed under both `removed` and `added`.
+    pub fn replace_runtime(
+        &self,
+        prefix: &str,
+        actions: Vec<(ActionSpec, Arc<dyn ErasedHandler>)>,
+    ) -> Result<(), RegistryError> {
+        let mut new: BTreeMap<String, Arc<Entry>> = BTreeMap::new();
+        for (spec, handler) in actions {
+            let id = spec.id.as_str().to_owned();
+            if self.entries.contains_key(&id) || new.contains_key(&id) {
+                return Err(RegistryError::Duplicate(id));
+            }
+            new.insert(id, Arc::new(Entry::compile(spec, handler, None)?));
+        }
+        let (mut added, mut removed) = (Vec::new(), Vec::new());
+        {
+            let mut runtime = self.write_runtime();
+            if let Some(id) = new
+                .keys()
+                .find(|id| !id.starts_with(prefix) && runtime.contains_key(*id))
+            {
+                return Err(RegistryError::Duplicate(id.clone()));
+            }
+            let old: Vec<String> = runtime
+                .keys()
+                .filter(|id| id.starts_with(prefix))
+                .cloned()
+                .collect();
+            for id in &old {
+                let Some(before) = runtime.remove(id) else {
+                    continue;
+                };
+                match new.get(id) {
+                    None => removed.push(id.clone()),
+                    Some(after) if after.spec != before.spec => {
+                        removed.push(id.clone());
+                        added.push(id.clone());
+                    }
+                    Some(_) => {}
+                }
+            }
+            for (id, entry) in new {
+                if !old.contains(&id) {
+                    added.push(id.clone());
+                }
+                runtime.insert(id, entry);
+            }
+        }
+        if !added.is_empty() || !removed.is_empty() {
+            added.sort();
+            removed.sort();
+            self.actions_changed(added, removed);
+        }
+        Ok(())
+    }
+
+    /// The runtime actions' ids, sorted.
+    pub fn runtime_ids(&self) -> Vec<String> {
+        self.read_runtime().keys().cloned().collect()
+    }
+
+    fn entry(&self, id: &str) -> Option<Arc<Entry>> {
+        match self.entries.get(id) {
+            Some(entry) => Some(Arc::clone(entry)),
+            None => self.read_runtime().get(id).cloned(),
+        }
+    }
+
+    fn read_runtime(&self) -> RwLockReadGuard<'_, BTreeMap<String, Arc<Entry>>> {
+        self.runtime.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_runtime(&self) -> RwLockWriteGuard<'_, BTreeMap<String, Arc<Entry>>> {
+        self.runtime.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn actions_changed(&self, added: Vec<String>, removed: Vec<String>) {
+        self.events.emit(Event::ActionsChanged { added, removed });
     }
 
     pub fn services(&self) -> &Services {
@@ -255,7 +422,8 @@ impl Registry {
         &self.jobs
     }
 
-    /// Runs the pipeline: lookup, input validation, approval policy, handler,
+    /// Runs the pipeline: lookup, input validation, approval policy (waiting
+    /// on the [`ApprovalBroker`] service for an `Ask`, if one is installed), handler,
     /// (debug builds) output validation, event, audit record.
     ///
     /// The returned future borrows `self`; with an `Arc<Registry>`, clone the
@@ -373,8 +541,7 @@ impl Registry {
     ) -> Result<Value, ActionError> {
         // 1. Lookup.
         let entry = self
-            .entries
-            .get(&inv.action)
+            .entry(&inv.action)
             .ok_or_else(|| ActionError::not_found(format!("no action named {:?}", inv.action)))?;
         if let Some(expected) = expected_type
             && entry.type_id != Some(expected)
@@ -405,10 +572,24 @@ impl Registry {
         match self.policy.check(&inv.caller, &entry.spec, &inv.input) {
             Decision::Allow => {}
             Decision::Deny(reason) => return Err(ActionError::denied(reason)),
-            Decision::Ask(prompt) => {
-                return Err(ActionError::approval_required(prompt.clone())
-                    .with_details(json!({ "prompt": prompt })));
-            }
+            Decision::Ask(prompt) => match self.services.get::<ApprovalBroker>() {
+                Some(broker) => {
+                    broker
+                        .request(
+                            &self.events,
+                            &inv.caller,
+                            &entry.spec,
+                            &inv.input,
+                            prompt,
+                            &inv.cancel,
+                        )
+                        .await?;
+                }
+                None => {
+                    return Err(ActionError::approval_required(prompt.clone())
+                        .with_details(json!({ "prompt": prompt })));
+                }
+            },
         }
 
         // 4. Handler, raced against cancellation.

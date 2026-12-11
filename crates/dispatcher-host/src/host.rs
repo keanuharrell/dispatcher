@@ -2,16 +2,20 @@
 
 use std::fmt;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use dispatcher_core::action::{
-    Action, ActionError, ActionSpec, ApprovalPolicy, AuditRecord, AuditSink, Caller, Decision,
-    Invocation, Job, JobId, Registry, RegistryBuilder, RegistryError, SideEffect, Spawner,
+    Action, ActionError, ActionSpec, ApprovalBroker, ApprovalPolicy, AuditRecord, AuditSink,
+    BrokerMode, Caller, DEFAULT_APPROVAL_TIMEOUT, Decision, InteractivePolicy, Invocation, Job,
+    JobId, Registry, RegistryBuilder, RegistryError, SideEffect, Spawner, Timer,
 };
 use dispatcher_core::entitlements::{AllFeatures, Entitlements};
 use dispatcher_core::events::{Event, EventBus};
 use dispatcher_core::secrets::{MemorySecretStore, SecretStore};
 use dispatcher_core::transport::Transports;
+use dispatcher_mcp::client::McpClientOptions;
 use futures::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -35,6 +39,47 @@ pub enum SecretStoreChoice {
     Custom(Arc<dyn SecretStore>),
 }
 
+/// How the host answers a policy's `Ask` (ARCHITECTURE.md §8b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ApprovalMode {
+    /// Park the invocation and wait for `approval.respond` from a UI or
+    /// `dispatch approvals` (the daemon).
+    Interactive,
+    /// Deny at once, pointing the user to the app or the daemon. The
+    /// embedded default: nobody could answer in-process.
+    #[default]
+    NoResponder,
+    /// No broker: `Ask` fails with `approval_required` and the `approval.*`
+    /// actions are `unsupported`.
+    Disabled,
+}
+
+/// `<config dir>/dispatcher/policy.toml`, the user's approval rules.
+pub fn policy_file_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("dispatcher").join("policy.toml"))
+}
+
+/// [`InteractivePolicy`] with the rules from [`policy_file_path`], if the
+/// file exists. A file that can't be read or parsed is logged and ignored
+/// (the built-in rules apply).
+pub fn load_policy() -> InteractivePolicy {
+    let Some(path) = policy_file_path() else {
+        return InteractivePolicy::new();
+    };
+    match InteractivePolicy::load(&path) {
+        Ok(policy) => {
+            if !policy.rules().is_empty() {
+                tracing::debug!(path = %path.display(), rules = policy.rules().len(), "loaded the approval policy");
+            }
+            policy
+        }
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "ignoring the approval policy file");
+            InteractivePolicy::new()
+        }
+    }
+}
+
 /// Errors from [`HostBuilder::build`].
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {
@@ -49,17 +94,24 @@ pub enum HostError {
 type Module = Box<dyn FnOnce(&mut RegistryBuilder) -> Result<(), RegistryError> + Send>;
 
 /// Configures a [`Host`]. The default is what the CLI and app use: the core
-/// actions, the direct HTTP transport, the keychain-then-env secret store,
-/// `DefaultPolicy`, no audit sink, `AllFeatures`, and an owned
+/// actions, the direct HTTP transport, the built-in agent (`agent.*`), the
+/// keychain-then-env secret store,
+/// `InteractivePolicy` with the user's policy file ([`load_policy`]),
+/// [`ApprovalMode::NoResponder`], no audit sink, `AllFeatures`, and an owned
 /// multi-threaded tokio runtime.
 pub struct HostBuilder {
     secrets: SecretStoreChoice,
     policy: Option<Arc<dyn ApprovalPolicy>>,
     audit: Option<Arc<dyn AuditSink>>,
+    approvals: ApprovalMode,
+    approval_timeout: Duration,
     entitlements: Arc<dyn Entitlements>,
     handle: Option<Handle>,
     worker_threads: Option<usize>,
     http: bool,
+    agent: bool,
+    /// `Some` when MCP clients are enabled.
+    mcp_clients: Option<McpClientOptions>,
     modules: Vec<Module>,
 }
 
@@ -69,10 +121,14 @@ impl Default for HostBuilder {
             secrets: SecretStoreChoice::default(),
             policy: None,
             audit: None,
+            approvals: ApprovalMode::default(),
+            approval_timeout: DEFAULT_APPROVAL_TIMEOUT,
             entitlements: Arc::new(AllFeatures),
             handle: None,
             worker_threads: None,
             http: true,
+            agent: true,
+            mcp_clients: None,
             modules: Vec::new(),
         }
     }
@@ -84,9 +140,13 @@ impl fmt::Debug for HostBuilder {
             .field("secrets", &self.secrets)
             .field("custom_policy", &self.policy.is_some())
             .field("custom_audit", &self.audit.is_some())
+            .field("approvals", &self.approvals)
+            .field("approval_timeout", &self.approval_timeout)
             .field("handle", &self.handle)
             .field("worker_threads", &self.worker_threads)
             .field("http", &self.http)
+            .field("agent", &self.agent)
+            .field("mcp_clients", &self.mcp_clients)
             .field("modules", &self.modules.len())
             .finish_non_exhaustive()
     }
@@ -116,7 +176,8 @@ impl HostBuilder {
         self.secrets(SecretStoreChoice::Custom(store))
     }
 
-    /// Replaces the approval policy (default: `DefaultPolicy`).
+    /// Replaces the approval policy (default: `InteractivePolicy` with the
+    /// user's policy file, see [`load_policy`]).
     #[must_use]
     pub fn policy(mut self, policy: impl ApprovalPolicy + 'static) -> Self {
         self.policy = Some(Arc::new(policy));
@@ -127,6 +188,22 @@ impl HostBuilder {
     #[must_use]
     pub fn audit(mut self, audit: impl AuditSink + 'static) -> Self {
         self.audit = Some(Arc::new(audit));
+        self
+    }
+
+    /// How `Ask` decisions are answered (default:
+    /// [`ApprovalMode::NoResponder`]; the daemon uses `Interactive`).
+    #[must_use]
+    pub fn approvals(mut self, mode: ApprovalMode) -> Self {
+        self.approvals = mode;
+        self
+    }
+
+    /// How long an interactive approval waits before it is denied as
+    /// expired (default: 10 minutes).
+    #[must_use]
+    pub fn approval_timeout(mut self, timeout: Duration) -> Self {
+        self.approval_timeout = timeout;
         self
     }
 
@@ -159,6 +236,32 @@ impl HostBuilder {
     #[must_use]
     pub fn http(mut self, enabled: bool) -> Self {
         self.http = enabled;
+        self
+    }
+
+    /// Whether to register the built-in agent's `agent.*` actions (default:
+    /// `true`).
+    #[must_use]
+    pub fn agent(mut self, enabled: bool) -> Self {
+        self.agent = enabled;
+        self
+    }
+
+    /// Whether to connect to the external MCP servers in `mcp.toml` and
+    /// register their tools as `mcp.<server>.<tool>` actions, plus
+    /// `mcp.servers`, `mcp.reload` and `mcp.server_tools` (default: `false`;
+    /// the daemon turns it on). Servers connect in the background; building
+    /// the host never waits for them.
+    #[must_use]
+    pub fn mcp_clients(mut self, enabled: bool) -> Self {
+        self.mcp_clients = enabled.then(|| self.mcp_clients.take().unwrap_or_default());
+        self
+    }
+
+    /// Enables MCP clients with these options (config file, timeouts).
+    #[must_use]
+    pub fn mcp_client_options(mut self, options: McpClientOptions) -> Self {
+        self.mcp_clients = Some(options);
         self
     }
 
@@ -202,8 +305,22 @@ impl HostBuilder {
         };
 
         let mut builder = Registry::builder();
-        if let Some(policy) = self.policy {
-            builder = builder.policy(SharedPolicy(policy));
+        builder = match self.policy {
+            Some(policy) => builder.policy(SharedPolicy(policy)),
+            None => builder.policy(load_policy()),
+        };
+        let broker_mode = match self.approvals {
+            ApprovalMode::Interactive => Some(BrokerMode::Interactive),
+            ApprovalMode::NoResponder => Some(BrokerMode::NoResponder),
+            ApprovalMode::Disabled => None,
+        };
+        if let Some(mode) = broker_mode {
+            let timer: Arc<dyn Timer> = Arc::new(TokioTimer(runtime.handle.clone()));
+            builder = builder.approvals(
+                ApprovalBroker::new(mode)
+                    .with_timeout(self.approval_timeout)
+                    .with_timer(timer),
+            );
         }
         if let Some(audit) = self.audit {
             builder = builder.audit(SharedAudit(audit));
@@ -217,10 +334,22 @@ impl HostBuilder {
                 None => tracing::warn!("no Transports service; HTTP transports not installed"),
             }
         }
+        if self.agent {
+            dispatcher_agent::register(&mut builder)?;
+        }
+        if let Some(options) = self.mcp_clients {
+            dispatcher_mcp::client::register(&mut builder, options)?;
+        }
         for module in self.modules {
             module(&mut builder)?;
         }
         let registry = builder.build();
+        // The agent runs its tools through the registry; a no-op unless an
+        // agent module was registered.
+        dispatcher_agent::bind(&registry, Arc::new(TokioSpawner(runtime.handle.clone())));
+        // Starts connecting to MCP servers in the background; a no-op unless
+        // MCP clients are enabled.
+        dispatcher_mcp::client::bind(&registry, runtime.handle.clone());
         tracing::debug!(
             actions = registry.specs().len(),
             owned_runtime = runtime.owned.is_some(),
@@ -367,7 +496,7 @@ impl Host {
 
     /// Every action spec, sorted by id.
     pub fn specs(&self) -> Vec<ActionSpec> {
-        self.inner.registry.specs().into_iter().cloned().collect()
+        self.inner.registry.specs()
     }
 
     /// A receiver for every event emitted after this call.
@@ -381,6 +510,12 @@ impl Host {
 
     pub fn registry(&self) -> &Arc<Registry> {
         &self.inner.registry
+    }
+
+    /// The approval broker, unless approvals are
+    /// [disabled](ApprovalMode::Disabled).
+    pub fn approvals(&self) -> Option<Arc<ApprovalBroker>> {
+        self.inner.registry.services().get::<ApprovalBroker>()
     }
 
     /// The secret store, also installed as the `Arc<dyn SecretStore>`
@@ -444,6 +579,18 @@ pub struct TokioSpawner(pub Handle);
 impl Spawner for TokioSpawner {
     fn spawn(&self, future: BoxFuture<'static, ()>) {
         drop(self.0.spawn(future));
+    }
+}
+
+/// Sleeps on the host runtime's timer, from any executor.
+struct TokioTimer(Handle);
+
+impl Timer for TokioTimer {
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        // A `Sleep` binds to the runtime it is created in; polling it from
+        // another executor is fine while that runtime lives.
+        let _entered = self.0.enter();
+        Box::pin(tokio::time::sleep(duration))
     }
 }
 

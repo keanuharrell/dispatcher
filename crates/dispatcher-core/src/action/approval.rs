@@ -1,0 +1,521 @@
+//! The approval broker (ARCHITECTURE.md §8b, "Approvals").
+//!
+//! When the [`ApprovalPolicy`](super::ApprovalPolicy) answers
+//! [`Decision::Ask`](super::Decision::Ask) and an [`ApprovalBroker`] is
+//! installed as a service, the registry parks the invocation in
+//! [`ApprovalBroker::request`] until someone answers through
+//! `approval.respond` ([`ApprovalBroker::respond`]), the invocation is
+//! cancelled, or the approval expires. Without a broker the registry keeps
+//! the non-blocking behaviour: an `approval_required` error.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use futures::future::{BoxFuture, Either, select};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+
+use super::context::{Caller, CancellationToken};
+use super::error::ActionError;
+use super::redact::redact_action_input;
+use super::{ActionSpec, now_ms, time_ordered_id};
+use crate::events::{Event, EventBus};
+
+/// How long a pending approval waits before it is denied as expired.
+pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// The denial message of [`BrokerMode::NoResponder`].
+pub const NO_RESPONDER_MESSAGE: &str = "this action needs your approval, but nobody can answer \
+approvals in embedded mode: approve it in the Dispatcher app or with `dispatch approvals` \
+(both require the daemon: `dispatch daemon start`)";
+
+/// Sleeps without tying the core to a runtime. The host implements it with
+/// tokio's timer; closures `Fn(Duration) -> BoxFuture<'static, ()>` implement
+/// it too.
+pub trait Timer: Send + Sync {
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()>;
+}
+
+impl<F> Timer for F
+where
+    F: Fn(Duration) -> BoxFuture<'static, ()> + Send + Sync,
+{
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        self(duration)
+    }
+}
+
+/// A [`Timer`] that parks a thread per sleep. The fallback when no runtime
+/// timer is supplied; fine for tests and the rare pending approval.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ThreadTimer;
+
+impl Timer for ThreadTimer {
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        let (tx, rx) = oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(duration);
+            let _ = tx.send(());
+        });
+        Box::pin(async move {
+            let _ = rx.await;
+        })
+    }
+}
+
+/// How the broker answers an [`Ask`](super::Decision::Ask).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BrokerMode {
+    /// Park the invocation and wait for `approval.respond` (the daemon).
+    #[default]
+    Interactive,
+    /// Deny at once with [`NO_RESPONDER_MESSAGE`] (embedded mode, where no
+    /// UI can answer). Session grants still apply.
+    NoResponder,
+}
+
+/// An answer to a pending approval, as given to `approval.respond`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    /// Run this one invocation.
+    AllowOnce,
+    /// Run it, and allow the same caller to run the same action without
+    /// asking until the daemon restarts (or the grant is revoked).
+    AllowSession,
+    /// Refuse; the invocation fails with `denied`.
+    Deny,
+}
+
+/// How a pending approval ended, as reported by [`Event::ApprovalResolved`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOutcome {
+    AllowOnce,
+    AllowSession,
+    Deny,
+    /// Nobody answered in time; the invocation was denied.
+    Expired,
+    /// The invocation was cancelled while waiting.
+    Cancelled,
+}
+
+impl From<ApprovalDecision> for ApprovalOutcome {
+    fn from(decision: ApprovalDecision) -> Self {
+        match decision {
+            ApprovalDecision::AllowOnce => Self::AllowOnce,
+            ApprovalDecision::AllowSession => Self::AllowSession,
+            ApprovalDecision::Deny => Self::Deny,
+        }
+    }
+}
+
+/// An invocation waiting for a human. What `approval.list` returns and
+/// [`Event::ApprovalRequested`] carries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PendingApproval {
+    /// Pass this to `approval.respond`.
+    pub approval_id: String,
+    /// Who wants to run the action.
+    pub caller: Caller,
+    /// The action id, such as `request.send`.
+    pub action: String,
+    /// The policy's prompt, a one-line description for the user.
+    pub summary: String,
+    /// The invocation input, with credentials masked
+    /// ([`redact_action_input`](super::redact_action_input)).
+    pub input: Value,
+    /// Unix milliseconds.
+    pub created_ms: u64,
+    /// Unix milliseconds; the approval is denied as expired after this.
+    pub expires_ms: u64,
+}
+
+/// A remembered `allow_session` answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionGrant {
+    /// Pass this to `approval.revoke`.
+    pub grant_id: String,
+    /// The caller the grant applies to (exactly: one agent session or one
+    /// MCP client).
+    pub caller: Caller,
+    /// The action id the grant applies to.
+    pub action: String,
+    /// Who answered `allow_session`.
+    pub granted_by: Caller,
+    /// Unix milliseconds.
+    pub granted_ms: u64,
+}
+
+/// What the waiting invocation is told.
+#[derive(Debug)]
+struct Answer {
+    decision: ApprovalDecision,
+    reason: Option<String>,
+}
+
+struct Pending {
+    info: PendingApproval,
+    tx: oneshot::Sender<Answer>,
+}
+
+#[derive(Default)]
+struct State {
+    pending: BTreeMap<String, Pending>,
+    grants: HashMap<(Caller, String), SessionGrant>,
+}
+
+struct Inner {
+    mode: BrokerMode,
+    timeout: Duration,
+    timer: Arc<dyn Timer>,
+    state: Mutex<State>,
+}
+
+/// Parks invocations the policy wants confirmed and resolves them from
+/// `approval.respond`. Install it as a registry service (the host does,
+/// according to its `ApprovalMode`). Cheap to clone; clones share state.
+///
+/// Session grants live in memory, so they last until the broker is dropped
+/// (a daemon restart).
+#[derive(Clone)]
+pub struct ApprovalBroker {
+    inner: Arc<Inner>,
+}
+
+impl fmt::Debug for ApprovalBroker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.state();
+        f.debug_struct("ApprovalBroker")
+            .field("mode", &self.inner.mode)
+            .field("timeout", &self.inner.timeout)
+            .field("pending", &state.pending.len())
+            .field("grants", &state.grants.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for ApprovalBroker {
+    fn default() -> Self {
+        Self::new(BrokerMode::Interactive)
+    }
+}
+
+impl ApprovalBroker {
+    /// A broker with [`DEFAULT_APPROVAL_TIMEOUT`] and a [`ThreadTimer`].
+    pub fn new(mode: BrokerMode) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                mode,
+                timeout: DEFAULT_APPROVAL_TIMEOUT,
+                timer: Arc::new(ThreadTimer),
+                state: Mutex::new(State::default()),
+            }),
+        }
+    }
+
+    /// An interactive broker.
+    pub fn interactive() -> Self {
+        Self::new(BrokerMode::Interactive)
+    }
+
+    /// A broker that denies every prompt at once with
+    /// [`NO_RESPONDER_MESSAGE`].
+    pub fn no_responder() -> Self {
+        Self::new(BrokerMode::NoResponder)
+    }
+
+    /// Sets how long a pending approval waits. Call before sharing the
+    /// broker (clones made earlier keep the old setting).
+    #[must_use]
+    pub fn with_timeout(self, timeout: Duration) -> Self {
+        self.rebuild(|inner| inner.timeout = timeout)
+    }
+
+    /// Sets the timer used for expiry. Call before sharing the broker.
+    #[must_use]
+    pub fn with_timer(self, timer: Arc<dyn Timer>) -> Self {
+        self.rebuild(|inner| inner.timer = timer)
+    }
+
+    fn rebuild(self, change: impl FnOnce(&mut Inner)) -> Self {
+        let mut inner = Inner {
+            mode: self.inner.mode,
+            timeout: self.inner.timeout,
+            timer: Arc::clone(&self.inner.timer),
+            state: Mutex::new(State::default()),
+        };
+        change(&mut inner);
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
+    pub fn mode(&self) -> BrokerMode {
+        self.inner.mode
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.inner.timeout
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // The state stays consistent between statements, so a panic while
+        // holding the lock leaves nothing half-done.
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every pending approval, oldest first.
+    pub fn pending(&self) -> Vec<PendingApproval> {
+        let mut list: Vec<_> = self
+            .state()
+            .pending
+            .values()
+            .map(|p| p.info.clone())
+            .collect();
+        list.sort_by(|a, b| a.approval_id.cmp(&b.approval_id));
+        list
+    }
+
+    /// Every session grant, oldest first.
+    pub fn grants(&self) -> Vec<SessionGrant> {
+        let mut list: Vec<_> = self.state().grants.values().cloned().collect();
+        list.sort_by(|a, b| a.grant_id.cmp(&b.grant_id));
+        list
+    }
+
+    /// Whether `caller` holds a session grant for `action`.
+    pub fn is_granted(&self, caller: &Caller, action: &str) -> bool {
+        self.state()
+            .grants
+            .contains_key(&(caller.clone(), action.to_owned()))
+    }
+
+    /// Removes a session grant. Returns it, or `None` if no grant has that
+    /// id.
+    pub fn revoke(&self, grant_id: &str) -> Option<SessionGrant> {
+        let mut state = self.state();
+        let key = state
+            .grants
+            .iter()
+            .find(|(_, g)| g.grant_id == grant_id)
+            .map(|(k, _)| k.clone())?;
+        state.grants.remove(&key)
+    }
+
+    /// Asks a human whether `caller` may run `spec` with `input`, on behalf
+    /// of the registry. Resolves `Ok(())` when allowed (by a session grant or
+    /// an answer), `denied` when refused or expired, `cancelled` when
+    /// `cancel` fires first. Emits [`Event::ApprovalRequested`] and
+    /// [`Event::ApprovalResolved`] on `events`.
+    pub async fn request(
+        &self,
+        events: &EventBus,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        prompt: String,
+        cancel: &CancellationToken,
+    ) -> Result<(), ActionError> {
+        let action = spec.id.as_str();
+        if self.is_granted(caller, action) {
+            return Ok(());
+        }
+        if self.inner.mode == BrokerMode::NoResponder {
+            return Err(ActionError::denied(NO_RESPONDER_MESSAGE)
+                .with_details(json!({ "prompt": prompt, "action": action })));
+        }
+        if cancel.is_cancelled() {
+            return Err(cancelled(action));
+        }
+
+        let created_ms = now_ms();
+        let timeout_ms = u64::try_from(self.inner.timeout.as_millis()).unwrap_or(u64::MAX);
+        let info = PendingApproval {
+            approval_id: time_ordered_id(),
+            caller: caller.clone(),
+            action: action.to_owned(),
+            summary: prompt,
+            input: redact_action_input(action, input),
+            created_ms,
+            expires_ms: created_ms.saturating_add(timeout_ms),
+        };
+        let id = info.approval_id.clone();
+        let (tx, rx) = oneshot::channel();
+        self.state().pending.insert(
+            id.clone(),
+            Pending {
+                info: info.clone(),
+                tx,
+            },
+        );
+        // Removes the pending entry if this future is dropped while waiting
+        // (e.g. the host shut down).
+        let _guard = PendingGuard {
+            broker: self,
+            id: &id,
+        };
+        events.emit(Event::ApprovalRequested {
+            approval_id: info.approval_id,
+            caller: info.caller,
+            action: info.action,
+            summary: info.summary,
+            input: info.input,
+            created_ms: info.created_ms,
+            expires_ms: info.expires_ms,
+        });
+
+        let sleep = self.inner.timer.sleep(self.inner.timeout);
+        let cancelled_fut = pin!(cancel.cancelled());
+        let stop = select(cancelled_fut, sleep);
+        let (answer, ended) = match select(rx, stop).await {
+            Either::Left((answer, _)) => (answer.ok(), None),
+            Either::Right((Either::Left(((), _)), rx)) => {
+                self.finish_unanswered(&id, rx, ApprovalOutcome::Cancelled)
+                    .await
+            }
+            Either::Right((Either::Right(((), _)), rx)) => {
+                self.finish_unanswered(&id, rx, ApprovalOutcome::Expired)
+                    .await
+            }
+        };
+        if let Some(outcome) = ended {
+            let reason = match outcome {
+                ApprovalOutcome::Expired => format!(
+                    "the approval to run {action} expired after {} without an answer",
+                    human_duration(self.inner.timeout)
+                ),
+                _ => format!("{action} was cancelled while waiting for approval"),
+            };
+            events.emit(Event::ApprovalResolved {
+                approval_id: id.clone(),
+                caller: caller.clone(),
+                action: action.to_owned(),
+                decision: outcome,
+                by: None,
+                reason: Some(reason.clone()),
+            });
+            return Err(match outcome {
+                ApprovalOutcome::Cancelled => ActionError::cancelled(reason),
+                _ => ActionError::denied(reason).with_details(json!({ "approval_id": id })),
+            });
+        }
+        match answer {
+            Some(Answer {
+                decision: ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession,
+                ..
+            }) => Ok(()),
+            Some(Answer {
+                decision: ApprovalDecision::Deny,
+                reason,
+            }) => {
+                let message = match reason {
+                    Some(reason) => format!("the user denied {action}: {reason}"),
+                    None => format!("the user denied {action}"),
+                };
+                Err(ActionError::denied(message).with_details(json!({ "approval_id": id })))
+            }
+            // The sender is only dropped with its entry, which only `respond`
+            // (which sends first) or our own guard removes.
+            None => Err(ActionError::internal(format!(
+                "approval {id} disappeared without an answer"
+            ))),
+        }
+    }
+
+    /// The wait ended without an answer. If `respond` took the entry in the
+    /// meantime, its answer is (or is about to be) in `rx`, and it wins.
+    async fn finish_unanswered(
+        &self,
+        id: &str,
+        rx: oneshot::Receiver<Answer>,
+        outcome: ApprovalOutcome,
+    ) -> (Option<Answer>, Option<ApprovalOutcome>) {
+        let ours = self.state().pending.remove(id).is_some();
+        if ours {
+            (None, Some(outcome))
+        } else {
+            (rx.await.ok(), None)
+        }
+    }
+
+    /// Answers pending approval `approval_id` on behalf of `by`. Emits
+    /// [`Event::ApprovalResolved`]. `allow_session` also stores a
+    /// [`SessionGrant`] for the waiting caller and action. Fails with
+    /// `not_found` if no approval with that id is pending.
+    pub fn respond(
+        &self,
+        events: &EventBus,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        reason: Option<String>,
+        by: &Caller,
+    ) -> Result<PendingApproval, ActionError> {
+        let pending = {
+            let mut state = self.state();
+            let pending = state.pending.remove(approval_id).ok_or_else(|| {
+                ActionError::not_found(format!(
+                    "no pending approval {approval_id:?}; it may have been answered, expired or cancelled"
+                ))
+            })?;
+            if decision == ApprovalDecision::AllowSession {
+                let key = (pending.info.caller.clone(), pending.info.action.clone());
+                state.grants.entry(key).or_insert_with(|| SessionGrant {
+                    grant_id: time_ordered_id(),
+                    caller: pending.info.caller.clone(),
+                    action: pending.info.action.clone(),
+                    granted_by: by.clone(),
+                    granted_ms: now_ms(),
+                });
+            }
+            pending
+        };
+        events.emit(Event::ApprovalResolved {
+            approval_id: approval_id.to_owned(),
+            caller: pending.info.caller.clone(),
+            action: pending.info.action.clone(),
+            decision: decision.into(),
+            by: Some(by.clone()),
+            reason: reason.clone(),
+        });
+        // The invocation may have just been dropped; nothing to do then.
+        let _ = pending.tx.send(Answer { decision, reason });
+        Ok(pending.info)
+    }
+}
+
+fn cancelled(action: &str) -> ActionError {
+    ActionError::cancelled(format!("{action} was cancelled"))
+}
+
+fn human_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs >= 60 && secs.is_multiple_of(60) {
+        let mins = secs / 60;
+        format!("{mins} minute{}", if mins == 1 { "" } else { "s" })
+    } else if secs >= 1 {
+        format!("{secs} second{}", if secs == 1 { "" } else { "s" })
+    } else {
+        format!("{} ms", d.as_millis())
+    }
+}
+
+/// Drops the pending entry when the waiting invocation goes away.
+struct PendingGuard<'a> {
+    broker: &'a ApprovalBroker,
+    id: &'a str,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        self.broker.state().pending.remove(self.id);
+    }
+}

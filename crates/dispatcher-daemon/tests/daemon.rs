@@ -385,3 +385,146 @@ async fn finished_jobs_are_collected_after_retention() {
     }
     panic!("finished job was never collected (finished: {finished})");
 }
+
+/// An MCP client's write waits for approval; a UI client approves it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_write_is_approved_by_a_ui_client() {
+    use dispatcher_core::action::{ApprovalOutcome, Caller, InteractivePolicy};
+    use dispatcher_host::{ApprovalMode, FileAudit};
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let audit_path = dir.path().join("state/audit.jsonl");
+    let host = Host::builder()
+        .memory_secrets()
+        .with_handle(tokio::runtime::Handle::current())
+        .policy(InteractivePolicy::new())
+        .approvals(ApprovalMode::Interactive)
+        .audit(FileAudit::open(&audit_path).unwrap())
+        .build()
+        .unwrap();
+    let task = tokio::spawn(run(config(&socket, |_| {}), host));
+    wait_ready(&socket).await;
+
+    let ws = workspace_copy();
+    let ui = Client::connect(&socket).await.unwrap();
+    ui.initialize(ClientInfo::new("app", ClientKind::Ui, "0"))
+        .await
+        .unwrap();
+    let mut events = ui.events();
+    ui.subscribe_events(None).await.unwrap();
+    open(&ui, ws.path()).await;
+
+    let mcp = Client::connect(&socket).await.unwrap();
+    mcp.initialize(ClientInfo::new("claude", ClientKind::Mcp, "0"))
+        .await
+        .unwrap();
+    // Reads need no approval.
+    mcp.invoke("workspace.list", json!({})).await.unwrap();
+    let pending = tokio::spawn(async move {
+        let result = mcp
+            .invoke("request.create", json!({ "name": "From MCP" }))
+            .await;
+        (mcp, result)
+    });
+
+    let mut seen = Vec::new();
+    assert!(
+        wait_for(&mut events, EVENT_TIMEOUT, &mut seen, |e| matches!(
+            e,
+            Event::ApprovalRequested { .. }
+        ))
+        .await,
+        "no approval_requested: {seen:?}"
+    );
+    let Some(Event::ApprovalRequested {
+        approval_id,
+        caller,
+        action,
+        ..
+    }) = seen.pop()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        caller,
+        Caller::Mcp {
+            client: "claude".into()
+        }
+    );
+    assert_eq!(action, "request.create");
+    let listed = ui.invoke("approval.list", json!({})).await.unwrap();
+    assert_eq!(listed["approvals"][0]["approval_id"], approval_id);
+
+    ui.invoke(
+        "approval.respond",
+        json!({ "approval_id": approval_id, "decision": "allow_once" }),
+    )
+    .await
+    .unwrap();
+    let (mcp, result) = tokio::time::timeout(EVENT_TIMEOUT, pending)
+        .await
+        .expect("the approved call finishes")
+        .unwrap();
+    let created = result.unwrap();
+    assert_eq!(created["request"]["name"], "From MCP");
+    assert!(
+        wait_for(&mut events, EVENT_TIMEOUT, &mut seen, |e| matches!(
+            e,
+            Event::ApprovalResolved {
+                decision: ApprovalOutcome::AllowOnce,
+                by: Some(Caller::Ui { .. }),
+                ..
+            }
+        ))
+        .await,
+        "no approval_resolved: {seen:?}"
+    );
+
+    // The MCP client can't answer approvals itself.
+    let err = mcp
+        .invoke(
+            "approval.respond",
+            json!({ "approval_id": "x", "decision": "allow_once" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("denied"), "{err}");
+
+    // The audit log is written on a background thread: poll it. The UI's
+    // own calls are not audited, except approval.respond. Records are
+    // written when an invocation ends, so the UI's answer comes first.
+    let expected = [
+        "workspace.list",   // MCP read
+        "approval.respond", // UI answer
+        "request.create",   // the approved MCP write
+        "approval.respond", // the MCP client's denied attempt
+    ];
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let actions: Vec<String> = fs::read_to_string(&audit_path)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| {
+                let record: serde_json::Value = serde_json::from_str(l).unwrap();
+                record["action"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        if actions.len() >= expected.len() {
+            assert_eq!(actions, expected);
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "audit log incomplete: {actions:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    ui.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}

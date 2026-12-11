@@ -20,10 +20,20 @@
 //! 4. Serve until SIGINT/SIGTERM, a client's `daemon.shutdown`, or the idle
 //!    timeout (no clients and no running jobs for [`DaemonConfig::idle_timeout`]).
 //! 5. Stop accepting, cancel in-flight requests (the protocol server does
-//!    this), cancel running jobs, remove the socket file.
+//!    this), cancel running jobs, close the external MCP servers (stdio
+//!    servers are stopped, then killed), remove the socket file.
+//!
+//! [`run_blocking`] enables the host's MCP clients: the servers in
+//! `mcp.toml` connect in the background after the start, and their tools
+//! become `mcp.<server>.<tool>` actions.
+//!
+//! With [`DaemonConfig::mcp_http`] set, the daemon also serves MCP over
+//! streamable HTTP on a loopback address, behind a bearer token
+//! ([`mcp_http`]).
 
 mod lock;
 mod logging;
+pub mod mcp_http;
 mod watcher;
 
 use std::fs;
@@ -34,7 +44,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dispatcher_core::action::{CancellationToken, JobState};
-use dispatcher_host::{Host, HostError};
+use dispatcher_host::{ApprovalMode, FileAudit, Host, HostBuilder, HostError};
 use dispatcher_protocol::{
     Backend, ServerConfig, ServerStats, default_socket_path, prepare_socket_dir, serve_with_config,
 };
@@ -43,6 +53,7 @@ use tokio::task::JoinSet;
 
 use crate::lock::{InstanceLock, LockError};
 pub use crate::logging::{LogTarget, MAX_LOG_BYTES, RotatingFile, init_logging};
+pub use crate::mcp_http::{DEFAULT_MCP_HTTP_ADDR, McpHttpConfig, mcp_token_path};
 
 /// Default [`DaemonConfig::idle_timeout`]: 30 minutes.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -72,6 +83,8 @@ pub struct DaemonConfig {
     pub debounce: Duration,
     /// Exit cleanly on SIGINT and SIGTERM. Tests turn this off.
     pub handle_signals: bool,
+    /// Serve MCP over streamable HTTP. `None` (the default): don't.
+    pub mcp_http: Option<McpHttpConfig>,
 }
 
 impl DaemonConfig {
@@ -84,6 +97,7 @@ impl DaemonConfig {
             watch: true,
             debounce: DEFAULT_DEBOUNCE,
             handle_signals: true,
+            mcp_http: None,
         }
     }
 
@@ -150,6 +164,9 @@ pub enum DaemonError {
     Runtime(#[source] io::Error),
     #[error(transparent)]
     Host(#[from] HostError),
+    /// The MCP HTTP endpoint couldn't start (bad address, token file, bind).
+    #[error("cannot serve MCP over HTTP: {0}")]
+    McpHttp(String),
 }
 
 /// Runs the daemon until it is told to stop (signal, `daemon.shutdown`, idle
@@ -171,6 +188,12 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
             });
         }
     };
+    // Before touching the socket, so a bad address fails the start cleanly.
+    let mcp_listener = match &config.mcp_http {
+        Some(mcp) => Some(bind_mcp_http(mcp).await?),
+        None => None,
+    };
+
     // We hold the lock, so a socket file here belongs to a daemon that died.
     if fs::symlink_metadata(&socket).is_ok() {
         tracing::info!(socket = %socket.display(), "removing stale socket");
@@ -220,6 +243,16 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
             stop_tasks.clone(),
         ));
     }
+    if let Some((listener, token)) = mcp_listener {
+        let backend: Arc<dyn Backend> = Arc::new(host.clone());
+        let stop = stop_tasks.clone();
+        tasks.spawn(async move {
+            let shutdown = async move { stop.cancelled().await };
+            if let Err(e) = dispatcher_mcp::http::serve(listener, backend, token, shutdown).await {
+                tracing::error!(error = %e, "the MCP HTTP server failed");
+            }
+        });
+    }
     if config.handle_signals {
         tasks.spawn(signals(
             Stopper::new(&shutdown, &reason),
@@ -241,6 +274,7 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     stop_tasks.cancel();
     while tasks.join_next().await.is_some() {}
     cancel_jobs(&host).await;
+    dispatcher_mcp::client::shutdown(host.registry()).await;
     if let Err(e) = fs::remove_file(&socket)
         && e.kind() != io::ErrorKind::NotFound
     {
@@ -251,17 +285,72 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     served.map_err(DaemonError::Serve)
 }
 
-/// Builds a multi-threaded tokio runtime and a default [`Host`] on it, then
-/// runs the daemon. For `dispatch daemon run`.
+/// Checks the address, loads (or creates) the token and binds. Logs the
+/// bound address, which tests and scripts read when binding port 0.
+async fn bind_mcp_http(
+    mcp: &McpHttpConfig,
+) -> Result<(tokio::net::TcpListener, String), DaemonError> {
+    dispatcher_mcp::http::check_loopback(mcp.bind).map_err(DaemonError::McpHttp)?;
+    let token = mcp_http::load_or_create_token(&mcp.token_file).map_err(|e| {
+        DaemonError::McpHttp(format!(
+            "cannot read or create the token file {}: {e}",
+            mcp.token_file.display()
+        ))
+    })?;
+    let listener = tokio::net::TcpListener::bind(mcp.bind)
+        .await
+        .map_err(|e| DaemonError::McpHttp(format!("cannot listen on {}: {e}", mcp.bind)))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| DaemonError::McpHttp(e.to_string()))?;
+    tracing::info!(
+        %addr,
+        url = %dispatcher_mcp::http::url(addr),
+        token_file = %mcp.token_file.display(),
+        "mcp http listening"
+    );
+    Ok((listener, token))
+}
+
+/// The host every daemon runs: interactive approvals, the JSONL audit log at
+/// `dispatcher_host::default_audit_path`, and MCP clients for the servers in
+/// `mcp.toml`. Callers may still adjust it (the CLI swaps the secret store
+/// for tests) before building; keeping one builder stops daemon variants
+/// from drifting apart.
+pub fn daemon_host_builder(handle: tokio::runtime::Handle) -> HostBuilder {
+    let builder = Host::builder()
+        .with_handle(handle)
+        .approvals(ApprovalMode::Interactive)
+        .mcp_clients(true);
+    match FileAudit::open_default() {
+        Ok(audit) => {
+            tracing::info!(path = %audit.path().display(), "auditing agent and MCP invocations");
+            builder.audit(audit)
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot open the audit log; auditing is off");
+            builder
+        }
+    }
+}
+
+/// Builds a multi-threaded tokio runtime and a [`daemon_host_builder`] host
+/// on it, then runs the daemon. For `dispatch daemon run`.
 pub fn run_blocking(config: DaemonConfig) -> Result<(), DaemonError> {
+    run_blocking_with(config, |builder| builder)
+}
+
+/// [`run_blocking`], letting the caller adjust the daemon host builder first.
+pub fn run_blocking_with(
+    config: DaemonConfig,
+    adjust: impl FnOnce(HostBuilder) -> HostBuilder,
+) -> Result<(), DaemonError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("dispatcher-daemon")
         .build()
         .map_err(DaemonError::Runtime)?;
-    let host = Host::builder()
-        .with_handle(runtime.handle().clone())
-        .build()?;
+    let host = adjust(daemon_host_builder(runtime.handle().clone())).build()?;
     let result = runtime.block_on(run(config, host));
     // Blocking tasks (a slow reload) must not hold up exit forever.
     runtime.shutdown_timeout(Duration::from_secs(1));

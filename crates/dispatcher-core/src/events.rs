@@ -7,7 +7,9 @@
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::action::{Caller, ErrorCode, JobId, JobStatus, LogLevel};
+use serde_json::Value;
+
+use crate::action::{ApprovalOutcome, Caller, ErrorCode, JobId, JobStatus, LogLevel};
 
 /// Capacity of the broadcast channel. A subscriber that falls this far behind
 /// gets `RecvError::Lagged` and should resynchronize from the source of truth.
@@ -32,6 +34,13 @@ pub enum Event {
         id: String,
         caller: Caller,
         code: ErrorCode,
+    },
+    /// Runtime actions were added, removed or changed (MCP client tools;
+    /// `Registry::register_runtime` and friends). Re-fetch the action list.
+    /// A changed action is listed under both `removed` and `added`.
+    ActionsChanged {
+        added: Vec<String>,
+        removed: Vec<String>,
     },
     /// A workspace was opened (not emitted when an already open workspace is
     /// opened again).
@@ -93,6 +102,61 @@ pub enum Event {
         status: JobStatus,
         /// Set when the job failed or was cancelled.
         error_code: Option<ErrorCode>,
+    },
+    /// An invocation is waiting for the user's approval. Answer it with
+    /// `approval.respond { approval_id, decision }`; `approval.list` shows
+    /// every pending one.
+    ApprovalRequested {
+        approval_id: String,
+        /// Who wants to run the action.
+        caller: Caller,
+        /// The action id.
+        action: String,
+        /// One line for the user, from the policy.
+        summary: String,
+        /// The input, with credentials masked.
+        input: Value,
+        /// Unix milliseconds.
+        created_ms: u64,
+        /// Unix milliseconds; denied as expired after this.
+        expires_ms: u64,
+    },
+    /// A pending approval ended: answered, expired or cancelled.
+    ApprovalResolved {
+        approval_id: String,
+        /// Who wanted to run the action.
+        caller: Caller,
+        action: String,
+        decision: ApprovalOutcome,
+        /// Who answered; `None` when it expired or was cancelled.
+        by: Option<Caller>,
+        /// The responder's reason, or why it ended without an answer.
+        reason: Option<String>,
+    },
+    /// The built-in agent streamed answer text (`agent.run`).
+    AgentDelta { session: String, text: String },
+    /// The agent streamed a progress update between tool calls (never its
+    /// hidden reasoning).
+    AgentThinking { session: String, text: String },
+    /// The agent is calling an action. `input` is redacted.
+    AgentToolCall {
+        session: String,
+        call_id: String,
+        action: String,
+        input: Value,
+    },
+    /// An agent tool call finished; `summary` is a short, redacted line.
+    AgentToolResult {
+        session: String,
+        call_id: String,
+        ok: bool,
+        summary: String,
+    },
+    /// An `agent.run` ended (`end_turn`, `refusal`, `max_tokens`,
+    /// `max_iterations`, `cancelled`, `error`, ...).
+    AgentFinished {
+        session: String,
+        stop_reason: String,
     },
 }
 
@@ -180,5 +244,55 @@ mod tests {
         );
         let back: Event = serde_json::from_value(serde_json::to_value(&event).unwrap()).unwrap();
         assert_eq!(back, event);
+    }
+
+    #[test]
+    fn approval_events_round_trip() {
+        let requested = Event::ApprovalRequested {
+            approval_id: "a1".into(),
+            caller: Caller::Mcp {
+                client: "claude".into(),
+            },
+            action: "request.send".into(),
+            summary: "MCP client wants to send".into(),
+            input: json!({"id": "health", "token": "••••"}),
+            created_ms: 1,
+            expires_ms: 2,
+        };
+        let value = serde_json::to_value(&requested).unwrap();
+        assert_eq!(value["type"], "approval_requested");
+        assert_eq!(value["caller"], json!({"kind": "mcp", "client": "claude"}));
+        let back: Event = serde_json::from_value(value).unwrap();
+        assert_eq!(back, requested);
+
+        let resolved = Event::ApprovalResolved {
+            approval_id: "a1".into(),
+            caller: Caller::Mcp {
+                client: "claude".into(),
+            },
+            action: "request.send".into(),
+            decision: ApprovalOutcome::AllowSession,
+            by: Some(Caller::Ui { client: "w".into() }),
+            reason: None,
+        };
+        let value = serde_json::to_value(&resolved).unwrap();
+        assert_eq!(value["type"], "approval_resolved");
+        assert_eq!(value["decision"], "allow_session");
+        assert_eq!(value["by"], json!({"kind": "ui", "client": "w"}));
+        let back: Event = serde_json::from_value(value).unwrap();
+        assert_eq!(back, resolved);
+
+        let expired = Event::ApprovalResolved {
+            approval_id: "a2".into(),
+            caller: Caller::Agent {
+                session: "s".into(),
+            },
+            action: "request.create".into(),
+            decision: ApprovalOutcome::Expired,
+            by: None,
+            reason: Some("expired".into()),
+        };
+        let back: Event = serde_json::from_value(serde_json::to_value(&expired).unwrap()).unwrap();
+        assert_eq!(back, expired);
     }
 }

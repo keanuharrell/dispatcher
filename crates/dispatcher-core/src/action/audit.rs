@@ -18,7 +18,7 @@ pub struct AuditRecord {
     pub action: String,
     /// The input exactly as the caller sent it. The registry does not redact
     /// it; a sink that persists records is responsible for dropping or masking
-    /// sensitive fields before writing them.
+    /// sensitive fields before writing them, e.g. with [`redact`](super::redact).
     pub input: Value,
     pub outcome: AuditOutcome,
     pub duration_ms: u64,

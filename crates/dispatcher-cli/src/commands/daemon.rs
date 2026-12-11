@@ -1,16 +1,19 @@
 //! `dispatch daemon run|start|stop|status`.
 
 use std::fmt;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Args, Subcommand};
-use dispatcher_daemon::{DaemonConfig, LogTarget, init_logging, run_blocking};
+use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging, run_blocking};
+use dispatcher_host::SecretStoreChoice;
 use dispatcher_protocol::{DaemonStatus, prepare_socket_dir};
 use tracing::level_filters::LevelFilter;
 
+use crate::backend::secrets_from_env;
 use crate::cli::GlobalArgs;
 use crate::commands::block_on;
 use crate::daemon_spawn::{SpawnOptions, connect, connect_or_start};
@@ -48,6 +51,18 @@ pub struct RunArgs {
     /// `daemon start`).
     #[arg(long, hide = true)]
     pub detached: bool,
+    /// Also serve MCP over streamable HTTP on this loopback address
+    /// (default 127.0.0.1:7377; port 0 picks one, logged as `mcp http
+    /// listening`). Clients need the bearer token in `mcp-token` next to the
+    /// socket; `dispatch mcp config --http` prints it. Implies
+    /// `--idle-timeout never` unless given.
+    #[arg(
+        long,
+        value_name = "ADDR",
+        num_args = 0..=1,
+        default_missing_value = "127.0.0.1:7377"
+    )]
+    pub mcp_http: Option<SocketAddr>,
 }
 
 #[derive(Debug, Args)]
@@ -103,6 +118,12 @@ pub fn run(global: &GlobalArgs, args: &DaemonArgs) -> anyhow::Result<Code> {
 
 fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow::Result<Code> {
     let mut config = DaemonConfig::new(socket);
+    if let Some(bind) = args.mcp_http {
+        config.mcp_http = Some(McpHttpConfig::new(bind, socket));
+        // HTTP clients don't hold a connection, so the idle timer can't see
+        // them: keep serving.
+        config.idle_timeout = None;
+    }
     if let Some(idle) = args.idle_timeout {
         config.idle_timeout = idle.0;
     }
@@ -117,10 +138,20 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     }
     // Errors are printed by `crate::run`; a detached daemon's stderr is its
     // log file, so they land there too.
-    match run_blocking(config) {
-        Ok(()) => Ok(Code::OK),
-        Err(e) => Err(e.into()),
+    match secrets_from_env()? {
+        None => run_blocking(config)?,
+        Some(secrets) => run_with_secrets(config, secrets)?,
     }
+    Ok(Code::OK)
+}
+
+/// `run_blocking` with another secret store (`DISPATCHER_SECRETS=env` or
+/// `memory`), so tests and CI daemons never touch the keychain. Everything
+/// else comes from `dispatcher_daemon::daemon_host_builder`.
+fn run_with_secrets(config: DaemonConfig, secrets: SecretStoreChoice) -> anyhow::Result<()> {
+    Ok(dispatcher_daemon::run_blocking_with(config, |builder| {
+        builder.secrets(secrets)
+    })?)
 }
 
 async fn start_daemon(

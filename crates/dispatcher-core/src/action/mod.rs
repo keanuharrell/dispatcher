@@ -18,12 +18,14 @@
 //! `"type": "object"`, as MCP requires for a tool's `inputSchema`; registration
 //! rejects anything else.
 
+mod approval;
 mod audit;
 mod context;
 mod error;
 mod id;
 mod jobs;
 mod policy;
+mod redact;
 mod registry;
 
 use std::sync::Arc;
@@ -36,13 +38,23 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use approval::{
+    ApprovalBroker, ApprovalDecision, ApprovalOutcome, BrokerMode, DEFAULT_APPROVAL_TIMEOUT,
+    NO_RESPONDER_MESSAGE, PendingApproval, SessionGrant, ThreadTimer, Timer,
+};
 pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};
 pub use error::{ActionError, ErrorCode, RegistryError};
 pub use id::{ActionId, InvalidActionId};
 pub(crate) use jobs::time_ordered_id;
 pub use jobs::{Job, JobId, JobManager, JobState, JobStatus, LogLevel, ProgressUpdate, Spawner};
-pub use policy::{AllowAll, ApprovalPolicy, Decision, DefaultPolicy};
+pub use policy::{
+    AllowAll, ApprovalPolicy, Decision, DefaultPolicy, InteractivePolicy, PolicyFileError,
+    PolicyRule, RuleDecision, glob_matches,
+};
+pub use redact::{
+    REDACTED, SENSITIVE_ACTION_PREFIXES, is_sensitive_key, redact, redact_action_input,
+};
 pub use registry::{Invocation, Registry, RegistryBuilder};
 
 /// How far an action's effects reach. Serialized in `snake_case`.

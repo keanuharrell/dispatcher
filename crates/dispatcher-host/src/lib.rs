@@ -24,14 +24,31 @@
 //!   `cx.service::<Arc<dyn SecretStore>>()`.
 //! - `Arc<dyn Entitlements>`: the entitlement source (open source:
 //!   `AllFeatures`).
+//! - `ApprovalBroker`: answers the policy's `Ask`, according to the
+//!   [`ApprovalMode`] (absent when disabled).
+//! - `dispatcher_agent::AgentRuntime` (unless `.agent(false)`): the built-in
+//!   agent's state, bound to the registry after it is built.
+//!
+//! # Approvals and audit (ARCHITECTURE.md §8b)
+//!
+//! The default policy is `InteractivePolicy` with the user's rules from
+//! [`policy_file_path`]. Embedded hosts deny prompts at once
+//! ([`ApprovalMode::NoResponder`]); the daemon waits for `approval.respond`
+//! ([`ApprovalMode::Interactive`]) and records agent and MCP invocations
+//! with [`FileAudit`].
 //!
 //! # Logging
 //!
 //! The host logs through `tracing`; binaries install a subscriber.
 
+mod audit;
 mod backend;
 mod host;
 pub mod keychain;
 
-pub use host::{Host, HostBuilder, HostError, SecretStoreChoice, TokioSpawner};
+pub use audit::{DEFAULT_AUDIT_MAX_BYTES, FileAudit, default_audit_path, state_dir};
+pub use host::{
+    ApprovalMode, Host, HostBuilder, HostError, SecretStoreChoice, TokioSpawner, load_policy,
+    policy_file_path,
+};
 pub use keychain::{KeychainSecretStore, default_secret_store};

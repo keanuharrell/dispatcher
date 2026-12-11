@@ -12,13 +12,14 @@ use dispatcher_core::action::{
     Action, ActionContext, ActionError, AuditRecord, AuditSink, Caller, CancellationToken,
     ErrorCode, Invocation, JobState, JobStatus, RegistryError,
 };
+use dispatcher_core::action::{InteractivePolicy, REDACTED};
 use dispatcher_core::actions::{OpenWorkspace, OpenWorkspaceInput};
 use dispatcher_core::entitlements::Entitlements;
 use dispatcher_core::events::Event;
 use dispatcher_core::model::SendMode;
 use dispatcher_core::secrets::{MemorySecretStore, SecretKey, SecretStore};
 use dispatcher_core::transport::Transports;
-use dispatcher_host::{Host, HostBuilder};
+use dispatcher_host::{ApprovalMode, FileAudit, Host, HostBuilder};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use schemars::JsonSchema;
@@ -332,6 +333,13 @@ fn http_can_be_disabled() {
 }
 
 #[test]
+fn agent_actions_are_registered_and_can_be_disabled() {
+    let has_agent = |host: &Host| host.specs().iter().any(|s| s.id.as_str() == "agent.run");
+    assert!(has_agent(&memory_host().build().unwrap()));
+    assert!(!has_agent(&memory_host().agent(false).build().unwrap()));
+}
+
+#[test]
 fn specs_list_the_core_actions() {
     let host = memory_host().build().unwrap();
     let ids: Vec<String> = host
@@ -426,4 +434,149 @@ async fn request_send_uses_the_host_secret_store() {
         .await
         .unwrap();
     assert_eq!(out["status"], 200);
+}
+
+// ---- approvals and audit ----
+
+/// A `write` action, so agents and MCP clients are asked.
+struct Touch;
+
+impl Action for Touch {
+    const ID: &'static str = "test.touch";
+    const TITLE: &'static str = "Touch";
+    const DESCRIPTION: &'static str = "Changes nothing, but says it writes.";
+    const SIDE_EFFECT: dispatcher_core::action::SideEffect =
+        dispatcher_core::action::SideEffect::Write;
+    type Input = TouchInput;
+    type Output = Empty;
+
+    fn run(
+        &self,
+        _cx: ActionContext,
+        _input: TouchInput,
+    ) -> BoxFuture<'static, Result<Empty, ActionError>> {
+        futures::future::ready(Ok(Empty {})).boxed()
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct TouchInput {
+    note: String,
+    token: String,
+}
+
+fn approvals_host(mode: ApprovalMode) -> HostBuilder {
+    memory_host()
+        .policy(InteractivePolicy::new())
+        .approvals(mode)
+        .module(|b| -> Result<(), RegistryError> {
+            b.register(Touch)?;
+            Ok(())
+        })
+}
+
+fn mcp() -> Caller {
+    Caller::Mcp {
+        client: "claude".into(),
+    }
+}
+
+fn touch(caller: Caller) -> Invocation {
+    Invocation::new("test.touch", json!({"note": "x", "token": "t0k"}), caller)
+}
+
+#[test]
+fn embedded_default_denies_prompts_at_once() {
+    let host = approvals_host(ApprovalMode::default()).build().unwrap();
+    let err = futures::executor::block_on(host.invoke(touch(mcp()))).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(
+        err.message.contains("dispatch approvals"),
+        "{}",
+        err.message
+    );
+    // The user's own clients aren't asked.
+    futures::executor::block_on(host.invoke(touch(caller()))).unwrap();
+}
+
+#[test]
+fn disabled_approvals_keep_approval_required() {
+    let host = approvals_host(ApprovalMode::Disabled).build().unwrap();
+    assert!(host.approvals().is_none());
+    let err = futures::executor::block_on(host.invoke(touch(mcp()))).unwrap_err();
+    assert_eq!(err.code, ErrorCode::ApprovalRequired);
+}
+
+/// Shares one `FileAudit` between the host and the test.
+struct SharedAudit(Arc<FileAudit>);
+
+impl AuditSink for SharedAudit {
+    fn record(&self, record: &AuditRecord) {
+        self.0.record(record);
+    }
+}
+
+#[test]
+fn interactive_approval_with_audit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.jsonl");
+    let audit = Arc::new(FileAudit::open(&path).unwrap());
+    let host = approvals_host(ApprovalMode::Interactive)
+        .audit(SharedAudit(Arc::clone(&audit)))
+        .build()
+        .unwrap();
+    let mut rx = host.subscribe();
+    let waiting = host.invoke(touch(mcp()));
+    let event = wait_for(&mut rx, |e| matches!(e, Event::ApprovalRequested { .. }));
+    let Event::ApprovalRequested {
+        approval_id, input, ..
+    } = event
+    else {
+        unreachable!()
+    };
+    assert_eq!(input["token"], REDACTED);
+    let ui = Caller::Ui { client: "w".into() };
+    futures::executor::block_on(host.invoke(Invocation::new(
+        "approval.respond",
+        json!({"approval_id": approval_id, "decision": "allow_once"}),
+        ui,
+    )))
+    .unwrap();
+    futures::executor::block_on(waiting).unwrap();
+
+    audit.flush();
+    let lines: Vec<Value> = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    // The approver's call and the call it unblocks finish on separate tasks,
+    // so their records can land in either order.
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let by_action = |action: &str| {
+        lines
+            .iter()
+            .find(|l| l["action"] == action)
+            .unwrap_or_else(|| panic!("no audit record for {action}: {lines:?}"))
+    };
+    let respond = by_action("approval.respond");
+    let touch = by_action("test.touch");
+    assert_eq!(respond["caller"]["kind"], "ui");
+    assert_eq!(touch["caller"]["kind"], "mcp");
+    assert_eq!(touch["input"]["token"], REDACTED);
+    assert_eq!(touch["outcome"]["status"], "completed");
+}
+
+#[test]
+fn interactive_approvals_expire_on_the_host_timer() {
+    let host = approvals_host(ApprovalMode::Interactive)
+        .approval_timeout(Duration::from_millis(50))
+        .build()
+        .unwrap();
+    let started = Instant::now();
+    let err = futures::executor::block_on(host.invoke(touch(mcp()))).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(err.message.contains("expired"), "{}", err.message);
+    assert!(started.elapsed() < TIMEOUT);
+    assert!(host.approvals().unwrap().pending().is_empty());
 }
