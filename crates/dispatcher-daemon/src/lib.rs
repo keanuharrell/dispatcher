@@ -199,6 +199,18 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
         None => None,
     };
 
+    // The browser bridge, in the same private directory, before the daemon
+    // socket: once the daemon answers, the bridge is ready. Failing to
+    // serve it (a socket path too long) only disables the browser features.
+    let bridge = match dispatcher_browser::serve(host.registry(), &socket) {
+        Some(Ok(server)) => Some(server),
+        Some(Err(e)) => {
+            tracing::warn!(error = %e, "cannot serve the browser bridge; the extension can't connect");
+            None
+        }
+        None => None,
+    };
+
     // We hold the lock, so a socket file here belongs to a daemon that died.
     if fs::symlink_metadata(&socket).is_ok() {
         tracing::info!(socket = %socket.display(), "removing stale socket");
@@ -221,17 +233,6 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
         idle_timeout = ?config.idle_timeout,
         "daemon listening"
     );
-
-    // The browser bridge, in the same private directory. Failing to serve
-    // it (a socket path too long) only disables the browser features.
-    let bridge = match dispatcher_browser::serve(host.registry(), &socket) {
-        Some(Ok(server)) => Some(server),
-        Some(Err(e)) => {
-            tracing::warn!(error = %e, "cannot serve the browser bridge; the extension can't connect");
-            None
-        }
-        None => None,
-    };
 
     let shutdown = CancellationToken::new();
     let reason: Arc<OnceLock<&'static str>> = Arc::default();
