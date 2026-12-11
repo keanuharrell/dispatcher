@@ -95,6 +95,7 @@ type Module = Box<dyn FnOnce(&mut RegistryBuilder) -> Result<(), RegistryError> 
 
 /// Configures a [`Host`]. The default is what the CLI and app use: the core
 /// actions, the direct HTTP transport, the built-in agent (`agent.*`), the
+/// AI module (`prompt.*`, `eval.*`), the
 /// keychain-then-env secret store,
 /// `InteractivePolicy` with the user's policy file ([`load_policy`]),
 /// [`ApprovalMode::NoResponder`], no audit sink, `AllFeatures`, and an owned
@@ -110,6 +111,7 @@ pub struct HostBuilder {
     worker_threads: Option<usize>,
     http: bool,
     agent: bool,
+    ai: bool,
     /// `Some` when MCP clients are enabled.
     mcp_clients: Option<McpClientOptions>,
     modules: Vec<Module>,
@@ -128,6 +130,7 @@ impl Default for HostBuilder {
             worker_threads: None,
             http: true,
             agent: true,
+            ai: true,
             mcp_clients: None,
             modules: Vec::new(),
         }
@@ -146,6 +149,7 @@ impl fmt::Debug for HostBuilder {
             .field("worker_threads", &self.worker_threads)
             .field("http", &self.http)
             .field("agent", &self.agent)
+            .field("ai", &self.ai)
             .field("mcp_clients", &self.mcp_clients)
             .field("modules", &self.modules.len())
             .finish_non_exhaustive()
@@ -247,6 +251,14 @@ impl HostBuilder {
         self
     }
 
+    /// Whether to register the AI module's `prompt.*` and `eval.*` actions
+    /// (default: `true`; ARCHITECTURE.md §8c).
+    #[must_use]
+    pub fn ai(mut self, enabled: bool) -> Self {
+        self.ai = enabled;
+        self
+    }
+
     /// Whether to connect to the external MCP servers in `mcp.toml` and
     /// register their tools as `mcp.<server>.<tool>` actions, plus
     /// `mcp.servers`, `mcp.reload` and `mcp.server_tools` (default: `false`;
@@ -337,6 +349,9 @@ impl HostBuilder {
         if self.agent {
             dispatcher_agent::register(&mut builder)?;
         }
+        if self.ai {
+            dispatcher_ai::register(&mut builder)?;
+        }
         if let Some(options) = self.mcp_clients {
             dispatcher_mcp::client::register(&mut builder, options)?;
         }
@@ -347,6 +362,8 @@ impl HostBuilder {
         // The agent runs its tools through the registry; a no-op unless an
         // agent module was registered.
         dispatcher_agent::bind(&registry, Arc::new(TokioSpawner(runtime.handle.clone())));
+        // Prompt tools bound to actions run through the registry too.
+        dispatcher_ai::bind(&registry, Arc::new(TokioSpawner(runtime.handle.clone())));
         // Starts connecting to MCP servers in the background; a no-op unless
         // MCP clients are enabled.
         dispatcher_mcp::client::bind(&registry, runtime.handle.clone());

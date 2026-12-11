@@ -1682,6 +1682,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "dispatcher-ai"
+version = "0.1.0"
+dependencies = [
+ "dispatcher-agent",
+ "dispatcher-core",
+ "dispatcher-protocol",
+ "futures",
+ "indexmap",
+ "jsonschema",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
 name = "dispatcher-app"
 version = "0.1.0"
 dependencies = [
@@ -1783,6 +1805,7 @@ dependencies = [
  "apple-native-keyring-store",
  "dirs",
  "dispatcher-agent",
+ "dispatcher-ai",
  "dispatcher-core",
  "dispatcher-http",
  "dispatcher-mcp",
