@@ -1466,7 +1466,7 @@ cost money to run or serve teams:
 ## 12. Website and generated docs
 
 The website, dispatche.rs, is a static Astro + Starlight site in `site/`
-(pnpm, TypeScript strict). Hosting (Cloudflare) is not set up yet.
+(pnpm, TypeScript strict), served from Cloudflare Workers static assets.
 
 - **Reference pages come from the code, so they can't go stale.** The hidden
   `dispatch docs export --out DIR` (`dispatcher-cli/src/commands/docs.rs`)
@@ -1518,3 +1518,30 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
   Code stylesheet link after a config change. Delete `site/.astro` and
   `site/node_modules/.astro` if code blocks lose their styling locally; CI
   always builds clean.
+- **Status text** (landing page, introduction) lives in
+  `site/src/data/status.json`. Update it there when a milestone moves.
+- **Pull request CI.** GitHub runs no `pull_request` workflows while a pull
+  request has merge conflicts with its base, so a branch that has drifted
+  from its base shows no checks at all. Merge the base in to get CI back.
+- **Deployment.** `site/wrangler.jsonc` deploys `site/dist/` as the Worker
+  `dispatche-rs` (static assets only, no Worker code). Unknown paths serve
+  `404.html` with a 404 status. `site/public/_headers` caches `/_astro/*`
+  for a year (`immutable`, the file names are content hashes) and
+  `/schema/*` for five minutes, with CORS open so editors can fetch the
+  schemas. The `deploy` job in `site.yml` runs on pushes to `main` only, and
+  skips with a notice unless both secrets below exist. One-time setup, in
+  the Cloudflare dashboard and the GitHub repository settings:
+  1. Cloudflare dashboard, My Profile, API Tokens: create a token from the
+     "Edit Cloudflare Workers" template, scoped to the account that will host
+     the site (and the `dispatche.rs` zone).
+  2. GitHub, Settings, Secrets and variables, Actions: add
+     `CLOUDFLARE_API_TOKEN` (the token) and `CLOUDFLARE_ACCOUNT_ID` (shown on
+     the account's Workers overview page).
+  3. Push to `main` (or re-run the workflow) so the first deploy creates the
+     `dispatche-rs` Worker.
+  4. Cloudflare dashboard, Workers & Pages, `dispatche-rs`, Settings, Domains
+     & Routes: add the custom domain `dispatche.rs` (the zone must be on the
+     same account; Cloudflare creates the DNS record and certificate).
+     Optionally add `www.dispatche.rs` and redirect it to the apex.
+  To deploy by hand instead: `cd site && pnpm build && pnpm run deploy`
+  (after `npx wrangler login`).
