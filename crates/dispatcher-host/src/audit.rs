@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 
-use dispatcher_core::action::{AuditRecord, AuditSink, Caller, redact};
+use dispatcher_core::action::{AuditRecord, AuditSink, Caller, redact_action_input};
 
 /// Rotate the audit file once it would grow past this many bytes.
 pub const DEFAULT_AUDIT_MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -35,7 +35,7 @@ enum Msg {
 /// - every invocation by an `Agent` or `Mcp` caller;
 /// - every `approval.respond` call, whoever makes it.
 ///
-/// Inputs are [redacted](redact) first. Writes happen on a background
+/// Inputs are [redacted](redact_action_input) first. Writes happen on a background
 /// thread, so [`record`](AuditSink::record) never blocks on disk. When the
 /// file would pass its size limit (default [`DEFAULT_AUDIT_MAX_BYTES`]) it is
 /// renamed to `<name>.1`, replacing an older one, and a new file is started.
@@ -132,7 +132,7 @@ impl AuditSink for FileAudit {
             return;
         }
         let mut record = record.clone();
-        record.input = redact(&record.input);
+        record.input = redact_action_input(&record.action, &record.input);
         match serde_json::to_string(&record) {
             Ok(line) => {
                 // The writer thread only stops when we are dropped.
@@ -241,6 +241,20 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn secret_inputs_are_masked_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let audit = FileAudit::open(&path).unwrap();
+        let mut rec = record(Caller::Mcp { client: "c".into() }, "secret.set");
+        rec.input = json!({"workspace_id": "providers", "environment": "api-key", "name": "anthropic", "value": "sk-live-1"});
+        audit.record(&rec);
+        audit.flush();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("sk-live-1"), "{text}");
+        assert_eq!(lines(&path)[0]["input"], REDACTED);
     }
 
     #[test]

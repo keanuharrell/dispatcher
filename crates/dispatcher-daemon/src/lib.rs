@@ -21,9 +21,14 @@
 //!    timeout (no clients and no running jobs for [`DaemonConfig::idle_timeout`]).
 //! 5. Stop accepting, cancel in-flight requests (the protocol server does
 //!    this), cancel running jobs, remove the socket file.
+//!
+//! With [`DaemonConfig::mcp_http`] set, the daemon also serves MCP over
+//! streamable HTTP on a loopback address, behind a bearer token
+//! ([`mcp_http`]).
 
 mod lock;
 mod logging;
+pub mod mcp_http;
 mod watcher;
 
 use std::fs;
@@ -43,6 +48,7 @@ use tokio::task::JoinSet;
 
 use crate::lock::{InstanceLock, LockError};
 pub use crate::logging::{LogTarget, MAX_LOG_BYTES, RotatingFile, init_logging};
+pub use crate::mcp_http::{DEFAULT_MCP_HTTP_ADDR, McpHttpConfig, mcp_token_path};
 
 /// Default [`DaemonConfig::idle_timeout`]: 30 minutes.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -72,6 +78,8 @@ pub struct DaemonConfig {
     pub debounce: Duration,
     /// Exit cleanly on SIGINT and SIGTERM. Tests turn this off.
     pub handle_signals: bool,
+    /// Serve MCP over streamable HTTP. `None` (the default): don't.
+    pub mcp_http: Option<McpHttpConfig>,
 }
 
 impl DaemonConfig {
@@ -84,6 +92,7 @@ impl DaemonConfig {
             watch: true,
             debounce: DEFAULT_DEBOUNCE,
             handle_signals: true,
+            mcp_http: None,
         }
     }
 
@@ -150,6 +159,9 @@ pub enum DaemonError {
     Runtime(#[source] io::Error),
     #[error(transparent)]
     Host(#[from] HostError),
+    /// The MCP HTTP endpoint couldn't start (bad address, token file, bind).
+    #[error("cannot serve MCP over HTTP: {0}")]
+    McpHttp(String),
 }
 
 /// Runs the daemon until it is told to stop (signal, `daemon.shutdown`, idle
@@ -171,6 +183,12 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
             });
         }
     };
+    // Before touching the socket, so a bad address fails the start cleanly.
+    let mcp_listener = match &config.mcp_http {
+        Some(mcp) => Some(bind_mcp_http(mcp).await?),
+        None => None,
+    };
+
     // We hold the lock, so a socket file here belongs to a daemon that died.
     if fs::symlink_metadata(&socket).is_ok() {
         tracing::info!(socket = %socket.display(), "removing stale socket");
@@ -220,6 +238,16 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
             stop_tasks.clone(),
         ));
     }
+    if let Some((listener, token)) = mcp_listener {
+        let backend: Arc<dyn Backend> = Arc::new(host.clone());
+        let stop = stop_tasks.clone();
+        tasks.spawn(async move {
+            let shutdown = async move { stop.cancelled().await };
+            if let Err(e) = dispatcher_mcp::http::serve(listener, backend, token, shutdown).await {
+                tracing::error!(error = %e, "the MCP HTTP server failed");
+            }
+        });
+    }
     if config.handle_signals {
         tasks.spawn(signals(
             Stopper::new(&shutdown, &reason),
@@ -249,6 +277,33 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     drop(lock);
     tracing::info!("daemon stopped");
     served.map_err(DaemonError::Serve)
+}
+
+/// Checks the address, loads (or creates) the token and binds. Logs the
+/// bound address, which tests and scripts read when binding port 0.
+async fn bind_mcp_http(
+    mcp: &McpHttpConfig,
+) -> Result<(tokio::net::TcpListener, String), DaemonError> {
+    dispatcher_mcp::http::check_loopback(mcp.bind).map_err(DaemonError::McpHttp)?;
+    let token = mcp_http::load_or_create_token(&mcp.token_file).map_err(|e| {
+        DaemonError::McpHttp(format!(
+            "cannot read or create the token file {}: {e}",
+            mcp.token_file.display()
+        ))
+    })?;
+    let listener = tokio::net::TcpListener::bind(mcp.bind)
+        .await
+        .map_err(|e| DaemonError::McpHttp(format!("cannot listen on {}: {e}", mcp.bind)))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| DaemonError::McpHttp(e.to_string()))?;
+    tracing::info!(
+        %addr,
+        url = %dispatcher_mcp::http::url(addr),
+        token_file = %mcp.token_file.display(),
+        "mcp http listening"
+    );
+    Ok((listener, token))
 }
 
 /// Builds a multi-threaded tokio runtime and a [`Host`] on it (interactive

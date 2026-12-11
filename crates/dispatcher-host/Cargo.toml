@@ -13,6 +13,7 @@ keywords = ["http-client", "api", "keychain"]
 categories = ["development-tools"]
 
 [dependencies]
+dispatcher-agent = { path = "../dispatcher-agent" }
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-http = { path = "../dispatcher-http" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }

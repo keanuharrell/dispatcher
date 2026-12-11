@@ -15,6 +15,7 @@ mod approval;
 mod patch;
 mod request;
 mod response;
+mod secret;
 mod send;
 mod workspace;
 
@@ -36,6 +37,9 @@ pub use request::{
 pub use response::{
     BodyEncoding, BodyMode, DEFAULT_MAX_BODY_BYTES, GetResponse, GetResponseInput, ResponseView,
 };
+pub use secret::{
+    DeleteSecret, DeleteSecretInput, DeleteSecretOutput, SetSecret, SetSecretInput, SetSecretOutput,
+};
 pub use send::{SendRequest, SendRequestInput, SendRequestOutput};
 pub use workspace::{
     EnvironmentSummary, ListWorkspaces, ListWorkspacesInput, ListWorkspacesOutput, OpenWorkspace,
@@ -53,7 +57,7 @@ use crate::transport::Transports;
 /// Installs the [`Workspaces`], [`ResponseStore`], [`Transports`] and secret
 /// store services (keeping any the host already inserted, e.g. a store with a
 /// different history limit) and registers the core actions, including the
-/// `approval.*` actions. Those need an
+/// `approval.*` and `secret.*` actions. The `approval.*` ones need an
 /// [`ApprovalBroker`](crate::action::ApprovalBroker) service, which is not
 /// installed here (without one they fail with `unsupported`).
 ///
@@ -89,7 +93,9 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(ListApprovals)?
         .register(RespondApproval)?
         .register(ListGrants)?
-        .register(RevokeGrant)?;
+        .register(RevokeGrant)?
+        .register(SetSecret)?
+        .register(DeleteSecret)?;
     Ok(())
 }
 

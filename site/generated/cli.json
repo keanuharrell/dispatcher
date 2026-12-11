@@ -523,6 +523,24 @@
               "value_names": [
                 "SECS|never"
               ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also serve MCP over streamable HTTP on this loopback address (default 127.0.0.1:7377; port 0 picks one, logged as `mcp http listening`). Clients need the bearer token in `mcp-token` next to the socket; `dispatch mcp config --http` prints it. Implies `--idle-timeout never` unless given",
+              "id": "mcp_http",
+              "long": "mcp-http",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ADDR"
+              ]
             }
           ],
           "long_about": null,
@@ -591,6 +609,605 @@
           "long_about": null,
           "name": "status",
           "path": "dispatch daemon status",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Serve Dispatcher's actions to MCP clients over stdio, or print client config (`mcp config`)",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "mcp",
+      "path": "dispatch mcp",
+      "subcommands": [
+        {
+          "about": "Print a config snippet for an MCP client",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "generic"
+              ],
+              "env": null,
+              "global": false,
+              "help": "The MCP client to configure",
+              "id": "client",
+              "long": "client",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "claude-code"
+                },
+                {
+                  "help": null,
+                  "name": "claude-desktop"
+                },
+                {
+                  "help": null,
+                  "name": "cursor"
+                },
+                {
+                  "help": null,
+                  "name": "generic"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "CLIENT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Use the daemon's streamable HTTP endpoint (start it with `dispatch daemon run --mcp-http`) instead of stdio",
+              "id": "http",
+              "long": "http",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [
+                "127.0.0.1:7377"
+              ],
+              "env": null,
+              "global": false,
+              "help": "The daemon's MCP HTTP address, with --http",
+              "id": "addr",
+              "long": "addr",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ADDR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "config",
+          "path": "dispatch mcp config",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Ask the built-in agent (one prompt, stdin, or a REPL); manage its credentials and sessions",
+      "after_help": "Modes:\n  dispatch agent \"PROMPT\"      one turn, then exit\n  echo PROMPT | dispatch agent  the prompt from stdin (also `dispatch agent -`)\n  dispatch agent               a REPL on a terminal: `\\` at the end of a line\n                               continues it, /new starts a new session, /exit quits\n\nApprovals:\n  Write and network actions the agent calls wait for your approval. On a\n  terminal you are asked inline; otherwise approve in the Dispatcher app or\n  with `dispatch approvals`. The agent uses the daemon (started if needed);\n  with --no-daemon this process answers its own approvals, and without a\n  terminal they are denied.\n\nCredentials (first found wins):\n  1. the keychain: `dispatch agent login`\n  2. ANTHROPIC_API_KEY (OPENAI_API_KEY for --provider openai)\n  3. `ant auth login` (the Anthropic CLI, if `ant` is on PATH)\n  `dispatch agent status` shows which one would be used.\n\nExit codes:\n  0    the turn ended normally (end_turn)\n  1    refusal, max_tokens, max_iterations, or a failed run\n  2    usage error, or no credentials\n  130  cancelled with Ctrl-C",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The prompt. `-` reads it from stdin (so does piping into stdin); omit it on a terminal for a REPL",
+          "id": "prompt",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "PROMPT"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Continue this session (see `dispatch agent sessions`)",
+          "id": "session",
+          "long": "session",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The model. Default: the configured one (agent.toml)",
+          "id": "model",
+          "long": "model",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODEL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "low | medium | high | xhigh | max",
+          "id": "effort",
+          "long": "effort",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "LEVEL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The provider. Default: the session's, else the configured one",
+          "id": "provider",
+          "long": "provider",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "The Anthropic Messages API",
+              "name": "anthropic"
+            },
+            {
+              "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
+              "name": "openai"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "PROVIDER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace to focus on (or a directory inside it). Default: the workspace containing the current directory, if any",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print only the final `agent.run` output, as JSON, on stdout",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "agent",
+      "path": "dispatch agent",
+      "subcommands": [
+        {
+          "about": "Store a provider API key in the keychain (input hidden)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "anthropic"
+              ],
+              "env": null,
+              "global": false,
+              "help": null,
+              "id": "provider",
+              "long": "provider",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": "The Anthropic Messages API",
+                  "name": "anthropic"
+                },
+                {
+                  "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
+                  "name": "openai"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "PROVIDER"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Read the key from stdin instead of prompting (automatic when stdin is not a terminal)",
+              "id": "stdin",
+              "long": "stdin",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "login",
+          "path": "dispatch agent login",
+          "subcommands": []
+        },
+        {
+          "about": "Remove a stored provider API key from the keychain",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "anthropic"
+              ],
+              "env": null,
+              "global": false,
+              "help": null,
+              "id": "provider",
+              "long": "provider",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": "The Anthropic Messages API",
+                  "name": "anthropic"
+                },
+                {
+                  "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
+                  "name": "openai"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "PROVIDER"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "logout",
+          "path": "dispatch agent logout",
+          "subcommands": []
+        },
+        {
+          "about": "Show which credential the agent would use, without revealing it",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "status",
+          "path": "dispatch agent status",
+          "subcommands": []
+        },
+        {
+          "about": "List agent sessions, most recent first",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "sessions",
+          "path": "dispatch agent sessions",
+          "subcommands": []
+        },
+        {
+          "about": "Print a session's transcript",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The session id",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the transcript as JSON (`agent.session` output)",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "show",
+          "path": "dispatch agent show",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Answer approvals agents and MCP clients are waiting for (needs the daemon)",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "approvals",
+      "path": "dispatch approvals",
+      "subcommands": [
+        {
+          "about": "List pending approvals (the default)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch approvals list",
+          "subcommands": []
+        },
+        {
+          "about": "Prompt for each pending and new approval until Ctrl-C",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "watch",
+          "path": "dispatch approvals watch",
+          "subcommands": []
+        },
+        {
+          "about": "Allow a pending approval",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The approval id (from `list`)",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also allow this caller to run this action without asking, until the daemon restarts",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "allow",
+          "path": "dispatch approvals allow",
+          "subcommands": []
+        },
+        {
+          "about": "Deny a pending approval",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The approval id (from `list`)",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Told to the caller (the agent sees it)",
+              "id": "reason",
+              "long": "reason",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "TEXT"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "deny",
+          "path": "dispatch approvals deny",
+          "subcommands": []
+        },
+        {
+          "about": "List session grants (from `allow --session`)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "grants",
+          "path": "dispatch approvals grants",
+          "subcommands": []
+        },
+        {
+          "about": "Remove a session grant, so the caller is asked again",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The grant id (from `grants`)",
+              "id": "grant_id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "GRANT_ID"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "revoke",
+          "path": "dispatch approvals revoke",
           "subcommands": []
         }
       ]

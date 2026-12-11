@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 
 use super::context::{Caller, CancellationToken};
 use super::error::ActionError;
-use super::redact::redact;
+use super::redact::redact_action_input;
 use super::{ActionSpec, now_ms, time_ordered_id};
 use crate::events::{Event, EventBus};
 
@@ -128,7 +128,7 @@ pub struct PendingApproval {
     /// The policy's prompt, a one-line description for the user.
     pub summary: String,
     /// The invocation input, with credentials masked
-    /// ([`redact`](super::redact)).
+    /// ([`redact_action_input`](super::redact_action_input)).
     pub input: Value,
     /// Unix milliseconds.
     pub created_ms: u64,
@@ -344,7 +344,7 @@ impl ApprovalBroker {
             caller: caller.clone(),
             action: action.to_owned(),
             summary: prompt,
-            input: redact(input),
+            input: redact_action_input(action, input),
             created_ms,
             expires_ms: created_ms.saturating_add(timeout_ms),
         };

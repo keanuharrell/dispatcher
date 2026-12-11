@@ -62,7 +62,8 @@ impl ApprovalPolicy for AllowAll {
 ///
 /// - `Ui` and `Cli` callers may run anything;
 /// - `Agent` and `Mcp` callers may never run `approval.*` actions, whatever
-///   the rules say, so no agent can approve itself;
+///   the rules say, so no agent can approve itself, nor `secret.*` actions,
+///   so no agent can plant or replace a stored credential;
 /// - otherwise the first matching [`PolicyRule`] decides;
 /// - otherwise `read` actions are allowed, and `write` and `external` ones
 ///   are [`Ask`](Decision::Ask)ed.
@@ -179,6 +180,11 @@ impl ApprovalPolicy for InteractivePolicy {
         if id.starts_with("approval.") {
             return Decision::Deny(format!(
                 "{who} cannot run {id}: only you can answer approvals, in the Dispatcher app or with `dispatch approvals`"
+            ));
+        }
+        if id.starts_with("secret.") {
+            return Decision::Deny(format!(
+                "{who} cannot run {id}: only you can change stored secrets, in the Dispatcher app or with `dispatch agent login`"
             ));
         }
         let prompt = || {

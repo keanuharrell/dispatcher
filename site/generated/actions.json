@@ -1,5 +1,817 @@
 [
   {
+    "description": "Returns the agent's default provider, model, effort and limits (agent.toml). Never includes API keys.",
+    "id": "agent.config",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "EmptyInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "config": {
+          "description": "The agent's defaults.",
+          "properties": {
+            "anthropic": {
+              "default": {
+                "base_url": "https://api.anthropic.com",
+                "eager_input_streaming": true,
+                "fallbacks": true,
+                "model": "claude-opus-5-5",
+                "thinking_display": "updates"
+              },
+              "properties": {
+                "base_url": {
+                  "default": "https://api.anthropic.com",
+                  "type": "string"
+                },
+                "eager_input_streaming": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "fallbacks": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "model": {
+                  "default": "claude-opus-5-5",
+                  "type": "string"
+                },
+                "thinking_display": {
+                  "default": "updates",
+                  "description": "`updates` (default) or `omitted`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "model",
+                "base_url",
+                "fallbacks",
+                "thinking_display",
+                "eager_input_streaming"
+              ],
+              "type": "object"
+            },
+            "effort": {
+              "default": "medium",
+              "description": "`output_config.effort` for Anthropic. Default `medium`.",
+              "type": "string"
+            },
+            "max_iterations": {
+              "default": 50,
+              "description": "Model calls per `agent.run` before it stops (a safety backstop).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "openai_compat": {
+              "default": {
+                "base_url": "https://api.openai.com/v1",
+                "model": null
+              },
+              "properties": {
+                "base_url": {
+                  "default": "https://api.openai.com/v1",
+                  "type": "string"
+                },
+                "model": {
+                  "default": null,
+                  "description": "Required to use this provider (no universal default).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "model",
+                "base_url"
+              ],
+              "type": "object"
+            },
+            "provider": {
+              "default": "anthropic",
+              "description": "Which provider runs the agent.",
+              "enum": [
+                "anthropic",
+                "openai_compat"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "provider",
+            "effort",
+            "max_iterations",
+            "anthropic",
+            "openai_compat"
+          ],
+          "type": "object"
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "sessions_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "config",
+        "config_path",
+        "sessions_dir"
+      ],
+      "title": "AgentConfigOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Show Agent Settings"
+  },
+  {
+    "description": "Changes the agent's defaults in agent.toml (provider, model, effort, max_iterations, base URLs, fallbacks), keeping the file's comments. Fields left out are unchanged.",
+    "id": "agent.configure",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "A partial update of the config file (`agent.configure`).",
+      "properties": {
+        "anthropic_base_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "anthropic_fallbacks": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "anthropic_thinking_display": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_iterations": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "Sets the model of `provider` (or of the configured provider).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openai_compat_base_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider": {
+          "description": "Which provider runs the agent.",
+          "enum": [
+            "anthropic",
+            "openai_compat",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ConfigPatch",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "config": {
+          "description": "The agent's defaults.",
+          "properties": {
+            "anthropic": {
+              "default": {
+                "base_url": "https://api.anthropic.com",
+                "eager_input_streaming": true,
+                "fallbacks": true,
+                "model": "claude-opus-5-5",
+                "thinking_display": "updates"
+              },
+              "properties": {
+                "base_url": {
+                  "default": "https://api.anthropic.com",
+                  "type": "string"
+                },
+                "eager_input_streaming": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "fallbacks": {
+                  "default": true,
+                  "type": "boolean"
+                },
+                "model": {
+                  "default": "claude-opus-5-5",
+                  "type": "string"
+                },
+                "thinking_display": {
+                  "default": "updates",
+                  "description": "`updates` (default) or `omitted`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "model",
+                "base_url",
+                "fallbacks",
+                "thinking_display",
+                "eager_input_streaming"
+              ],
+              "type": "object"
+            },
+            "effort": {
+              "default": "medium",
+              "description": "`output_config.effort` for Anthropic. Default `medium`.",
+              "type": "string"
+            },
+            "max_iterations": {
+              "default": 50,
+              "description": "Model calls per `agent.run` before it stops (a safety backstop).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "openai_compat": {
+              "default": {
+                "base_url": "https://api.openai.com/v1",
+                "model": null
+              },
+              "properties": {
+                "base_url": {
+                  "default": "https://api.openai.com/v1",
+                  "type": "string"
+                },
+                "model": {
+                  "default": null,
+                  "description": "Required to use this provider (no universal default).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "model",
+                "base_url"
+              ],
+              "type": "object"
+            },
+            "provider": {
+              "default": "anthropic",
+              "description": "Which provider runs the agent.",
+              "enum": [
+                "anthropic",
+                "openai_compat"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "provider",
+            "effort",
+            "max_iterations",
+            "anthropic",
+            "openai_compat"
+          ],
+          "type": "object"
+        },
+        "config_path": {
+          "type": "string"
+        },
+        "sessions_dir": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "config",
+        "config_path",
+        "sessions_dir"
+      ],
+      "title": "AgentConfigOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Change Agent Settings"
+  },
+  {
+    "description": "Runs the built-in agent on a prompt. It calls Dispatcher actions as tools (write and network actions wait for approval) and streams AgentDelta, AgentThinking, AgentToolCall, AgentToolResult and AgentFinished events. Pass `session` to continue a conversation.",
+    "id": "agent.run",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "effort": {
+          "default": null,
+          "description": "`low` | `medium` | `high` | `xhigh` | `max`. Default: the configured\neffort (Anthropic) or none (OpenAI-compatible).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "default": null,
+          "description": "Default: the configured model of the provider.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "description": "The user's message.",
+          "type": "string"
+        },
+        "provider": {
+          "default": null,
+          "description": "Default: the session's provider, else the configured one.",
+          "enum": [
+            "anthropic",
+            "openai_compat",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "default": null,
+          "description": "Continue this session; omit to start a new one. An unknown id starts\na new session with that id.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "default": null,
+          "description": "Workspace id or path to focus on; passed to the model as a hint.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "title": "AgentRunInput",
+      "type": "object"
+    },
+    "long_running": true,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "final_text": {
+          "description": "The last answer text.",
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "stop_reason": {
+          "description": "`end_turn`, `refusal`, `max_tokens`, `max_iterations`, `cancelled`, ...",
+          "type": "string"
+        },
+        "tool_calls": {
+          "description": "Tool calls made during this run.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage": {
+          "description": "Tokens used by this run.",
+          "properties": {
+            "cache_creation_input_tokens": {
+              "default": 0,
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cache_read_input_tokens": {
+              "default": 0,
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "input_tokens": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "output_tokens": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "input_tokens",
+            "output_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "session",
+        "final_text",
+        "tool_calls",
+        "usage",
+        "stop_reason"
+      ],
+      "title": "AgentRunOutput",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Ask the Agent"
+  },
+  {
+    "description": "Returns one agent session's transcript in a normalized form: user prompts, answers, progress updates, tool calls (redacted) and tool results.",
+    "id": "agent.session",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session"
+      ],
+      "title": "AgentSessionInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The normalized transcript.",
+      "properties": {
+        "created_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "entries": {
+          "items": {
+            "description": "One transcript entry for UIs.",
+            "oneOf": [
+              {
+                "properties": {
+                  "kind": {
+                    "const": "user",
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ts",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "kind": {
+                    "const": "assistant",
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "stop_reason": {
+                    "type": "string"
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "thinking": {
+                    "description": "Progress updates written between tool calls.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "tool_calls": {
+                    "items": {
+                      "description": "A tool call as shown to users.",
+                      "properties": {
+                        "action": {
+                          "description": "The action id (`workspace.list`), or the raw tool name if unknown.",
+                          "type": "string"
+                        },
+                        "call_id": {
+                          "type": "string"
+                        },
+                        "input": {
+                          "description": "Redacted input."
+                        }
+                      },
+                      "required": [
+                        "call_id",
+                        "action",
+                        "input"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "ts": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ts",
+                  "text",
+                  "thinking",
+                  "tool_calls",
+                  "stop_reason",
+                  "model"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "call_id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "tool_result",
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ts",
+                  "call_id",
+                  "action",
+                  "ok",
+                  "summary"
+                ],
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "error": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "run_end",
+                    "type": "string"
+                  },
+                  "stop_reason": {
+                    "type": "string"
+                  },
+                  "ts": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ts",
+                  "stop_reason",
+                  "error"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "title": {
+          "description": "The first prompt, truncated.",
+          "type": "string"
+        },
+        "turns": {
+          "description": "Number of user prompts.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "updated_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "usage": {
+          "description": "Total token usage of every model call in the session.",
+          "properties": {
+            "cache_creation_input_tokens": {
+              "default": 0,
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "cache_read_input_tokens": {
+              "default": 0,
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "input_tokens": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "output_tokens": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "input_tokens",
+            "output_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "provider",
+        "created_ms",
+        "updated_ms",
+        "usage",
+        "turns",
+        "entries"
+      ],
+      "title": "SessionView",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Show Agent Session"
+  },
+  {
+    "description": "Lists the built-in agent's chat sessions with their title (the first prompt), last update time and token usage.",
+    "id": "agent.sessions",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "EmptyInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "sessions": {
+          "description": "Most recently updated first.",
+          "items": {
+            "description": "A session listing entry.",
+            "properties": {
+              "created_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "title": {
+                "description": "The first prompt, truncated.",
+                "type": "string"
+              },
+              "turns": {
+                "description": "Number of user prompts.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "updated_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "usage": {
+                "description": "Total token usage of every model call in the session.",
+                "properties": {
+                  "cache_creation_input_tokens": {
+                    "default": 0,
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "cache_read_input_tokens": {
+                    "default": 0,
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "input_tokens": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "output_tokens": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "input_tokens",
+                  "output_tokens",
+                  "cache_creation_input_tokens",
+                  "cache_read_input_tokens"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "title",
+              "provider",
+              "created_ms",
+              "updated_ms",
+              "usage",
+              "turns"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions"
+      ],
+      "title": "AgentSessionsOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "List Agent Sessions"
+  },
+  {
     "description": "List the allow_session grants: which caller may run which action without asking, until the daemon restarts. Remove one with approval.revoke.",
     "id": "approval.grants",
     "input_schema": {
@@ -315,7 +1127,7 @@
                 "type": "integer"
               },
               "input": {
-                "description": "The invocation input, with credentials masked\n([`redact`](super::redact))."
+                "description": "The invocation input, with credentials masked\n([`redact_action_input`](super::redact_action_input))."
               },
               "summary": {
                 "description": "The policy's prompt, a one-line description for the user.",
@@ -2930,6 +3742,104 @@
     },
     "side_effect": "read",
     "title": "Get Response"
+  },
+  {
+    "description": "Remove a secret value from the OS keychain (service dispatcher:<workspace_id>, account <environment>/<name>). Deleting a missing value succeeds. Only the user's own clients (app, CLI) may call this.",
+    "id": "secret.delete",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `secret.delete`.",
+      "properties": {
+        "environment": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "workspace_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "environment",
+        "name"
+      ],
+      "title": "DeleteSecretInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `secret.delete`.",
+      "properties": {
+        "deleted": {
+          "description": "Always `true` on success (deleting a missing value is not an error).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "deleted"
+      ],
+      "title": "DeleteSecretOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Delete Secret"
+  },
+  {
+    "description": "Store a secret value in the OS keychain (service dispatcher:<workspace_id>, account <environment>/<name>). Provider API keys use workspace_id \"providers\", environment \"api-key\", name \"anthropic\" or \"openai\". The value is never returned or logged. Only the user's own clients (app, CLI) may call this.",
+    "id": "secret.set",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `secret.set`.",
+      "properties": {
+        "environment": {
+          "description": "The environment key, or `api-key` for provider keys.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The secret's name, or the provider (`anthropic`, `openai`).",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value to store. Never echoed back.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "description": "Keychain service `dispatcher:<workspace_id>`: a workspace id, or\n`providers` for model provider keys.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "environment",
+        "name",
+        "value"
+      ],
+      "title": "SetSecretInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `secret.set`.",
+      "properties": {
+        "stored": {
+          "description": "Always `true` on success.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stored"
+      ],
+      "title": "SetSecretOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Store Secret"
   },
   {
     "description": "List the workspaces currently open in Dispatcher (by any client), with their id, name, root and request count. Use it to find the `workspace` value other actions need when several workspaces are open. Cheap; takes no input.",
