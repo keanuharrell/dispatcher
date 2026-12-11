@@ -8,6 +8,7 @@ pub mod id;
 pub mod model;
 pub mod store;
 pub mod toml_merge;
+pub mod transport;
 pub mod workspace;
 
 pub use error::{MethodError, RequestIdError, StoreError, WorkspaceError};
