@@ -1,0 +1,17 @@
+{
+  "$id": "https://dispatche.rs/schema/local.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Per-developer variable overrides. Gitignored.",
+  "properties": {
+    "vars": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Local variables; they override environment and workspace variables.",
+      "type": "object"
+    }
+  },
+  "title": "LocalConfig",
+  "type": "object",
+  "x-dispatcher-file": ".dispatcher/local.toml"
+}

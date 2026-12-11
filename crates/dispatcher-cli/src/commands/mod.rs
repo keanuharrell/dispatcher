@@ -4,6 +4,7 @@
 pub mod actions;
 pub mod call;
 pub mod daemon;
+pub mod docs;
 pub mod init;
 pub mod jobs;
 pub mod run;

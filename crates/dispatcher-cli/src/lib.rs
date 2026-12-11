@@ -28,6 +28,7 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Call(args) => commands::call::run(&cli.global, args),
         Command::Jobs(args) => commands::jobs::run(&cli.global, args),
         Command::Daemon(args) => commands::daemon::run(&cli.global, args),
+        Command::Docs(args) => commands::docs::run(args),
     };
     match result {
         Ok(code) => code.into(),

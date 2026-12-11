@@ -1,0 +1,3286 @@
+[
+  {
+    "description": "List the allow_session grants: which caller may run which action without asking, until the daemon restarts. Remove one with approval.revoke.",
+    "id": "approval.grants",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `approval.grants` (no parameters).",
+      "title": "ListGrantsInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `approval.grants`.",
+      "properties": {
+        "grants": {
+          "description": "Session grants, oldest first.",
+          "items": {
+            "description": "A remembered `allow_session` answer.",
+            "properties": {
+              "action": {
+                "description": "The action id the grant applies to.",
+                "type": "string"
+              },
+              "caller": {
+                "description": "The caller the grant applies to (exactly: one agent session or one\nMCP client).",
+                "oneOf": [
+                  {
+                    "description": "The desktop app (palette, keybinding, button); `client` identifies\nthe window or app connection.",
+                    "properties": {
+                      "client": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "ui",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "The `dispatch` CLI; `client` identifies the CLI process/connection.",
+                    "properties": {
+                      "client": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "The built-in agent, in a given chat session.",
+                    "properties": {
+                      "kind": {
+                        "const": "agent",
+                        "type": "string"
+                      },
+                      "session": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "session"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "An external MCP client, identified by its client name.",
+                    "properties": {
+                      "client": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "mcp",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "client"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "grant_id": {
+                "description": "Pass this to `approval.revoke`.",
+                "type": "string"
+              },
+              "granted_by": {
+                "description": "Who answered `allow_session`.",
+                "oneOf": [
+                  {
+                    "description": "The desktop app (palette, keybinding, button); `client` identifies\nthe window or app connection.",
+                    "properties": {
+                      "client": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "ui",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "The `dispatch` CLI; `client` identifies the CLI process/connection.",
+                    "properties": {
+                      "client": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "The built-in agent, in a given chat session.",
+                    "properties": {
+                      "kind": {
+                        "const": "agent",
+                        "type": "string"
+                      },
+                      "session": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "session"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "An external MCP client, identified by its client name.",
+                    "properties": {
+                      "client": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "mcp",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "client"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "granted_ms": {
+                "description": "Unix milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "grant_id",
+              "caller",
+              "action",
+              "granted_by",
+              "granted_ms"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "grants"
+      ],
+      "title": "ListGrantsOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "List Session Grants"
+  },
+  {
+    "description": "List the agent and MCP invocations waiting for the user's approval, oldest first, with their caller, action, summary and (redacted) input. Answer one with approval.respond.",
+    "id": "approval.list",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `approval.list` (no parameters).",
+      "title": "ListApprovalsInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `approval.list`.",
+      "properties": {
+        "approvals": {
+          "description": "Pending approvals, oldest first.",
+          "items": {
+            "description": "An invocation waiting for a human. What `approval.list` returns and\n[`Event::ApprovalRequested`] carries.",
+            "properties": {
+              "action": {
+                "description": "The action id, such as `request.send`.",
+                "type": "string"
+              },
+              "approval_id": {
+                "description": "Pass this to `approval.respond`.",
+                "type": "string"
+              },
+              "caller": {
+                "description": "Who wants to run the action.",
+                "oneOf": [
+                  {
+                    "description": "The desktop app (palette, keybinding, button); `client` identifies\nthe window or app connection.",
+                    "properties": {
+                      "client": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "ui",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "The `dispatch` CLI; `client` identifies the CLI process/connection.",
+                    "properties": {
+                      "client": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "The built-in agent, in a given chat session.",
+                    "properties": {
+                      "kind": {
+                        "const": "agent",
+                        "type": "string"
+                      },
+                      "session": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "session"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "An external MCP client, identified by its client name.",
+                    "properties": {
+                      "client": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "mcp",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "client"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "created_ms": {
+                "description": "Unix milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expires_ms": {
+                "description": "Unix milliseconds; the approval is denied as expired after this.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "input": {
+                "description": "The invocation input, with credentials masked\n([`redact`](super::redact))."
+              },
+              "summary": {
+                "description": "The policy's prompt, a one-line description for the user.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "approval_id",
+              "caller",
+              "action",
+              "summary",
+              "input",
+              "created_ms",
+              "expires_ms"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "approvals"
+      ],
+      "title": "ListApprovalsOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "List Pending Approvals"
+  },
+  {
+    "description": "Answer a pending approval: allow_once, allow_session (remember for this caller and action until the daemon restarts) or deny, with an optional reason. Fails with not_found if it was already answered, expired or cancelled.",
+    "id": "approval.respond",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `approval.respond`.",
+      "properties": {
+        "approval_id": {
+          "description": "The `approval_id` from `approval.list` or the `approval_requested`\nevent.",
+          "type": "string"
+        },
+        "decision": {
+          "description": "`allow_once`, `allow_session` (also allow later calls of this action\nby the same caller until the daemon restarts) or `deny`.",
+          "oneOf": [
+            {
+              "const": "allow_once",
+              "description": "Run this one invocation.",
+              "type": "string"
+            },
+            {
+              "const": "allow_session",
+              "description": "Run it, and allow the same caller to run the same action without\nasking until the daemon restarts (or the grant is revoked).",
+              "type": "string"
+            },
+            {
+              "const": "deny",
+              "description": "Refuse; the invocation fails with `denied`.",
+              "type": "string"
+            }
+          ]
+        },
+        "reason": {
+          "description": "Optional reason, passed to the caller with a denial.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "approval_id",
+        "decision"
+      ],
+      "title": "RespondApprovalInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `approval.respond`.",
+      "properties": {
+        "action": {
+          "description": "The action that was waiting.",
+          "type": "string"
+        },
+        "approval_id": {
+          "description": "The approval that was answered.",
+          "type": "string"
+        },
+        "caller": {
+          "description": "Who was waiting.",
+          "oneOf": [
+            {
+              "description": "The desktop app (palette, keybinding, button); `client` identifies\nthe window or app connection.",
+              "properties": {
+                "client": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "ui",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "client"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The `dispatch` CLI; `client` identifies the CLI process/connection.",
+              "properties": {
+                "client": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "cli",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "client"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "The built-in agent, in a given chat session.",
+              "properties": {
+                "kind": {
+                  "const": "agent",
+                  "type": "string"
+                },
+                "session": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "session"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "An external MCP client, identified by its client name.",
+              "properties": {
+                "client": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "mcp",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "client"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "decision": {
+          "description": "An answer to a pending approval, as given to `approval.respond`.",
+          "oneOf": [
+            {
+              "const": "allow_once",
+              "description": "Run this one invocation.",
+              "type": "string"
+            },
+            {
+              "const": "allow_session",
+              "description": "Run it, and allow the same caller to run the same action without\nasking until the daemon restarts (or the grant is revoked).",
+              "type": "string"
+            },
+            {
+              "const": "deny",
+              "description": "Refuse; the invocation fails with `denied`.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "approval_id",
+        "decision",
+        "caller",
+        "action"
+      ],
+      "title": "RespondApprovalOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Answer Approval"
+  },
+  {
+    "description": "Remove an allow_session grant, so the caller is asked again next time. Fails with not_found for an unknown grant_id.",
+    "id": "approval.revoke",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `approval.revoke`.",
+      "properties": {
+        "grant_id": {
+          "description": "The `grant_id` from `approval.grants`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "grant_id"
+      ],
+      "title": "RevokeGrantInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `approval.revoke`.",
+      "properties": {
+        "grant": {
+          "description": "The grant that was removed.",
+          "properties": {
+            "action": {
+              "description": "The action id the grant applies to.",
+              "type": "string"
+            },
+            "caller": {
+              "description": "The caller the grant applies to (exactly: one agent session or one\nMCP client).",
+              "oneOf": [
+                {
+                  "description": "The desktop app (palette, keybinding, button); `client` identifies\nthe window or app connection.",
+                  "properties": {
+                    "client": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "ui",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "client"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The `dispatch` CLI; `client` identifies the CLI process/connection.",
+                  "properties": {
+                    "client": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "cli",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "client"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The built-in agent, in a given chat session.",
+                  "properties": {
+                    "kind": {
+                      "const": "agent",
+                      "type": "string"
+                    },
+                    "session": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "session"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "An external MCP client, identified by its client name.",
+                  "properties": {
+                    "client": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "mcp",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "client"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "grant_id": {
+              "description": "Pass this to `approval.revoke`.",
+              "type": "string"
+            },
+            "granted_by": {
+              "description": "Who answered `allow_session`.",
+              "oneOf": [
+                {
+                  "description": "The desktop app (palette, keybinding, button); `client` identifies\nthe window or app connection.",
+                  "properties": {
+                    "client": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "ui",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "client"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The `dispatch` CLI; `client` identifies the CLI process/connection.",
+                  "properties": {
+                    "client": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "cli",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "client"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "The built-in agent, in a given chat session.",
+                  "properties": {
+                    "kind": {
+                      "const": "agent",
+                      "type": "string"
+                    },
+                    "session": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "session"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "An external MCP client, identified by its client name.",
+                  "properties": {
+                    "client": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "mcp",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "client"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "granted_ms": {
+              "description": "Unix milliseconds.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "grant_id",
+            "caller",
+            "action",
+            "granted_by",
+            "granted_ms"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "grant"
+      ],
+      "title": "RevokeGrantOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Revoke Session Grant"
+  },
+  {
+    "description": "Create a new saved request file. The id is `folder/slug-of-name` (\"Create user\" in folder \"users\" becomes \"users/create-user\"); if that id is taken, `-2`, `-3`, … is appended, so always use the returned `id`. Only name, method and URL are set here; add headers, query params, a body or settings afterwards with request.update.",
+    "id": "request.create",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `request.create`.",
+      "properties": {
+        "folder": {
+          "description": "Folder under requests/, e.g. \"users\" or \"admin/users\". Created if\nmissing. Omit for the top level.",
+          "pattern": "^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "description": "HTTP method. Defaults to GET.",
+          "examples": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "HEAD",
+            "OPTIONS"
+          ],
+          "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name. The file name (and so the id) is derived from it.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "description": "URL; may contain {{variables}}. Defaults to empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "CreateRequestInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `request.create`.",
+      "properties": {
+        "id": {
+          "description": "The new request's id.",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": "string"
+        },
+        "request": {
+          "description": "One HTTP request, stored as `requests/<id>.toml`.",
+          "properties": {
+            "body": {
+              "description": "Request body. Defaults to no body.",
+              "oneOf": [
+                {
+                  "description": "No body.",
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                  "properties": {
+                    "content": {
+                      "description": "The JSON text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A plain text body.",
+                  "properties": {
+                    "content": {
+                      "description": "The text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                  "properties": {
+                    "fields": {
+                      "description": "Form fields, in order.",
+                      "items": {
+                        "description": "A name/value pair: a header, a query parameter or a form field.",
+                        "properties": {
+                          "enabled": {
+                            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "description": "Name. May contain `{{variables}}`.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value. May contain `{{variables}}`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "headers": {
+              "description": "Request headers, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as `GET` or `POST`. Any valid token is allowed.",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": "string"
+            },
+            "mode": {
+              "description": "How the request is sent. Defaults to `direct`.",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "description": "Display name shown in the sidebar and palette.",
+              "type": "string"
+            },
+            "query": {
+              "description": "Query parameters, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Per-request transport settings.",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Request URL. May contain `{{variables}}`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "method",
+            "url"
+          ],
+          "type": "object"
+        },
+        "revision": {
+          "description": "Content hash of a file on disk (16 hex digits). Pass it back when saving to detect concurrent edits.",
+          "pattern": "^[0-9a-f]{1,16}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "request",
+        "revision"
+      ],
+      "title": "CreateRequestOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "New Request"
+  },
+  {
+    "description": "Delete a saved request's file. This cannot be undone from Dispatcher (use version control). Pass `expected_revision` to fail with `conflict` if the file changed since you read it.",
+    "id": "request.delete",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `request.delete`.",
+      "properties": {
+        "expected_revision": {
+          "description": "If set, the delete fails with code `conflict` unless the file still has\nthis revision.",
+          "pattern": "^[0-9a-f]{1,16}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Request id, e.g. \"users/create-user\".",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "DeleteRequestInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `request.delete`.",
+      "properties": {
+        "id": {
+          "description": "The deleted request's id.",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "DeleteRequestOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Delete Request"
+  },
+  {
+    "description": "Read a saved request: name, method, URL, query params, headers, body and settings, exactly as stored ({{variables}} are not resolved), plus its `revision`. Ids are paths under requests/ without .toml, e.g. \"users/create-user\"; workspace.open returns the full tree.",
+    "id": "request.get",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `request.get`.",
+      "properties": {
+        "id": {
+          "description": "Request id, e.g. \"users/create-user\".",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "GetRequestInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "A request and the revision of its file.",
+      "properties": {
+        "request": {
+          "description": "One HTTP request, stored as `requests/<id>.toml`.",
+          "properties": {
+            "body": {
+              "description": "Request body. Defaults to no body.",
+              "oneOf": [
+                {
+                  "description": "No body.",
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                  "properties": {
+                    "content": {
+                      "description": "The JSON text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A plain text body.",
+                  "properties": {
+                    "content": {
+                      "description": "The text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                  "properties": {
+                    "fields": {
+                      "description": "Form fields, in order.",
+                      "items": {
+                        "description": "A name/value pair: a header, a query parameter or a form field.",
+                        "properties": {
+                          "enabled": {
+                            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "description": "Name. May contain `{{variables}}`.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value. May contain `{{variables}}`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "headers": {
+              "description": "Request headers, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as `GET` or `POST`. Any valid token is allowed.",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": "string"
+            },
+            "mode": {
+              "description": "How the request is sent. Defaults to `direct`.",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "description": "Display name shown in the sidebar and palette.",
+              "type": "string"
+            },
+            "query": {
+              "description": "Query parameters, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Per-request transport settings.",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Request URL. May contain `{{variables}}`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "method",
+            "url"
+          ],
+          "type": "object"
+        },
+        "revision": {
+          "description": "Revision of the file now on disk. Pass it as `expected_revision` to\nrequest.update or request.delete to fail instead of overwriting\nsomeone else's change.",
+          "pattern": "^[0-9a-f]{1,16}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "revision"
+      ],
+      "title": "RequestOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Get Request"
+  },
+  {
+    "description": "Send a saved request over the network and store the response. {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, the environment's vars, the workspace's vars. `env` picks the environment (default: the workspace's default_environment). `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). Returns a summary (status, final URL, timing, body size, redirect count) and a `response_id`; read headers and body with response.get. HTTP error statuses are not errors. Errors: invalid_input with details.missing listing undefined variables, or details.available for an unknown environment; unsupported for a send mode with no transport; transport with details.kind (dns, connect, tls, timeout, …); cancelled. Secret values are masked as •••• in everything returned.",
+    "id": "request.send",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `request.send`.",
+      "properties": {
+        "env": {
+          "description": "Environment key (file stem under environments/, e.g. \"dev\"). Defaults\nto the workspace's default_environment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Request id, e.g. \"users/create-user\".",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": "string"
+        },
+        "overrides": {
+          "additionalProperties": false,
+          "description": "Changes applied to the request for this send only; the file is not\nmodified. Same shape as request.update's `patch`.",
+          "properties": {
+            "body": {
+              "anyOf": [
+                {
+                  "description": "Request body, tagged by `type`.",
+                  "oneOf": [
+                    {
+                      "description": "No body.",
+                      "properties": {
+                        "type": {
+                          "const": "none",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                      "properties": {
+                        "content": {
+                          "description": "The JSON text. May contain `{{variables}}`.",
+                          "type": "string"
+                        },
+                        "type": {
+                          "const": "json",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "content"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A plain text body.",
+                      "properties": {
+                        "content": {
+                          "description": "The text. May contain `{{variables}}`.",
+                          "type": "string"
+                        },
+                        "content_type": {
+                          "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "type": {
+                          "const": "text",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "content"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                      "properties": {
+                        "fields": {
+                          "description": "Form fields, in order.",
+                          "items": {
+                            "description": "A name/value pair: a header, a query parameter or a form field.",
+                            "properties": {
+                              "enabled": {
+                                "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                                "type": "boolean"
+                              },
+                              "name": {
+                                "description": "Name. May contain `{{variables}}`.",
+                                "type": "string"
+                              },
+                              "value": {
+                                "description": "Value. May contain `{{variables}}`.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "value"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "type": {
+                          "const": "form",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Replaces the whole body. Use {\"type\": \"none\"} to remove it."
+            },
+            "headers": {
+              "description": "Operations on the headers, applied in order. Header names match\ncase-insensitively.",
+              "items": {
+                "description": "One operation on a list of headers or query params.",
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Sets `name` to `value`: the first entry with that name is replaced in\nplace and any other entries with that name are removed; if there is\nnone, the entry is appended.",
+                    "properties": {
+                      "enabled": {
+                        "description": "Whether the entry is sent. Defaults to true.",
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "set",
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "Removes every entry with this name. Removing a missing name is not an\nerror.",
+                    "properties": {
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "remove",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "Replaces the whole list with `items` (an empty list clears it).",
+                    "properties": {
+                      "items": {
+                        "items": {
+                          "description": "A name/value pair: a header, a query parameter or a form field.",
+                          "properties": {
+                            "enabled": {
+                              "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "description": "Name. May contain `{{variables}}`.",
+                              "type": "string"
+                            },
+                            "value": {
+                              "description": "Value. May contain `{{variables}}`.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "op": {
+                        "const": "replace_all",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "items"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "New HTTP method, such as \"GET\" or \"POST\".",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "description": "How a request is sent.",
+                  "oneOf": [
+                    {
+                      "const": "direct",
+                      "description": "A plain HTTP client request from Dispatcher.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "impersonated",
+                      "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "in_page",
+                      "description": "A request sent from inside a browser page, with its cookies.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "New send mode."
+            },
+            "name": {
+              "description": "New display name.",
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Operations on the query params, applied in order. Names match\ncase-sensitively.",
+              "items": {
+                "description": "One operation on a list of headers or query params.",
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Sets `name` to `value`: the first entry with that name is replaced in\nplace and any other entries with that name are removed; if there is\nnone, the entry is appended.",
+                    "properties": {
+                      "enabled": {
+                        "description": "Whether the entry is sent. Defaults to true.",
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "set",
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "Removes every entry with this name. Removing a missing name is not an\nerror.",
+                    "properties": {
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "remove",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "Replaces the whole list with `items` (an empty list clears it).",
+                    "properties": {
+                      "items": {
+                        "items": {
+                          "description": "A name/value pair: a header, a query parameter or a form field.",
+                          "properties": {
+                            "enabled": {
+                              "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "description": "Name. May contain `{{variables}}`.",
+                              "type": "string"
+                            },
+                            "value": {
+                              "description": "Value. May contain `{{variables}}`.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "op": {
+                        "const": "replace_all",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "items"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "settings": {
+              "additionalProperties": false,
+              "description": "Settings to change; unmentioned settings are kept.",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10); `null` resets to the default.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds; `null` resets to the default.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "url": {
+              "description": "New URL. May contain {{variables}}. Query params in `query` are\nappended to it when the request is sent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables for this send only. They take precedence over local,\nsecret, environment and workspace variables.",
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "SendRequestInput",
+      "type": "object"
+    },
+    "long_running": true,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `request.send`: a summary of the response. Fetch headers and\nbody with response.get.",
+      "properties": {
+        "body_size": {
+          "description": "Size of the decoded response body in bytes.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "duration_ms": {
+          "description": "Wall time of the send, in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "http_version": {
+          "description": "e.g. \"HTTP/1.1\", \"HTTP/2\".",
+          "type": "string"
+        },
+        "redirects": {
+          "description": "Number of redirects followed.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "response_id": {
+          "description": "Pass to response.get for headers and body.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "description": "HTTP status. Error statuses (4xx, 5xx) are successful sends.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timing": {
+          "description": "Phase timings in milliseconds. M1 transports fill `total`, `ttfb` and\n`download`; `dns`, `connect` and `tls` are for the later trace path.",
+          "properties": {
+            "connect_ms": {
+              "description": "TCP connect. Not measured yet.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "dns_ms": {
+              "description": "DNS lookup. Not measured yet.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "download_ms": {
+              "description": "Reading the body, after the headers.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tls_ms": {
+              "description": "TLS handshake. Not measured yet.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "total_ms": {
+              "description": "From sending the request to the end of the body.",
+              "format": "double",
+              "type": "number"
+            },
+            "ttfb_ms": {
+              "description": "Time to first byte: until the response headers arrived.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "total_ms"
+          ],
+          "type": "object"
+        },
+        "url": {
+          "description": "Final URL after redirects, with secret values masked as \"••••\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "response_id",
+        "status",
+        "http_version",
+        "url",
+        "timing",
+        "body_size",
+        "redirects",
+        "duration_ms"
+      ],
+      "title": "SendRequestOutput",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Send Request"
+  },
+  {
+    "description": "Change some fields of a saved request and save it, keeping the file's comments and formatting. `patch` fields are all optional: name, method, url and mode replace the value; `body` replaces the whole body (e.g. {\"type\":\"json\",\"content\":\"{...}\"}, or {\"type\":\"none\"}); `settings` merges field by field (null resets a setting). `headers` and `query` are lists of operations applied in order: {\"op\":\"set\",\"name\":\"Accept\",\"value\":\"application/json\"} replaces every entry with that name (headers match case-insensitively) or appends one; {\"op\":\"remove\",\"name\":\"X-Debug\"} removes every entry with that name; {\"op\":\"replace_all\",\"items\":[{\"name\":\"page\",\"value\":\"1\"}]} replaces the list. Pass `expected_revision` to get a `conflict` error (with details.current_revision) instead of overwriting a concurrent change. Returns the saved request and its new revision.",
+    "id": "request.update",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `request.update`.",
+      "properties": {
+        "expected_revision": {
+          "description": "If set, the update fails with code `conflict` unless the file still\nhas this revision (from request.get or a previous update). Omit it to\napply the patch on top of whatever is on disk now.",
+          "pattern": "^[0-9a-f]{1,16}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Request id, e.g. \"users/create-user\".",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": "string"
+        },
+        "patch": {
+          "additionalProperties": false,
+          "description": "The fields to change.",
+          "properties": {
+            "body": {
+              "anyOf": [
+                {
+                  "description": "Request body, tagged by `type`.",
+                  "oneOf": [
+                    {
+                      "description": "No body.",
+                      "properties": {
+                        "type": {
+                          "const": "none",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                      "properties": {
+                        "content": {
+                          "description": "The JSON text. May contain `{{variables}}`.",
+                          "type": "string"
+                        },
+                        "type": {
+                          "const": "json",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "content"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A plain text body.",
+                      "properties": {
+                        "content": {
+                          "description": "The text. May contain `{{variables}}`.",
+                          "type": "string"
+                        },
+                        "content_type": {
+                          "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "type": {
+                          "const": "text",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "content"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                      "properties": {
+                        "fields": {
+                          "description": "Form fields, in order.",
+                          "items": {
+                            "description": "A name/value pair: a header, a query parameter or a form field.",
+                            "properties": {
+                              "enabled": {
+                                "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                                "type": "boolean"
+                              },
+                              "name": {
+                                "description": "Name. May contain `{{variables}}`.",
+                                "type": "string"
+                              },
+                              "value": {
+                                "description": "Value. May contain `{{variables}}`.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "name",
+                              "value"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "type": {
+                          "const": "form",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ],
+                      "type": "object"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Replaces the whole body. Use {\"type\": \"none\"} to remove it."
+            },
+            "headers": {
+              "description": "Operations on the headers, applied in order. Header names match\ncase-insensitively.",
+              "items": {
+                "description": "One operation on a list of headers or query params.",
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Sets `name` to `value`: the first entry with that name is replaced in\nplace and any other entries with that name are removed; if there is\nnone, the entry is appended.",
+                    "properties": {
+                      "enabled": {
+                        "description": "Whether the entry is sent. Defaults to true.",
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "set",
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "Removes every entry with this name. Removing a missing name is not an\nerror.",
+                    "properties": {
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "remove",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "Replaces the whole list with `items` (an empty list clears it).",
+                    "properties": {
+                      "items": {
+                        "items": {
+                          "description": "A name/value pair: a header, a query parameter or a form field.",
+                          "properties": {
+                            "enabled": {
+                              "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "description": "Name. May contain `{{variables}}`.",
+                              "type": "string"
+                            },
+                            "value": {
+                              "description": "Value. May contain `{{variables}}`.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "op": {
+                        "const": "replace_all",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "items"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "New HTTP method, such as \"GET\" or \"POST\".",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "description": "How a request is sent.",
+                  "oneOf": [
+                    {
+                      "const": "direct",
+                      "description": "A plain HTTP client request from Dispatcher.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "impersonated",
+                      "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "in_page",
+                      "description": "A request sent from inside a browser page, with its cookies.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "New send mode."
+            },
+            "name": {
+              "description": "New display name.",
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Operations on the query params, applied in order. Names match\ncase-sensitively.",
+              "items": {
+                "description": "One operation on a list of headers or query params.",
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Sets `name` to `value`: the first entry with that name is replaced in\nplace and any other entries with that name are removed; if there is\nnone, the entry is appended.",
+                    "properties": {
+                      "enabled": {
+                        "description": "Whether the entry is sent. Defaults to true.",
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "set",
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "Removes every entry with this name. Removing a missing name is not an\nerror.",
+                    "properties": {
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "remove",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "description": "Replaces the whole list with `items` (an empty list clears it).",
+                    "properties": {
+                      "items": {
+                        "items": {
+                          "description": "A name/value pair: a header, a query parameter or a form field.",
+                          "properties": {
+                            "enabled": {
+                              "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "description": "Name. May contain `{{variables}}`.",
+                              "type": "string"
+                            },
+                            "value": {
+                              "description": "Value. May contain `{{variables}}`.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "op": {
+                        "const": "replace_all",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "items"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "settings": {
+              "additionalProperties": false,
+              "description": "Settings to change; unmentioned settings are kept.",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10); `null` resets to the default.",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds; `null` resets to the default.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "url": {
+              "description": "New URL. May contain {{variables}}. Query params in `query` are\nappended to it when the request is sent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "patch"
+      ],
+      "title": "UpdateRequestInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "A request and the revision of its file.",
+      "properties": {
+        "request": {
+          "description": "One HTTP request, stored as `requests/<id>.toml`.",
+          "properties": {
+            "body": {
+              "description": "Request body. Defaults to no body.",
+              "oneOf": [
+                {
+                  "description": "No body.",
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                  "properties": {
+                    "content": {
+                      "description": "The JSON text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A plain text body.",
+                  "properties": {
+                    "content": {
+                      "description": "The text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                  "properties": {
+                    "fields": {
+                      "description": "Form fields, in order.",
+                      "items": {
+                        "description": "A name/value pair: a header, a query parameter or a form field.",
+                        "properties": {
+                          "enabled": {
+                            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "description": "Name. May contain `{{variables}}`.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value. May contain `{{variables}}`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "headers": {
+              "description": "Request headers, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as `GET` or `POST`. Any valid token is allowed.",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": "string"
+            },
+            "mode": {
+              "description": "How the request is sent. Defaults to `direct`.",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "description": "Display name shown in the sidebar and palette.",
+              "type": "string"
+            },
+            "query": {
+              "description": "Query parameters, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Per-request transport settings.",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Request URL. May contain `{{variables}}`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "method",
+            "url"
+          ],
+          "type": "object"
+        },
+        "revision": {
+          "description": "Revision of the file now on disk. Pass it as `expected_revision` to\nrequest.update or request.delete to fail instead of overwriting\nsomeone else's change.",
+          "pattern": "^[0-9a-f]{1,16}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request",
+        "revision"
+      ],
+      "title": "RequestOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Update Request"
+  },
+  {
+    "description": "Read a received HTTP response: status, headers, timing, redirects and body. Pick it by `response_id` (returned by request.send), or by `request_id` for that request's latest response, or with neither for the latest response in the workspace. Only recent responses are kept (the last 20 per request, in memory). `body` is \"text\" by default (UTF-8, invalid bytes replaced and body_encoding \"utf8_lossy\"), \"base64\" for exact bytes, or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) are cut and `body_truncated` is true; `body_size` is always the full size.",
+    "id": "response.get",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `response.get`.",
+      "properties": {
+        "body": {
+          "default": "text",
+          "description": "How to return the body: \"none\", \"text\" (default) or \"base64\".",
+          "oneOf": [
+            {
+              "const": "none",
+              "description": "Metadata only; no body.",
+              "type": "string"
+            },
+            {
+              "const": "text",
+              "description": "The body as UTF-8 text (invalid bytes become U+FFFD).",
+              "type": "string"
+            },
+            {
+              "const": "base64",
+              "description": "The body as standard base64, for binary content.",
+              "type": "string"
+            }
+          ]
+        },
+        "max_bytes": {
+          "description": "Return at most this many body bytes (default 1048576, i.e. 1 MiB);\n`body_truncated` tells whether more exist.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "request_id": {
+          "description": "Return the latest response to this saved request.",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "response_id": {
+          "description": "The response to read, as returned by request.send. If omitted, the\nlatest response to `request_id` (or, without it, the latest response\nin the workspace) is returned.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace id or root path, used with `request_id`. Optional when\nexactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "GetResponseInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "A stored response, as `response.get` returns it.",
+      "properties": {
+        "body": {
+          "description": "The body (possibly truncated), absent when body is \"none\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "body_encoding": {
+          "anyOf": [
+            {
+              "description": "How `body` is encoded in the output.",
+              "oneOf": [
+                {
+                  "const": "utf8",
+                  "description": "Valid UTF-8, returned as is.",
+                  "type": "string"
+                },
+                {
+                  "const": "utf8_lossy",
+                  "description": "Not valid UTF-8; invalid bytes were replaced with U+FFFD. Ask again\nwith body \"base64\" for the exact bytes.",
+                  "type": "string"
+                },
+                {
+                  "const": "base64",
+                  "description": "Standard base64 (with padding).",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How `body` is encoded; absent when body is \"none\"."
+        },
+        "body_size": {
+          "description": "Full body size in bytes (after decompression).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "body_truncated": {
+          "description": "Whether `body` stops before the end of the real body (because of\n`max_bytes`).",
+          "type": "boolean"
+        },
+        "headers": {
+          "description": "Response headers, in order.",
+          "items": {
+            "description": "One header or form field after interpolation. Order and duplicates are kept.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "http_version": {
+          "description": "e.g. \"HTTP/1.1\", \"HTTP/2\".",
+          "type": "string"
+        },
+        "id": {
+          "description": "Response id, as returned by request.send (time-ordered hex string).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "received_at_ms": {
+          "description": "When it was received, in Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "redirects": {
+          "description": "Redirects followed on the way, in order.",
+          "items": {
+            "description": "One redirect that was followed on the way to the final response.",
+            "properties": {
+              "location": {
+                "description": "The `Location` it pointed to, resolved to an absolute URL.",
+                "type": "string"
+              },
+              "status": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "url": {
+                "description": "The URL that answered with the redirect.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "url",
+              "location"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "remote_addr": {
+          "description": "The server's IP address and port, when the transport knows it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_id": {
+          "description": "The saved request that was sent; absent for ad-hoc requests.",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "HTTP status code. Error statuses (4xx, 5xx) are normal responses.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "timing": {
+          "description": "Phase timings in milliseconds. M1 transports fill `total`, `ttfb` and\n`download`; `dns`, `connect` and `tls` are for the later trace path.",
+          "properties": {
+            "connect_ms": {
+              "description": "TCP connect. Not measured yet.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "dns_ms": {
+              "description": "DNS lookup. Not measured yet.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "download_ms": {
+              "description": "Reading the body, after the headers.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "tls_ms": {
+              "description": "TLS handshake. Not measured yet.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "total_ms": {
+              "description": "From sending the request to the end of the body.",
+              "format": "double",
+              "type": "number"
+            },
+            "ttfb_ms": {
+              "description": "Time to first byte: until the response headers arrived.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "total_ms"
+          ],
+          "type": "object"
+        },
+        "url": {
+          "description": "Final URL, after redirects.",
+          "type": "string"
+        },
+        "workspace_id": {
+          "description": "Workspace id the request was sent from.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "workspace_id",
+        "received_at_ms",
+        "status",
+        "http_version",
+        "url",
+        "headers",
+        "timing",
+        "redirects",
+        "body_size",
+        "body_truncated"
+      ],
+      "title": "ResponseView",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Get Response"
+  },
+  {
+    "description": "List the workspaces currently open in Dispatcher (by any client), with their id, name, root and request count. Use it to find the `workspace` value other actions need when several workspaces are open. Cheap; takes no input.",
+    "id": "workspace.list",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `workspace.list` (no parameters).",
+      "title": "ListWorkspacesInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `workspace.list`.",
+      "properties": {
+        "workspaces": {
+          "description": "Open workspaces, sorted by root.",
+          "items": {
+            "description": "One open workspace.",
+            "properties": {
+              "id": {
+                "description": "Workspace id; pass it as `workspace` to other actions.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Display name.",
+                "type": "string"
+              },
+              "request_count": {
+                "description": "Number of loaded requests.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "root": {
+                "description": "Canonical absolute path of the workspace root.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "root",
+              "request_count"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "workspaces"
+      ],
+      "title": "ListWorkspacesOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "List Open Workspaces"
+  },
+  {
+    "description": "Open a Dispatcher workspace (a directory with a dispatcher.toml) and return its summary and request tree. `path` may be the root or any path inside it. Opening an already open workspace is cheap and returns the same workspace. The returned `workspace.id` (or root) is what other actions take as `workspace`; when only one workspace is open you can omit it. The tree lists every request id (e.g. \"users/create-user\"); read one with request.get.",
+    "id": "workspace.open",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `workspace.open`.",
+      "properties": {
+        "path": {
+          "description": "Absolute path of the workspace root (the directory holding\ndispatcher.toml) or of any file or directory inside it.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "OpenWorkspaceInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$defs": {
+        "TreeNode": {
+          "description": "A node of the request tree shown in the sidebar.",
+          "oneOf": [
+            {
+              "description": "A folder under `requests/`.",
+              "properties": {
+                "children": {
+                  "description": "Folders first, then requests, each sorted by name.",
+                  "items": {
+                    "$ref": "#/$defs/TreeNode"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "folder",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Display name (the directory name).",
+                  "type": "string"
+                },
+                "path": {
+                  "description": "Path relative to `requests/`, such as `users`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name",
+                "path",
+                "children"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A request.",
+              "properties": {
+                "id": {
+                  "description": "The request id.",
+                  "examples": [
+                    "health",
+                    "users/create-user"
+                  ],
+                  "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "request",
+                  "type": "string"
+                },
+                "method": {
+                  "description": "HTTP method.",
+                  "examples": [
+                    "GET",
+                    "POST",
+                    "PUT",
+                    "PATCH",
+                    "DELETE",
+                    "HEAD",
+                    "OPTIONS"
+                  ],
+                  "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Display name.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "id",
+                "name",
+                "method"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `workspace.open`.",
+      "properties": {
+        "tree": {
+          "description": "The request tree: folders first, then requests, each sorted by name.",
+          "items": {
+            "description": "A node of the request tree shown in the sidebar.",
+            "oneOf": [
+              {
+                "description": "A folder under `requests/`.",
+                "properties": {
+                  "children": {
+                    "description": "Folders first, then requests, each sorted by name.",
+                    "items": {
+                      "$ref": "#/$defs/TreeNode"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "folder",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Display name (the directory name).",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "Path relative to `requests/`, such as `users`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "name",
+                  "path",
+                  "children"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A request.",
+                "properties": {
+                  "id": {
+                    "description": "The request id.",
+                    "examples": [
+                      "health",
+                      "users/create-user"
+                    ],
+                    "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "request",
+                    "type": "string"
+                  },
+                  "method": {
+                    "description": "HTTP method.",
+                    "examples": [
+                      "GET",
+                      "POST",
+                      "PUT",
+                      "PATCH",
+                      "DELETE",
+                      "HEAD",
+                      "OPTIONS"
+                    ],
+                    "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Display name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "name",
+                  "method"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "description": "An open workspace, as `workspace.open` describes it.",
+          "properties": {
+            "default_environment": {
+              "description": "Environment used when none is given.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diagnostics": {
+              "description": "Files that could not be loaded and were skipped.",
+              "items": {
+                "description": "A problem with one workspace file. With [`Severity::Error`] the file was\nskipped; with [`Severity::Warning`] it loaded. Either way, the rest of the\nworkspace loaded.",
+                "properties": {
+                  "column": {
+                    "description": "1-based column (in characters), when known.",
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "line": {
+                    "description": "1-based line, when known.",
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "message": {
+                    "description": "What's wrong.",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "File path relative to the workspace root.",
+                    "type": "string"
+                  },
+                  "severity": {
+                    "default": "error",
+                    "description": "Whether the file was skipped (error) or loaded (warning).",
+                    "oneOf": [
+                      {
+                        "const": "warning",
+                        "description": "The file loaded, but something in it is ignored (such as an unknown key).",
+                        "type": "string"
+                      },
+                      {
+                        "const": "error",
+                        "description": "The file couldn't be loaded and was skipped.",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "path",
+                  "severity",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "environments": {
+              "description": "Environments, sorted by key.",
+              "items": {
+                "description": "A workspace environment.",
+                "properties": {
+                  "key": {
+                    "description": "Key to pass as `env` (the file stem, e.g. \"dev\").",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Display name; the key when the file sets none.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "name"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "Workspace id. Pass it (or `root`) as `workspace` to other actions.",
+              "type": "string"
+            },
+            "name": {
+              "description": "Display name.",
+              "type": "string"
+            },
+            "root": {
+              "description": "Canonical absolute path of the workspace root.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "root",
+            "default_environment",
+            "environments",
+            "diagnostics"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "workspace",
+        "tree"
+      ],
+      "title": "OpenWorkspaceOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Open Workspace"
+  }
+]

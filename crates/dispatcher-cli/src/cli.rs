@@ -11,6 +11,7 @@ use crate::backend::BackendMode;
 use crate::commands::actions::ActionsArgs;
 use crate::commands::call::CallArgs;
 use crate::commands::daemon::DaemonArgs;
+use crate::commands::docs::DocsArgs;
 use crate::commands::init::InitArgs;
 use crate::commands::jobs::JobsArgs;
 use crate::commands::run::RunArgs;
@@ -87,4 +88,7 @@ pub enum Command {
     Jobs(JobsArgs),
     /// Manage the background daemon.
     Daemon(DaemonArgs),
+    /// Export reference data for the website (hidden).
+    #[command(hide = true)]
+    Docs(DocsArgs),
 }

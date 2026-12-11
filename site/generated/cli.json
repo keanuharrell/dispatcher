@@ -1,0 +1,679 @@
+{
+  "about": "The dispatch CLI: run Dispatcher workspace requests from the terminal or CI, and call any action",
+  "after_help": null,
+  "args": [
+    {
+      "defaults": [],
+      "env": "DISPATCHER_SOCKET",
+      "global": true,
+      "help": "The daemon socket. Defaults to the per-user socket",
+      "id": "socket",
+      "long": "socket",
+      "long_help": null,
+      "multiple": false,
+      "positional": false,
+      "possible_values": [],
+      "required": false,
+      "short": null,
+      "takes_value": false,
+      "value_names": [
+        "PATH"
+      ]
+    },
+    {
+      "defaults": [],
+      "env": null,
+      "global": true,
+      "help": "More logging on stderr (-v debug, -vv trace). RUST_LOG overrides it",
+      "id": "verbose",
+      "long": "verbose",
+      "long_help": null,
+      "multiple": true,
+      "positional": false,
+      "possible_values": [],
+      "required": false,
+      "short": "v",
+      "takes_value": false,
+      "value_names": [
+        "VERBOSE"
+      ]
+    },
+    {
+      "defaults": [],
+      "env": null,
+      "global": true,
+      "help": "Run actions in the daemon, starting it if needed. Without this flag or --no-daemon, a running daemon is used if one answers (so the app sees CLI sends live), otherwise actions run in this process; with $CI set, they always run in this process",
+      "id": "daemon",
+      "long": "daemon",
+      "long_help": null,
+      "multiple": false,
+      "positional": false,
+      "possible_values": [
+        {
+          "help": null,
+          "name": "true"
+        },
+        {
+          "help": null,
+          "name": "false"
+        }
+      ],
+      "required": false,
+      "short": null,
+      "takes_value": false,
+      "value_names": [
+        "DAEMON"
+      ]
+    },
+    {
+      "defaults": [],
+      "env": null,
+      "global": true,
+      "help": "Run actions in this process, even if a daemon is running",
+      "id": "no_daemon",
+      "long": "no-daemon",
+      "long_help": null,
+      "multiple": false,
+      "positional": false,
+      "possible_values": [
+        {
+          "help": null,
+          "name": "true"
+        },
+        {
+          "help": null,
+          "name": "false"
+        }
+      ],
+      "required": false,
+      "short": null,
+      "takes_value": false,
+      "value_names": [
+        "NO_DAEMON"
+      ]
+    }
+  ],
+  "long_about": null,
+  "name": "dispatch",
+  "path": "dispatch",
+  "subcommands": [
+    {
+      "about": "Send requests: by id, file or folder",
+      "after_help": "Secrets:\n  Values for an environment's [secrets] come from the OS keychain\n  (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from\n  DISPATCHER_SECRET_<NAME> environment variables (name uppercased, other\n  characters as _), which is how CI provides them. Set DISPATCHER_SECRETS=env\n  to skip the keychain entirely (embedded mode only).\n\nExit codes:\n  0  every response had a status below --fail-on-status\n  1  a response had status >= --fail-on-status, or a transport error\n  2  usage or workspace error: unknown target, missing variable, bad file",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request ids (`users/create-user`), request files (`requests/users/create-user.toml`) or folders (`users`, `requests/users`; every request inside, recursively, in path order). Paths are resolved against the current directory, then the workspace",
+          "id": "targets",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "TARGET"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Environment (file stem under environments/). Default: the workspace's default_environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": false,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for this run; wins over every other source. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": false,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [
+            "400"
+          ],
+          "env": null,
+          "global": false,
+          "help": "A response with this status or higher counts as a failure",
+          "id": "fail_on_status",
+          "long": "fail-on-status",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": [
+            "STATUS"
+          ]
+        },
+        {
+          "defaults": [
+            "human"
+          ],
+          "env": null,
+          "global": false,
+          "help": "Output format",
+          "id": "output",
+          "long": "output",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "One line per request, then a summary",
+              "name": "human"
+            },
+            {
+              "help": "One JSON document: `{ results, summary }`",
+              "name": "json"
+            }
+          ],
+          "required": false,
+          "short": "o",
+          "takes_value": false,
+          "value_names": [
+            "OUTPUT"
+          ]
+        },
+        {
+          "defaults": [
+            "1"
+          ],
+          "env": null,
+          "global": false,
+          "help": "Send up to N requests at once. Output keeps the input order",
+          "id": "parallel",
+          "long": "parallel",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "p",
+          "takes_value": false,
+          "value_names": [
+            "N"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print each response body (text, first 64 KiB)",
+          "id": "show_body",
+          "long": "show-body",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": null,
+              "name": "true"
+            },
+            {
+              "help": null,
+              "name": "false"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": [
+            "SHOW_BODY"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "run",
+      "path": "dispatch run",
+      "subcommands": []
+    },
+    {
+      "about": "Create a workspace",
+      "after_help": null,
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Where to create it (created if missing). Default: the current directory",
+          "id": "dir",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace name. Default: the directory name",
+          "id": "name",
+          "long": "name",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": [
+            "NAME"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "init",
+      "path": "dispatch init",
+      "subcommands": []
+    },
+    {
+      "about": "List the actions the registry offers",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "actions",
+      "path": "dispatch actions",
+      "subcommands": [
+        {
+          "about": "List every action: id, side effect and title",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the full specs (descriptions, input and output schemas) as JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "true"
+                },
+                {
+                  "help": null,
+                  "name": "false"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": [
+                "JSON"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch actions list",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Invoke any action with JSON input",
+      "after_help": "If the action takes a `workspace` and the input has none, the workspace\ncontaining the current directory (or --workspace) is opened and used.\n\nOn error, the ActionError { code, message, details } is printed as JSON on\nstderr. Exit codes: 0 ok; 2 invalid_input or not_found; 1 anything else.",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The action id, e.g. `request.send` (see `dispatch actions list`)",
+          "id": "action",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ACTION_ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The input as JSON, or `-` to read it from stdin. Default: `{}`",
+          "id": "input",
+          "long": "input",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": false,
+          "value_names": [
+            "JSON|-"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Start the action as a background job in the daemon and print its id (see `dispatch jobs`). Needs the daemon",
+          "id": "detach",
+          "long": "detach",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": null,
+              "name": "true"
+            },
+            {
+              "help": null,
+              "name": "false"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": [
+            "DETACH"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace used to fill in a missing `workspace` input. Default: found by walking up from the current directory",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": false,
+          "value_names": [
+            "DIR"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "call",
+      "path": "dispatch call",
+      "subcommands": []
+    },
+    {
+      "about": "List, inspect or cancel background jobs (useful with the daemon)",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "jobs",
+      "path": "dispatch jobs",
+      "subcommands": [
+        {
+          "about": "List every known job, oldest first",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the jobs as JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "true"
+                },
+                {
+                  "help": null,
+                  "name": "false"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": [
+                "JSON"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch jobs list",
+          "subcommands": []
+        },
+        {
+          "about": "Print one job (state and result) as JSON",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The job id",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "get",
+          "path": "dispatch jobs get",
+          "subcommands": []
+        },
+        {
+          "about": "Ask a job to stop",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The job id",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "cancel",
+          "path": "dispatch jobs cancel",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Manage the background daemon",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "daemon",
+      "path": "dispatch daemon",
+      "subcommands": [
+        {
+          "about": "Run the daemon in the foreground",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Exit after this many seconds without clients or running jobs, or `never`. Default: 1800",
+              "id": "idle_timeout",
+              "long": "idle-timeout",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": [
+                "SECS|never"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "run",
+          "path": "dispatch daemon run",
+          "subcommands": []
+        },
+        {
+          "about": "Start the daemon in the background (does nothing if it is running)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Exit after this many seconds without clients or running jobs, or `never`. Default: 1800",
+              "id": "idle_timeout",
+              "long": "idle-timeout",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": [
+                "SECS|never"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "start",
+          "path": "dispatch daemon start",
+          "subcommands": []
+        },
+        {
+          "about": "Ask the daemon to exit and wait until it has",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "stop",
+          "path": "dispatch daemon stop",
+          "subcommands": []
+        },
+        {
+          "about": "Show whether the daemon runs, and what it is doing. Exits 3 if it isn't running",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the raw `daemon.status` result as JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "true"
+                },
+                {
+                  "help": null,
+                  "name": "false"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": [
+                "JSON"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "status",
+          "path": "dispatch daemon status",
+          "subcommands": []
+        }
+      ]
+    }
+  ],
+  "version": "0.1.0"
+}

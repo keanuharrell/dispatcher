@@ -1,0 +1,41 @@
+{
+  "$id": "https://dispatche.rs/schema/environment.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "An environment: variables and the names of the secrets it needs.",
+  "properties": {
+    "name": {
+      "description": "Display name; the key is shown when absent.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "secrets": {
+      "additionalProperties": {
+        "description": "Declaration of a secret. Holds no value.",
+        "properties": {
+          "description": {
+            "description": "What the secret is for.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "description": "Secrets this environment needs, by name. Values are never stored in\nworkspace files; they live in the OS keychain.",
+      "type": "object"
+    },
+    "vars": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Environment variables.",
+      "type": "object"
+    }
+  },
+  "title": "Environment",
+  "type": "object",
+  "x-dispatcher-file": "environments/*.toml"
+}
