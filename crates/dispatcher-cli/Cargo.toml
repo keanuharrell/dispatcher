@@ -26,6 +26,7 @@ anstyle.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 dispatcher-core = { path = "../dispatcher-core" }
+dispatcher-agent = { path = "../dispatcher-agent" }
 dispatcher-daemon = { path = "../dispatcher-daemon" }
 dispatcher-host = { path = "../dispatcher-host" }
 dispatcher-mcp = { path = "../dispatcher-mcp" }
@@ -33,8 +34,10 @@ dispatcher-protocol = { path = "../dispatcher-protocol" }
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+rpassword.workspace = true
 strsim.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+uuid.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

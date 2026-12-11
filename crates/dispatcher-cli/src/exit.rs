@@ -14,8 +14,11 @@ impl Code {
     pub const FAILED: Self = Self(1);
     /// A usage or workspace error (clap also exits 2 on bad arguments).
     pub const USAGE: Self = Self(2);
-    /// The daemon is not running (`daemon status`, `daemon stop`).
+    /// The daemon is not running (`daemon status`, `daemon stop`,
+    /// `approvals`, `jobs`).
     pub const NOT_RUNNING: Self = Self(3);
+    /// Cancelled with Ctrl-C (`agent`, `approvals watch`): 128 + SIGINT.
+    pub const INTERRUPTED: Self = Self(130);
 }
 
 impl From<Code> for ExitCode {

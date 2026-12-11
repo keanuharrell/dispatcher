@@ -53,6 +53,8 @@ predicates = "3.1"
 anstream = "1.0"
 anstyle = "1.0"
 strsim = "0.11"
+# Hidden API key input (`dispatch agent login`).
+rpassword = "7.5"
 # OS keychain (dispatcher-host only). Not the `keyring` crate: its `v1`
 # feature installs the platform store itself and blocks mock injection.
 keyring-core = "1.1"
