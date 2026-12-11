@@ -51,11 +51,12 @@ crates/
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
   dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
   dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
+  dispatcher-mcp/       M2: rmcp server: any Backend's actions as MCP tools; stdio helper and the daemon's HTTP router. Depends on core + protocol.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
   dispatcher-agent/     M2: LLM providers, tool loop over the registry, approval policies
-  dispatcher-mcp/       M2: rmcp server (registry -> tools) and client (external tools -> registry)
+  (dispatcher-mcp)      M2 next: MCP client (external tools -> registry)
   dispatcher-browser/   M3/M4: native-messaging host, CDP, in-page transport
   dispatcher-containers M6: bollard
   dispatcher-plugin-api M7: WIT + wasmtime host
@@ -75,7 +76,8 @@ Dependency direction (arrows point at dependencies):
 cli ─┐
 app ─┼─> host ─> http ─> core
      │        └─> (agent, mcp, ... later) ─> core
-cli ───> daemon ─> host, protocol
+cli ───> daemon ─> host, protocol, mcp
+cli ───> mcp ─> protocol, core
 cli, app ─> protocol ─> core
 ```
 
@@ -145,7 +147,7 @@ Every interface is a client of the daemon:
   - The MCP server is a thin adapter over the same Host:
     - stdio: `dispatch mcp` proxies to the daemon, auto-starting it.
     - HTTP: the daemon serves streamable HTTP on 127.0.0.1, with a bearer
-      token stored in the keychain.
+      token stored in a 0600 file next to the socket (§8b).
 - **Security.**
   - The socket is reachable only by the same OS user.
   - Each connection declares a client kind. The approval policy and audit log
@@ -1102,12 +1104,94 @@ Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative
 
 ### MCP (`dispatcher-mcp`, rmcp 3.x)
 
-- **Server.** It exposes `Backend::specs()` as MCP tools: read actions are annotated read-only, write actions destructive, external ones open-world. Each MCP client is `Caller::Mcp { client }`.
+- **Server.** It exposes `Backend::specs()` as MCP tools: read actions are annotated read-only, write actions as non-destructive edits (`*.delete` destructive), external ones open-world. Each MCP client is `Caller::Mcp { client }`.
   - Transports:
     - stdio: `dispatch mcp`, a proxy to the daemon that auto-starts it
     - streamable HTTP: served by the daemon on 127.0.0.1, with a bearer token stored in a 0600 file
   - `dispatch mcp config` prints client config snippets.
+  - As built (M2) — see "MCP server as built" below.
 - **Client.** External MCP servers are configured in the user config. Their tools are registered as dynamic actions `mcp.<server>.<tool>` with side effect `external`, so they always go through approval. The built-in agent can use them like any other action.
+
+### MCP server as built (M2)
+
+`dispatcher-mcp` depends on core and protocol only. rmcp 3.13 with
+`default-features = false` (no `chrono`, which has an advisory); features
+`server`, `macros`, `base64`, `transport-io`, plus
+`transport-streamable-http-server` in this crate. rmcp speaks MCP up to
+`2025-11-25` with `initialize`, and `2026-07-28` (no handshake; client info in
+each request's `_meta`). We read the client name with
+`RequestContext::client_info()`, which covers both.
+
+- **`DispatcherMcpServer`** implements rmcp's `ServerHandler` by hand
+  (dynamic tools, no macros). One value per stdio connection or HTTP session.
+  - **Tool names are action ids, unchanged** (`request.send`). The MCP tool
+    name rules (SEP-986, rmcp's `tool_name_validation`) allow
+    `A-Z a-z 0-9 _ - .`, 1–128 chars. `tools::tool_name`/`action_id` are the
+    identity, kept as the one place to change it. (The built-in agent maps
+    `.` → `_` because the Messages API forbids dots; MCP doesn't.)
+  - **Tools** come from `Backend::specs()` on every `tools/list`, minus
+    `approval.*` and `agent.*`. Description: `<title>. <description>`, plus
+    "(writes files; requires user approval)" or "(sends network requests;
+    requires user approval)". `inputSchema` is the input schema;
+    `outputSchema` the output schema when its root is `type: object`.
+    Annotations: read → `readOnlyHint`; write → `destructiveHint: false`
+    except `*.delete`; external → `openWorldHint`. `title` = action title.
+  - **Calls** run as `Caller::Mcp { client: clientInfo.name }` (`unknown` if
+    absent). Success: `structuredContent` (when the output is an object) and
+    the same output as pretty JSON text. An `ActionError` (including
+    `approval_required`/`denied`) is a tool result with `isError: true` and
+    text `<code>: <message>` + `details:` JSON, so the model can read it.
+    Unknown or excluded tools are protocol errors (`-32602`).
+  - **Cancellation.** rmcp cancels `RequestContext::ct` on
+    `notifications/cancelled`; we cancel the invocation's token and return
+    the action's `cancelled` error.
+  - **Progress.** When the request has a progress token and the action is
+    `long_running`, it runs as a job (`spawn_job` after `subscribe`) and each
+    `JobProgress` becomes `notifications/progress` (fraction × 100 of 100, or
+    a counter); the result is read from the finished job. Otherwise inline.
+  - **Tool list changes.** The server advertises `tools.listChanged` and
+    exposes `notify_tool_list_changed()`. No core event announces spec
+    changes yet; MCP-client actions (`mcp.<server>.<tool>`) should add one
+    and have a task call that method.
+  - **Backends.** A `BackendProvider` gives the backend for a client name:
+    `SharedBackend` (in-process; the server sets `Invocation.caller`) or
+    `PerClientBackend` (one lazily opened connection per client name).
+- **stdio: `dispatch mcp`.** stdout is the MCP channel; all logs go to
+  stderr (tested: stdout carries only JSON-RPC even at `-vv`).
+  - Default: through the daemon, auto-started. The daemon fixes a
+    connection's caller at the protocol `initialize`, so the proxy connects
+    **lazily, on the first MCP request after `initialize`**, with
+    `ClientInfo { kind: mcp, name: <MCP client name> }`
+    (`daemon_spawn::connect_or_start_as`). A connection lost to the daemon
+    (`transport` error starting with `daemon:`) is dropped and reopened on
+    the next call.
+  - `--no-daemon`: an embedded `Host`; writes and sends can't be approved
+    there.
+- **Streamable HTTP in the daemon.** `dispatch daemon run --mcp-http [ADDR]`
+  (default `127.0.0.1:7377`) sets `DaemonConfig.mcp_http =
+  Some(McpHttpConfig { bind, token_file })` and, unless `--idle-timeout` is
+  given, disables the idle exit (HTTP clients hold no connection the idle
+  timer could see). Auto-started daemons don't serve HTTP.
+  - Loopback only: any other address fails the start. Port 0 picks a port;
+    the daemon logs `mcp http listening addr=… url=…`.
+  - The endpoint is `/mcp`: rmcp's `StreamableHttpService` (local session
+    manager, one server per session over the daemon's `Host`, in-process)
+    behind an axum middleware that answers 403 to an `Origin` that isn't
+    `http(s)://localhost|127.0.0.1|[::1]` (any port), then 401 without
+    `Authorization: Bearer <token>` (constant-time compare). rmcp's own
+    `Host` allowlist (loopback names) stays on.
+  - The token is 32 random bytes (hex) in `mcp-token` next to the socket,
+    mode 0600, created on first start and reused. It is a file, not a
+    keychain entry: the daemon must start headless, and the file is as
+    private as the socket directory.
+- **`dispatch mcp config [--client claude-code|claude-desktop|cursor|generic] [--http [--addr ADDR]]`**
+  prints the snippet on stdout and where to paste it on stderr. stdio:
+  `{ "mcpServers": { "dispatcher": { "command": <current exe>, "args": ["mcp"] } } }`;
+  for Claude Code also `claude mcp add dispatcher -- <exe> mcp`. HTTP: URL
+  plus the `Authorization` header from the token file; Claude Code gets
+  `claude mcp add --transport http dispatcher <url> --header "Authorization: Bearer …"`.
+  Claude Desktop's config file only launches stdio servers, so `--http`
+  there points back to the stdio snippet.
 
 ## 9. Security model (forward-looking)
 

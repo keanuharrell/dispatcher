@@ -13,6 +13,9 @@ cargo run -p dispatcher-cli -- init my-api                 # new workspace
 cargo run -p dispatcher-cli -- actions list                # every action; `call <id> --input JSON` invokes one
 cargo run -p dispatcher-cli -- daemon start|status|stop    # background daemon (--socket PATH for a private one)
 cargo run -p dispatcher-cli -- daemon run -v               # daemon in the foreground, logging to stderr
+cargo run -p dispatcher-cli -- daemon run --mcp-http       # ... also serving MCP over HTTP on 127.0.0.1:7377
+cargo run -p dispatcher-cli -- mcp                         # MCP server on stdio (proxies to the daemon; --no-daemon embeds)
+cargo run -p dispatcher-cli -- mcp config --client claude-code [--http]  # client config snippet
 cargo run -p dispatcher-app                                # desktop app
 ```
 
@@ -29,7 +32,8 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 - **`dispatcher-host`** is the composition root: it builds the registry with every first-party module and owns the tokio runtime.
   - The CLI and the app create a `Host`. Neither assembles modules itself.
 - **`dispatcher-protocol`** is the daemon wire protocol, `Backend` trait, server loop and client. It depends only on core.
-- **`dispatcher-daemon`** is the daemon process (lock, socket lifecycle, file watcher, job GC, idle exit), built on host and protocol. `dispatch daemon run` is its entry point.
+- **`dispatcher-daemon`** is the daemon process (lock, socket lifecycle, file watcher, job GC, idle exit, optional MCP HTTP endpoint), built on host, protocol and mcp. `dispatch daemon run` is its entry point.
+- **`dispatcher-mcp`** is the MCP server (rmcp 3.x): `DispatcherMcpServer` turns any `Backend`'s specs into tools (`approval.*` and `agent.*` excluded; tool name = action id) and calls into it as `Caller::Mcp { client }`. It also holds the streamable HTTP router (token + origin guard). It depends on core and protocol only; the daemon serves its HTTP endpoint, the CLI its stdio transport (`dispatch mcp`). stdout of `dispatch mcp` is the MCP channel: log to stderr only.
 - **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
   - They invoke actions through the host and must not reimplement behavior.
   - The app may import core model types for rendering.
@@ -62,7 +66,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 ## Layout
 
 ```
-crates/dispatcher-{core,http,host,protocol,daemon,cli,app}/
+crates/dispatcher-{core,http,host,protocol,daemon,mcp,cli,app}/
 tests/fixtures/            shared fixture workspaces
 ARCHITECTURE.md            decisions and reasons
 ```

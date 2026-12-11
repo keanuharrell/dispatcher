@@ -38,6 +38,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 # Daemon file watcher. No debouncer crate: the daemon batches events itself.
 notify = "9.0"
+# MCP server (dispatcher-mcp). Without default features: chrono has an
+# advisory and we don't need it.
+rmcp = { version = "3.13", default-features = false, features = ["base64", "macros", "server", "transport-io"] }
+# The daemon's MCP streamable HTTP endpoint (dispatcher-mcp).
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+getrandom = "0.3"
 # CLI (binaries may use anyhow).
 anyhow = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
