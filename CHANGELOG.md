@@ -54,7 +54,8 @@ app. Nothing is published yet; build from source.
   requests, skipping static assets and duplicates, with host, method and
   content-type filters. Credentials in imports (`Authorization`, `Cookie`,
   API keys) become `{{variables}}` instead of landing in workspace files, and
-  can be stored as environment secrets.
+  can be stored as environment secrets. CLI: `dispatch import curl`,
+  `dispatch import har` and `dispatch export curl`.
 - Contributor docs: `CONTRIBUTING.md`, `SECURITY.md`, issue forms and a pull
   request template.
 

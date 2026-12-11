@@ -13,6 +13,8 @@ use crate::commands::agent::AgentArgs;
 use crate::commands::approvals::ApprovalsArgs;
 use crate::commands::call::CallArgs;
 use crate::commands::daemon::DaemonArgs;
+use crate::commands::export::ExportArgs;
+use crate::commands::import::ImportArgs;
 use crate::commands::init::InitArgs;
 use crate::commands::jobs::JobsArgs;
 use crate::commands::mcp::McpArgs;
@@ -86,6 +88,10 @@ pub enum Command {
     Actions(ActionsArgs),
     /// Invoke any action with JSON input.
     Call(CallArgs),
+    /// Import requests from a cURL command or a HAR file.
+    Import(ImportArgs),
+    /// Export a request (as a cURL command).
+    Export(ExportArgs),
     /// List, inspect or cancel background jobs (useful with the daemon).
     Jobs(JobsArgs),
     /// Manage the background daemon.

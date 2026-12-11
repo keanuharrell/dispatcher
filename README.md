@@ -179,6 +179,23 @@ dispatch call request.create --input '{"folder":"users","name":"Get user","url":
 dispatch call request.send --input '{"id":"users/list-users","env":"dev"}'
 ```
 
+### Import and export cURL and HAR
+
+```sh
+pbpaste | dispatch import curl --folder users     # a browser's "Copy as cURL (bash)"
+dispatch import curl -- curl -X POST https://api.example.com/users -d '{"name":"Ada"}'
+dispatch import har session.har --host api.example.com --content-type json
+dispatch export curl users/create-user            # {{variables}} kept as written
+dispatch export curl users/create-user --resolve --env dev   # filled in, secrets shown as ••••
+```
+
+Credentials in imports (`Authorization`, `Cookie`, API keys) are never written
+to request files: they become `{{variables}}` such as `Bearer {{token}}`, and
+the command lists them. Add `--secret-env dev` to store the values in the
+keychain as the `dev` environment's secrets. HAR imports skip static assets
+and repeated requests by default. Unsupported cURL options are reported as
+warnings.
+
 In M2 the same registry is exposed over MCP, so any MCP-capable agent gets
 these actions as tools, with an approval policy and an audit log for every
 non-UI caller.
