@@ -531,6 +531,8 @@ impl RequestEditor {
             method: Method::new(&self.method_value).unwrap_or_else(|_| base.method.clone()),
             url: self.url.read(cx).value().to_string(),
             mode: base.mode,
+            profile: base.profile.clone(),
+            cookies: base.cookies,
             query: read_rows(&self.query, cx),
             headers: read_rows(&self.headers, cx),
             body,

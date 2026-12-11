@@ -6,6 +6,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it has releases.
 
+## [Unreleased] — M4
+
+Milestone 4 (in progress): impersonated sends and sending with your browser
+session.
+
+### Added
+
+- **Impersonated send mode.** `mode = "impersonated"` sends a request with a
+  real browser's TLS handshake, HTTP/2 settings and default headers, on
+  `wreq` 0.16 and `wreq-util` 0.2 (Apache-2.0). `profile` picks the browser:
+  `chrome` (the default), `edge`, `firefox`, `opera`, `safari`, `okhttp` (each
+  its newest version) or a versioned profile such as `chrome_149`. It follows
+  exactly the direct mode's redirect, credential-stripping, timeout, body-cap
+  and error rules: both transports now share one engine and one test suite.
+  It needs per-domain enablement by you (`dispatch browser impersonate allow
+  <domain>`, `browser.impersonate.allow|revoke`; denied to agents and MCP
+  clients). Behind the `impersonate` cargo feature of `dispatcher-http`,
+  which the `dispatch` CLI and the app enable by default. For your own apps
+  and authorized testing.
+- **`transport.list`** lists the send modes this build has and, for
+  impersonated, the default profile, the aliases and every profile.
+- **Browser cookies for direct and impersonated sends.** `cookies =
+  "browser"` on a request (or `overrides.cookies`) adds the cookies the
+  extension synced for the URL's domain, only for domains whose cookie sync
+  you allowed, filtered by domain, path, `Secure` and expiry. They are read
+  from the keychain at send time, masked like secrets everywhere, never
+  written to workspace files or response records, audited as
+  `browser.cookies.use`, and agents and MCP clients are always asked first
+  unless the domain has `agents = "allow"`. Core gained the
+  `BrowserSession` service for this (implemented by `dispatcher-browser`).
+- **CLI:** `dispatch run --mode direct|impersonated|in-page`, `--profile
+  NAME` (implies impersonated) and `--browser-cookies`; `dispatch browser
+  impersonate allow|revoke <domain>`.
+- **App:** the request editor has a send-mode select, a browser-profile
+  select for impersonated requests and a "Browser cookies" switch.
+
+### Changed
+
+- Building the CLI and app now needs cmake (BoringSSL); on Linux also
+  `clang libclang-dev`. `--no-default-features` builds without the
+  impersonated mode. CI installs them and also checks `dispatcher-http`
+  without the feature.
+- Request files may have `profile` and `cookies` keys; older builds keep them
+  as unknown keys.
+
 ## [Unreleased] — M3
 
 Milestone 3: the browser bridge and cURL/HAR import.

@@ -23,10 +23,13 @@ use crate::action::{Action, ActionContext, ActionError, ProgressUpdate, SideEffe
 use crate::events::Event;
 use crate::id::RequestId;
 use crate::interpolate::{PrepareError, Scope, ScopeError, prepare};
+use crate::model::{CookieSource, SendMode};
 use crate::secrets::SecretStore;
+use crate::session::{BrowserSession, DomainUse, SessionCookie, SessionError, cookie_header};
 use crate::state::{ResponseId, ResponseStore};
 use crate::transport::{
-    PreparedRequest, Timing, TransportError, TransportErrorKind, TransportResponse, Transports,
+    Header, PreparedRequest, Timing, TransportError, TransportErrorKind, TransportProfile,
+    TransportResponse, Transports,
 };
 
 /// Input of `request.send`.
@@ -86,9 +89,12 @@ the environment's vars, the workspace's vars. `env` picks the environment (defau
 `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). \
 Returns a summary (status, final URL, timing, body size, redirect count) and a `response_id`; \
 read headers and body with response.get. HTTP error statuses are not errors. \
+`mode = \"impersonated\"` (with `profile`, see transport.list) needs the user to enable impersonation for the URL's domain; \
+`cookies = \"browser\"` adds the cookies synced from the user's browser, only for domains with cookie consent. \
 Errors: invalid_input with details.missing listing undefined variables, or details.available for an unknown environment; \
-unsupported for a send mode with no transport; transport with details.kind (dns, connect, tls, timeout, …); cancelled. \
-Secret values are masked as •••• in everything returned.";
+unsupported for a send mode with no transport; transport with details.kind (dns, connect, tls, timeout, invalid_request, …; \
+a domain not enabled for impersonation or browser cookies is invalid_request with details.host); cancelled. \
+Secret values and cookies are masked as •••• in everything returned.";
     const SIDE_EFFECT: SideEffect = SideEffect::External;
     const LONG_RUNNING: bool = true;
     type Input = SendRequestInput;
@@ -118,12 +124,28 @@ Secret values are masked as •••• in everything returned.";
                     .map_err(scope_error)?;
                 (request, scope)
             };
-            let prepared = prepare(&request, &scope).map_err(prepare_error)?;
+            let mut prepared = prepare(&request, &scope).map_err(prepare_error)?;
             drop(scope);
 
             let transport = transports
                 .get(prepared.mode)
                 .map_err(|e| transport_error(&prepared, e))?;
+
+            // Per-domain enablement and synced cookies (ARCHITECTURE.md §9).
+            if prepared.mode == SendMode::Impersonated {
+                let host = host_of(&prepared);
+                browser_session(&cx, "impersonated sends")?
+                    .check(&host, DomainUse::Impersonate)
+                    .map_err(|e| session_error(&prepared, e))?;
+            }
+            if request.cookies == CookieSource::Browser && prepared.mode != SendMode::InPage {
+                cx.progress(ProgressUpdate::message("reading browser cookies"));
+                let cookies = browser_session(&cx, "browser cookies")?
+                    .cookies(&prepared.url, cx.caller())
+                    .await
+                    .map_err(|e| session_error(&prepared, e))?;
+                add_cookies(&mut prepared, &cookies);
+            }
 
             cx.progress(ProgressUpdate::message("sending"));
             let started = Instant::now();
@@ -160,6 +182,129 @@ Secret values are masked as •••• in everything returned.";
                 body_size,
                 redirects,
                 duration_ms,
+            })
+        }
+        .boxed()
+    }
+}
+
+/// The `BrowserSession` service, or `unsupported` naming `what` needs it.
+fn browser_session(
+    cx: &ActionContext,
+    what: &str,
+) -> Result<Arc<Arc<dyn BrowserSession>>, ActionError> {
+    cx.service::<Arc<dyn BrowserSession>>().map_err(|_| {
+        ActionError::unsupported(format!(
+            "{what} need per-domain consent from the browser module, which is not installed"
+        ))
+    })
+}
+
+/// The URL's host, lowercased (`prepare` checked the URL).
+fn host_of(prepared: &PreparedRequest) -> String {
+    url::Url::parse(&prepared.url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default()
+}
+
+fn session_error(prepared: &PreparedRequest, err: SessionError) -> ActionError {
+    match err {
+        SessionError::NotEnabled { host, message } => {
+            ActionError::transport(format!("invalid_request: {message}"))
+                .with_details(json!({ "kind": TransportErrorKind::InvalidRequest, "host": host }))
+        }
+        SessionError::Failed(message) => ActionError::failed(prepared.redact(&message)),
+    }
+}
+
+/// Adds the browser cookies to the request's `Cookie` header (after any the
+/// request wrote itself) and registers their values as secrets, so every
+/// message, record and log masks them.
+fn add_cookies(prepared: &mut PreparedRequest, cookies: &[SessionCookie]) {
+    if cookies.is_empty() {
+        return;
+    }
+    let value = cookie_header(cookies);
+    match prepared
+        .headers
+        .iter_mut()
+        .find(|h| h.name.eq_ignore_ascii_case("cookie"))
+    {
+        Some(existing) if !existing.value.trim().is_empty() => {
+            existing.value = format!("{}; {value}", existing.value);
+        }
+        Some(existing) => existing.value = value,
+        None => prepared.headers.push(Header {
+            name: "Cookie".to_owned(),
+            value,
+        }),
+    }
+    prepared.secret_values.extend(
+        cookies
+            .iter()
+            .map(|c| c.value.expose().to_owned())
+            .filter(|v| !v.is_empty()),
+    );
+}
+
+/// Input of `transport.list`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListTransportsInput {}
+
+/// Output of `transport.list`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ListTransportsOutput {
+    /// The send modes this build and host can use.
+    pub transports: Vec<TransportInfo>,
+}
+
+/// One installed transport.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct TransportInfo {
+    /// The request `mode` it sends.
+    pub mode: SendMode,
+    /// The profile used when a request names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_profile: Option<String>,
+    /// What a request's `profile` may say (aliases first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<TransportProfile>,
+}
+
+/// `transport.list`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ListTransports;
+
+impl Action for ListTransports {
+    const ID: &'static str = "transport.list";
+    const TITLE: &'static str = "List Send Modes";
+    const DESCRIPTION: &'static str = "List the send modes available for request.send's `mode` \
+(direct, impersonated, in_page; impersonated only in builds with the `impersonate` feature) and, \
+for impersonated, the browser profiles a request's `profile` may name: family aliases such as \
+\"chrome\" or \"firefox\" (with the version they stand for), then every versioned profile.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Read;
+    type Input = ListTransportsInput;
+    type Output = ListTransportsOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        _input: ListTransportsInput,
+    ) -> BoxFuture<'static, Result<ListTransportsOutput, ActionError>> {
+        async move {
+            let transports = cx.service::<Transports>()?;
+            Ok(ListTransportsOutput {
+                transports: transports
+                    .list()
+                    .iter()
+                    .map(|t| TransportInfo {
+                        mode: t.mode(),
+                        default_profile: t.default_profile(),
+                        profiles: t.profiles(),
+                    })
+                    .collect(),
             })
         }
         .boxed()

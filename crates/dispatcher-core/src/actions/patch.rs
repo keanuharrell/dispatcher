@@ -17,7 +17,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::model::{Body, KeyValue, Method, Request, SendMode};
+use crate::model::{Body, CookieSource, KeyValue, Method, Request, SendMode};
 
 /// A change to a request. Every field is optional; omitted fields are left as
 /// they are. Scalars and `body` are replaced, `settings` is merged field by
@@ -39,6 +39,21 @@ pub struct RequestPatch {
     /// New send mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<SendMode>,
+    /// New impersonation profile for `mode = "impersonated"` ("chrome",
+    /// "firefox", "safari", "edge", or a versioned name such as
+    /// "chrome_149"; transport.list lists them); `null` resets it to the
+    /// default (chrome).
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub profile: Option<Option<String>>,
+    /// Where cookies come from: "browser" adds the cookies synced from your
+    /// browser for the URL's domain (needs cookie consent for it), "none"
+    /// turns that off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<CookieSource>,
     /// Operations on the headers, applied in order. Header names match
     /// case-insensitively.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -147,6 +162,12 @@ impl RequestPatch {
         if let Some(mode) = self.mode {
             request.mode = mode;
         }
+        if let Some(profile) = &self.profile {
+            request.profile.clone_from(profile);
+        }
+        if let Some(cookies) = self.cookies {
+            request.cookies = cookies;
+        }
         for op in &self.headers {
             op.apply(&mut request.headers, NameMatch::CaseInsensitive);
         }
@@ -243,6 +264,23 @@ mod tests {
         patch.apply(&mut req);
         assert_eq!(req.settings.timeout_ms, None);
         assert_eq!(req.settings.follow_redirects, Some(false));
+    }
+
+    #[test]
+    fn profile_null_resets_and_cookies_set() {
+        let mut req = Request::new("x", Method::get(), "/");
+        let patch: RequestPatch = serde_json::from_value(
+            json!({"mode": "impersonated", "profile": "firefox", "cookies": "browser"}),
+        )
+        .unwrap();
+        patch.apply(&mut req);
+        assert_eq!(req.mode, SendMode::Impersonated);
+        assert_eq!(req.profile.as_deref(), Some("firefox"));
+        assert_eq!(req.cookies, CookieSource::Browser);
+        let patch: RequestPatch = serde_json::from_value(json!({"profile": null})).unwrap();
+        patch.apply(&mut req);
+        assert_eq!(req.profile, None);
+        assert_eq!(req.cookies, CookieSource::Browser, "absent keeps");
     }
 
     #[test]

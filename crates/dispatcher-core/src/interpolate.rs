@@ -505,6 +505,7 @@ pub fn prepare(request: &Request, scope: &Scope<'_>) -> Result<PreparedRequest, 
         timeout_ms: request.settings.timeout_ms,
         follow_redirects: request.settings.follow_redirects.unwrap_or(true),
         mode: request.mode,
+        profile: request.profile.clone(),
         secret_values: ctx.secrets,
     })
 }

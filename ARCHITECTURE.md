@@ -7,7 +7,7 @@ Research baseline: December 2026, with these versions:
 - `gpui` 0.3.0
 - `gpui-component` (git main at `c4e62e5`, pre-0.14)
 - `reqwest` 0.13
-- `wreq` 0.16
+- `wreq` 0.16.5 / `wreq-util` 0.2.1
 - `rmcp` 3.13
 - `wasmtime` 51
 - `keyring` 4 / `keyring-core` 1
@@ -46,13 +46,13 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 ```
 crates/
   dispatcher-core/      model, workspace I/O, interpolation, action registry, events, secrets trait, cURL/HAR conversion. No UI, no HTTP client.
-  dispatcher-http/      transports (Direct now; Impersonated later behind a feature), installed into core's Transports service
+  dispatcher-http/      transports (Direct on reqwest; Impersonated on wreq behind the `impersonate` feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
   dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
   dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
   dispatcher-mcp/       M2: rmcp server (any Backend's actions as MCP tools; stdio helper, the daemon's HTTP router) and MCP client (external servers' tools as mcp.<server>.<tool> runtime actions; installed by host). Depends on core + protocol.
   dispatcher-agent/     M2: LLM providers, tool loop over the registry (`agent.*`). Depends on core + protocol.
-  dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport. Depends on core only. (CDP: M4)
+  dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport, core's BrowserSession service (per-domain consent, synced cookies). Depends on core only. (CDP: M4)
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
@@ -475,6 +475,7 @@ an empty `MemorySecretStore` is used (headless, tests).
 | `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
 | `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
 | `request.send`    | external, long-running | `{ workspace?, id, env?, vars?: {name: value}, overrides?: RequestPatch }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms }` |
+| `transport.list`  | read     | `{}`                                          | `{ transports: [{ mode, default_profile?, profiles?: [{ name, alias_of? }] }] }` (M4) |
 | `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated` |
 
 - **Many workspaces.** The `Workspaces` service holds every open workspace,
@@ -493,8 +494,8 @@ an empty `MemorySecretStore` is used (headless, tests).
   `expected_revision`, a stale revision is a `conflict` error carrying
   `current_revision`. Without it, the patch applies on top of what is on disk.
 - **Field-by-field patches.** `RequestPatch` fields are all optional: `name`,
-  `method`, `url`, `mode` and `body` replace; `settings` merges field by field
-  (`null` resets one); `headers` and `query` take ops applied in order:
+  `method`, `url`, `mode`, `cookies` and `body` replace; `profile` replaces
+  (`null` resets it); `settings` merges field by field (`null` resets one); `headers` and `query` take ops applied in order:
   `{op:"set", name, value, enabled?}` replaces every entry with that name in
   place of the first (headers match case-insensitively) or appends,
   `{op:"remove", name}` and `{op:"replace_all", items}`.
@@ -507,7 +508,10 @@ an empty `MemorySecretStore` is used (headless, tests).
 - **`request.send` steps.** Re-read the request file under the lock, apply
   `overrides` to the copy, build the `Scope` (`env`, `vars`, secrets) and
   release the lock; `prepare` (secrets are looked up here, outside the lock),
-  pick the transport by mode, send with the invocation's cancel token
+  pick the transport by mode; for `impersonated`, check the URL host's
+  per-domain enablement and for `cookies = "browser"`, add the synced
+  cookies (both through the `BrowserSession` service, §6); send with the
+  invocation's cancel token
   (progress `sending`, `receiving`), store the response and emit
   `ResponseReceived`. Output `url` is the final URL with secrets masked
   (`PreparedRequest::redact`); the stored response's URLs and redirect hops
@@ -519,7 +523,11 @@ an empty `MemorySecretStore` is used (headless, tests).
   template or URL, `{{$env.X}}` not allowed: `invalid_input`. No transport for
   the mode, unsupported `{{$name}}`: `unsupported`. Transport failure:
   `transport`, `details: { kind }` (`dns`, `connect`, `tls`, `timeout`,
-  `too_many_redirects`, `invalid_request`, `other`), message masked.
+  `too_many_redirects`, `invalid_request`, `other`), message masked. A host
+  not enabled for impersonation or browser cookies is `transport` with
+  `details: { kind: "invalid_request", host }` and a message naming the
+  `dispatch browser ... allow` command (like in-page); without a
+  `BrowserSession` service, either is `unsupported`.
   Cancellation: `cancelled`. Secret store failure: `failed`. An HTTP 4xx/5xx
   is a successful send.
 - **Responses.** The `ResponseStore` service keeps the last 20 per
@@ -644,6 +652,8 @@ name = "Create user"
 method = "POST"
 url = "{{base_url}}/users"
 # mode = "direct"                 # direct | impersonated | in_page  (default direct)
+# profile = "chrome"              # impersonated only: chrome | edge | firefox | safari | opera | okhttp | chrome_149 | …
+# cookies = "browser"             # none (default) | browser: add the cookies synced from your browser
 
 [[query]]
 name = "verbose"
@@ -825,14 +835,18 @@ stored as `bytes::Bytes`.
 
 ```rust
 pub trait Transport: Send + Sync {
-    fn mode(&self) -> SendMode;     // Direct | Impersonated { profile } | InPage { target }
+    fn mode(&self) -> SendMode;     // Direct | Impersonated | InPage
+    fn profiles(&self) -> Vec<TransportProfile> { vec![] }    // impersonated: browser profiles
+    fn default_profile(&self) -> Option<String> { None }
     fn send(&self, req: PreparedRequest, cancel: CancellationToken) -> BoxFuture<'static, Result<Response, TransportError>>;
 }
 ```
 
 - **Placement and dispatch.** `Transport` lives in core. Modules register
-  transports by mode, and `request.send` picks one from the request's `mode`.
-  M1 registers Direct only; any other mode returns `unsupported_mode`.
+  transports by mode, and `request.send` picks one from the request's `mode`;
+  a mode with no transport returns `unsupported_mode`. `SendMode` stays a
+  plain enum (it keys the `Transports` map); the impersonation profile
+  travels as `PreparedRequest.profile`, from the request's `profile` field.
 - **Direct mode** is built on `reqwest` 0.13 with its default rustls and
   platform verifier, plus HTTP/2 and gzip/brotli/zstd decompression.
   Decompression can be toggled so the raw response stays viewable.
@@ -875,13 +889,99 @@ pub trait Transport: Send + Sync {
   - A later "trace" path fills them by opening a fresh connection with
     `hyper-util`, `tokio-rustls` and the `hyper` conn handshake: the
     Postman-style waterfall.
-- **Impersonated** (M4) uses `wreq` 0.16 with `wreq-util` 0.2 emulation profiles.
-  - It goes behind the cargo feature `impersonate`, off by default.
-  - Its BoringSSL source build needs cmake, libclang and perl, and wreq's MSRV
-    is 1.98.
-  - Its API is not reqwest's, so it gets its own `Transport` implementation.
-  - Cookies come from the keychain-backed, per-domain-consented jar.
-  - Use wreq-util 0.2, never 0.1 (0.1 was GPL-3.0).
+- **Shared engine.** The redirect loop, timeouts, the body cap, timing,
+  cancellation and secret masking live once in `dispatcher-http`'s
+  `engine` module. A transport supplies an `Engine` that sends one hop with
+  redirects off (`send_hop`) and a `HopResponse` (status, version, headers,
+  final URL, remote address, body chunks), and maps its client's errors.
+  Direct and Impersonated therefore follow exactly the same redirect,
+  credential-stripping, timeout and body-cap rules; one test suite
+  (`tests/suite`, a macro) runs against both. reqwest and wreq both use the
+  `http` 1.x types, so the engine is written against `http::{Method,
+  HeaderMap, StatusCode, Version}`.
+- **Impersonated** (M4) uses `wreq` 0.16.5 with `wreq-util` 0.2.1 emulation
+  profiles (both Apache-2.0; checked December 2026, still the current
+  stable releases).
+  - **Never wreq-util 0.1, 2.x or 3.0 RCs before rc.12**: those are
+    GPL-3.0 or LGPL-3.0.
+  - It is behind the cargo feature `impersonate` of `dispatcher-http`, off
+    by default there. `dispatcher-host` forwards it, and **`dispatcher-cli`
+    and `dispatcher-app` turn it on by default**, so the shipped `dispatch`
+    binary, the daemon it runs and the app have it. Building without cmake:
+    `cargo build --no-default-features -p dispatcher-cli`. We decided this
+    because the cost is small and a feature only enabled in a special build
+    would go untested. Measured on an M-series Mac (December 2026):
+    BoringSSL (`btls-sys`'s build script) takes ~20 s of a clean dev build,
+    cached afterwards; a clean release build of `dispatch` takes about the
+    same time either way (~1 min); the release binary grows from 39.2 MB to
+    45.0 MB (+5.8 MB, unstripped).
+  - Build needs: cmake, a C/C++ compiler, perl and libclang (bindgen). CI
+    installs `cmake clang libclang-dev` on Linux; macOS runners have them.
+    wreq's MSRV is 1.98.
+  - BoringSSL and reqwest's aws-lc both link fine: aws-lc prefixes its
+    symbols.
+  - `ImpersonatedTransport` keeps one pooled `wreq::Client` per profile,
+    built on first use with the emulation, redirects off and no cookie
+    store. The profile's default headers (`User-Agent`, `Accept`,
+    `sec-ch-ua`, …) are the base; the request's own headers replace them by
+    name. No `dispatcher/<version>` user agent is added.
+  - **Profiles.** `profile = "<name>"` accepts every `wreq-util` profile by
+    its serde name (`chrome_149`, `firefox_151`, `safari_26.4`,
+    `okhttp_5`, …; case-insensitive, `-` for `_`), plus one alias per
+    family, `chrome`, `edge`, `firefox`, `opera`, `safari`, `okhttp`, for its
+    newest desktop version (the last `<family>_<digit>…` variant, so not
+    `safari_ios_*` or `firefox_private_*`). No profile means `chrome`. An
+    unknown name is `invalid_request`. The platform is wreq-util's default
+    (macOS). `transport.list` (read) lists the installed modes and, for
+    impersonated, the default profile, the aliases with what they stand
+    for, then every profile: the app, the CLI and agents discover them
+    there. `Transport::profiles()` / `default_profile()` (core, default
+    empty) carry them. The app's request editor has a mode select and, for
+    impersonated, a profile select with the family aliases (a versioned
+    profile written in the file is kept); `dispatch run --profile NAME`
+    implies `--mode impersonated`.
+  - **Error mapping** is Direct's order (timeout, builder, dns, tls,
+    connect, redirect, other); TLS is `is_tls()` or a BoringSSL error type
+    (`btls::ssl::Error`, `ErrorStack`, `X509VerifyError`) in the cause
+    chain, else the innermost message.
+  - Tests: the shared suite against wiremock (plain HTTP, so HTTP/1.1),
+    plus browser headers and profile choice. The fingerprint itself is the
+    ignored `fingerprint_matches_the_profile` test, which runs against
+    `DISPATCHER_FINGERPRINT_URL` (e.g. `https://tls.peet.ws/api/all`).
+  - Use it for your own apps and authorized testing; it needs per-domain
+    enablement (below and §9).
+- **Per-domain enablement and browser cookies (M4).** Core defines the
+  `BrowserSession` trait (`core::session`): `check(host, DomainUse)` and
+  `cookies(url, caller) -> Vec<SessionCookie>` (values are `Secret`s).
+  `dispatcher-browser` implements it (`SyncedSession`) over `browser.toml`
+  and the synced jar, and registers it as the service
+  `Arc<dyn BrowserSession>`; `request.send` consults it, so `dispatcher-http`
+  still depends on core only and every transport gets the same rules.
+  - `mode = "impersonated"` needs `impersonate = true` for the URL's host
+    in `browser.toml` (`dispatch browser impersonate allow <domain>`,
+    user-only like in-page; §8c).
+  - `cookies = "browser"` (a request field, default `none`; also
+    `overrides.cookies`, `dispatch run --browser-cookies`, the editor's
+    "Browser cookies" box) adds the cookies synced for the URL to the
+    `Cookie` header, after any the request wrote, for direct and
+    impersonated sends. It needs cookie consent (`cookies = true`) for the
+    host's most specific `browser.toml` entry; the cookies come from the
+    jars of every cookie-enabled entry covering the host, filtered like a
+    browser: a `.domain` cookie matches subdomains, others are host-only;
+    RFC 6265 path-match; `Secure` only over https (or localhost); expired
+    ones dropped; longer paths first. In-page sends ignore it (the tab
+    sends its own).
+  - Their values join `PreparedRequest.secret_values`, so they are masked
+    as `••••` in every message, error, output and record like secrets. They
+    never reach workspace files or response records (the stored response
+    holds the server's headers, not ours), and `SessionCookie`'s `Debug`
+    hides them.
+  - Redirects: the `Cookie` header is set for the first URL and stripped on
+    a cross-origin hop (engine rule); cookies of the new origin are not
+    added (deferred).
+  - Each cookie use is audited as `browser.cookies.use` with the real
+    caller, the host and the count (never names or values), and agents
+    are asked first (§8c, "Policy and audit").
 - **In-page** (M3) is implemented by `dispatcher-browser`, which registers a
   transport. It sends `PreparedRequest` to the extension (CDP in M4) and runs
   `fetch` inside a tab of the target site; see §8c.
@@ -1062,6 +1162,7 @@ pub trait Transport: Send + Sync {
 ```
 dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--fail-on-status 400] [--output human|json] [--parallel N] [--show-body]
+             [--mode direct|impersonated|in-page] [--profile NAME] [--browser-cookies]   # M4: overrides for every target
 dispatch init [DIR] [--name NAME]            # Workspace::init, then next steps
 dispatch actions list [--json]               # id, side effect, title; --json: full specs
 dispatch call <ACTION_ID> [--input JSON|-] [--detach] [--workspace DIR]
@@ -1084,7 +1185,7 @@ dispatch import har FILE|- [--folder F] [--host H]... [--method M]... [--content
 dispatch export curl <ID> [--resolve [--env E] [--var k=v]... [--reveal-secrets]] [--json]   # request.to_curl
 dispatch browser status [--json] | domains [--json]
 dispatch browser cookies list [--json] | allow <DOMAIN> | revoke <DOMAIN> | sync [DOMAIN]
-dispatch browser in-page allow|revoke <DOMAIN>    # also: agents allow|revoke <DOMAIN>
+dispatch browser in-page allow|revoke <DOMAIN>    # also: impersonate|agents allow|revoke <DOMAIN>
 dispatch browser capture start [--domain D]... [--max N] | stop | list [--limit N] [--domain D] [--json]
                          | save <ID> [--folder F] [--name N] [--workspace DIR] | clear
 dispatch browser install [--browser chrome|chromium|brave|edge]... [--extension-id ID]... [--print]
@@ -1727,8 +1828,9 @@ overrides it), written through `toml_edit` so hand edits and comments stay:
 extension_ids = []                 # extra trusted extension ids (forks, dev builds)
 
 [domains."example.com"]            # covers example.com and its subdomains
-cookies = true                     # sync this domain's cookies into the keychain
+cookies = true                     # sync this domain's cookies into the keychain (and allow cookies = "browser" sends)
 in_page = true                     # allow request.send with mode = "in_page" here
+impersonate = true                 # allow request.send with mode = "impersonated" here (M4)
 agents = "allow"                   # "ask" (default) | "allow": see Policy
 ```
 
@@ -1760,9 +1862,12 @@ agents = "allow"                   # "ask" (default) | "allow": see Policy
   snapshot now. Cookies the extension sends for a domain that isn't allowed
   are dropped and logged (domain only).
 - Revoking deletes the keychain entry.
-- **Use.** In M3 nothing sends synced cookies yet: in-page requests use the
-  tab's own cookies. `BrowserCookies::cookie_header(url)` is the API the
-  M4 impersonated transport (and an opt-in for direct sends) will use.
+- **Use (M4).** A direct or impersonated `request.send` with
+  `cookies = "browser"` gets them through `SyncedSession`, core's
+  `BrowserSession` (§6): only for a host whose most specific entry has
+  `cookies = true`, filtered by domain, path, `Secure` and expiry, masked
+  everywhere, audited as `browser.cookies.use`. In-page requests still use
+  the tab's own cookies.
 
 ### Capture
 
@@ -1833,8 +1938,9 @@ Cancelling drops the pending call; the extension's late answer is ignored.
 
 - **Policy.** `BrowserPolicy` wraps the host's policy (only for agents and
   MCP clients; `Ui` and `Cli` stay allowed):
-  - `browser.cookies.allow`, `browser.in_page.allow` and
-    `browser.agents.allow` are denied: consent is the user's;
+  - `browser.cookies.allow`, `browser.in_page.allow`,
+    `browser.impersonate.allow` and `browser.agents.allow` are denied:
+    consent is the user's;
   - the actions that touch the browser session (`browser.capture.start`,
     `browser.captures`, `browser.capture.save`, `browser.cookies.sync`) are
     **always asked**, even when a user rule in `policy.toml` would allow
@@ -1845,24 +1951,31 @@ Cancelling drops the pending call; the extension's late answer is ignored.
     and `browser.cookies.list` are reads (allowed), revokes and
     `capture.stop`/`clear` are writes (asked by default);
   - `request.send` of a request whose mode (after `overrides`) is
-    `in_page` is asked the same way, by the host of its URL when the URL
-    is literal; a templated host can't be checked, so it is asked.
+    `in_page`, or whose `cookies` is `browser` (M4: sending with the
+    synced session), is asked the same way, by the host of its URL when
+    the URL is literal; a templated host can't be checked, so it is asked.
+    An impersonated send without browser cookies doesn't touch the browser
+    session, so the inner policy decides (agents: asked, as for any
+    external action); its per-domain enablement is still enforced by
+    `request.send`.
 - **Audit.** The daemon's `FileAudit` records every `browser.*` invocation
   from any caller (not only agents and MCP), and the in-page transport
   records each in-page fetch as `browser.in_page.fetch` with its caller,
-  method, redacted URL and outcome.
+  method, redacted URL and outcome. Each send with browser cookies is
+  recorded as `browser.cookies.use` with its caller, host and cookie count.
 
 ### Actions
 
 | id | effect | input → output |
 |---|---|---|
 | `browser.status` | read | `{}` → `{ connected, peers: [{extension_id, version, user_agent, connected_ms}], bridge_socket, capture: {active, domains, count}, domains: [DomainSettings], hint? }` |
-| `browser.domains` | read | `{}` → `{ config_path, domains: [{domain, cookies, in_page, agents}] }` |
+| `browser.domains` | read | `{}` → `{ config_path, domains: [{domain, cookies, in_page, impersonate, agents}] }` |
 | `browser.cookies.list` | read | `{}` → `{ domains: [{domain, stored_count?, synced_ms?}] }` (no names, no values) |
 | `browser.cookies.allow` | write | `{ domain }` → `{ domain, settings }`; the extension syncs at once |
 | `browser.cookies.revoke` | write | `{ domain }` → `{ domain, settings, deleted }` |
 | `browser.cookies.sync` | external | `{ domain? }` → `{ domains: [{domain, count}] }` |
 | `browser.in_page.allow` / `.revoke` | write | `{ domain }` → `{ domain, settings }` |
+| `browser.impersonate.allow` / `.revoke` | write | `{ domain }` → `{ domain, settings }` (M4) |
 | `browser.agents.allow` / `.revoke` | write | `{ domain }` → `{ domain, settings }` |
 | `browser.capture.start` | external | `{ domains?, max? }` → `{ active, domains, count, peers }`; `failed` (`details.kind: not_connected`) without an extension |
 | `browser.capture.stop` | write | `{}` → `{ active, domains, count, peers }` |
@@ -1946,8 +2059,8 @@ into `.js`).
 - CDP (M4): full-fidelity capture (bodies of every type, timings,
   WebSockets), in-page without an open tab, and Chrome without the
   extension.
-- Using synced cookies in direct/impersonated sends (M4, with the
-  impersonated transport's jar).
+- Re-adding synced cookies for the new origin after a cross-origin
+  redirect, and storing `Set-Cookie` answers back into the jar.
 - Windows native-host registration; Firefox (`runtime.connectNative` works,
   but its manifest format and ids differ).
 - App UI beyond a status indicator and the palette: a captures panel with
@@ -1989,7 +2102,15 @@ into `.js`).
   sets a per-domain policy (`agents = "allow"` in `browser.toml`, §8c).
 - **Impersonation and in-page modes** are for the user's own apps and authorized
   testing. The README says so, and the modes need explicit per-domain
-  enablement.
+  enablement: `in_page = true` / `impersonate = true` in `browser.toml`,
+  granted only by the user (`browser.*.allow` is denied to agents and MCP
+  clients). `request.send` enforces impersonation consent through core's
+  `BrowserSession` service and refuses impersonated sends when no such
+  service is installed (M4).
+- **Sending with the browser session (M4).** `cookies = "browser"` sends
+  synced cookies only to hosts with cookie consent, masks them like secrets,
+  audits each use and always asks agents and MCP clients first unless the
+  domain has `agents = "allow"`.
 
 ## 10. Open-core readiness (optional paid layer, Obsidian-style)
 
@@ -2063,3 +2184,7 @@ cost money to run or serve teams:
   - fmt: `cargo fmt --check`
   - clippy: `cargo clippy --workspace --all-targets -- -D warnings`
   - tests: `cargo test --workspace`
+  - Because the CLI and app enable `impersonate` by default, the workspace
+    build compiles BoringSSL: Linux installs `cmake clang libclang-dev`.
+    A separate step runs clippy and tests on `dispatcher-http` alone, which
+    builds it without the feature, so both configurations stay green.
