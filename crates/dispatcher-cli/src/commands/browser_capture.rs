@@ -132,7 +132,15 @@ async fn save(global: &GlobalArgs, args: &SaveArgs) -> anyhow::Result<Code> {
         out["request"]["method"].as_str().unwrap_or("?"),
         out["request"]["url"].as_str().unwrap_or("?"),
     );
+    if let Some(coding) = out["body_decoded_from"].as_str() {
+        println!("the body was sent {coding}-compressed; it was saved decoded");
+    }
     println!("credentials were left out; add them as {{{{variables}}}} if the request needs them");
+    for warning in out["warnings"].as_array().into_iter().flatten() {
+        if let Some(warning) = warning.as_str() {
+            eprintln!("warning: {warning}");
+        }
+    }
     Ok(Code::OK)
 }
 

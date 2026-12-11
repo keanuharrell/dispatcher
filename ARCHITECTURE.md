@@ -1683,7 +1683,7 @@ Unknown `type`s are ignored (additive changes don't bump the version).
 | ext → daemon | `hello` | `protocol`, `extension: {id, version, user_agent}` |
 | daemon → ext | `welcome` | `protocol`, `daemon: {version}`, `config` (below) |
 | daemon → ext | `config` | `domains: [{domain, cookies, in_page}]`, `capture: {active, domains, max_body_bytes}` |
-| ext → daemon | `captured` | `requests: [{request_id, ts_ms, method, url, tab_url?, resource_type, request_headers: [{name,value}], request_body?, body_encoding?: "utf8"\|"base64", status?, response_headers?, error?, duration_ms?}]` |
+| ext → daemon | `captured` | `requests: [{request_id, ts_ms, method, url, tab_url?, resource_type, request_headers: [{name,value}], request_body?, body_encoding?: "utf8"\|"base64", body_omitted?, status?, response_headers?, error?, duration_ms?}]` |
 | ext → daemon | `cookies` | `domain`, `cookies: [{name, value, domain, path, secure, http_only, same_site, expires?}]` (pushed on change for allowed domains) |
 | daemon → ext | `fetch` | `id`, `url`, `method`, `headers`, `body_base64?`, `timeout_ms?`, `redirect: "follow"\|"manual"` |
 | daemon → ext | `cookies.get` | `id`, `domain` |
@@ -1770,20 +1770,39 @@ agents = "allow"                   # "ask" (default) | "allow": see Policy
   `onCompleted` / `onErrorOccurred`, for the `xmlhttprequest` resource type
   (which includes `fetch`) on the listed domains (all sites when empty),
   skipping extension traffic. Request bodies over 256 KB, and file
-  uploads, are left out; non-UTF-8 bodies are sent as base64. Captures are
+  uploads, are left out, with the reason in `body_omitted`; non-UTF-8
+  bodies (including compressed ones) are sent as base64. Captures are
   batched every 500 ms.
 - The daemon keeps the last `max` (default 500, at most 5 000) in memory,
   with sensitive header values (`Cookie`, `Authorization`, `Set-Cookie`,
-  and any name `redact` considers sensitive) replaced by `••••` **on
-  arrival**: the raw values are never stored. Captures are lost when the
+  `X-API-Key`, `X-Goog-Api-Key`, and any name `redact` considers
+  sensitive) and sensitive JSON/form body fields replaced by `••••` **on
+  arrival**: the raw values are never stored. Identifiers that are not
+  credentials (`X-Goog-Visitor-Id`, `X-Goog-AuthUser`, request ids) are
+  kept: requests often need them to replay. Captures are lost when the
   daemon exits.
+- **Compressed bodies.** Pages may send request bodies with
+  `Content-Encoding` (YouTube's `youtubei` API gzips its JSON). The
+  daemon decodes `gzip`, `deflate` (zlib or raw) and `br` on arrival,
+  before masking, so the stored body is the masked plain text and the
+  capture records `body_decoded_from`. Decoding stops at 1 MiB (against
+  decompression bombs). A body that can't be decoded (too large, an
+  unsupported coding, binary after decoding) is dropped, not kept as
+  opaque unmasked bytes, and the reason goes in `body_omitted`. Decoding
+  uses `flate2` and `brotli-decompressor`, already in the tree through
+  reqwest.
 - `browser.capture.save { capture_id, workspace?, folder?, name? }` turns a
   capture into a workspace request: it runs core's `request.create` and
   `request.update` handlers in-process (one approval for the save, one
   audit record, the usual `RequestChanged` events). Masked and
-  browser-controlled headers (`Cookie`, `Authorization`, `Host`,
-  `Content-Length`, `Sec-*`, …) are left out; a JSON body becomes a `json`
-  body, any other text body a `text` body with its content type.
+  browser-controlled headers (`Cookie`, `Authorization`, `Host`, `Sec-*`,
+  `X-Client-Data`, …) are left out, and so are `Content-Length` and
+  `Content-Encoding`: the saved body is the decoded one (or none) and
+  Dispatcher sends it plain. A JSON body becomes a `json` body, any other
+  text body a `text` body with its content type. When the saved request
+  has no body although the capture had one (omitted, binary, or not
+  reported by the browser), the output's `warnings` say so and why;
+  `dispatch browser capture save` prints them. Never a silent empty body.
 
 ### In-page transport
 
@@ -1846,7 +1865,7 @@ Cancelling drops the pending call; the extension's late answer is ignored.
 | `browser.capture.start` | external | `{ domains?, max? }` → `{ active, domains, count, peers }`; `failed` (`details.kind: not_connected`) without an extension |
 | `browser.capture.stop` | write | `{}` → `{ active, domains, count, peers }` |
 | `browser.captures` | read | `{ limit? (50, ≤500), after?, domain? }` → `{ captures: [Capture], total, active }` |
-| `browser.capture.save` | write | `{ capture_id, workspace?, folder?, name? }` → `request.create`'s output |
+| `browser.capture.save` | write | `{ capture_id, workspace?, folder?, name? }` → `request.create`'s output plus `body_decoded_from?`, `warnings?` |
 | `browser.capture.clear` | write | `{}` → `{ cleared }` |
 
 `Event::BrowserChanged { connected, peers, capturing, captured }` is emitted

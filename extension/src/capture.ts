@@ -42,25 +42,39 @@ function base64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** The request body as text (or base64 when it isn't UTF-8), if small enough. */
-export function encodeBody(
-  body: RequestDetails["requestBody"],
-  maxBytes: number,
-): { body: string; encoding: "utf8" | "base64" } | undefined {
-  if (!body || body.error) return undefined;
+/** What `encodeBody` makes of a request body. */
+export type EncodedBody =
+  | { body: string; encoding: "utf8" | "base64" }
+  /** The request had a body that isn't sent, and why. */
+  | { omitted: string };
+
+function tooLarge(size: number, maxBytes: number): { omitted: string } {
+  const limit = maxBytes >= 1024 ? `${Math.floor(maxBytes / 1024)} KiB` : `${maxBytes}-byte`;
+  return { omitted: `${size} bytes, larger than the ${limit} capture limit` };
+}
+
+/**
+ * The request body as text (or base64 when it isn't UTF-8, e.g. gzip; the
+ * daemon decodes `Content-Encoding`), if small enough. `undefined` when
+ * there is no body.
+ */
+export function encodeBody(body: RequestDetails["requestBody"], maxBytes: number): EncodedBody | undefined {
+  if (!body) return undefined;
+  if (body.error) return { omitted: `the browser did not provide it (${body.error})` };
   if (body.formData) {
     const params = new URLSearchParams();
     for (const [name, values] of Object.entries(body.formData)) {
       for (const value of values) params.append(name, value);
     }
     const text = params.toString();
-    return text.length <= maxBytes ? { body: text, encoding: "utf8" } : undefined;
+    return text.length <= maxBytes ? { body: text, encoding: "utf8" } : tooLarge(text.length, maxBytes);
   }
   const parts = (body.raw ?? []).map((p) => (p.bytes ? new Uint8Array(p.bytes) : undefined));
+  if (parts.length === 0) return undefined;
   // A file upload part has no bytes: skip the body rather than send half.
-  if (parts.length === 0 || parts.some((p) => p === undefined)) return undefined;
+  if (parts.some((p) => p === undefined)) return { omitted: "it contains a file upload" };
   const size = parts.reduce((n, p) => n + (p?.length ?? 0), 0);
-  if (size > maxBytes) return undefined;
+  if (size > maxBytes) return tooLarge(size, maxBytes);
   const all = new Uint8Array(size);
   let offset = 0;
   for (const p of parts) {
@@ -135,7 +149,9 @@ export class CaptureRecorder {
       request_headers: [],
       response_headers: [],
     };
-    if (body) {
+    if (body && "omitted" in body) {
+      capture.body_omitted = body.omitted;
+    } else if (body) {
       capture.request_body = body.body;
       capture.body_encoding = body.encoding;
     }

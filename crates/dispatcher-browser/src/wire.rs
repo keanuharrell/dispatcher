@@ -300,6 +300,10 @@ pub struct RawCapture {
     /// `utf8` or `base64`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_encoding: Option<String>,
+    /// Why the extension sent no body although the request had one (too
+    /// large, a file part, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_omitted: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
     #[serde(default)]

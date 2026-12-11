@@ -77,6 +77,8 @@ export interface RawCapture {
   request_headers: NameValue[];
   request_body?: string;
   body_encoding?: "utf8" | "base64";
+  /** Why the request's body was not sent (too large, a file part, …). */
+  body_omitted?: string;
   status?: number;
   response_headers: NameValue[];
   error?: string;

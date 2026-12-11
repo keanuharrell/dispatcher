@@ -78,9 +78,31 @@ test("bodies: forms, binary and oversized", () => {
   });
   const binary = new Uint8Array([0xff, 0x00, 0x80]);
   assert.deepEqual(encodeBody({ raw: [{ bytes: binary.buffer }] }, 100), { body: "/wCA", encoding: "base64" });
-  assert.equal(encodeBody({ raw: [{ bytes: new Uint8Array(200).buffer }] }, 100), undefined);
-  assert.equal(encodeBody({ raw: [{}] }, 100), undefined, "a file part has no bytes");
+  assert.deepEqual(encodeBody({ raw: [{ bytes: new Uint8Array(2048).buffer }] }, 1024), {
+    omitted: "2048 bytes, larger than the 1 KiB capture limit",
+  });
+  assert.deepEqual(encodeBody({ raw: [{}] }, 100), { omitted: "it contains a file upload" });
+  assert.deepEqual(encodeBody({ error: "Unknown error." }, 100), {
+    omitted: "the browser did not provide it (Unknown error.)",
+  });
+  assert.equal(encodeBody({ raw: [] }, 100), undefined, "no body");
   assert.equal(encodeBody(null, 100), undefined);
+});
+
+test("gzip bodies are sent as base64 for the daemon to decode", () => {
+  const gzip = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  assert.deepEqual(encodeBody({ raw: [{ bytes: gzip.buffer }] }, 100), { body: "H4sIAAAAAAA=", encoding: "base64" });
+});
+
+test("a body too large to send is reported as omitted", () => {
+  const { rec, batches } = recorder();
+  rec.configure({ active: true, domains: [], max_body_bytes: 4 });
+  rec.onBeforeRequest(details({ requestBody: { raw: [{ bytes: new Uint8Array(10).buffer }] } }));
+  rec.onCompleted(details({ statusCode: 200 }));
+  rec.flush();
+  const [c] = batches[0] ?? [];
+  assert.equal(c?.request_body, undefined);
+  assert.equal(c?.body_omitted, "10 bytes, larger than the 4-byte capture limit");
 });
 
 test("stopping capture drops pending requests and flushes", () => {

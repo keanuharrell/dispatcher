@@ -593,6 +593,100 @@ async fn capture_masks_credentials_and_saves_requests() {
     assert_eq!(cleared["cleared"], 1);
 }
 
+/// Waits until `browser.captures` holds `n` captures.
+async fn captures(fx: &Fixture, n: u64) -> Value {
+    let mut captures = json!(null);
+    for _ in 0..100 {
+        captures = fx.call(cli(), "browser.captures", json!({})).await.unwrap();
+        if captures["total"] == n {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(captures["total"], n, "{captures}");
+    captures
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn gzip_bodies_are_saved_decoded_and_missing_ones_warned_about() {
+    use base64::Engine as _;
+    use std::io::Write;
+
+    let fx = fixture(false).await;
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+    fx.call(cli(), "browser.capture.start", json!({}))
+        .await
+        .unwrap();
+    peer.recv_type("config").await;
+
+    let body = r#"{"context":{"client":{"hl":"en"}},"videoId":"abc","password":"s3cret"}"#;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(body.as_bytes()).unwrap();
+    let gz = base64::engine::general_purpose::STANDARD.encode(gz.finish().unwrap());
+    peer.send(json!({"type": "captured", "requests": [
+        {"method": "POST", "url": "https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
+         "request_headers": [
+            {"name": "Content-Type", "value": "application/json"},
+            {"name": "Content-Encoding", "value": "gzip"},
+            {"name": "Content-Length", "value": "120"},
+            {"name": "X-Goog-Visitor-Id", "value": "Cgt2aXNpdG9y"}],
+         "request_body": gz, "body_encoding": "base64", "status": 200},
+        {"method": "POST", "url": "https://upload.example.com/big",
+         "request_headers": [
+            {"name": "Content-Type", "value": "application/octet-stream"},
+            {"name": "Content-Encoding", "value": "gzip"}],
+         "body_omitted": "larger than the 256 KiB capture limit", "status": 200}
+    ]}))
+    .await;
+
+    let list = captures(&fx, 2).await;
+    assert!(!list.to_string().contains("s3cret"), "{list}");
+    let gzip_id = list["captures"][0]["id"].as_str().unwrap().to_owned();
+    let big_id = list["captures"][1]["id"].as_str().unwrap().to_owned();
+
+    let saved = fx
+        .call(
+            cli(),
+            "browser.capture.save",
+            json!({"capture_id": gzip_id, "folder": "captured"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["body_decoded_from"], "gzip");
+    assert!(saved.get("warnings").is_none(), "{saved}");
+    let request = &saved["request"];
+    assert_eq!(
+        request["headers"],
+        json!([{"name": "X-Goog-Visitor-Id", "value": "Cgt2aXNpdG9y"}])
+    );
+    assert_eq!(request["body"]["type"], "json");
+    let content = request["body"]["content"].as_str().unwrap();
+    assert!(
+        content.contains("videoId") && !content.contains("s3cret"),
+        "{content}"
+    );
+
+    let saved = fx
+        .call(cli(), "browser.capture.save", json!({"capture_id": big_id}))
+        .await
+        .unwrap();
+    assert!(
+        saved["request"].get("body").is_none_or(Value::is_null),
+        "{saved}"
+    );
+    assert!(
+        saved["request"]
+            .get("headers")
+            .is_none_or(|h| h == &json!([])),
+        "{saved}"
+    );
+    let warning = saved["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains("not captured") && warning.contains("256 KiB"),
+        "{warning}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn agents_need_approval_and_cannot_grant_consent() {
     let fx = fixture(true).await;

@@ -2,6 +2,9 @@
 //! workspace requests (ARCHITECTURE.md §8c, "Capture").
 
 use std::collections::VecDeque;
+use std::io::Read;
+
+use base64::Engine as _;
 
 use dispatcher_core::action::{REDACTED, is_sensitive_key, redact};
 use dispatcher_core::actions::{KeyValueOp, RequestPatch};
@@ -18,6 +21,9 @@ pub const DEFAULT_MAX_CAPTURES: usize = 500;
 pub const MAX_CAPTURES_LIMIT: usize = 5_000;
 /// Request bodies the extension sends at most (larger ones are dropped).
 pub const MAX_CAPTURE_BODY_BYTES: u64 = 256 * 1024;
+/// The most a `Content-Encoding` body may decode to; larger ones (and
+/// decompression bombs) are dropped with a reason.
+pub const MAX_DECODED_BODY_BYTES: u64 = 1024 * 1024;
 
 /// A captured request, with credentials masked as `••••`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -44,6 +50,13 @@ pub struct Capture {
     pub request_body: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_encoding: Option<String>,
+    /// The `Content-Encoding` (`gzip`, `deflate`, `br`) the page sent the
+    /// body with; `request_body` is the decoded body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_decoded_from: Option<String>,
+    /// Why the request body is missing although the request had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_omitted: Option<String>,
     /// The response status, if a response arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
@@ -57,9 +70,15 @@ pub struct Capture {
 }
 
 /// Header names whose values are credentials even though
-/// [`is_sensitive_key`] doesn't recognize them.
-const EXTRA_SENSITIVE_HEADERS: &[&str] =
-    &["x-api-key", "api-key", "x-auth", "x-amz-security-token"];
+/// [`is_sensitive_key`] doesn't recognize them. Identifiers that aren't
+/// credentials (`X-Goog-Visitor-Id`, `X-Goog-AuthUser`) are kept.
+const EXTRA_SENSITIVE_HEADERS: &[&str] = &[
+    "x-api-key",
+    "api-key",
+    "x-auth",
+    "x-amz-security-token",
+    "x-goog-api-key",
+];
 
 /// Whether a header's value must be masked.
 pub fn is_sensitive_header(name: &str) -> bool {
@@ -145,6 +164,73 @@ fn mask_body(body: String, content_type: Option<&str>) -> String {
     body
 }
 
+/// Content codings in the order they were applied, without `identity`.
+fn content_codings(headers: &[NameValue]) -> Vec<String> {
+    header(headers, "content-encoding")
+        .unwrap_or("")
+        .split(',')
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty() && c != "identity")
+        .collect()
+}
+
+/// Reads at most [`MAX_DECODED_BODY_BYTES`] from `reader`.
+fn read_capped(mut reader: impl Read, coding: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    reader
+        .by_ref()
+        .take(MAX_DECODED_BODY_BYTES + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("it could not be decoded as {coding}: {e}"))?;
+    if out.len() as u64 > MAX_DECODED_BODY_BYTES {
+        return Err(format!(
+            "it decodes to more than {} KiB",
+            MAX_DECODED_BODY_BYTES / 1024
+        ));
+    }
+    Ok(out)
+}
+
+/// Whether `bytes` start with a zlib header (RFC 1950: method 8, check bits).
+fn is_zlib(bytes: &[u8]) -> bool {
+    matches!(bytes, [cmf, flg, ..] if cmf & 0x0f == 8 && (u16::from(*cmf) << 8 | u16::from(*flg)) % 31 == 0)
+}
+
+/// Undoes one content coding.
+fn decode_coding(bytes: &[u8], coding: &str) -> Result<Vec<u8>, String> {
+    match coding {
+        "gzip" | "x-gzip" => read_capped(flate2::read::MultiGzDecoder::new(bytes), coding),
+        // HTTP's `deflate` is zlib-wrapped, but some clients send raw
+        // deflate (CompressionStream's `deflate-raw`): tell them apart by
+        // the zlib header.
+        "deflate" if is_zlib(bytes) => read_capped(flate2::read::ZlibDecoder::new(bytes), coding),
+        "deflate" => read_capped(flate2::read::DeflateDecoder::new(bytes), coding),
+        "br" => read_capped(brotli_decompressor::Decompressor::new(bytes, 4096), coding),
+        other => Err(format!("its Content-Encoding `{other}` is not supported")),
+    }
+}
+
+/// Decodes a base64 body sent with `codings` (in the order applied) into
+/// text. The error says why it can't be kept.
+fn decode_body(base64: &str, codings: &[String]) -> Result<String, String> {
+    let mut bytes = base64::engine::general_purpose::STANDARD
+        .decode(base64)
+        .map_err(|_| "it was not valid base64".to_owned())?;
+    for coding in codings.iter().rev() {
+        bytes = decode_coding(&bytes, coding)?;
+    }
+    String::from_utf8(bytes).map_err(|_| "it decodes to binary data, not text".to_owned())
+}
+
+/// At most 200 characters of a reason the extension sent.
+fn short(reason: String) -> String {
+    if reason.chars().count() <= 200 {
+        reason
+    } else {
+        reason.chars().take(200).collect()
+    }
+}
+
 impl Capture {
     /// Masks `raw`. Returns `None` for a request without a valid http(s) URL.
     pub fn from_raw(id: String, raw: RawCapture) -> Option<Self> {
@@ -154,10 +240,31 @@ impl Capture {
         }
         let host = url.host_str()?.to_ascii_lowercase();
         let content_type = header(&raw.request_headers, "content-type").map(str::to_owned);
-        let request_body = match (raw.request_body, raw.body_encoding.as_deref()) {
-            (Some(body), Some("base64")) => Some(body),
-            (Some(body), _) => Some(mask_body(body, content_type.as_deref())),
-            (None, _) => None,
+        let codings = content_codings(&raw.request_headers);
+        let mut body_omitted = raw.body_omitted.map(short);
+        let mut body_decoded_from = None;
+        let mut body_encoding = raw.body_encoding;
+        let request_body = match raw.request_body {
+            None => None,
+            // A compressed body: decode it so it can be masked and saved.
+            // One that can't be decoded is dropped rather than kept as
+            // opaque (and unmasked) bytes.
+            Some(body) if body_encoding.as_deref() == Some("base64") && !codings.is_empty() => {
+                match decode_body(&body, &codings) {
+                    Ok(text) => {
+                        body_decoded_from = Some(codings.join(", "));
+                        body_encoding = Some("utf8".into());
+                        Some(mask_body(text, content_type.as_deref()))
+                    }
+                    Err(reason) => {
+                        body_omitted = Some(reason);
+                        body_encoding = None;
+                        None
+                    }
+                }
+            }
+            Some(body) if body_encoding.as_deref() == Some("base64") => Some(body),
+            Some(body) => Some(mask_body(body, content_type.as_deref())),
         };
         Some(Self {
             id,
@@ -173,7 +280,9 @@ impl Capture {
             resource_type: raw.resource_type,
             request_headers: mask_headers(raw.request_headers),
             request_body,
-            body_encoding: raw.body_encoding,
+            body_encoding,
+            body_decoded_from,
+            body_omitted,
             status: raw.status,
             response_headers: mask_headers(raw.response_headers),
             error: raw.error,
@@ -211,6 +320,29 @@ impl Capture {
         }
     }
 
+    /// What the saved request lacks, for the person saving it.
+    pub fn save_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if let Some(reason) = &self.body_omitted {
+            warnings.push(format!(
+                "the request body was not captured ({reason}); the saved request has no body"
+            ));
+        } else if self.body_encoding.as_deref() == Some("base64") {
+            let size = self.request_body.as_deref().map_or(0, |b| b.len() / 4 * 3);
+            warnings.push(format!(
+                "the request body is binary (about {size} bytes) and was not saved; the saved request has no body"
+            ));
+        } else if self.request_body.is_none()
+            && !matches!(self.method.as_str(), "GET" | "HEAD" | "OPTIONS")
+            && let Some(ct) = header(&self.request_headers, "content-type")
+        {
+            warnings.push(format!(
+                "the request had a body (Content-Type: {ct}) but the browser did not report it; the saved request has no body"
+            ));
+        }
+        warnings
+    }
+
     fn body(&self) -> Option<Body> {
         let content = self.request_body.as_ref()?;
         if self.body_encoding.as_deref() == Some("base64") {
@@ -241,12 +373,16 @@ impl Capture {
 
 /// Headers the browser controls, or that only make sense for one
 /// connection, are not copied into a saved request. Neither are masked
-/// credentials, nor `Content-Type` (the body type sets it).
+/// credentials, nor `Content-Type` (the body type sets it), nor
+/// `Content-Encoding` and `Content-Length`: the saved body is the decoded
+/// one, or none, and Dispatcher sends it plain.
 fn keep_header(h: &NameValue) -> bool {
     const DROP: &[&str] = &[
         "host",
         "content-length",
+        "content-encoding",
         "content-type",
+        "x-client-data",
         "connection",
         "keep-alive",
         "transfer-encoding",
@@ -389,6 +525,7 @@ mod tests {
             ],
             request_body: Some(r#"{"user":"ada","password":"s3cret"}"#.into()),
             body_encoding: Some("utf8".into()),
+            body_omitted: None,
             status: Some(200),
             response_headers: vec![nv("Set-Cookie", "sid=s3cret; HttpOnly")],
             error: None,
@@ -438,6 +575,201 @@ mod tests {
         let names: Vec<&str> = items.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, ["Accept"]);
         assert!(matches!(patch.body, Some(Body::Json { .. })));
+    }
+
+    fn compress(coding: &str, data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        match coding {
+            "gzip" => {
+                let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                e.write_all(data).unwrap();
+                e.finish().unwrap()
+            }
+            "deflate" => {
+                let mut e =
+                    flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+                e.write_all(data).unwrap();
+                e.finish().unwrap()
+            }
+            "deflate-raw" => {
+                let mut e =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+                e.write_all(data).unwrap();
+                e.finish().unwrap()
+            }
+            other => panic!("{other}"),
+        }
+    }
+
+    /// A capture whose body was sent with `Content-Encoding: coding`, as the
+    /// extension reports it (base64, since compressed bytes aren't UTF-8).
+    fn encoded(coding: &str, bytes: &[u8]) -> RawCapture {
+        let mut r = raw("https://www.youtube.com/youtubei/v1/next?prettyPrint=false");
+        r.request_headers.extend([
+            nv("Content-Encoding", coding),
+            nv("Content-Length", &bytes.len().to_string()),
+            nv("X-Goog-Visitor-Id", "Cgt2aXNpdG9y"),
+            nv("X-Goog-Api-Key", "s3cret"),
+            nv("X-Client-Data", "CJa2yQE="),
+        ]);
+        r.request_body = Some(base64::engine::general_purpose::STANDARD.encode(bytes));
+        r.body_encoding = Some("base64".into());
+        r
+    }
+
+    const JSON_BODY: &str =
+        r#"{"context":{"client":{"hl":"en"}},"videoId":"abc","password":"s3cret"}"#;
+
+    fn header_names(patch: &RequestPatch) -> Vec<String> {
+        match patch.headers.as_slice() {
+            [KeyValueOp::ReplaceAll { items }] => items.iter().map(|h| h.name.clone()).collect(),
+            [] => Vec::new(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn compressed_bodies_are_decoded_masked_and_saved_plain() {
+        for (coding, header_value) in [
+            ("gzip", "gzip"),
+            ("deflate", "deflate"),
+            ("deflate-raw", "deflate"),
+        ] {
+            let raw = encoded(header_value, &compress(coding, JSON_BODY.as_bytes()));
+            let c = Capture::from_raw("c1".into(), raw).unwrap();
+            assert_eq!(
+                c.body_decoded_from.as_deref(),
+                Some(header_value),
+                "{coding}"
+            );
+            assert_eq!(c.body_encoding.as_deref(), Some("utf8"));
+            let body = c.request_body.as_deref().unwrap();
+            assert!(body.contains(r#""videoId":"abc""#), "{coding}: {body}");
+            assert!(!body.contains("s3cret"), "masked after decoding: {body}");
+            assert!(!serde_json::to_string(&c).unwrap().contains("s3cret"));
+
+            let patch = c.to_patch();
+            let Some(Body::Json { content }) = &patch.body else {
+                panic!("{coding}: {:?}", patch.body);
+            };
+            assert!(content.contains("videoId"));
+            let names = header_names(&patch);
+            assert_eq!(names, ["Accept", "X-Goog-Visitor-Id"], "{coding}");
+            assert!(c.save_warnings().is_empty(), "{:?}", c.save_warnings());
+        }
+    }
+
+    #[test]
+    fn brotli_bodies_are_decoded() {
+        let mut compressed = Vec::new();
+        {
+            use std::io::Write;
+            let mut w = brotli::CompressorWriter::new(&mut compressed, 4096, 5, 22);
+            w.write_all(JSON_BODY.as_bytes()).unwrap();
+        }
+        let c = Capture::from_raw("c1".into(), encoded("br", &compressed)).unwrap();
+        assert_eq!(c.body_decoded_from.as_deref(), Some("br"));
+        let body = c.request_body.as_deref().unwrap();
+        assert!(
+            body.contains("videoId") && !body.contains("s3cret"),
+            "{body}"
+        );
+
+        let c = Capture::from_raw("c1".into(), encoded("br", b"not brotli")).unwrap();
+        assert_eq!(c.request_body, None);
+        assert!(c.body_omitted.as_deref().unwrap().contains("br"));
+    }
+
+    #[test]
+    fn decoding_is_capped() {
+        let big = vec![b'a'; MAX_DECODED_BODY_BYTES as usize + 1];
+        let c = Capture::from_raw("c1".into(), encoded("gzip", &compress("gzip", &big))).unwrap();
+        assert_eq!(c.request_body, None);
+        assert_eq!(c.body_encoding, None);
+        assert!(c.body_omitted.as_deref().unwrap().contains("1024 KiB"));
+        let patch = c.to_patch();
+        assert_eq!(patch.body, None);
+        let names = header_names(&patch);
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case("content-encoding")
+                    || n.eq_ignore_ascii_case("content-length")),
+            "{names:?}"
+        );
+        let deflated = encoded("deflate", &compress("deflate", &big));
+        let c = Capture::from_raw("c2".into(), deflated).unwrap();
+        assert!(c.body_omitted.as_deref().unwrap().contains("1024 KiB"));
+
+        let c = Capture::from_raw("c1".into(), encoded("gzip", &compress("gzip", &big))).unwrap();
+        let warnings = c.save_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0].contains("not captured") && warnings[0].contains("KiB"),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn undecodable_bodies_are_dropped_with_a_reason() {
+        for (coding, bytes, expect) in [
+            ("gzip", b"plainly not gzip".to_vec(), "gzip"),
+            ("zstd", vec![1, 2, 3], "zstd"),
+            ("gzip", compress("gzip", &[0xff, 0xfe, 0x00]), "binary"),
+        ] {
+            let c = Capture::from_raw("c1".into(), encoded(coding, &bytes)).unwrap();
+            assert_eq!(c.request_body, None, "{coding}");
+            let reason = c.body_omitted.as_deref().unwrap();
+            assert!(reason.contains(expect), "{coding}: {reason}");
+            assert!(c.save_warnings()[0].contains(reason));
+        }
+    }
+
+    #[test]
+    fn missing_bodies_are_explained() {
+        // The extension said why.
+        let mut r = raw("https://api.example.com/upload");
+        r.request_body = None;
+        r.body_encoding = None;
+        r.body_omitted = Some("larger than the 256 KiB capture limit".into());
+        let c = Capture::from_raw("c1".into(), r).unwrap();
+        assert!(c.save_warnings()[0].contains("256 KiB"));
+
+        // An older extension: no body, no reason, but a Content-Type.
+        let mut r = raw("https://api.example.com/upload");
+        r.request_body = None;
+        r.body_encoding = None;
+        let c = Capture::from_raw("c1".into(), r).unwrap();
+        assert!(c.save_warnings()[0].contains("did not report"));
+
+        // Binary bodies without a Content-Encoding are kept but not saved.
+        let mut r = raw("https://api.example.com/upload");
+        r.request_body = Some("/wCA".into());
+        r.body_encoding = Some("base64".into());
+        let c = Capture::from_raw("c1".into(), r).unwrap();
+        assert_eq!(c.to_patch().body, None);
+        assert!(c.save_warnings()[0].contains("binary"));
+
+        // A GET without a body needs no warning.
+        let mut r = raw("https://api.example.com/");
+        r.method = "GET".into();
+        r.request_body = None;
+        assert!(
+            Capture::from_raw("c1".into(), r)
+                .unwrap()
+                .save_warnings()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn google_api_keys_are_masked_and_identifiers_kept() {
+        let c = Capture::from_raw("c1".into(), encoded("gzip", &compress("gzip", b"{}"))).unwrap();
+        assert_eq!(header(&c.request_headers, "x-goog-api-key"), Some(REDACTED));
+        assert_eq!(
+            header(&c.request_headers, "x-goog-visitor-id"),
+            Some("Cgt2aXNpdG9y")
+        );
     }
 
     #[test]

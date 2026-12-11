@@ -31,6 +31,13 @@ tokio = { version = "1", default-features = false }
 toml = "1.2"
 toml_edit = "0.25"
 url = "2.5"
+# Decoding captured request bodies sent with `Content-Encoding`
+# (dispatcher-browser). Both are already in the tree through reqwest's
+# gzip/deflate/brotli features; brotli-decompressor is only the decoder.
+flate2 = "1.1"
+brotli-decompressor = "6"
+# Only to compress test fixtures (dispatcher-browser dev-dependency).
+brotli = "9"
 uuid = { version = "1.29", features = ["v4", "serde"] }
 reqwest = { version = "0.13", features = ["gzip", "brotli", "zstd", "deflate"] }
 wiremock = "0.6"

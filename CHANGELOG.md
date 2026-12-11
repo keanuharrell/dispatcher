@@ -40,6 +40,20 @@ Milestone 3: the browser bridge and cURL/HAR import.
   `dispatch import har` and `dispatch export curl`. App: "Copy as cURL"
   and "Import cURL from Clipboard" in the command palette.
 
+### Fixed
+
+- **Compressed captured bodies.** A request whose body the page sent with
+  `Content-Encoding: gzip` (YouTube's `youtubei` API, for one) was saved by
+  `browser.capture.save` with the `Content-Encoding` header and no body at
+  all. The daemon now decodes `gzip`, `deflate` and `br` bodies on arrival
+  (at most 1 MiB decoded), masks the decoded JSON/form fields, and saves
+  the plain body without `Content-Encoding`/`Content-Length`. When a body
+  can't be kept (too large, a file upload, undecodable or binary), the
+  extension and daemon record why and `browser.capture.save` returns (and
+  the CLI prints) a warning instead of a silently empty request.
+  `X-Goog-Api-Key` is masked like other API key headers, and Chrome's
+  `X-Client-Data` is no longer copied into saved requests.
+
 ## [Unreleased] — M1
 
 Milestone 1: the headless core, the `dispatch` CLI, the daemon and the desktop
