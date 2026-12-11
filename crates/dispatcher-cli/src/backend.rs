@@ -196,6 +196,17 @@ pub fn embedded_host_with(approvals: ApprovalMode) -> anyhow::Result<Host> {
     Ok(builder.build()?)
 }
 
+/// [`embedded_host`] that also connects to the external MCP servers in
+/// `mcp.toml` (`dispatch mcp inspect` without a daemon). Dropping it stops
+/// them.
+pub fn embedded_host_with_mcp_clients() -> anyhow::Result<Host> {
+    let mut builder = Host::builder().mcp_clients(true);
+    if let Some(choice) = secrets_from_env()? {
+        builder = builder.secrets(choice);
+    }
+    Ok(builder.build()?)
+}
+
 /// The secret store `$DISPATCHER_SECRETS` asks for: `None` for the default
 /// chain (`keychain`, empty or unset), `env` for `DISPATCHER_SECRET_*` only,
 /// `memory` for an empty in-process store (tests of the write path). Both

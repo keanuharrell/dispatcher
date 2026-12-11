@@ -1005,6 +1005,10 @@ dispatch agent login [--provider P] [--stdin] | logout [--provider P] | status
 dispatch agent sessions [--json] | show <ID> [--json]
 dispatch approvals [list [--json] | watch | allow <ID> [--session] | deny <ID> [--reason R]
                     | grants [--json] | revoke <GRANT_ID>]
+dispatch prompt list [--json] | run <ID> [--var k=v]... [--env E] [--model M] [--json]
+               | compare <ID> --model M --model M... [--var k=v]... [--json]   # §8c
+dispatch eval list [--json] | run <ID> [--model M]... [--env E] [--concurrency N] [--json]
+dispatch mcp inspect <SERVER> [--call TOOL [--args JSON]] [--wait-ms MS] [--json]
 # global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
@@ -1753,22 +1757,51 @@ model, passed}`. Inputs carry an optional client-chosen `run_id` / `group_id`
 / `eval_run_id` (`[A-Za-z0-9_-]{1,64}`) so a client can subscribe before the
 action answers, like `agent.run`'s session.
 
-### CLI
+### CLI (as built)
 
 ```
 dispatch prompt list [--json]
 dispatch prompt run <ID> [--var k=v]... [--env NAME] [--model M] [--json]   # streams text; stats on stderr
 dispatch prompt compare <ID> --model M --model M... [--var k=v]... [--json]
-dispatch eval run <ID> [--model M]... [--env NAME] [--json]                 # exit 1 when the eval fails
-dispatch mcp inspect <SERVER> [--json] [--call TOOL [--args JSON]]
+dispatch eval list [--json]
+dispatch eval run <ID> [--model M]... [--env NAME] [--concurrency N] [--json]   # exit 1 when the eval fails
+dispatch mcp inspect <SERVER> [--call TOOL [--args JSON]] [--wait-ms MS] [--json]
 ```
 
-`prompt` and `eval` use the default backend selection (daemon if running,
-else embedded). Exit codes: 0 ok; 1 a failed run, refusal or a failed eval
-(pass rate below `threshold`); 2 usage, workspace, unknown id, missing
-variables or `no_credentials`. `mcp inspect` uses the daemon if one runs;
-otherwise it builds an embedded host with MCP clients on, waits up to 20 s for
-the server and tears the servers down on exit.
+Modules: `commands/prompt.rs`, `commands/eval.rs`, `commands/mcp_inspect.rs`
+(an `McpCommand::Inspect` variant). All take `--workspace DIR` (else the
+workspace around the current directory, opened with `workspace.open` and
+passed by root path).
+
+- **Backend.** `prompt` and `eval` use the default selection (daemon if
+  running, else embedded; `--daemon`/`--no-daemon` as usual). `mcp inspect`
+  uses the daemon if one answers; otherwise it builds an embedded host with
+  MCP clients on (`backend::embedded_host_with_mcp_clients`), waits up to
+  `--wait-ms` (default 20 s) for the server, and dropping the host on exit
+  kills the servers it started.
+- **`prompt run`** subscribes to events, then invokes `prompt.run` with a
+  client-chosen `run_id` (`cli-<uuid>`). `PromptRunDelta` text for that run
+  goes to stdout as it streams (anything a lagged subscriber missed is
+  printed from the record); tool calls (`→ name {input}`, then `✓ mock|action
+  {output}` or "not answered") and a stats line (`end_turn · model · 812 ms ·
+  ttft 240 ms · 30 in / 7 out tokens · run cli-…`) go to stderr. `--json`
+  prints only the record.
+- **`prompt compare`** prints each model's answer under `── ✓ model ──`,
+  then a table (latency, ttft, tokens, stop reason); `--json` prints
+  `{group_id, runs}`.
+- **`eval run`** prints `✓/✗ case model latency` with the first failed
+  assertion (`regex: no match for /^bug/`), and a summary line ending in
+  `PASS` or `FAIL`; `EvalCaseFinished` progress goes to stderr while it runs.
+- **`mcp inspect`** prints the server line (status, kind, server info,
+  protocol), instructions, each tool with its action id and side effect and
+  a one-line input schema (`{text: string*}`, `*` required), resources,
+  templates and prompts. `--call TOOL --args JSON` prints the JSON-RPC
+  request and the raw result instead.
+- **Exit codes.** 0 ok. 1: a failed run, a `refusal` or `max_tokens` stop,
+  any failed model in a compare, an eval below its threshold, a server that
+  isn't connected, a tool result with `isError`. 2: usage and workspace
+  errors, unknown prompt/eval/server ids, missing variables (with a `--var`
+  hint), bad `--args`, `no_credentials` (with the setup steps).
 
 ### App
 

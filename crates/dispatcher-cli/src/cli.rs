@@ -13,9 +13,11 @@ use crate::commands::agent::AgentArgs;
 use crate::commands::approvals::ApprovalsArgs;
 use crate::commands::call::CallArgs;
 use crate::commands::daemon::DaemonArgs;
+use crate::commands::eval::EvalArgs;
 use crate::commands::init::InitArgs;
 use crate::commands::jobs::JobsArgs;
 use crate::commands::mcp::McpArgs;
+use crate::commands::prompt::PromptArgs;
 use crate::commands::run::RunArgs;
 
 /// Dispatcher from the command line.
@@ -99,4 +101,8 @@ pub enum Command {
     /// Answer approvals agents and MCP clients are waiting for (needs the
     /// daemon).
     Approvals(ApprovalsArgs),
+    /// Prompt files under prompts/: list, run (streamed), compare models.
+    Prompt(PromptArgs),
+    /// Eval files under evals/: list, run (exit 1 when an eval fails).
+    Eval(EvalArgs),
 }

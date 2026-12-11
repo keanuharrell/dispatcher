@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use crate::backend::embedded_host;
 use crate::cli::GlobalArgs;
 use crate::commands::block_on;
-use crate::commands::mcp_servers;
+use crate::commands::{mcp_inspect, mcp_servers};
 use crate::daemon_spawn::{SpawnOptions, connect_or_start_as};
 use crate::exit::{Code, Exit};
 
@@ -57,6 +57,9 @@ pub enum McpCommand {
     /// Add an external MCP server to mcp.toml: `add NAME -- CMD [ARGS...]`
     /// or `add NAME --url URL`.
     Add(mcp_servers::AddArgs),
+    /// Show an external MCP server's tools, resources and prompts; call a
+    /// tool with `--call TOOL --args JSON`.
+    Inspect(mcp_inspect::InspectArgs),
 }
 
 #[derive(Debug, Args)]
@@ -88,6 +91,7 @@ pub fn run(global: &GlobalArgs, args: &McpArgs) -> anyhow::Result<Code> {
         Some(McpCommand::Servers(a)) => mcp_servers::servers(global, a),
         Some(McpCommand::Reload(a)) => mcp_servers::reload(global, a),
         Some(McpCommand::Add(a)) => mcp_servers::add(global, a),
+        Some(McpCommand::Inspect(a)) => mcp_inspect::run(global, a),
     }
 }
 
