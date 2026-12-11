@@ -509,11 +509,39 @@ pub trait Transport: Send + Sync {
   platform verifier, plus HTTP/2 and gzip/brotli/zstd decompression.
   Decompression can be toggled so the raw response stays viewable.
   - Redirects follow the request's `follow_redirects` setting (limit 10).
-  - The model records every hop, using a custom policy that logs each
-    `Attempt`.
+  - `DirectTransport` turns reqwest's redirects off (`Policy::none()`) and
+    follows them itself, one hop at a time. A shared redirect-policy closure
+    can't tell concurrent requests apart; following by hand gives exact
+    per-request hops and lets one pooled client serve both settings.
+  - It follows the same rules as reqwest and browsers. 301/302/303 become `GET`
+    (`HEAD` stays) and drop the body and its content headers. 307/308 keep the
+    method and body. A cross-origin hop (scheme, host or port) strips
+    `Authorization`, `Proxy-Authorization`, `Cookie`, `Cookie2` and
+    `WWW-Authenticate`. A redirect without `Location`, and other 3xx, is the
+    final response. The 11th redirect fails with `too_many_redirects`.
+  - `timeout_ms` bounds the whole send: all hops plus the final body.
+  - The default `User-Agent` is `dispatcher/<version>`, added only if the
+    request has none. Decoded bodies are capped at 512 MiB by default (`other`).
+  - **Error mapping**, checked in this order:
+
+    | reqwest error | `TransportErrorKind` |
+    |---|---|
+    | `is_timeout()` | `timeout` |
+    | `is_builder()`, bad URL/scheme/method/header | `invalid_request` |
+    | `is_dns()` | `dns` |
+    | a `rustls::Error` in the cause chain (looking inside `io::Error`s), else the innermost message mentions tls/certificate/handshake | `tls` |
+    | `is_connect()` | `connect` |
+    | redirect limit | `too_many_redirects` |
+    | cancellation token fired | `cancelled` |
+    | anything else, body over the cap | `other` |
+
+    Error messages have the request's secret values masked, because reqwest
+    puts the URL in its messages.
 - **Timing.** reqwest has no per-phase timing API, and connection pooling makes
   per-request phase timing ambiguous anyway.
-  - M1 records `total`, `ttfb` (until headers) and `download` (body).
+  - M1 records `total`, `ttfb` (until headers) and `download` (body). With
+    redirects, `ttfb` runs from the first hop's start to the final response's
+    headers.
   - The `Timing` struct has optional `dns`, `connect`, `tls` fields, already in
     the model, so the UI and the format are ready.
   - A later "trace" path fills them by opening a fresh connection with

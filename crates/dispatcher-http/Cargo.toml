@@ -9,6 +9,17 @@ homepage.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytes.workspace = true
+dispatcher-core = { path = "../dispatcher-core" }
+futures.workspace = true
+reqwest.workspace = true
+# Only to recognize TLS errors in reqwest's source chain; same copy reqwest uses.
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+flate2 = "1"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time"] }
+wiremock.workspace = true
 
 [lints]
 workspace = true
