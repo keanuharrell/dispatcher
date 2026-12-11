@@ -1,0 +1,405 @@
+//! [`Registry`], its builder and the invoke pipeline.
+
+use std::any::{Any, TypeId};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use jsonschema::Validator;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
+use super::context::{ActionContext, Caller, CancellationToken, Services};
+use super::error::{ActionError, RegistryError};
+use super::policy::{ApprovalPolicy, Decision, DefaultPolicy};
+use super::{Action, ActionSpec, ErasedHandler, TypedHandler};
+use crate::events::{Event, EventBus};
+
+/// One call to an action.
+#[derive(Debug, Clone)]
+pub struct Invocation {
+    /// The action id (an [`ActionId`](super::ActionId) converts into it).
+    /// Unknown or malformed ids yield `not_found`.
+    pub action: String,
+    pub input: Value,
+    pub caller: Caller,
+    /// Cancelling this token before or while the handler runs yields
+    /// `cancelled` (handlers check it cooperatively).
+    pub cancel: CancellationToken,
+}
+
+impl Invocation {
+    pub fn new(action: impl Into<String>, input: Value, caller: Caller) -> Self {
+        Self {
+            action: action.into(),
+            input,
+            caller,
+            cancel: CancellationToken::new(),
+        }
+    }
+
+    /// Uses `cancel` instead of a fresh token, so the caller can cancel.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = cancel;
+        self
+    }
+}
+
+struct Entry {
+    spec: ActionSpec,
+    handler: Arc<dyn ErasedHandler>,
+    input_validator: Validator,
+    output_validator: Validator,
+    /// `Some` for typed actions, so `invoke_typed` can check it is calling
+    /// the action type it names.
+    type_id: Option<TypeId>,
+}
+
+/// Collects actions, services, the policy, the audit sink and the event bus,
+/// then produces an immutable, shareable [`Registry`].
+pub struct RegistryBuilder {
+    entries: BTreeMap<String, Entry>,
+    services: Services,
+    policy: Arc<dyn ApprovalPolicy>,
+    audit: Arc<dyn AuditSink>,
+    events: EventBus,
+}
+
+impl RegistryBuilder {
+    fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            services: Services::new(),
+            policy: Arc::new(DefaultPolicy),
+            audit: Arc::new(NoopAudit),
+            events: EventBus::new(),
+        }
+    }
+
+    /// Adds a shared service, available to handlers via
+    /// [`ActionContext::service`].
+    #[must_use]
+    pub fn service<T: Any + Send + Sync>(mut self, value: T) -> Self {
+        self.services.insert(value);
+        self
+    }
+
+    /// `&mut` form of [`service`](Self::service), for module registration
+    /// functions.
+    pub fn insert_service<T: Any + Send + Sync>(&mut self, value: T) -> &mut Self {
+        self.services.insert(value);
+        self
+    }
+
+    /// Replaces the approval policy (default: [`DefaultPolicy`]).
+    #[must_use]
+    pub fn policy(mut self, policy: impl ApprovalPolicy + 'static) -> Self {
+        self.policy = Arc::new(policy);
+        self
+    }
+
+    /// Replaces the audit sink (default: [`NoopAudit`]).
+    #[must_use]
+    pub fn audit(mut self, audit: impl AuditSink + 'static) -> Self {
+        self.audit = Arc::new(audit);
+        self
+    }
+
+    /// Uses an existing event bus (default: a new one).
+    #[must_use]
+    pub fn events(mut self, events: EventBus) -> Self {
+        self.events = events;
+        self
+    }
+
+    /// Registers a typed action. Fails on a bad id, a duplicate id or a
+    /// schema that doesn't compile (or whose input root isn't an object).
+    pub fn register<A: Action>(&mut self, action: A) -> Result<&mut Self, RegistryError> {
+        let spec = ActionSpec::of::<A>()?;
+        let handler = Arc::new(TypedHandler(Arc::new(action)));
+        self.insert(spec, handler, Some(TypeId::of::<A>()))
+    }
+
+    /// Registers an action whose schemas are only known at runtime (MCP
+    /// client tools, WASM plugins). Same checks as [`register`](Self::register).
+    pub fn register_dynamic(
+        &mut self,
+        spec: ActionSpec,
+        handler: Arc<dyn ErasedHandler>,
+    ) -> Result<&mut Self, RegistryError> {
+        self.insert(spec, handler, None)
+    }
+
+    fn insert(
+        &mut self,
+        spec: ActionSpec,
+        handler: Arc<dyn ErasedHandler>,
+        type_id: Option<TypeId>,
+    ) -> Result<&mut Self, RegistryError> {
+        let id = spec.id.as_str().to_owned();
+        if self.entries.contains_key(&id) {
+            return Err(RegistryError::Duplicate(id));
+        }
+        if spec.input_schema.get("type") != Some(&json!("object")) {
+            return Err(RegistryError::InvalidSchema {
+                id,
+                which: "input",
+                message: "the root must be an object schema (\"type\": \"object\")".into(),
+            });
+        }
+        let compile = |which: &'static str, schema: &Value| {
+            jsonschema::validator_for(schema).map_err(|e| RegistryError::InvalidSchema {
+                id: id.clone(),
+                which,
+                message: e.to_string(),
+            })
+        };
+        let input_validator = compile("input", &spec.input_schema)?;
+        let output_validator = compile("output", &spec.output_schema)?;
+        self.entries.insert(
+            id.clone(),
+            Entry {
+                spec,
+                handler,
+                input_validator,
+                output_validator,
+                type_id,
+            },
+        );
+        Ok(self)
+    }
+
+    /// Freezes the registry. `invoke` takes `&self`, so share the result
+    /// across threads and tasks freely.
+    pub fn build(self) -> Arc<Registry> {
+        Arc::new(Registry {
+            entries: self.entries,
+            services: self.services,
+            policy: self.policy,
+            audit: self.audit,
+            events: self.events,
+        })
+    }
+}
+
+impl fmt::Debug for RegistryBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegistryBuilder")
+            .field("actions", &self.entries.keys().collect::<Vec<_>>())
+            .field("services", &self.services)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The set of registered actions plus everything the pipeline needs.
+/// Immutable after [`RegistryBuilder::build`].
+pub struct Registry {
+    entries: BTreeMap<String, Entry>,
+    services: Services,
+    policy: Arc<dyn ApprovalPolicy>,
+    audit: Arc<dyn AuditSink>,
+    events: EventBus,
+}
+
+impl fmt::Debug for Registry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Registry")
+            .field("actions", &self.entries.keys().collect::<Vec<_>>())
+            .field("services", &self.services)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Registry {
+    pub fn builder() -> RegistryBuilder {
+        RegistryBuilder::new()
+    }
+
+    /// Every spec, sorted by id.
+    pub fn specs(&self) -> Vec<&ActionSpec> {
+        self.entries.values().map(|e| &e.spec).collect()
+    }
+
+    pub fn spec(&self, id: &str) -> Option<&ActionSpec> {
+        self.entries.get(id).map(|e| &e.spec)
+    }
+
+    pub fn services(&self) -> &Services {
+        &self.services
+    }
+
+    pub fn events(&self) -> &EventBus {
+        &self.events
+    }
+
+    /// Runs the pipeline: lookup, input validation, approval policy, handler,
+    /// (debug builds) output validation, event, audit record.
+    ///
+    /// The returned future borrows `self`; with an `Arc<Registry>`, clone the
+    /// `Arc` into an `async move` block to get a `'static` future.
+    pub async fn invoke(&self, invocation: Invocation) -> Result<Value, ActionError> {
+        self.invoke_inner(invocation, None).await
+    }
+
+    /// Typed convenience over [`invoke`](Self::invoke): serializes the input,
+    /// runs the same pipeline (validation, policy, events, audit) and
+    /// deserializes the output.
+    pub async fn invoke_typed<A>(
+        &self,
+        input: A::Input,
+        caller: Caller,
+    ) -> Result<A::Output, ActionError>
+    where
+        A: Action,
+        A::Input: Serialize,
+        A::Output: DeserializeOwned,
+    {
+        let input = serde_json::to_value(input).map_err(|e| {
+            ActionError::invalid_input(format!("cannot serialize input of {}: {e}", A::ID))
+        })?;
+        let invocation = Invocation::new(A::ID, input, caller);
+        let output = self
+            .invoke_inner(invocation, Some(TypeId::of::<A>()))
+            .await?;
+        serde_json::from_value(output).map_err(|e| {
+            ActionError::internal(format!("cannot deserialize output of {}: {e}", A::ID))
+        })
+    }
+
+    async fn invoke_inner(
+        &self,
+        invocation: Invocation,
+        expected_type: Option<TypeId>,
+    ) -> Result<Value, ActionError> {
+        let ts = now_ms();
+        let started = Instant::now();
+        let result = self.run(&invocation, expected_type).await;
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        let Invocation {
+            action,
+            input,
+            caller,
+            ..
+        } = invocation;
+        let outcome = match &result {
+            Ok(_) => {
+                self.events.emit(Event::ActionCompleted {
+                    id: action.clone(),
+                    caller: caller.clone(),
+                    duration_ms,
+                });
+                AuditOutcome::Completed
+            }
+            Err(e) => {
+                self.events.emit(Event::ActionFailed {
+                    id: action.clone(),
+                    caller: caller.clone(),
+                    code: e.code,
+                });
+                AuditOutcome::Failed {
+                    code: e.code,
+                    message: e.message.clone(),
+                }
+            }
+        };
+        self.audit.record(&AuditRecord {
+            ts,
+            caller,
+            action,
+            input,
+            outcome,
+            duration_ms,
+        });
+        result
+    }
+
+    async fn run(
+        &self,
+        inv: &Invocation,
+        expected_type: Option<TypeId>,
+    ) -> Result<Value, ActionError> {
+        // 1. Lookup.
+        let entry = self
+            .entries
+            .get(&inv.action)
+            .ok_or_else(|| ActionError::not_found(format!("no action named {:?}", inv.action)))?;
+        if let Some(expected) = expected_type
+            && entry.type_id != Some(expected)
+        {
+            return Err(ActionError::internal(format!(
+                "action {} is registered with a different handler type",
+                inv.action
+            )));
+        }
+
+        // 2. Validate input.
+        let errors: Vec<Value> = entry
+            .input_validator
+            .iter_errors(&inv.input)
+            .map(|e| json!({ "path": e.instance_path().as_str(), "message": e.to_string() }))
+            .collect();
+        if !errors.is_empty() {
+            return Err(ActionError::invalid_input(format!(
+                "input for {} does not match its schema ({} error{})",
+                inv.action,
+                errors.len(),
+                if errors.len() == 1 { "" } else { "s" }
+            ))
+            .with_details(Value::Array(errors)));
+        }
+
+        // 3. Approval policy.
+        match self.policy.check(&inv.caller, &entry.spec, &inv.input) {
+            Decision::Allow => {}
+            Decision::Deny(reason) => return Err(ActionError::denied(reason)),
+            Decision::Ask(prompt) => {
+                return Err(ActionError::approval_required(prompt.clone())
+                    .with_details(json!({ "prompt": prompt })));
+            }
+        }
+
+        // 4. Handler.
+        if inv.cancel.is_cancelled() {
+            return Err(ActionError::cancelled(format!(
+                "{} was cancelled",
+                inv.action
+            )));
+        }
+        let cx = ActionContext::new(
+            entry.spec.id.clone(),
+            inv.caller.clone(),
+            self.services.clone(),
+            self.events.clone(),
+            inv.cancel.clone(),
+        );
+        let output = entry.handler.call(cx, inv.input.clone()).await?;
+
+        if cfg!(debug_assertions) {
+            let errors: Vec<Value> = entry
+                .output_validator
+                .iter_errors(&output)
+                .map(|e| json!({ "path": e.instance_path().as_str(), "message": e.to_string() }))
+                .collect();
+            if !errors.is_empty() {
+                return Err(ActionError::internal(format!(
+                    "output of {} does not match its output schema",
+                    inv.action
+                ))
+                .with_details(Value::Array(errors)));
+            }
+        }
+        Ok(output)
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}

@@ -112,14 +112,32 @@ pub struct ActionSpec {
 /// Typed definition; most actions are written this way.
 pub trait Action: Send + Sync + 'static {
     const ID: &'static str;
+    const TITLE: &'static str;
+    const DESCRIPTION: &'static str;
     const SIDE_EFFECT: SideEffect;
-    type Input: DeserializeOwned + JsonSchema + Send;
-    type Output: Serialize + JsonSchema + Send;
-    fn title() -> &'static str;
-    fn description() -> &'static str;
+    type Input: DeserializeOwned + JsonSchema + Send + 'static;
+    type Output: Serialize + JsonSchema + Send + 'static;
     fn run(&self, cx: ActionContext, input: Self::Input) -> BoxFuture<'static, Result<Self::Output, ActionError>>;
 }
 ```
+
+- **Title and description are consts**, like the id. They are static text,
+  and consts let `ActionSpec::of::<A>()` build the spec without an instance.
+- **Schemas are inlined.** schemars runs with `inline_subschemas = true`, so a
+  root schema has no `$ref` or `$defs` (only recursive types keep `$defs`).
+  MCP clients and LLM tool APIs often don't resolve references. Input schemas
+  use the deserialize contract and output schemas the serialize contract. An
+  input schema's root must be `"type": "object"` (an MCP `inputSchema`), and
+  registration rejects anything else.
+- **`ActionContext`** gives a handler the shared `Services` (a type map of
+  `Arc<dyn Any + Send + Sync>` filled while the registry is built;
+  `cx.service::<T>()` returns `internal` when one is missing), the `Caller`,
+  the event bus and a `CancellationToken` (a `tokio::sync::watch` flag).
+- **Building.** `Registry::builder().service(x).policy(p).audit(a).events(bus)`,
+  then `register(action)` / `register_dynamic(spec, handler)` on the builder,
+  then `build()`, which returns an immutable `Arc<Registry>`. Duplicate ids,
+  bad ids and schemas that don't compile are `RegistryError`s. Validators are
+  compiled once, at registration.
 
 - **Two ways to register.** `registry.register(impl Action)` covers typed
   actions. `registry.register_dynamic(spec, handler)` covers actions whose
@@ -133,19 +151,27 @@ pub trait Action: Send + Sync + 'static {
      features).
   3. Ask the **approval policy**. `Caller` is `Ui`, `Cli`, `Agent{..}` or
      `Mcp{..}`. The policy sees the caller, the spec and the input, and returns
-     `Allow`, `Deny(reason)` or `AskUser(prompt)`.
+     `Allow`, `Deny(reason)` or `Ask(prompt)`. In M1, `Ask` becomes an
+     `approval_required` error.
      - In M1 the policy allows `Ui` and `Cli` and denies everything else.
      - M2 adds the interactive policy and the approval UI.
   4. Run the handler.
   5. Emit `Event::ActionCompleted` / `ActionFailed`.
   6. Append to the **audit sink** (a trait; a no-op in M1, a JSONL file in
-     `.dispatcher/audit/` once agents exist).
-- **Typed convenience.** `host.call::<SendRequest>(input)` serializes the input
+     `.dispatcher/audit/` once agents exist). Every invocation is recorded,
+     including failures at any step. The input is recorded unredacted, so a
+     sink that persists records must mask sensitive fields itself.
+
+  In debug builds the handler's output is also validated against the output
+  schema; a mismatch is an `internal` error.
+- **Typed convenience.** `registry.invoke_typed::<SendRequest>(input, caller)`
+  (and `host.call::<SendRequest>(input)` on top of it) serializes the input
   and goes through the same pipeline, so Rust callers can't bypass validation,
   policy or audit.
 - **Errors.** `ActionError` has a stable `code`, a `message` and optional
-  `details: Value`. Codes are `not_found`, `invalid_input`, `denied`, `failed`,
-  `cancelled` and `transport`. Agents and MCP get the same structured error.
+  `details: Value`. Codes are `not_found`, `invalid_input` (details: a list of
+  `{path, message}`), `denied`, `approval_required`, `failed`, `cancelled`,
+  `transport`, `internal` and `unsupported`. Agents and MCP get the same structured error.
 - **Events.** The host has a `tokio::sync::broadcast` bus. Events include
   `WorkspaceOpened`, `RequestChanged{id}`, `ResponseReceived{request_id, response_id}`
   and `ActionCompleted{..}`. The app subscribes to the bus and refreshes the
