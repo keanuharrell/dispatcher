@@ -538,6 +538,43 @@ fn build_url(raw: &str, query: &[(String, String)]) -> Result<String, String> {
     Ok(url.into())
 }
 
+/// Strings rendered by [`render_strings`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderedStrings {
+    /// The rendered strings, in input order.
+    pub values: Vec<String>,
+    /// Every secret value used, for masking (see [`mask_secrets`]).
+    pub secret_values: Vec<String>,
+}
+
+/// Interpolates free-standing templates (prompt text, for example) in
+/// `scope`, with the same rules as [`prepare`]: every missing variable across
+/// all of them is reported at once in [`PrepareError::MissingVariables`], and
+/// a template that doesn't parse is a [`PrepareError::Template`] naming its
+/// field. Each input is `(field, template)`.
+pub fn render_strings(
+    templates: &[(String, String)],
+    scope: &Scope<'_>,
+) -> Result<RenderedStrings, PrepareError> {
+    let mut ctx = Context::new(scope);
+    let mut values = Vec::with_capacity(templates.len());
+    for (field, template) in templates {
+        values.push(ctx.render(field, template)?);
+    }
+    if !ctx.missing.is_empty() {
+        return Err(PrepareError::MissingVariables(ctx.missing));
+    }
+    Ok(RenderedStrings {
+        values,
+        secret_values: ctx.secrets,
+    })
+}
+
+/// Replaces every occurrence of each secret value in `text` with `••••`.
+pub fn mask_secrets(text: &str, secrets: &[String]) -> String {
+    mask(text, secrets)
+}
+
 fn mask(text: &str, secrets: &[String]) -> String {
     secrets
         .iter()

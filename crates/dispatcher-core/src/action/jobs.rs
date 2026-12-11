@@ -40,8 +40,8 @@ where
 /// digits of Unix milliseconds, 8 of a process-wide counter, then 64 random
 /// bits (so ids from different daemon runs don't collide). Ids sort by
 /// creation time: within a process strictly, across restarts by millisecond.
-/// Shared by job ids and response ids.
-pub(crate) fn time_ordered_id() -> String {
+/// Shared by job ids, response ids and AI run ids.
+pub fn time_ordered_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let random = RandomState::new().hash_one(n);

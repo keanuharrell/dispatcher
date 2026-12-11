@@ -24,6 +24,8 @@ cargo run -p dispatcher-cli -- agent sessions | show <id>  # transcripts
 cargo run -p dispatcher-cli -- approvals [watch|allow <id>|deny <id>|grants|revoke <id>]  # answer approvals (needs the daemon)
 cargo run -p dispatcher-cli -- import curl|har ...        # import.curl / request.from_curl / import.har; `export curl <id>`: request.to_curl
 cargo run -p dispatcher-cli -- browser status|install     # browser bridge (also domains, cookies, in-page, agents, capture)
+cargo run -p dispatcher-cli -- prompt list|run|compare    # prompts/*.toml (AI module); `eval list|run` for evals/*.toml (exit 1 on failure)
+cargo run -p dispatcher-cli -- mcp inspect <server> [--call TOOL --args JSON]  # MCP inspector
 cargo run -p dispatcher-app                                # desktop app (uses or starts the daemon)
 DISPATCHER_NO_DAEMON=1 cargo run -p dispatcher-app         # ... embedded host, interactive approvals
 ```
@@ -42,9 +44,10 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
   - The CLI and the app create a `Host`. Neither assembles modules itself.
 - **`dispatcher-protocol`** is the daemon wire protocol, `Backend` trait, server loop and client. It depends only on core.
 - **`dispatcher-agent`** is the built-in agent: providers (Anthropic, OpenAI-compatible), the tool loop and the `agent.*` actions. It depends on core and protocol, never on host. Its tests use wiremock and fixed env lookups; never a real API or keychain.
+- **`dispatcher-ai`** is the AI module (ARCHITECTURE.md §8d): `prompts/<id>.toml` and `evals/<id>.toml` files, recorded runs (`prompt.*`), model comparison and evals (`eval.*`). It depends on core, protocol and agent (providers come from `dispatcher_agent::ProviderFactory`, configured by the same `agent.toml`), never on host. Run records and events mask secret values. Its tests use wiremock; never a real API or keychain.
 - **`dispatcher-daemon`** is the daemon process (lock, socket lifecycle, file watcher, job GC, idle exit, optional MCP HTTP endpoint), built on host, protocol and mcp. `dispatch daemon run` is its entry point.
 - **`dispatcher-mcp`** is the MCP server (rmcp 3.x): `DispatcherMcpServer` turns any `Backend`'s specs into tools (`approval.*` and `agent.*` excluded; tool name = action id) and calls into it as `Caller::Mcp { client }`. It also holds the streamable HTTP router (token + origin guard). It depends on core and protocol only; the daemon serves its HTTP endpoint, the CLI its stdio transport (`dispatch mcp`). stdout of `dispatch mcp` is the MCP channel: log to stderr only.
-  - It is also the MCP **client** (`dispatcher_mcp::client`): servers from `<config dir>/dispatcher/mcp.toml` (`$DISPATCHER_MCP_CONFIG`) connect in the background and their tools become runtime actions `mcp.<server>.<tool>` (`Registry::register_runtime`/`replace_runtime`, which emit `ActionsChanged`). The host installs it only with `HostBuilder::mcp_clients(true)`; the daemon does, embedded hosts don't. Our MCP server hides `mcp.<server>.<tool>` unless `expose_mcp_client_tools(true)`.
+  - It is also the MCP **client** (`dispatcher_mcp::client`): servers from `<config dir>/dispatcher/mcp.toml` (`$DISPATCHER_MCP_CONFIG`) connect in the background and their tools become runtime actions `mcp.<server>.<tool>` (`Registry::register_runtime`/`replace_runtime`, which emit `ActionsChanged`). The host installs it only with `HostBuilder::mcp_clients(true)`; the daemon does, embedded hosts don't. Our MCP server hides `mcp.<server>.<tool>` and the inspector actions that reach those servers (`mcp.call`, `mcp.read_resource`, `mcp.get_prompt`; `reaches_client_tools`) unless `expose_mcp_client_tools(true)`. `mcp.inspect` is the inspector's read-only view.
   - Client tests use the `test-server` feature (a small rmcp server and the `dispatcher-mcp-test-server` binary), turned on for tests by the crate's dev-dependency on itself. Tests must not leave child processes behind (`pgrep -fl dispatcher-mcp-test-server`).
 - **`dispatcher-browser`** is the browser bridge (ARCHITECTURE.md §8c): the `BrowserBridge` service (a private Unix socket next to the daemon's, served only by the daemon), the native-messaging relay (`dispatch browser native-host`), host-manifest install, the `browser.*` actions, `BrowserPolicy` and the in-page transport. It depends on core only, never on host or protocol (the CLI finds the daemon socket).
   - Cookies live only in the `SecretStore` (`dispatcher:browser` / `cookies/<domain>`); never in config, outputs, events, logs or `Debug`. Captured sensitive headers are masked on arrival.
@@ -85,7 +88,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 ## Layout
 
 ```
-crates/dispatcher-{core,http,host,protocol,daemon,mcp,agent,browser,cli,app}/
+crates/dispatcher-{core,http,host,protocol,daemon,mcp,agent,ai,browser,cli,app}/
 extension/                 Chrome MV3 extension (TypeScript)
 tests/fixtures/            shared fixture workspaces
 ARCHITECTURE.md            decisions and reasons

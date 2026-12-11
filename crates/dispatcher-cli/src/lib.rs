@@ -34,6 +34,8 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Agent(args) => commands::agent::run(&cli.global, args),
         Command::Approvals(args) => commands::approvals::run(&cli.global, args),
         Command::Browser(args) => commands::browser::run(&cli.global, args),
+        Command::Prompt(args) => commands::prompt::run(&cli.global, args),
+        Command::Eval(args) => commands::eval::run(&cli.global, args),
     };
     match result {
         Ok(code) => code.into(),

@@ -10,12 +10,15 @@ pub mod browser_host;
 pub mod call;
 pub mod console;
 pub mod daemon;
+pub mod eval;
 pub mod export;
 pub mod import;
 pub mod init;
 pub mod jobs;
 pub mod mcp;
+pub mod mcp_inspect;
 pub mod mcp_servers;
+pub mod prompt;
 pub mod run;
 
 use std::future::Future;

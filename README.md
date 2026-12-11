@@ -230,6 +230,35 @@ the final result. The agent uses the daemon (and starts it), so the app and
 `dispatch approvals` see its approvals too. Exit codes: 0 done, 1 refused or
 failed, 2 usage or no credentials, 130 Ctrl-C.
 
+## Prompts, evals and the MCP inspector
+
+Prompts are TOML files in the workspace, so they live in git next to your
+requests. Run them, compare models, and gate CI on evals:
+
+```toml
+# prompts/triage.toml
+name = "Triage"
+model = "claude-sonnet-5-5"
+system = "You triage support tickets for {{product}}."
+
+[[messages]]
+role = "user"
+content = "Ticket: {{ticket}}"
+```
+
+```sh
+dispatch prompt run triage --var ticket="I was charged twice"   # streams; stats on stderr
+dispatch prompt compare triage --var ticket=hi --model claude-haiku-5-5 --model claude-opus-5-5
+dispatch eval run triage          # evals/triage.toml: cases + assertions; exit 1 when it fails
+dispatch mcp inspect github       # an external MCP server's tools, resources, prompts
+dispatch mcp inspect github --call search_repositories --args '{"query": "dispatcher"}'
+```
+
+Every run records the request body, response, tokens, latency and each tool
+call (`dispatch prompt run --json`). Credentials are the agent's (`ant auth
+login`, `ANTHROPIC_API_KEY` or `dispatch agent login`). Formats and
+assertions: [ARCHITECTURE.md §8d](ARCHITECTURE.md#8d-ai-module-prompts-comparison-evals-mcp-inspector-m5).
+
 ## Use with Claude Code
 
 Dispatcher is an MCP server, so Claude Code can use your workspaces as tools:
@@ -300,7 +329,7 @@ is audited. See [ARCHITECTURE.md §8c](ARCHITECTURE.md#8c-browser-bridge-m3).
 | M2 | Agent panel; MCP server (expose actions) and client (consume tools) |
 | **M3** ✅ | cURL/HAR import, Chrome extension: capture, cookie sync, in-page requests |
 | M4 | Impersonated mode (browser TLS/HTTP2 fingerprints), CDP agent-driven browsing |
-| M5 | AI module: prompt playground, model comparison, tool-call inspection, evals, MCP inspector |
+| **M5** ✅ | AI module: prompt playground, model comparison, tool-call inspection, evals, MCP inspector |
 | M6 | Containers module (Docker/Podman) |
 | M7 | Stable WASM component plugin API |
 

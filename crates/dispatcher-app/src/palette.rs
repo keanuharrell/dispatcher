@@ -23,6 +23,7 @@ pub enum UiCommand {
     SetApiKey,
     /// `request.from_curl` with the clipboard's text.
     ImportCurlFromClipboard,
+    TogglePlayground,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +55,7 @@ pub fn entries(specs: &[ActionSpec]) -> Vec<PaletteEntry> {
             "Import cURL from Clipboard",
             UiCommand::ImportCurlFromClipboard,
         ),
+        ("Toggle Prompt Playground", UiCommand::TogglePlayground),
     ]
     .into_iter()
     .map(|(title, command)| PaletteEntry {

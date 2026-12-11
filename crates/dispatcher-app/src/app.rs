@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use crate::{
     actions::{
         self, APP_CONTEXT, CancelSend, FocusApprovals, FocusUrl, Invoke, OpenCommandPalette,
-        OpenWorkspace, SetApiKey, ToggleAgentPanel, ToggleSidebar,
+        OpenWorkspace, SetApiKey, ToggleAgentPanel, TogglePlayground, ToggleSidebar,
     },
     agent_panel::{AgentPanel, AgentPanelEvent},
     api::{Api, decode},
@@ -41,6 +41,7 @@ use crate::{
     browser_status::BrowserIndicator,
     config,
     palette::{self, InputContext, Palette, PaletteChosen, PaletteCommand, UiCommand},
+    playground::{Playground, PlaygroundEvent},
     present,
     request_editor::{EditorEvent, RequestEditor},
     response_viewer::{MAX_BODY_BYTES, ResponseViewer},
@@ -195,6 +196,9 @@ pub struct DispatcherApp {
     pub(crate) request_editor: Entity<RequestEditor>,
     pub(crate) response_viewer: Entity<ResponseViewer>,
     pub(crate) agent_panel: Entity<AgentPanel>,
+    /// The prompt playground (§8d), shown in place of the editor.
+    pub(crate) playground: Entity<Playground>,
+    playground_visible: bool,
     pub(crate) approvals: Entity<ApprovalStack>,
     env: Entity<SelectState<Vec<SharedString>>>,
     sidebar_visible: bool,
@@ -259,6 +263,15 @@ impl DispatcherApp {
             },
         )
         .detach();
+        let playground = cx.new(|cx| Playground::new(api.clone(), window, cx));
+        cx.subscribe_in(
+            &playground,
+            window,
+            |this, _, PlaygroundEvent::Notify(kind, message), window, cx| {
+                this.notify(*kind, message.clone(), window, cx);
+            },
+        )
+        .detach();
         let approvals = cx.new(|_| ApprovalStack::new(api.clone()));
         cx.subscribe_in(
             &approvals,
@@ -309,6 +322,8 @@ impl DispatcherApp {
             request_editor,
             response_viewer,
             agent_panel,
+            playground,
+            playground_visible: false,
             approvals,
             env,
             sidebar_visible: true,
@@ -415,6 +430,14 @@ impl DispatcherApp {
                 self.agent_panel
                     .update(cx, |p, cx| p.on_event(&event, window, cx));
                 return;
+            }
+            Event::PromptRunStarted { .. }
+            | Event::PromptRunDelta { .. }
+            | Event::PromptRunToolCall { .. }
+            | Event::PromptRunFinished { .. }
+            | Event::WorkspaceChanged { .. } => {
+                self.playground
+                    .update(cx, |p, cx| p.on_event(&event, window, cx));
             }
             _ => {}
         }
@@ -543,7 +566,9 @@ impl DispatcherApp {
             .update(cx, |s, cx| s.set_tree(&summary.name, &out.tree, cx));
         let workspace_id = summary.id.clone();
         self.agent_panel
-            .update(cx, |p, _| p.set_workspace(Some(workspace_id)));
+            .update(cx, |p, _| p.set_workspace(Some(workspace_id.clone())));
+        self.playground
+            .update(cx, |p, cx| p.set_workspace(Some(workspace_id), window, cx));
         self.workspace = Some(summary);
         if !same {
             self.request_editor.update(cx, |e, cx| e.clear(window, cx));
@@ -992,6 +1017,9 @@ impl DispatcherApp {
                     PaletteCommand::Ui(UiCommand::ImportCurlFromClipboard) => {
                         this.import_curl_from_clipboard(window, cx)
                     }
+                    PaletteCommand::Ui(UiCommand::TogglePlayground) => {
+                        this.toggle_playground(&TogglePlayground, window, cx)
+                    }
                 }
             },
         )
@@ -1072,6 +1100,16 @@ impl DispatcherApp {
         }
     }
 
+    pub(crate) fn toggle_playground(
+        &mut self,
+        _: &TogglePlayground,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.playground_visible = !self.playground_visible;
+        cx.notify();
+    }
+
     fn set_api_key(&mut self, _: &SetApiKey, window: &mut Window, cx: &mut Context<Self>) {
         self.agent_panel
             .update(cx, |p, cx| p.prompt_api_key(window, cx));
@@ -1125,6 +1163,17 @@ impl DispatcherApp {
                     .tooltip("Command palette (⌘K)")
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(OpenCommandPalette), cx)
+                    }),
+            )
+            .child(
+                Button::new("playground-toggle")
+                    .ghost()
+                    .small()
+                    .icon(IconName::SquareTerminal)
+                    .selected(self.playground_visible)
+                    .tooltip("Prompt playground (⌘⇧A)")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(TogglePlayground), cx)
                     }),
             )
             .child(
@@ -1261,6 +1310,8 @@ impl Render for DispatcherApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let center = if self.workspace.is_none() {
             ui::resizable_panel().child(self.render_empty(cx))
+        } else if self.playground_visible {
+            ui::resizable_panel().child(self.playground.clone())
         } else {
             ui::resizable_panel().child(
                 ui::v_resizable("editor-response")
@@ -1309,6 +1360,7 @@ impl Render for DispatcherApp {
             .on_action(cx.listener(Self::open_command_palette))
             .on_action(cx.listener(Self::prompt_workspace))
             .on_action(cx.listener(Self::toggle_agent_panel))
+            .on_action(cx.listener(Self::toggle_playground))
             .on_action(cx.listener(Self::set_api_key))
             .on_action(cx.listener(Self::focus_approvals))
             .relative()

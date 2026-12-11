@@ -64,7 +64,7 @@ impl OpenAiCompatProvider {
         }
     }
 
-    pub fn request_body(&self, request: &ProviderRequest) -> Value {
+    fn body(&self, request: &ProviderRequest) -> Value {
         let mut body = Map::new();
         body.insert("model".into(), json!(request.model));
         body.insert("stream".into(), json!(true));
@@ -93,14 +93,17 @@ impl OpenAiCompatProvider {
         if let Some(effort) = &request.effort {
             body.insert("reasoning_effort".into(), json!(effort));
         }
-        if let Some(max) = self.options.max_tokens {
+        if let Some(max) = request.max_tokens.or(self.options.max_tokens) {
             body.insert("max_completion_tokens".into(), json!(max));
+        }
+        if let Some(temperature) = request.temperature {
+            body.insert("temperature".into(), json!(temperature));
         }
         Value::Object(body)
     }
 
     async fn open(&self, request: ProviderRequest) -> Result<EventStream, ProviderError> {
-        let body = serde_json::to_vec(&self.request_body(&request)).map_err(|e| {
+        let body = serde_json::to_vec(&self.body(&request)).map_err(|e| {
             ProviderError::InvalidResponse {
                 provider: PROVIDER.into(),
                 message: format!("cannot encode the request: {e}"),
@@ -169,6 +172,10 @@ impl Provider for OpenAiCompatProvider {
     ) -> BoxFuture<'static, Result<EventStream, ProviderError>> {
         let this = self.clone();
         async move { this.open(request).await }.boxed()
+    }
+
+    fn request_body(&self, request: &ProviderRequest) -> Value {
+        self.body(request)
     }
 
     fn user_message(&self, text: &str) -> Value {
@@ -512,5 +519,34 @@ impl Assembler {
                 model: self.model.clone(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::credentials::{CredentialKind, CredentialResolver};
+
+    #[test]
+    fn request_limits_and_sampling() {
+        let provider = OpenAiCompatProvider::new(
+            OpenAiCompatOptions::default(),
+            Arc::new(CredentialResolver::fixed(
+                CredentialKind::OpenAi,
+                Credential::None,
+            )),
+        );
+        let mut request =
+            ProviderRequest::new("llama3.2", "sys", vec![provider.user_message("hi")]);
+        let body = provider.request_body(&request);
+        assert!(body.get("max_completion_tokens").is_none());
+        assert!(body.get("temperature").is_none());
+        request.max_tokens = Some(300);
+        request.temperature = Some(0.2);
+        let body = provider.request_body(&request);
+        assert_eq!(body["max_completion_tokens"], 300);
+        assert_eq!(body["temperature"], 0.2);
+        assert_eq!(body["messages"][0]["role"], "system");
     }
 }

@@ -8,6 +8,8 @@ mod approvals;
 mod browser_status;
 mod config;
 mod palette;
+mod playground;
+mod playground_model;
 mod present;
 mod request_editor;
 mod response_viewer;

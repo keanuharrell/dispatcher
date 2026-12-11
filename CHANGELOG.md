@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it has releases.
 
+## [Unreleased] — M5: AI module
+
+### Added
+
+- **Prompt files.** `prompts/<id>.toml` holds a model, system prompt,
+  messages with `{{variables}}` (the same interpolation as requests, with
+  workspace environments and secrets), params (`max_tokens`, `effort`,
+  `temperature` for OpenAI-compatible servers, `max_turns`), default vars and
+  tools. Actions `prompt.list`, `prompt.get`, `prompt.create`,
+  `prompt.update` and `prompt.delete` keep comments and unknown keys and
+  check revisions.
+- **Recorded runs.** `prompt.run` streams the answer and records every
+  request body and response, token usage, latency, time to first token, the
+  stop reason and each tool call with its input and output. Tools can answer
+  with a canned `response` or run a Dispatcher `action` (approvals apply);
+  other calls stop the run so they can be inspected. Secret values are
+  masked in records and events. `prompt.runs` and `prompt.result` read the
+  in-memory history.
+- **Model comparison.** `prompt.compare` runs one prompt on up to 8 models
+  at once and returns the runs side by side.
+- **Evals.** `evals/<id>.toml` lists cases (vars) and assertions:
+  `contains`, `not_contains`, `equals`, `regex`, `json_valid`,
+  `json_schema`, `tool_called` and `llm_judge`. `eval.run` runs case ×
+  model pairs concurrently and returns per-case results and a pass rate
+  checked against a threshold.
+- **MCP inspector.** `mcp.inspect` shows a connected server's info,
+  capabilities, tools with full schemas, resources and prompts;
+  `mcp.call`, `mcp.read_resource` and `mcp.get_prompt` show the raw JSON-RPC
+  exchange.
+- **Playground (app).** ⌘⇧A shows the prompt playground: pick a prompt,
+  edit its system prompt, user message and vars, run it on one model or
+  compare several side by side with streamed output, tokens, latency, time
+  to first token, stop reason and tool calls.
+- **CLI.** `dispatch prompt list|run|compare`, `dispatch eval list|run`
+  (exit 1 when an eval fails, for CI) and `dispatch mcp inspect <server>
+  [--call TOOL --args JSON]`.
 ## [Unreleased] — M3
 
 Milestone 3: the browser bridge and cURL/HAR import.
