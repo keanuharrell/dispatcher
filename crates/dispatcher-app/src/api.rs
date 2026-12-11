@@ -20,7 +20,7 @@
 use std::{fmt, future::Future, sync::Arc, time::Duration};
 
 use dispatcher_core::action::{
-    ActionError, ActionSpec, Caller, CancellationToken, Invocation,
+    ActionError, ActionSpec, Caller, CancellationToken, Invocation, Job, JobId,
 };
 use dispatcher_host::{ApprovalMode, Host};
 use dispatcher_protocol::{Backend, EventStream};
@@ -185,6 +185,27 @@ impl Api {
             decode(output)
         }
         .boxed()
+    }
+
+    /// Starts `action` as a background job: it outlives this call and, on
+    /// the daemon, the window.
+    pub fn spawn_job(
+        &self,
+        action: &str,
+        input: Value,
+    ) -> BoxFuture<'static, Result<JobId, ActionError>> {
+        let invocation = Invocation::new(action, input, self.caller.clone());
+        self.backend.spawn_job(invocation)
+    }
+
+    /// A snapshot of a job, with its result once finished.
+    pub fn job(&self, id: JobId) -> BoxFuture<'static, Result<Option<Job>, ActionError>> {
+        self.backend.job(id)
+    }
+
+    /// Asks a job to stop.
+    pub fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>> {
+        self.backend.cancel_job(id)
     }
 }
 
