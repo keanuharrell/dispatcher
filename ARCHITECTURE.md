@@ -51,12 +51,11 @@ crates/
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
   dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
   dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
-  dispatcher-mcp/       M2: rmcp server: any Backend's actions as MCP tools; stdio helper and the daemon's HTTP router. Depends on core + protocol.
+  dispatcher-mcp/       M2: rmcp server (any Backend's actions as MCP tools; stdio helper, the daemon's HTTP router) and MCP client (external servers' tools as mcp.<server>.<tool> runtime actions; installed by host). Depends on core + protocol.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
   dispatcher-agent/     M2: LLM providers, tool loop over the registry, approval policies
-  (dispatcher-mcp)      M2 next: MCP client (external tools -> registry)
   dispatcher-browser/   M3/M4: native-messaging host, CDP, in-page transport
   dispatcher-containers M6: bollard
   dispatcher-plugin-api M7: WIT + wasmtime host
@@ -75,7 +74,7 @@ Dependency direction (arrows point at dependencies):
 ```
 cli ─┐
 app ─┼─> host ─> http ─> core
-     │        └─> (agent, mcp, ... later) ─> core
+     │        └─> agent, mcp (client) ─> core
 cli ───> daemon ─> host, protocol, mcp
 cli ───> mcp ─> protocol, core
 cli, app ─> protocol ─> core
@@ -1311,6 +1310,7 @@ Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative
   - `dispatch mcp config` prints client config snippets.
   - As built (M2) — see "MCP server as built" below.
 - **Client.** External MCP servers are configured in the user config. Their tools are registered as dynamic actions `mcp.<server>.<tool>` with side effect `external`, so they always go through approval. The built-in agent can use them like any other action.
+  - As built (M2) — see "MCP client as built" below.
 
 ### MCP server as built (M2)
 
@@ -1349,10 +1349,18 @@ each request's `_meta`). We read the client name with
     `long_running`, it runs as a job (`spawn_job` after `subscribe`) and each
     `JobProgress` becomes `notifications/progress` (fraction × 100 of 100, or
     a counter); the result is read from the finished job. Otherwise inline.
-  - **Tool list changes.** The server advertises `tools.listChanged` and
-    exposes `notify_tool_list_changed()`. No core event announces spec
-    changes yet; MCP-client actions (`mcp.<server>.<tool>`) should add one
-    and have a task call that method.
+  - **Tool list changes.** The server advertises `tools.listChanged`. After
+    a client's `initialized`, a task watches `Backend::subscribe` and sends
+    `notifications/tools/list_changed` on every `ActionsChanged` that adds
+    or removes an action this server offers (a lagged stream counts as a
+    change); it ends when the client disconnects. Clients on `2026-07-28`
+    without the `initialize` handshake don't get pushes yet.
+  - **Not offered:** `approval.*`, `agent.*`, `secret.*`, and the MCP client
+    tools `mcp.<server>.<tool>` unless
+    `DispatcherMcpServer::expose_mcp_client_tools(true)` (default false: a
+    client such as Claude Code connected to Dispatcher would otherwise see a
+    proxy of servers it usually runs itself). `mcp.servers`, `mcp.reload`
+    and `mcp.server_tools` are offered.
   - **Backends.** A `BackendProvider` gives the backend for a client name:
     `SharedBackend` (in-process; the server sets `Invocation.caller`) or
     `PerClientBackend` (one lazily opened connection per client name).
@@ -1392,6 +1400,106 @@ each request's `_meta`). We read the client name with
   `claude mcp add --transport http dispatcher <url> --header "Authorization: Bearer …"`.
   Claude Desktop's config file only launches stdio servers, so `--http`
   there points back to the stdio snippet.
+
+### MCP client as built (M2)
+
+`dispatcher_mcp::client` (rmcp features `client`,
+`transport-child-process`, `transport-streamable-http-client-reqwest`). It
+depends on core only; the host installs it.
+
+- **Config** `<config dir>/dispatcher/mcp.toml` (`$DISPATCHER_MCP_CONFIG`
+  overrides the path):
+
+  ```toml
+  [servers.github]                       # stdio: command, args, env, cwd
+  command = "npx"
+  args = ["-y", "@modelcontextprotocol/server-github"]
+  env = { GITHUB_TOKEN = "{{secret:github_token}}" }
+
+  [servers.docs]                         # http: url, headers
+  url = "https://example.com/mcp"
+  headers = { Authorization = "Bearer {{secret:docs}}" }
+  enabled = true                         # default true
+  side_effect_override = { search = "read" }   # tool → read | write | external
+  ```
+
+  - Exactly one of `command` and `url`. A bad entry (both, neither, unknown
+    key) is that server's `failed` status with `invalid config: …`; the
+    others still load. A file that isn't TOML is logged and ignored.
+  - `side_effect_override` keys are the tool's name on the server (or its
+    sanitized segment). Every other tool is `external`, so agents and MCP
+    clients need approval for each call.
+  - **Secrets.** `{{secret:NAME}}` in `args`, `env` values, `url` and
+    `headers` values is read from the host `SecretStore` at connect time,
+    key `SecretKey::new("mcp", "secrets", NAME)`: keychain service
+    `dispatcher:mcp`, account `secrets/<NAME>` (macOS:
+    `security add-generic-password -s dispatcher:mcp -a secrets/github_token -w`),
+    or `DISPATCHER_SECRET_<NAME>` through the env fallback. A missing secret
+    fails that server with a message naming both. Resolved values are kept
+    out of `Debug` and masked in error messages. A secret in `args` is
+    visible to other local users in `ps`; prefer `env`.
+- **Action ids.** `mcp.<server>.<tool>`; each segment is mapped to
+  `[a-z][a-z0-9_]*`: camelCase boundaries get `_`, ASCII letters are
+  lowercased, every other character becomes `_`, a segment not starting
+  with a letter gets `x_`, and segments are cut to 48 characters.
+  Collisions within a server (sorted by tool name) get `_2`, `_3`, …; the
+  handler keeps the original name. Two servers whose names map to the same
+  segment: the second fails. `mcp.server_tools` shows the mapping.
+- **Specs.** Title: the tool's title, else its name. Description:
+  ``[MCP server `<server>`] <description>``. Input schema: the tool's
+  `inputSchema`; a root without `type` gets `"type": "object"`, any other
+  root type is skipped with a warning, and a schema that doesn't compile is
+  dropped from the batch (the rest still register). Output schema `{}`.
+- **Calls.** `call_tool_once` (so MRTR and task replies become
+  `unsupported` errors instead of failing inside rmcp). `structuredContent`
+  is returned as is; otherwise `{ text: <text blocks joined by \n>,
+  content: [blocks] }`. `isError: true` → `failed` with the text as the
+  message and `{server, tool, content}` details. A JSON-RPC error →
+  `failed`; a dead connection → `transport`. Cancelling the invocation drops
+  the future, and rmcp sends `notifications/cancelled`.
+- **Lifecycle (`McpClients` service).** `client::register(builder, options)`
+  adds the service and actions; `client::bind(&registry, handle)` after
+  `build()` reads the config and spawns one task per enabled server. Nothing
+  waits: `HostBuilder::build` returns at once.
+  - A task resolves secrets, connects (30 s limit for spawn + `initialize`),
+    lists the tools and `replace_runtime("mcp.<server>.", …)`. It re-lists
+    on `tools/list_changed`. When the process exits or the connection or a
+    re-list fails, its tools are removed, the status becomes `failed` with
+    the error (plus the last stderr line), and it reconnects after a
+    backoff of 1 s doubling to 60 s (reset after 30 s connected).
+  - stdio children: `tokio::process::Command` wrapped by process-wrap with
+    `KillOnDrop` and `ProcessGroup::leader()`; stderr is logged at debug.
+    `McpClients::shutdown()` (the daemon calls it on exit) closes each
+    connection (stdin, then SIGTERM, then SIGKILL, rmcp's sequence), waits up
+    to 3 s, then SIGKILLs the process group. Dropping the service (the
+    registry going away, e.g. an embedded host dropped) SIGKILLs every group
+    at once. If the daemon is killed, children see stdin close.
+  - The service holds the registry weakly; the registry holds the tool
+    handlers (each an rmcp `Peer`), so nothing cycles.
+- **Actions** (when MCP clients are enabled):
+  - `mcp.servers` (read) `{wait_ms?}` → `{config_path, servers: [{name,
+    action_prefix, kind: stdio|http, status: disabled|connecting|ready|failed,
+    error, tool_count, pid, attempts, server_info}]}`
+  - `mcp.reload` (write) `{wait_ms?}`: stop every server, re-read the file,
+    start again → same output.
+  - `mcp.server_tools` (read) `{server}` → `{server, tools: [{action, tool,
+    title, description, side_effect}]}`; `not_found` lists the servers.
+- **Enablement.** `HostBuilder::mcp_clients(bool)` (or
+  `mcp_client_options(..)`), default off. The daemon turns it on;
+  embedded hosts (`dispatch run`, `dispatch mcp --no-daemon`, the app
+  without a daemon) don't spawn servers.
+- **CLI.** `dispatch mcp servers [--json]` (in the daemon; without one, the
+  config with `not_running`), `dispatch mcp reload` (exit 3 without a
+  daemon), `dispatch mcp add NAME [--env K=V]... -- CMD [ARGS...]` or
+  `dispatch mcp add NAME --url URL [--header K=V]...` (`--disabled`,
+  `--config PATH`), written through `toml_edit`.
+- **Tests.** `dispatcher-mcp` has a `test-server` feature: an rmcp server
+  (`test_server::TestServer`: `echo`, `add`, `fail`, `slow`, `env`,
+  `toggle`, `crash`, plus odd names and schemas) and the
+  `dispatcher-mcp-test-server` binary serving it on stdio. The crate's
+  dev-dependency on itself turns the feature on for tests, so
+  `CARGO_BIN_EXE_dispatcher-mcp-test-server` is set; normal builds skip the
+  binary. HTTP tests serve the same handler in-process on `127.0.0.1:0`.
 
 ## 9. Security model (forward-looking)
 
