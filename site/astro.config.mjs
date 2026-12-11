@@ -14,6 +14,12 @@ export default defineConfig({
       description:
         'Requests, models and containers, dispatched from one native app. Plain TOML files in git, secrets in the OS keychain, every action callable by an AI agent.',
       favicon: '/favicon.svg',
+      head: [
+        { tag: 'link', attrs: { rel: 'icon', href: '/favicon.ico', sizes: '32x32' } },
+        { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
+        { tag: 'link', attrs: { rel: 'manifest', href: '/site.webmanifest' } },
+        { tag: 'meta', attrs: { name: 'theme-color', content: '#1F3A93' } },
+      ],
       social: [{ icon: 'github', label: 'GitHub', href: GITHUB }],
       editLink: { baseUrl: `${GITHUB}/edit/main/site/` },
       components: {

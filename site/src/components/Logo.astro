@@ -1,13 +1,57 @@
 ---
-// The one place the logo is referenced. Swap src/assets/logo.svg (or this
-// import) when the real logo exists; the header and the landing page follow.
-import LogoSvg from '../assets/logo.svg';
+// The one place the logo is referenced: the "Signal d" mark (brand/) followed
+// by the traced "dispatche.rs" wordmark, whose period is a signal-yellow lamp.
+// The wordmark takes `currentColor`.
+//
+// tone="on-dark": the white mark, for the cobalt header and slate footer.
+// tone="auto": the cobalt mark on light backgrounds, the white one on dark
+// (Starlight's data-theme, else prefers-color-scheme).
+import Mark from '../assets/logo-mark.svg';
+import MarkWhite from '../assets/logo-mark-white.svg';
+import Wordmark from '../assets/logo.svg';
 
 interface Props {
+  /** Wordmark height in px; the mark is drawn a little taller. */
   height?: number;
+  tone?: 'on-dark' | 'auto';
   class?: string;
 }
-const { height = 28, class: className } = Astro.props;
+const { height = 28, tone = 'on-dark', class: className } = Astro.props;
+const markSize = Math.round(height * 1.3);
 ---
 
-<LogoSvg height={height} width={Math.round((height * 280) / 48)} class={className} aria-label="dispatche.rs" role="img" />
+<span class:list={['logo', `tone-${tone}`, className]} role="img" aria-label="dispatche.rs">
+  {tone === 'auto' && <Mark class="mark mark-cobalt" width={markSize} height={markSize} aria-hidden="true" />}
+  <MarkWhite class="mark mark-white" width={markSize} height={markSize} aria-hidden="true" />
+  <Wordmark class="wordmark" height={height} width={Math.round((height * 280) / 48)} aria-hidden="true" />
+</span>
+
+<style>
+  .logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+    line-height: 0;
+  }
+  .logo svg {
+    flex: none;
+    display: block;
+  }
+  .tone-auto .mark-white {
+    display: none;
+  }
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .tone-auto .mark-white {
+      display: block;
+    }
+    :global(:root:not([data-theme='light'])) .tone-auto .mark-cobalt {
+      display: none;
+    }
+  }
+  :global(:root[data-theme='dark']) .tone-auto .mark-white {
+    display: block;
+  }
+  :global(:root[data-theme='dark']) .tone-auto .mark-cobalt {
+    display: none;
+  }
+</style>

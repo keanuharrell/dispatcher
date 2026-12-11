@@ -1236,5 +1236,8 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
   and are mapped onto Starlight's variables in `starlight.css`. No component
   library and no Tailwind; docs pages ship only Starlight's own scripts, and
   the landing page (`src/pages/index.astro`) has one inline script for the
-  split-flap board, skipped under `prefers-reduced-motion`. The logo is a
-  placeholder wordmark referenced only from `src/components/Logo.astro`.
+  split-flap board, skipped under `prefers-reduced-motion`. The logo (the
+  "Signal d" mark from `brand/`, then the traced "dispatche.rs" wordmark) is
+  referenced only from `src/components/Logo.astro`. Favicons, the
+  apple-touch icon and `site.webmanifest` are copies of `brand/` files in
+  `site/public/`.

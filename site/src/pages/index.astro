@@ -54,7 +54,10 @@ const actionsList = [
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
     <link rel="canonical" href={new URL('/', Astro.site)} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
@@ -320,10 +323,6 @@ const actionsList = [
     color: var(--dr-white);
     display: flex;
   }
-  .brand :global(svg) {
-    width: 10rem;
-    height: auto;
-  }
   .nav ul {
     display: flex;
     gap: 1.5rem;
@@ -479,10 +478,6 @@ const actionsList = [
     align-items: center;
     gap: 1rem 2rem;
   }
-  .footer-inner :global(svg) {
-    width: 7.5rem;
-    height: auto;
-  }
   .footer p {
     margin: 0;
     color: var(--dr-rail-text-dark);
@@ -506,11 +501,16 @@ const actionsList = [
   }
   @media (max-width: 30rem) {
     .nav ul {
-      gap: 1rem;
+      gap: 0.9rem;
       font-size: 0.95rem;
     }
-    .brand :global(svg) {
-      width: 8rem;
+    .brand :global(svg.wordmark) {
+      width: 7.25rem;
+      height: auto;
+    }
+    .brand :global(svg.mark) {
+      width: 1.75rem;
+      height: auto;
     }
     .footer ul {
       margin-inline-start: 0;

@@ -24,7 +24,7 @@
   --sl-color-text: var(--dr-flap-ink);
   --sl-color-text-accent: var(--dr-cobalt-tint);
   --sl-color-bg: var(--dr-slate);
-  --sl-color-bg-nav: var(--dr-cobalt-deep);
+  --sl-color-bg-nav: var(--dr-slate-raised);
   --sl-color-bg-sidebar: var(--dr-slate-deep);
   --sl-color-bg-inline-code: var(--dr-slate-raised);
   --sl-color-hairline: #343a45;
@@ -50,7 +50,7 @@
   --sl-color-text: #2b2f37;
   --sl-color-text-accent: var(--dr-cobalt);
   --sl-color-bg: var(--dr-enamel);
-  --sl-color-bg-nav: var(--dr-cobalt);
+  --sl-color-bg-nav: var(--sl-color-gray-7);
   --sl-color-bg-sidebar: var(--dr-enamel);
   --sl-color-bg-inline-code: #e7e9e1;
   --sl-color-hairline: #dcded6;
@@ -58,7 +58,8 @@
   --sl-color-hairline-shade: #d2d4cc;
 }
 
-/* The header is an enamel sign in both modes: white on cobalt. */
+/* The header is an enamel sign in both modes: white on cobalt. (bg-nav stays
+   neutral because Starlight also uses it for the mobile "On this page" bar.) */
 .page > .header {
   --sl-color-white: var(--dr-white);
   --sl-color-gray-1: #eef1fb;
@@ -70,6 +71,7 @@
   --sl-color-text-accent: var(--dr-white);
   --sl-color-hairline-shade: var(--dr-cobalt-deep);
   --sl-color-accent: var(--dr-signal);
+  background: var(--dr-cobalt);
   color: var(--dr-white);
   border-bottom: 3px solid var(--dr-signal);
 }
