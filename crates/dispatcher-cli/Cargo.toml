@@ -1,6 +1,6 @@
 [package]
 name = "dispatcher-cli"
-description = "Headless Dispatcher runner"
+description = "The dispatch CLI: run Dispatcher workspace requests from the terminal or CI, and call any action"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
+readme.workspace = true
+keywords = ["http-client", "api", "cli", "testing", "ci"]
+categories = ["command-line-utilities", "development-tools", "web-programming::http-client"]
 
 [lib]
 name = "dispatcher_cli"

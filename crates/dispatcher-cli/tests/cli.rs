@@ -404,3 +404,14 @@ fn no_workspace_is_a_usage_error() {
         .code(2)
         .stderr(predicate::str::contains("dispatch init"));
 }
+
+#[test]
+fn verbose_logs_have_no_colors_when_stderr_is_not_a_terminal() {
+    let env = Env::new();
+    let mut cmd = env.dispatch(&["-v", "call", "workspace.list"]);
+    cmd.env_remove("NO_COLOR");
+    let out = cmd.assert().success();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(stderr.contains("backend: embedded"), "{stderr}");
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}

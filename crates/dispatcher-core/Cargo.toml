@@ -1,5 +1,6 @@
 [package]
 name = "dispatcher-core"
+description = "Dispatcher's headless core: workspace model and TOML I/O, interpolation, action registry, events and secrets"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
+readme.workspace = true
+keywords = ["http-client", "api", "workspace", "ai-agents", "actions"]
+categories = ["development-tools", "web-programming::http-client"]
 
 [dependencies]
 base64.workspace = true
