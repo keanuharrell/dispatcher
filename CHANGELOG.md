@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it has releases.
 
+## [Unreleased] — M6
+
+Milestone 6: containers.
+
+### Added
+
+- **Containers module** (`dispatcher-containers`, bollard 0.22). Finds the
+  Docker-compatible engines on the machine (`DOCKER_HOST`, Docker contexts,
+  Docker Desktop, OrbStack, colima, Rancher Desktop, rootless and rootful
+  Podman, plus `containers.toml`) and exposes them as actions:
+  `container.engines`, `container.list`, `container.inspect`,
+  `container.start`, `container.stop`, `container.restart`,
+  `container.remove` (needs `confirm: true`), `container.logs` (snapshot, or
+  a follow job streaming `container_log` events), `container.stats`,
+  `container.exec`, `container.run`, `image.list`, `image.pull` (job with
+  layer progress) and `image.remove`. Reads run at once for agents and MCP
+  clients; changes, exec, run and pulls need approval. Credential-looking
+  environment values are masked in `container.inspect`.
+
 ## [Unreleased] — M1
 
 Milestone 1: the headless core, the `dispatch` CLI, the daemon and the desktop

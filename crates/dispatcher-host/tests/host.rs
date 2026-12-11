@@ -340,6 +340,43 @@ fn agent_actions_are_registered_and_can_be_disabled() {
 }
 
 #[test]
+fn container_actions_are_registered_and_can_be_disabled() {
+    let has = |host: &Host| {
+        host.specs()
+            .iter()
+            .any(|s| s.id.as_str() == "container.list")
+    };
+    assert!(has(&memory_host().build().unwrap()));
+    assert!(!has(&memory_host().containers(false).build().unwrap()));
+}
+
+#[test]
+fn container_actions_run_on_the_host_runtime() {
+    use dispatcher_containers::fake::FakeEngine;
+    use dispatcher_containers::{ContainerEngine, ContainersOptions};
+    let engine = FakeEngine::new();
+    engine.add_container("web", "nginx", "running", &["API_TOKEN=t"]);
+    let host = memory_host()
+        .containers_options(ContainersOptions::fixed(vec![(
+            "fake".into(),
+            Arc::new(engine) as Arc<dyn ContainerEngine>,
+        )]))
+        .build()
+        .unwrap();
+    // A read action (blocking pool), a write and a long-running one.
+    for (action, input) in [
+        ("container.inspect", json!({"container": "web"})),
+        ("container.stop", json!({"container": "web"})),
+        ("container.logs", json!({"container": "web"})),
+    ] {
+        let out =
+            futures::executor::block_on(host.invoke(Invocation::new(action, input, caller())))
+                .unwrap_or_else(|e| panic!("{action}: {e}"));
+        assert_eq!(out["engine"], "fake", "{action}");
+    }
+}
+
+#[test]
 fn specs_list_the_core_actions() {
     let host = memory_host().build().unwrap();
     let ids: Vec<String> = host

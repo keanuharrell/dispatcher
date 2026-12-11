@@ -47,6 +47,8 @@ mod host;
 pub mod keychain;
 
 pub use audit::{DEFAULT_AUDIT_MAX_BYTES, FileAudit, default_audit_path, state_dir};
+/// Options of the containers module ([`HostBuilder::containers_options`]).
+pub use dispatcher_containers::ContainersOptions;
 pub use host::{
     ApprovalMode, Host, HostBuilder, HostError, SecretStoreChoice, TokioSpawner, load_policy,
     policy_file_path,

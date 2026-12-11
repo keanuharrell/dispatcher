@@ -48,7 +48,8 @@ pub fn action_id(tool_name: &str) -> &str {
 /// - `outputSchema`: the action's output schema, if its root is an object
 ///   (MCP requires `type: "object"` there).
 /// - Annotations: `read` is read-only; `write` is not destructive (edits)
-///   except for `*.delete`; `external` is open-world.
+///   except for `*.delete` and `*.remove` (`container.remove`,
+///   `image.remove`); `external` is open-world.
 pub fn tool_for(spec: &ActionSpec) -> Tool {
     let id = spec.id.as_str();
     let mut description = spec.title.trim_end_matches('.').to_owned();
@@ -69,7 +70,7 @@ pub fn tool_for(spec: &ActionSpec) -> Tool {
         SideEffect::Read => annotations.read_only(true).open_world(false),
         SideEffect::Write => annotations
             .read_only(false)
-            .destructive(id.ends_with(".delete"))
+            .destructive(id.ends_with(".delete") || id.ends_with(".remove"))
             .open_world(false),
         SideEffect::External => annotations.read_only(false).open_world(true),
     };
@@ -197,6 +198,8 @@ mod tests {
 
         let delete = tool_for(&spec("request.delete", SideEffect::Write));
         assert_eq!(delete.annotations.unwrap().destructive_hint, Some(true));
+        let remove = tool_for(&spec("container.remove", SideEffect::Write));
+        assert_eq!(remove.annotations.unwrap().destructive_hint, Some(true));
 
         let send = tool_for(&spec("request.send", SideEffect::External));
         let a = send.annotations.unwrap();

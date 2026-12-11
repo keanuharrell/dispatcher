@@ -1304,7 +1304,7 @@ Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative
 
 ### MCP (`dispatcher-mcp`, rmcp 3.x)
 
-- **Server.** It exposes `Backend::specs()` as MCP tools: read actions are annotated read-only, write actions as non-destructive edits (`*.delete` destructive), external ones open-world. Each MCP client is `Caller::Mcp { client }`.
+- **Server.** It exposes `Backend::specs()` as MCP tools: read actions are annotated read-only, write actions as non-destructive edits (`*.delete` and `*.remove` destructive), external ones open-world. Each MCP client is `Caller::Mcp { client }`.
   - Transports:
     - stdio: `dispatch mcp`, a proxy to the daemon that auto-starts it
     - streamable HTTP: served by the daemon on 127.0.0.1, with a bearer token stored in a 0600 file
@@ -1336,7 +1336,7 @@ each request's `_meta`). We read the client name with
     requires user approval)". `inputSchema` is the input schema;
     `outputSchema` the output schema when its root is `type: object`.
     Annotations: read → `readOnlyHint`; write → `destructiveHint: false`
-    except `*.delete`; external → `openWorldHint`. `title` = action title.
+    except `*.delete` and `*.remove`; external → `openWorldHint`. `title` = action title.
   - **Calls** run as `Caller::Mcp { client: clientInfo.name }` (`unknown` if
     absent). Success: `structuredContent` (when the output is an object) and
     the same output as pretty JSON text. An `ActionError` (including
@@ -1528,13 +1528,14 @@ Engine API; it never manages the engines themselves.
 ```rust
 pub trait ContainerEngine: Send + Sync + 'static {
     fn version(&self) -> BoxFuture<'static, Result<EngineVersion, EngineError>>;
-    fn list_containers(&self, all: bool, filters: Filters) -> BoxFuture<'static, Result<Vec<ContainerSummary>, EngineError>>;
+    fn list_containers(&self, filter: ListFilter) -> BoxFuture<'static, Result<Vec<ContainerSummary>, EngineError>>;
     fn inspect_container(&self, id: &str) -> BoxFuture<'static, Result<Value, EngineError>>;  // raw Engine API JSON
-    fn start / stop(timeout) / restart(timeout) / remove(force, volumes)  -> Result<Change, EngineError>;
+    fn start / stop(timeout) / restart(timeout) -> Result<bool, EngineError>;  // false: already in that state (304)
+    fn remove(force, volumes) -> Result<(), EngineError>;
     fn logs(&self, id: &str, opts: LogOptions) -> BoxStream<'static, Result<LogChunk, EngineError>>;
     fn stats(&self, id: &str) -> BoxFuture<'static, Result<StatsSample, EngineError>>;
     fn exec(&self, id: &str, spec: ExecSpec) -> BoxFuture<'static, Result<ExecOutput, EngineError>>;
-    fn list_images / remove_image / create_and_start(RunSpec);
+    fn list_images / remove_image / has_image / run(RunSpec);  // run = create + start
     fn pull_image(&self, image: &str, platform: Option<&str>) -> BoxStream<'static, Result<PullProgress, EngineError>>;
 }
 ```
@@ -1548,7 +1549,8 @@ pub trait ContainerEngine: Send + Sync + 'static {
 - `EngineError { kind, message }`, kind `not_found` (404), `conflict` (409,
   e.g. removing a running container), `invalid` (400), `unreachable` (no
   socket, connection refused, timeout), `failed`. A 304 from start/stop is
-  not an error: the change is reported as `changed: false`.
+  not an error: the change is reported as `changed: false` (and no
+  `ContainerChanged` event is emitted).
 - Tests implement the trait with `FakeEngine` (feature `test-util`), and
   test `DockerEngine` against a wiremock'd Engine API over `http://` (bollard
   talks plain HTTP to it). `exec` needs an HTTP upgrade that wiremock can't
@@ -1557,23 +1559,29 @@ pub trait ContainerEngine: Send + Sync + 'static {
 
 ### Engines and discovery
 
-An **engine** is a named endpoint: `{ name, host, source, kind }`. Candidates,
-in priority order (the first reachable one is the default):
+An **engine** is a named endpoint: `{ name, host, source, kind }`
+(`discovery::discover`, which only reads files; `DiscoveryEnv` injects
+`HOME`, `DOCKER_*` and `XDG_RUNTIME_DIR` so tests never see the real
+machine). Candidates, in priority order:
 
-1. `containers.toml` entries (below), in file order.
-2. `$DOCKER_HOST` → engine `env`.
-3. Docker CLI contexts: `$DOCKER_CONTEXT`, else `currentContext` in
-   `$DOCKER_CONFIG/config.json` (`~/.docker`), then every other context in
-   `contexts/meta/*/meta.json`. Each is an engine named after the context
-   (`desktop-linux`, `orbstack`, `colima`, ...). This is how Docker Desktop,
-   OrbStack and colima announce themselves, and how users switch between them.
-4. Well-known sockets that exist on disk: `/var/run/docker.sock` (`docker`),
+1. `$DOCKER_HOST` → engine `env`.
+2. The current Docker CLI context: `$DOCKER_CONTEXT`, else `currentContext`
+   in `$DOCKER_CONFIG/config.json` (`~/.docker`), looked up in
+   `contexts/meta/*/meta.json` and named after itself (`desktop-linux`,
+   `orbstack`, `colima`, ...). `default` means the platform socket (4).
+   This is how Docker Desktop, OrbStack and colima announce themselves, and
+   how users switch between them.
+3. Well-known sockets that exist on disk: `/var/run/docker.sock` (`docker`),
    `~/.docker/run/docker.sock` (`docker-desktop`), `~/.orbstack/run/docker.sock`
    (`orbstack`), `~/.colima/<profile>/docker.sock` (`colima`,
    `colima-<profile>`), `~/.rd/docker.sock` (`rancher-desktop`),
    `$XDG_RUNTIME_DIR/podman/podman.sock` (`podman`, rootless),
-   `~/.local/share/containers/podman/machine/**/podman.sock` (`podman-machine`,
-   macOS), `/run/podman/podman.sock` (`podman-rootful`).
+   `~/.local/share/containers/podman/machine/[<vm>/]podman.sock`
+   (`podman-machine[-<vm>]`, macOS), `/run/podman/podman.sock`
+   (`podman-rootful`).
+4. `containers.toml` entries (below), sorted by name. An entry replaces a
+   discovered engine of the same name.
+5. The other Docker contexts, sorted by name.
 
 - Unix socket candidates are **deduplicated by canonical path** (symlinks
   resolved: `/var/run/docker.sock` usually points at Docker Desktop or
@@ -1586,7 +1594,9 @@ in priority order (the first reachable one is the default):
 - The **default engine** for an action without `engine`: `default` from
   `containers.toml`; else the first candidate whose socket exists (or that is
   not a socket: `tcp://`), in the order above. So `DOCKER_HOST` and the
-  current Docker context behave like they do for the `docker` CLI.
+  current Docker context behave like they do for the `docker` CLI. An
+  unknown engine name is `not_found` listing the known ones; no engine at all
+  is `transport` with `details.kind: "no_engine"`.
 
 **Config** `<config dir>/dispatcher/containers.toml` (`$DISPATCHER_CONTAINERS_CONFIG`
 overrides the path; tests point it at a temp file). Per-user, like `mcp.toml`
