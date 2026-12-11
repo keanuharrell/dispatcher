@@ -79,7 +79,7 @@ pub struct RunArgs {
     pub mode: Option<ModeArg>,
     /// The browser to impersonate: chrome, edge, firefox, opera, safari,
     /// okhttp, or a versioned profile such as chrome_149
-    /// (`dispatch actions call transport.list`). Implies
+    /// (`dispatch call transport.list`). Implies
     /// `--mode impersonated` unless --mode is given.
     #[arg(long, value_name = "NAME")]
     pub profile: Option<String>,

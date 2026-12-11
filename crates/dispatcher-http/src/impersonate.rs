@@ -172,7 +172,7 @@ pub fn resolve_profile(name: &str) -> Result<Profile, TransportError> {
                 TransportErrorKind::InvalidRequest,
                 format!(
                     "unknown impersonation profile {name:?}: use one of {} or a versioned name \
-                     such as chrome_149 (`dispatch actions call transport.list` lists them all)",
+                     such as chrome_149 (`dispatch call transport.list` lists them all)",
                     FAMILIES.join(", ")
                 ),
             )

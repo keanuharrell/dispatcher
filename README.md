@@ -134,7 +134,7 @@ A request's `mode` picks how it goes out (`dispatch run --mode` overrides it):
 | mode | what it does | needs |
 |---|---|---|
 | `direct` (default) | a plain HTTP client request from Dispatcher (reqwest, rustls) | nothing |
-| `impersonated` | the TLS handshake, HTTP/2 settings and default headers of a real browser (`profile = "chrome"`, `"firefox"`, `"safari"`, `"edge"`, or a version such as `"chrome_149"`; `dispatch actions call transport.list` lists them) | `dispatch browser impersonate allow <domain>` |
+| `impersonated` | the TLS handshake, HTTP/2 settings and default headers of a real browser (`profile = "chrome"`, `"firefox"`, `"safari"`, `"edge"`, or a version such as `"chrome_149"`; `dispatch call transport.list` lists them) | `dispatch browser impersonate allow <domain>` |
 | `in_page` | `fetch` from inside an open tab of the site, with its session (see [Browser extension](#browser-extension)) | the extension, `dispatch browser in-page allow <domain>` |
 
 ```toml
