@@ -703,6 +703,212 @@
           "name": "config",
           "path": "dispatch mcp config",
           "subcommands": []
+        },
+        {
+          "about": "List the external MCP servers Dispatcher imports tools from",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON instead of a table",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "servers",
+          "path": "dispatch mcp servers",
+          "subcommands": []
+        },
+        {
+          "about": "Re-read mcp.toml and reconnect the external MCP servers (daemon)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "10000"
+              ],
+              "env": null,
+              "global": false,
+              "help": "How long to wait for the servers to connect, in milliseconds",
+              "id": "wait_ms",
+              "long": "wait-ms",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "MS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON instead of a table",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "reload",
+          "path": "dispatch mcp reload",
+          "subcommands": []
+        },
+        {
+          "about": "Add an external MCP server to mcp.toml: `add NAME -- CMD [ARGS...]` or `add NAME --url URL`",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The server's name, used in action ids (`mcp.<name>.<tool>`)",
+              "id": "name",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A streamable HTTP server's URL",
+              "id": "url",
+              "long": "url",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "URL"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "An HTTP header, `NAME=VALUE` (repeatable). Use `{{secret:NAME}}` for keys, e.g. `Authorization=Bearer {{secret:docs}}`",
+              "id": "headers",
+              "long": "header",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME=VALUE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "An environment variable for a stdio server, `NAME=VALUE` (repeatable); `{{secret:NAME}}` works here too",
+              "id": "env",
+              "long": "env",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME=VALUE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Add it disabled (`enabled = false`)",
+              "id": "disabled",
+              "long": "disabled",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The config file (default: `$DISPATCHER_MCP_CONFIG`, else `<config dir>/dispatcher/mcp.toml`)",
+              "id": "config",
+              "long": "config",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "PATH"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A stdio server's command and arguments, after `--`",
+              "id": "command",
+              "long": null,
+              "long_help": null,
+              "multiple": true,
+              "positional": true,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "COMMAND"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "add",
+          "path": "dispatch mcp add",
+          "subcommands": []
         }
       ]
     },
