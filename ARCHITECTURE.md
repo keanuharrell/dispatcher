@@ -910,6 +910,12 @@ dispatch daemon run [--idle-timeout SECS|never]   # the daemon, in the foregroun
 dispatch daemon start [--idle-timeout SECS|never] # in the background; no-op if running
 dispatch daemon stop                         # daemon.shutdown, then wait for the socket to go
 dispatch daemon status [--json]              # pid, version, uptime, clients, workspaces, jobs
+dispatch agent [PROMPT|-] [--session ID] [--model M] [--effort E] [--provider anthropic|openai]
+               [--workspace DIR] [--json]   # one turn; stdin; or a REPL on a terminal
+dispatch agent login [--provider P] [--stdin] | logout [--provider P] | status
+dispatch agent sessions [--json] | show <ID> [--json]
+dispatch approvals [list [--json] | watch | allow <ID> [--session] | deny <ID> [--reason R]
+                    | grants [--json] | revoke <GRANT_ID>]
 # global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
@@ -923,7 +929,15 @@ dispatch daemon status [--json]              # pid, version, uptime, clients, wo
   - `--no-daemon`: always embedded.
   - The embedded host uses the default secret chain (keychain, then
     `DISPATCHER_SECRET_*`). `DISPATCHER_SECRETS=env` skips the keychain
-    (CI, tests); the daemon always uses the default chain.
+    (CI, tests); `DISPATCHER_SECRETS=memory` uses an empty in-process store
+    (tests of `secret.set`). `dispatch daemon run` honours the same
+    variable (an auto-started daemon inherits it), so tests that go through
+    a daemon never touch the keychain either; unset, the daemon uses the
+    default chain.
+  - `dispatch agent` defaults to the daemon (started if needed), because
+    only a daemon has someone to answer approvals; see "`dispatch agent`"
+    below. `dispatch approvals` only ever connects (exit 3 without a
+    daemon).
 - **Workspace discovery.** `--workspace DIR` (or a directory inside it),
   else walking up from the current directory to `dispatcher.toml`. It is
   opened with `workspace.open`; sends name it by root path, so several open
@@ -960,7 +974,11 @@ dispatch daemon status [--json]              # pid, version, uptime, clients, wo
     or environment, or a send that failed with `invalid_input`/`not_found`
     (missing variables, bad template). Wins over `1`.
   - `3`: the daemon is not running (`daemon status`, `daemon stop`, `jobs`
-    without `--daemon`/`--no-daemon`).
+    without `--daemon`/`--no-daemon`, `approvals`).
+  - `130`: cancelled with Ctrl-C (`agent`, `approvals watch`).
+  - `dispatch agent`: `0` for `end_turn`; `1` for `refusal`, `max_tokens`,
+    `max_iterations` or a failed run; `2` for usage errors and
+    `no_credentials`; `130` for Ctrl-C.
 - **`actions list` and `call`** make the CLI a complete headless client of the
   registry, and a fallback interface for agents before MCP exists.
   - `call` reads `--input` (or stdin with `-`; default `{}`). If the
@@ -973,6 +991,61 @@ dispatch daemon status [--json]              # pid, version, uptime, clients, wo
     error otherwise. `jobs list|get|cancel` manage jobs.
 - **`init`** calls `Workspace::init` directly: creating a workspace has no
   action yet (nothing is open to act on). An existing workspace is exit 2.
+- **`dispatch agent`** (`commands/agent.rs`, M2).
+  - Modes: a PROMPT argument runs one turn; `-`, or no argument with stdin
+    piped, reads the prompt from stdin and runs one turn; no argument on a
+    terminal starts a REPL (`> `; a trailing `\` continues the line, `/new`
+    starts a new session, `/exit` or EOF quits). REPL turns share a session.
+  - Each turn: subscribe to events, then `spawn_job(agent.run { session,
+    prompt, model?, effort?, provider?, workspace? })`. The CLI picks the
+    session id (a fresh UUID unless `--session`), so it can filter events
+    before the run reports it. `--workspace DIR`, else the workspace around
+    the current directory, is opened with `workspace.open` and passed as the
+    hint. The turn ends on `JobFinished` for that job (a 500 ms `job` poll
+    backs it up after a lag), and the job's result is the output.
+  - Output: `AgentDelta` text on stdout as it streams; `AgentThinking` dim on
+    stderr; tool calls `→ request.create {short input}` and results `✓`/`✗
+    summary` on stderr; then a footer on stderr (`end_turn · 1 tool call ·
+    812 in / 58 out tokens · session <id>` and "continue with `dispatch agent
+    --session <id>`"). `--json` prints only the `agent.run` output on stdout
+    (stderr unchanged). `no_credentials` (`details.kind`) prints setup steps
+    in order: `ant auth login`, `ANTHROPIC_API_KEY`, `dispatch agent login`.
+  - Approvals: an `ApprovalRequested` whose caller is `agent:<this session>`
+    is asked inline (`Allow request.create? [y]es once / [s]ession / [n]o:`)
+    when stdin and stderr are terminals and the prompt didn't come from
+    stdin; answered with `approval.respond` as `cli`. Otherwise a hint names
+    the app, `dispatch approvals allow <id>` and `approvals watch`, and the
+    turn keeps waiting. An `ApprovalResolved` from elsewhere drops the
+    prompt. Stdin is read on a thread feeding a channel, so a prompt races
+    Ctrl-C and remote answers.
+  - Backend: the daemon, started if needed (`--daemon` is implied).
+    `--no-daemon` builds the embedded host with `ApprovalMode::Interactive`
+    when it can prompt (this process answers), else `NoResponder` (writes
+    are denied at once); `backend::open_backend_with` takes the mode.
+  - Ctrl-C: `cancel_job`, wait up to 2 s for the job to end (so the
+    transcript is saved), print `cancelled`, exit 130. In the REPL a Ctrl-C
+    during a turn does the same; at the prompt it exits 130.
+  - `login [--provider anthropic|openai] [--stdin]` reads the key with
+    `rpassword` (no echo) on a terminal, or one line from stdin when piped
+    or with `--stdin`, and calls `secret.set { workspace_id: "providers",
+    environment: "api-key", name: "<provider>", value }`, i.e. exactly the
+    key `dispatcher_agent::credentials::secret_key` reads. `logout` calls
+    `secret.delete`. Both use the default backend selection (daemon if
+    running, else embedded). `status` prints the configured provider and,
+    per provider, the model and which source `CredentialResolver` resolves
+    (keychain, environment variable or `ant` profile) without the value,
+    checked in this shell; exit 2 when the configured provider has none.
+  - `sessions [--json]` (`agent.sessions`) prints id, age, turns, tokens and
+    title; `show <ID> [--json]` (`agent.session`) prints the transcript.
+- **`dispatch approvals`** (`commands/approvals.rs`, M2). Connects to the
+  daemon only (exit 3 if none; never starts one). `list` (default) shows id,
+  caller, action, time left and the redacted input; `allow <ID> [--session]`
+  and `deny <ID> [--reason R]` call `approval.respond`; `grants` and `revoke
+  <GRANT_ID>` wrap `approval.grants`/`approval.revoke`; `watch` lists what is
+  pending, then prompts for each new `ApprovalRequested` like the agent's
+  inline prompt until Ctrl-C (130), dropping prompts answered elsewhere: a
+  terminal approval console for Claude Code using Dispatcher over MCP.
+  `not_found` from `approval.respond` means already answered or expired.
 
 ## 8b. Agents, approvals and MCP (M2)
 
@@ -986,7 +1059,8 @@ user didn't allow.
   - `Agent` and `Mcp` callers:
     - `read` actions are allowed;
     - `write` and `external` actions are **ask**;
-    - `approval.*` actions are **always denied**, so no agent can approve itself.
+    - `approval.*` actions are **always denied**, so no agent can approve itself;
+    - `secret.*` actions are **always denied**, so no agent can plant or replace a stored credential.
   - Rules can be overridden in a user policy file.
 - **`ApprovalBroker` service in core.** On `Ask`, the registry:
   1. parks the invocation;
@@ -1032,6 +1106,22 @@ user didn't allow.
   - `approval.grants` (read) → `{ grants: [{ grant_id, caller, action,
     granted_by, granted_ms }] }`
   - `approval.revoke` (write) `{ grant_id }` → `{ grant }`
+- **Secret actions** (core, `actions/secret.rs`; for `dispatch agent login`
+  and the app's provider settings):
+  - `secret.set` (write) `{ workspace_id, environment, name, value }` (all
+    required, non-empty strings: the three `SecretKey` fields, i.e. keychain
+    service `dispatcher:<workspace_id>`, account `<environment>/<name>`) →
+    `{ stored: true }`. Provider keys are `{ workspace_id: "providers",
+    environment: "api-key", name: "anthropic" | "openai" }`.
+  - `secret.delete` (write) `{ workspace_id, environment, name }` →
+    `{ deleted: true }` (a missing value is not an error).
+  - The value is never echoed: not in outputs, not in errors (a read-only
+    store is `unsupported`, a keychain failure `failed`, both naming only
+    the service and account), not in `Debug`. There is no `secret.get`.
+  - `InteractivePolicy` denies `secret.*` to `Agent` and `Mcp` callers
+    before any rule (like `approval.*`), and the agent never offers it as a
+    tool. The MCP server still lists it (its exclusion list is
+    `approval.*`/`agent.*`); calls are denied.
 - **Clients answering approvals** (app, `dispatch approvals`): subscribe to
   events, show each `approval_requested`, call `approval.respond` as a `Ui` or
   `Cli` caller, and drop the prompt on `approval_resolved` (another window may
@@ -1041,7 +1131,11 @@ user didn't allow.
   contains `token`, `secret`, `password`, `authorization`, `api_key` or
   `cookie` (case-insensitive) as `"••••"`, and the `value` of any
   `{ name, value }` pair whose `name` matches (headers, query parameters).
-  Approval inputs and the audit file use it.
+  `action::redact_action_input(action, &Value)` is the same, except that the
+  input of an action in `SENSITIVE_ACTION_PREFIXES` (`secret.*`, whose
+  `value` field the key rules can't recognize) becomes `"••••"` as a whole.
+  Approval inputs (`PendingApproval`, `ApprovalRequested`) and the audit
+  file use `redact_action_input`.
 - **Audit file.** `dispatcher_host::FileAudit`: `<state dir>` is
   `dirs::state_dir()`, else `dirs::data_local_dir()`. One JSON line per
   `Agent`/`Mcp` invocation and per `approval.respond` call (`{ ts, caller,
@@ -1074,8 +1168,9 @@ decision = "ask"
 
 - Rules only apply to `Agent` and `Mcp` callers (`*` means any of them); `Ui`
   and `Cli` are always allowed.
-- `approval.*` is denied to agents and MCP clients before the rules are
-  read, so no rule can let an agent approve itself.
+- `approval.*` and `secret.*` are denied to agents and MCP clients before
+  the rules are read, so no rule can let an agent approve itself or write a
+  stored secret.
 
 ### Built-in agent (`dispatcher-agent`)
 
@@ -1096,7 +1191,7 @@ Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative
   1. the keychain (`dispatcher:providers` / `<provider>`)
   2. `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`
   3. for Anthropic, the `ant auth login` profile, via `ant auth print-credentials --access-token`
-- **Loop.** A manual tool loop over `Backend::specs()`. Action ids map to tool names (`request.send` → `request_send`), because API tool names can't contain dots. The registry validates each tool input against its schema. `agent.*` and `approval.*` actions are never offered as tools.
+- **Loop.** A manual tool loop over `Backend::specs()`. Action ids map to tool names (`request.send` → `request_send`), because API tool names can't contain dots. The registry validates each tool input against its schema. `agent.*`, `approval.*` and `secret.*` actions are never offered as tools.
 - **Sessions.** Each run happens as `Caller::Agent { session }`, so policy, approvals and audit apply per session. Transcripts are stored as JSONL under the state dir.
 - **Actions.**
   - `agent.run` is long-running, runs as a job, and streams `AgentDelta`, `AgentToolCall` and `AgentToolResult` events.

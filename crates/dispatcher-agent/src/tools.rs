@@ -8,8 +8,9 @@ use dispatcher_core::action::{ActionSpec, SideEffect};
 use crate::provider::ToolDef;
 
 /// Action namespaces never offered to the model: the agent must not start
-/// itself or answer its own approvals.
-pub const EXCLUDED_NAMESPACES: &[&str] = &["agent", "approval"];
+/// itself, answer its own approvals or write stored secrets (the policy
+/// denies `secret.*` anyway; offering it would only waste a tool slot).
+pub const EXCLUDED_NAMESPACES: &[&str] = &["agent", "approval", "secret"];
 
 /// Whether `id` may be offered as a tool.
 pub fn is_offered(id: &str) -> bool {

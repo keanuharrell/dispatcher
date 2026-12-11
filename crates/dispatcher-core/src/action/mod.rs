@@ -52,7 +52,9 @@ pub use policy::{
     AllowAll, ApprovalPolicy, Decision, DefaultPolicy, InteractivePolicy, PolicyFileError,
     PolicyRule, RuleDecision, glob_matches,
 };
-pub use redact::{REDACTED, is_sensitive_key, redact};
+pub use redact::{
+    REDACTED, SENSITIVE_ACTION_PREFIXES, is_sensitive_key, redact, redact_action_input,
+};
 pub use registry::{Invocation, Registry, RegistryBuilder};
 
 /// How far an action's effects reach. Serialized in `snake_case`.

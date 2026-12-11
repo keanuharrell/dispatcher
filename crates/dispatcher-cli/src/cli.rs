@@ -9,6 +9,8 @@ use tracing::level_filters::LevelFilter;
 
 use crate::backend::BackendMode;
 use crate::commands::actions::ActionsArgs;
+use crate::commands::agent::AgentArgs;
+use crate::commands::approvals::ApprovalsArgs;
 use crate::commands::call::CallArgs;
 use crate::commands::daemon::DaemonArgs;
 use crate::commands::init::InitArgs;
@@ -91,4 +93,10 @@ pub enum Command {
     /// Serve Dispatcher's actions to MCP clients over stdio, or print
     /// client config (`mcp config`).
     Mcp(McpArgs),
+    /// Ask the built-in agent (one prompt, stdin, or a REPL); manage its
+    /// credentials and sessions.
+    Agent(AgentArgs),
+    /// Answer approvals agents and MCP clients are waiting for (needs the
+    /// daemon).
+    Approvals(ApprovalsArgs),
 }

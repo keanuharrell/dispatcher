@@ -2,7 +2,10 @@
 //! Shared helpers for commands that invoke actions live here.
 
 pub mod actions;
+pub mod agent;
+pub mod approvals;
 pub mod call;
+pub mod console;
 pub mod daemon;
 pub mod init;
 pub mod jobs;

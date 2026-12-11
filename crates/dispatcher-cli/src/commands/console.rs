@@ -1,0 +1,185 @@
+//! Terminal plumbing shared by `dispatch agent` and `dispatch approvals`:
+//! stdin lines as an async channel, the inline approval prompt, and short
+//! renderings of callers and inputs.
+
+use std::io::{BufRead, Write};
+
+use anstyle::{AnsiColor, Style};
+use dispatcher_core::action::{ApprovalDecision, Caller};
+use dispatcher_protocol::Backend;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::commands::invoke;
+
+/// Lines of stdin, read on a background thread so a prompt can race other
+/// events (a Ctrl-C, an approval answered elsewhere). Started on first use;
+/// [`recv`](Self::recv) returns `None` at end of input.
+#[derive(Debug, Default)]
+pub struct StdinLines {
+    rx: Option<mpsc::UnboundedReceiver<String>>,
+    eof: bool,
+}
+
+impl StdinLines {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn start(&mut self) -> &mut mpsc::UnboundedReceiver<String> {
+        self.rx.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::unbounded_channel();
+            // Detached: the thread ends at EOF, or with the process (a
+            // blocked read can't be interrupted).
+            let _ = std::thread::Builder::new()
+                .name("dispatch-stdin".into())
+                .spawn(move || {
+                    let stdin = std::io::stdin();
+                    for line in stdin.lock().lines() {
+                        let Ok(line) = line else { break };
+                        if tx.send(line).is_err() {
+                            break;
+                        }
+                    }
+                });
+            rx
+        })
+    }
+
+    /// The next line (without its newline), or `None` at end of input.
+    pub async fn recv(&mut self) -> Option<String> {
+        if self.eof {
+            return None;
+        }
+        let line = self.start().recv().await;
+        self.eof = line.is_none();
+        line
+    }
+
+    /// Drops lines typed ahead (before a prompt was shown).
+    pub fn discard_pending(&mut self) {
+        if let Some(rx) = &mut self.rx {
+            while rx.try_recv().is_ok() {}
+        }
+    }
+
+    pub fn at_eof(&self) -> bool {
+        self.eof
+    }
+}
+
+/// `agent:<session>`, `mcp:<client>`, `cli:<client>` or `ui:<client>`.
+pub fn caller_label(caller: &Caller) -> String {
+    match caller {
+        Caller::Ui { client } => format!("ui:{client}"),
+        Caller::Cli { client } => format!("cli:{client}"),
+        Caller::Agent { session } => format!("agent:{session}"),
+        Caller::Mcp { client } => format!("mcp:{client}"),
+    }
+}
+
+/// `value` as one line of JSON, cut to about `max` characters.
+pub fn short_json(value: &Value, max: usize) -> String {
+    let text = match value {
+        Value::Object(map) if map.is_empty() => return String::new(),
+        Value::Null => return String::new(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    };
+    shorten(&text, max)
+}
+
+/// `text` on one line, cut to `max` characters with `…`.
+pub fn shorten(text: &str, max: usize) -> String {
+    let one_line: String = text
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    if one_line.chars().count() <= max {
+        return one_line;
+    }
+    let mut cut: String = one_line.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+pub fn style(color: AnsiColor) -> Style {
+    Style::new().fg_color(Some(color.into()))
+}
+
+pub fn dim() -> Style {
+    Style::new().dimmed()
+}
+
+/// Prints the description of a pending approval and the question, on
+/// stderr: `? agent:3f2a… wants request.create {...}` then
+/// `Allow request.create? [y]es once / [s]ession / [n]o: `.
+pub fn print_approval_prompt(caller: &Caller, action: &str, input: &Value) {
+    let mut err = anstream::stderr();
+    let q = style(AnsiColor::Yellow).bold();
+    let _ = writeln!(
+        err,
+        "{q}?{q:#} {} wants {action} {}",
+        caller_label(caller),
+        short_json(input, 160)
+    );
+    let _ = write!(
+        err,
+        "{q}Allow {action}?{q:#} [y]es once / [s]ession / [n]o: "
+    );
+    let _ = err.flush();
+}
+
+/// An answer to the approval prompt: `y`/`yes`, `s`/`session`, `n`/`no`.
+pub fn parse_answer(line: &str) -> Option<ApprovalDecision> {
+    match line.trim().to_ascii_lowercase().as_str() {
+        "y" | "yes" | "o" | "once" => Some(ApprovalDecision::AllowOnce),
+        "s" | "session" => Some(ApprovalDecision::AllowSession),
+        "n" | "no" | "d" | "deny" => Some(ApprovalDecision::Deny),
+        _ => None,
+    }
+}
+
+/// `approval.respond` as the CLI. Prints what happened on stderr; an
+/// approval that is already gone (answered elsewhere, expired) is a note,
+/// not an error.
+pub async fn respond(
+    backend: &dyn Backend,
+    approval_id: &str,
+    decision: ApprovalDecision,
+    reason: Option<&str>,
+) -> Result<Value, dispatcher_core::action::ActionError> {
+    let mut input = json!({ "approval_id": approval_id, "decision": decision });
+    if let Some(reason) = reason {
+        input["reason"] = json!(reason);
+    }
+    invoke(backend, "approval.respond", input).await
+}
+
+/// The hint shown when an approval can't be answered on this terminal.
+pub fn approval_hint(action: &str, approval_id: &str) -> String {
+    format!(
+        "waiting for approval of {action}: approve it in the Dispatcher app or with \
+         `dispatch approvals allow {approval_id}` (or `dispatch approvals watch`)"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers() {
+        assert_eq!(parse_answer("Y"), Some(ApprovalDecision::AllowOnce));
+        assert_eq!(parse_answer(" s "), Some(ApprovalDecision::AllowSession));
+        assert_eq!(parse_answer("no"), Some(ApprovalDecision::Deny));
+        assert_eq!(parse_answer("maybe"), None);
+    }
+
+    #[test]
+    fn shortens_on_char_boundaries() {
+        assert_eq!(shorten("héllo wörld", 6), "héllo…");
+        assert_eq!(shorten("a\nb", 10), "a b");
+        assert_eq!(short_json(&json!({}), 10), "");
+        assert_eq!(short_json(&json!({"a": 1}), 40), r#"{"a":1}"#);
+    }
+}
