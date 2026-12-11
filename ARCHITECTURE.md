@@ -1267,7 +1267,9 @@ user didn't allow.
   `Ask(prompt)`; the registry hands the `Ask` to the broker when one is
   installed, otherwise it keeps returning `approval_required`, so embedded and
   headless use never blocks. The broker:
-  1. allows at once if a session grant exists for (caller, action id);
+  1. allows at once if a session grant exists for (caller, action id), or
+     for (caller, action id, scope) when the policy answered
+     `AskScoped` (M4, §8d);
   2. in `NoResponder` mode, denies at once ("approve it in the Dispatcher app or
      with `dispatch approvals` (both require the daemon)");
   3. otherwise stores a `PendingApproval { approval_id, caller, action, summary,

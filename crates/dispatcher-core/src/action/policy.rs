@@ -19,6 +19,30 @@ pub enum Decision {
     /// registry waits for an answer; without one it fails with
     /// `approval_required`.
     Ask(String),
+    /// Like [`Ask`](Self::Ask), with control over what `allow_session`
+    /// remembers. `scope: Some(key)`: a grant for (caller, action, `key`)
+    /// only, e.g. one host of `browser.navigate`. `scope: None`: nothing is
+    /// remembered and `allow_session` counts as `allow_once`, so every call
+    /// asks (`browser.eval`).
+    AskScoped {
+        prompt: String,
+        scope: Option<String>,
+    },
+}
+
+impl Decision {
+    /// The prompt of an `Ask` or `AskScoped`.
+    pub fn prompt(&self) -> Option<&str> {
+        match self {
+            Self::Ask(prompt) | Self::AskScoped { prompt, .. } => Some(prompt),
+            Self::Allow | Self::Deny(_) => None,
+        }
+    }
+
+    /// Whether a human must confirm (`Ask` or `AskScoped`).
+    pub fn is_ask(&self) -> bool {
+        self.prompt().is_some()
+    }
 }
 
 /// Decides whether `caller` may run the action described by `spec` with

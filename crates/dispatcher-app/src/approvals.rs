@@ -460,20 +460,22 @@ impl ApprovalStack {
                                 this.respond(&deny_id, ApprovalDecision::Deny, window, cx);
                             })),
                     )
-                    .child(
-                        Button::new(SharedString::from(format!("session-{id}")))
-                            .small()
-                            .label("Allow for session")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.respond(
-                                    &session_id,
-                                    ApprovalDecision::AllowSession,
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
+                    .when(approval.grantable, |el| {
+                        el.child(
+                            Button::new(SharedString::from(format!("session-{id}")))
+                                .small()
+                                .label(session_label(approval.grant_scope.as_deref()))
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.respond(
+                                        &session_id,
+                                        ApprovalDecision::AllowSession,
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    })
                     .child(
                         Button::new(SharedString::from(format!("once-{id}")))
                             .small()
@@ -504,6 +506,14 @@ impl Render for ApprovalStack {
     }
 }
 
+/// The "allow for session" button's label: what the grant covers.
+fn session_label(scope: Option<&str>) -> SharedString {
+    match scope {
+        Some(scope) => format!("Allow {scope} for session").into(),
+        None => "Allow for session".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -521,7 +531,15 @@ mod tests {
             input: json!({}),
             created_ms,
             expires_ms: created_ms + 600_000,
+            grantable: true,
+            grant_scope: None,
         }
+    }
+
+    #[test]
+    fn session_button_names_its_scope() {
+        assert_eq!(session_label(None), "Allow for session");
+        assert_eq!(session_label(Some("docs.rs")), "Allow docs.rs for session");
     }
 
     #[test]

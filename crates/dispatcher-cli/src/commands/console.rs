@@ -112,8 +112,16 @@ pub fn dim() -> Style {
 
 /// Prints the description of a pending approval and the question, on
 /// stderr: `? agent:3f2a… wants request.create {...}` then
-/// `Allow request.create? [y]es once / [s]ession / [n]o: `.
-pub fn print_approval_prompt(caller: &Caller, action: &str, input: &Value) {
+/// `Allow request.create? [y]es once / [s]ession / [n]o: `. Without
+/// `grantable` the session choice isn't offered (it would count as once);
+/// with a `scope` it names what the session grant covers.
+pub fn print_approval_prompt(
+    caller: &Caller,
+    action: &str,
+    input: &Value,
+    grantable: bool,
+    scope: Option<&str>,
+) {
     let mut err = anstream::stderr();
     let q = style(AnsiColor::Yellow).bold();
     let _ = writeln!(
@@ -122,10 +130,12 @@ pub fn print_approval_prompt(caller: &Caller, action: &str, input: &Value) {
         caller_label(caller),
         short_json(input, 160)
     );
-    let _ = write!(
-        err,
-        "{q}Allow {action}?{q:#} [y]es once / [s]ession / [n]o: "
-    );
+    let session = match (grantable, scope) {
+        (false, _) => String::new(),
+        (true, None) => "[s]ession / ".to_owned(),
+        (true, Some(scope)) => format!("[s]ession for {scope} / "),
+    };
+    let _ = write!(err, "{q}Allow {action}?{q:#} [y]es once / {session}[n]o: ");
     let _ = err.flush();
 }
 
