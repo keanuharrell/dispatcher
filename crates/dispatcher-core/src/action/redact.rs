@@ -43,6 +43,24 @@ pub fn redact(value: &Value) -> Value {
     }
 }
 
+/// Action id prefixes whose whole input is sensitive: [`redact_action_input`]
+/// replaces it with [`REDACTED`].
+pub const SENSITIVE_ACTION_PREFIXES: &[&str] = &["secret."];
+
+/// [`redact`] for the input of `action`, except that the input of a
+/// sensitive action (`secret.*`, whose `value` field the key rules can't
+/// recognize) becomes the string [`REDACTED`] as a whole. Approval events
+/// and audit records use this.
+pub fn redact_action_input(action: &str, input: &Value) -> Value {
+    if SENSITIVE_ACTION_PREFIXES
+        .iter()
+        .any(|prefix| action.starts_with(prefix))
+    {
+        return Value::String(REDACTED.to_owned());
+    }
+    redact(input)
+}
+
 fn redact_object(map: &Map<String, Value>) -> Map<String, Value> {
     let pair_is_sensitive = matches!(
         (map.get("name"), map.get("value")),
@@ -108,6 +126,26 @@ mod tests {
                     { "name": "Accept", "value": "*/*" },
                 ],
             })
+        );
+    }
+
+    #[test]
+    fn secret_actions_are_masked_whole() {
+        let input = json!({
+            "workspace_id": "providers",
+            "environment": "api-key",
+            "name": "anthropic",
+            "value": "sk-ant-xyz",
+        });
+        assert_eq!(redact(&input)["value"], "sk-ant-xyz", "key rules miss it");
+        assert_eq!(redact_action_input("secret.set", &input), json!(REDACTED));
+        assert_eq!(
+            redact_action_input("secret.delete", &input),
+            json!(REDACTED)
+        );
+        assert_eq!(
+            redact_action_input("request.create", &input),
+            redact(&input)
         );
     }
 
