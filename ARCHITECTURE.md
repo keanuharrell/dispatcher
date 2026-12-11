@@ -80,6 +80,80 @@ app ─┼─> host ─> http ─> core
 - `app` must not reach past `host` into module internals for behavior. It may
   use `core` model types for rendering.
 
+## 2b. Process model: one daemon, many clients
+
+Dispatcher runs as a long-lived per-user **daemon** (`dispatch daemon`, or the
+`dispatcherd` binary). It owns:
+- the open workspaces
+- the action registry
+- the response store
+- background jobs (monitors, long streams, agent runs, container log tails)
+- the event bus
+
+Every interface is a client of the daemon:
+
+```
+ GPUI window(s) ─┐
+ dispatch CLI ───┤  JSON-RPC 2.0 over a local socket       ┌──────────────── daemon ────────────────┐
+ MCP stdio shim ─┼────────────────────────────────────────▶│ Host: registry · jobs · workspaces ·   │
+ other tools ────┘   (invoke · subscribe · jobs)           │ event bus · secrets · transports       │
+ MCP clients ───── streamable HTTP on 127.0.0.1 ──────────▶│ (+ file watcher per open workspace)    │
+                                                           └────────────────────────────────────────┘
+```
+
+- **Multi-instance.** One daemon per user serves any number of clients and any
+  number of open workspaces, each keyed by its root path.
+  - Several app windows, a CLI in a terminal and an agent over MCP can share
+    the same workspace at the same time.
+  - Every change is broadcast as an event, so all windows update live.
+  - A file watcher turns manual edits and `git pull`s into the same events.
+- **Concurrent writers.** Files carry a content-hash `Revision`.
+  `request.update` accepts an expected revision and returns a `conflict` error
+  instead of silently overwriting.
+- **Background jobs.** Any action can run detached: `invoke` with `detach: true`
+  returns a `job_id`. Actions marked `long_running` report progress and logs.
+  `job.list`, `job.get`, `job.cancel` and `job.logs` are ordinary actions, so
+  agents and the CLI manage jobs the same way the UI does.
+- **Lifecycle.**
+  - The daemon starts on demand: the app or CLI spawns it if its socket isn't
+    answering, the way Docker and Gradle work.
+  - A lock file makes sure only one daemon runs per user. Later, it can also
+    be installed as a login item, LaunchAgent or systemd user service.
+  - It keeps running while jobs or clients exist, and can exit after an idle
+    timeout.
+  - `dispatch daemon start|stop|status` manage it.
+- **Embedded mode.** CI and one-shot scripts shouldn't need a daemon.
+  - `Host` is an ordinary library type. `dispatch run --no-daemon` (the default
+    when `CI` is set or no daemon is running) runs everything in-process.
+  - Clients program against one `Backend` trait with two implementations,
+    `InProcess(Host)` and `Remote(Client)`. Behavior is identical either way,
+    because both go through `Registry::invoke`.
+- **Protocol** (`dispatcher-protocol` crate):
+  - JSON-RPC 2.0 framed as length-prefixed or newline-delimited JSON, over a
+    Unix domain socket (a named pipe on Windows) in a user-only directory
+    (mode 0700).
+  - Methods: `initialize` (client name and kind, which yields the `Caller`),
+    `actions.list`, `invoke`, `jobs.*`, `events.subscribe`. Events arrive as
+    notifications.
+  - It is versioned in `initialize`.
+  - The MCP server is a thin adapter over the same Host:
+    - stdio: `dispatch mcp` proxies to the daemon, auto-starting it.
+    - HTTP: the daemon serves streamable HTTP on 127.0.0.1, with a bearer
+      token stored in the keychain.
+- **Security.**
+  - The socket is reachable only by the same OS user.
+  - Each connection declares a client kind. The approval policy and audit log
+    apply per `Caller`, so an MCP client is never treated as the UI.
+  - The local HTTP endpoint requires the token and rejects non-loopback origins
+    (DNS-rebinding protection).
+
+Crates added by this model:
+- `dispatcher-protocol`: wire types, plus a client with an auto-spawn helper.
+- `dispatcher-daemon`: socket server, lifecycle and file watching, built on
+  `dispatcher-host`.
+
+The CLI and the app depend on `protocol` (remote) and `host` (embedded).
+
 ## 3. Async model
 
 - **The core is runtime-agnostic.** It uses `futures` for boxed futures and
