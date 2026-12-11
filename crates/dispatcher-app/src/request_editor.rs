@@ -1,4 +1,6 @@
-//! The request editor: method, URL, Send, and Query / Headers / Body tabs.
+//! The request editor: send mode (with the impersonated browser and the
+//! browser-cookies switch), method, URL, Send, and Query / Headers / Body
+//! tabs.
 //!
 //! Edits are debounced into `request.update` calls carrying a
 //! [`RequestPatch`] and the revision the editor last saw
@@ -11,7 +13,7 @@
 use std::time::Duration;
 
 use dispatcher_core::{
-    Body, KeyValue, Method, Request, RequestId, Revision,
+    Body, CookieSource, KeyValue, Method, Request, RequestId, Revision, SendMode,
     action::{ActionError, ErrorCode},
     actions::{KeyValueOp, RequestOutput, RequestPatch},
 };
@@ -87,6 +89,24 @@ impl BodyKind {
     }
 }
 
+/// The send modes the select offers, in order (ARCHITECTURE.md §6).
+const MODES: [(SendMode, &str); 3] = [
+    (SendMode::Direct, "direct"),
+    (SendMode::Impersonated, "impersonated"),
+    (SendMode::InPage, "in page"),
+];
+
+/// The browsers the profile select offers: the family aliases (each its
+/// newest version). Versioned profiles are kept when a file names one.
+const PROFILES: [&str; 6] = ["chrome", "edge", "firefox", "safari", "opera", "okhttp"];
+
+fn mode_label(mode: SendMode) -> &'static str {
+    MODES
+        .iter()
+        .find(|(m, _)| *m == mode)
+        .map_or("direct", |(_, label)| label)
+}
+
 /// Which list a key/value row belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum KvList {
@@ -131,6 +151,12 @@ pub struct RequestEditor {
     loaded: Option<Loaded>,
     method: Entity<SelectState<Vec<&'static str>>>,
     method_value: String,
+    mode: Entity<SelectState<Vec<&'static str>>>,
+    mode_value: SendMode,
+    profile: Entity<SelectState<Vec<&'static str>>>,
+    /// `None`: the default profile (chrome).
+    profile_value: Option<String>,
+    browser_cookies: bool,
     url: Entity<InputState>,
     query: Vec<KvRow>,
     headers: Vec<KvRow>,
@@ -161,6 +187,8 @@ impl EventEmitter<EditorEvent> for RequestEditor {}
 impl RequestEditor {
     pub fn new(api: Api, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let method = ui::label_select(present::METHODS.to_vec(), 0, window, cx);
+        let mode = ui::label_select(MODES.map(|(_, label)| label).to_vec(), 0, window, cx);
+        let profile = ui::label_select(PROFILES.to_vec(), 0, window, cx);
         let url = ui::text_input("https://api.example.com/v1/…", "", window, cx);
         let body_kind =
             ui::label_select(BodyKind::ALL.map(BodyKind::label).to_vec(), 0, window, cx);
@@ -191,6 +219,35 @@ impl RequestEditor {
                 },
             ),
             cx.subscribe_in(
+                &mode,
+                window,
+                |this, _, event: &SelectEvent<Vec<&'static str>>, window, cx| {
+                    let SelectEvent::Confirm(Some(value)) = event else {
+                        return;
+                    };
+                    let Some((mode, _)) = MODES.iter().find(|(_, label)| label == value) else {
+                        return;
+                    };
+                    if this.mode_value != *mode {
+                        this.mode_value = *mode;
+                        this.edited(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
+                &profile,
+                window,
+                |this, _, event: &SelectEvent<Vec<&'static str>>, window, cx| {
+                    let SelectEvent::Confirm(Some(value)) = event else {
+                        return;
+                    };
+                    if this.profile_value.as_deref() != Some(*value) {
+                        this.profile_value = Some((*value).to_owned());
+                        this.edited(window, cx);
+                    }
+                },
+            ),
+            cx.subscribe_in(
                 &body_kind,
                 window,
                 |this, _, event: &SelectEvent<Vec<&'static str>>, window, cx| {
@@ -210,6 +267,11 @@ impl RequestEditor {
             loaded: None,
             method,
             method_value: "GET".to_owned(),
+            mode,
+            mode_value: SendMode::Direct,
+            profile,
+            profile_value: None,
+            browser_cookies: false,
             url,
             query: Vec::new(),
             headers: Vec::new(),
@@ -380,6 +442,20 @@ impl RequestEditor {
             Some(m) => s.set_selected_value(&m, window, cx),
             None => s.set_selected_index(None, window, cx),
         });
+        self.mode_value = request.mode;
+        let mode = mode_label(request.mode);
+        self.mode
+            .update(cx, |s, cx| s.set_selected_value(&mode, window, cx));
+        self.profile_value = request.profile.clone();
+        let profile = PROFILES
+            .iter()
+            .copied()
+            .find(|p| Some(*p) == request.profile.as_deref().or(Some(PROFILES[0])));
+        self.profile.update(cx, |s, cx| match profile {
+            Some(p) => s.set_selected_value(&p, window, cx),
+            None => s.set_selected_index(None, window, cx),
+        });
+        self.browser_cookies = request.cookies == CookieSource::Browser;
         let url = request.url.clone();
         self.url.update(cx, |s, cx| s.set_value(url, window, cx));
         self.query = self.kv_rows(KvList::Query, &request.query, window, cx);
@@ -530,9 +606,13 @@ impl RequestEditor {
             name: base.name.clone(),
             method: Method::new(&self.method_value).unwrap_or_else(|_| base.method.clone()),
             url: self.url.read(cx).value().to_string(),
-            mode: base.mode,
-            profile: base.profile.clone(),
-            cookies: base.cookies,
+            mode: self.mode_value,
+            profile: self.profile_value.clone(),
+            cookies: if self.browser_cookies {
+                CookieSource::Browser
+            } else {
+                CookieSource::None
+            },
             query: read_rows(&self.query, cx),
             headers: read_rows(&self.headers, cx),
             body,
@@ -781,6 +861,15 @@ pub fn diff_patch(base: &Request, draft: &Request) -> Option<RequestPatch> {
     if draft.url != base.url {
         patch.url = Some(draft.url.clone());
     }
+    if draft.mode != base.mode {
+        patch.mode = Some(draft.mode);
+    }
+    if draft.profile != base.profile {
+        patch.profile = Some(draft.profile.clone());
+    }
+    if draft.cookies != base.cookies {
+        patch.cookies = Some(draft.cookies);
+    }
     if draft.query != base.query {
         patch.query = vec![KeyValueOp::ReplaceAll {
             items: draft.query.clone(),
@@ -910,6 +999,15 @@ impl Render for RequestEditor {
                     .p_2()
                     .gap_2()
                     .flex_none()
+                    .child(div().w(px(132.)).flex_none().child(Select::new(&self.mode)))
+                    .when(self.mode_value == SendMode::Impersonated, |row| {
+                        row.child(
+                            div()
+                                .w(px(112.))
+                                .flex_none()
+                                .child(Select::new(&self.profile)),
+                        )
+                    })
                     .child(
                         div()
                             .w(px(116.))
@@ -917,6 +1015,18 @@ impl Render for RequestEditor {
                             .child(Select::new(&self.method)),
                     )
                     .child(div().flex_1().child(Input::new(&self.url)))
+                    // In-page requests use the tab's own cookies.
+                    .when(self.mode_value != SendMode::InPage, |row| {
+                        row.child(
+                            Checkbox::new("browser-cookies")
+                                .label("Browser cookies")
+                                .checked(self.browser_cookies)
+                                .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                                    this.browser_cookies = *checked;
+                                    this.edited(window, cx);
+                                })),
+                        )
+                    })
                     .child(send),
             )
             .child(
@@ -986,5 +1096,20 @@ mod tests {
             }]
         );
         assert_eq!(patch.body, Some(draft.body));
+    }
+
+    #[test]
+    fn mode_profile_and_cookies_are_patched() {
+        let mut draft = base();
+        draft.mode = SendMode::Impersonated;
+        draft.profile = Some("firefox".into());
+        draft.cookies = CookieSource::Browser;
+        let patch = diff_patch(&base(), &draft).unwrap_or_default();
+        assert_eq!(patch.mode, Some(SendMode::Impersonated));
+        assert_eq!(patch.profile, Some(Some("firefox".into())));
+        assert_eq!(patch.cookies, Some(CookieSource::Browser));
+        // Back to the default profile is a reset, not "no change".
+        let patch = diff_patch(&draft, &base()).unwrap_or_default();
+        assert_eq!(patch.profile, Some(None));
     }
 }

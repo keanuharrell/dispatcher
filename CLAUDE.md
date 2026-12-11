@@ -94,5 +94,6 @@ ARCHITECTURE.md            decisions and reasons
 ## Local setup notes
 
 - On macOS, gpui uses the `runtime_shaders` feature, so the Xcode Metal Toolchain isn't required to build.
-- On Linux, CI installs these packages: `libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1`.
+- On Linux, CI installs these packages: `libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1`, plus `cmake clang libclang-dev` for BoringSSL.
+- The impersonated transport (`dispatcher-http` feature `impersonate`, wreq + BoringSSL) needs cmake; the CLI and app enable it by default (`--no-default-features` to skip). Never use wreq-util 0.1 or the (L)GPL 2.x/3.0 RCs.
 - The Chrome extension (`extension/`) uses pnpm and Node ≥ 23.6 (tests run the `.ts` files directly): `pnpm install`, then `pnpm typecheck`, `pnpm test`, `pnpm build`. Typecheck and tests must pass before commits.
