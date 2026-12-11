@@ -1739,10 +1739,15 @@ Cancelling drops the pending call; the extension's late answer is ignored.
   MCP clients; `Ui` and `Cli` stay allowed):
   - `browser.cookies.allow`, `browser.in_page.allow` and
     `browser.agents.allow` are denied: consent is the user's;
-  - every other `browser.*` action except `browser.status` is **always
-    asked**, even when a user rule in `policy.toml` would allow it, unless
-    every domain it names has `agents = "allow"`. A `deny` from the inner
-    policy still wins;
+  - the actions that touch the browser session (`browser.capture.start`,
+    `browser.captures`, `browser.capture.save`, `browser.cookies.sync`) are
+    **always asked**, even when a user rule in `policy.toml` would allow
+    them, unless every domain they involve (`domain`, `domains`, or the
+    capture's host; none named means every site) has `agents = "allow"`,
+    which allows them outright. A `deny` from the inner policy still wins;
+  - the rest follow the inner policy: `browser.status`, `browser.domains`
+    and `browser.cookies.list` are reads (allowed), revokes and
+    `capture.stop`/`clear` are writes (asked by default);
   - `request.send` of a request whose mode (after `overrides`) is
     `in_page` is asked the same way, by the host of its URL when the URL
     is literal; a templated host can't be checked, so it is asked.
@@ -1763,9 +1768,9 @@ Cancelling drops the pending call; the extension's late answer is ignored.
 | `browser.cookies.sync` | external | `{ domain? }` → `{ domains: [{domain, count}] }` |
 | `browser.in_page.allow` / `.revoke` | write | `{ domain }` → `{ domain, settings }` |
 | `browser.agents.allow` / `.revoke` | write | `{ domain }` → `{ domain, settings }` |
-| `browser.capture.start` | external | `{ domains?, max? }` → `{ active, domains, peers }` |
-| `browser.capture.stop` | write | `{}` → `{ active, count }` |
-| `browser.captures` | read | `{ limit?, after?, domain? }` → `{ captures: [Capture], total }` |
+| `browser.capture.start` | external | `{ domains?, max? }` → `{ active, domains, count, peers }`; `failed` (`details.kind: not_connected`) without an extension |
+| `browser.capture.stop` | write | `{}` → `{ active, domains, count, peers }` |
+| `browser.captures` | read | `{ limit? (50, ≤500), after?, domain? }` → `{ captures: [Capture], total, active }` |
 | `browser.capture.save` | write | `{ capture_id, workspace?, folder?, name? }` → `request.create`'s output |
 | `browser.capture.clear` | write | `{}` → `{ cleared }` |
 
