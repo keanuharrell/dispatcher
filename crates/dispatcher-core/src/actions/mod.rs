@@ -2,8 +2,8 @@
 //! "M1 actions").
 //!
 //! [`register`] installs the services they use ([`Workspaces`],
-//! [`ResponseStore`], [`Transports`]) and registers every action. The host
-//! calls it first; modules registered after it (such as the HTTP transports)
+//! [`ResponseStore`], [`Transports`], `Arc<dyn SecretStore>`) and registers
+//! every action. The host calls it first; modules registered after it (such as the HTTP transports)
 //! fetch the shared services with
 //! [`RegistryBuilder::get_service`](crate::action::RegistryBuilder::get_service).
 //!
@@ -14,7 +14,10 @@
 mod patch;
 mod request;
 mod response;
+mod send;
 mod workspace;
+
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -27,6 +30,7 @@ pub use request::{
 pub use response::{
     BodyEncoding, BodyMode, DEFAULT_MAX_BODY_BYTES, GetResponse, GetResponseInput, ResponseView,
 };
+pub use send::{SendRequest, SendRequestInput, SendRequestOutput};
 pub use workspace::{
     EnvironmentSummary, ListWorkspaces, ListWorkspacesInput, ListWorkspacesOutput, OpenWorkspace,
     OpenWorkspaceInput, OpenWorkspaceOutput, WorkspaceListItem, WorkspaceSummary,
@@ -36,12 +40,21 @@ use crate::action::{ActionContext, ActionError, RegistryBuilder, RegistryError};
 use crate::error::WorkspaceError;
 use crate::events::Event;
 use crate::id::RequestId;
+use crate::secrets::{MemorySecretStore, SecretStore};
 use crate::state::{ResponseStore, WorkspaceHandle, WorkspaceRef, Workspaces, WorkspacesError};
 use crate::transport::Transports;
 
-/// Installs the [`Workspaces`], [`ResponseStore`] and [`Transports`] services
-/// (keeping any the host already inserted, e.g. a store with a different
-/// history limit) and registers the core actions.
+/// Installs the [`Workspaces`], [`ResponseStore`], [`Transports`] and secret
+/// store services (keeping any the host already inserted, e.g. a store with a
+/// different history limit) and registers the core actions.
+///
+/// The secret store service is keyed by the type `Arc<dyn SecretStore>`:
+/// install one with
+/// `builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(store))` (the
+/// annotation matters: without it the key would be `Arc<YourStore>`) and read
+/// it with `cx.service::<Arc<dyn SecretStore>>()`. Without one, an empty
+/// [`MemorySecretStore`] is installed so sends work headless; declared
+/// secrets then don't resolve unless given in `vars`.
 pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
     if builder.get_service::<Workspaces>().is_none() {
         builder.insert_service(Workspaces::new());
@@ -52,6 +65,9 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
     if builder.get_service::<Transports>().is_none() {
         builder.insert_service(Transports::new());
     }
+    if builder.get_service::<Arc<dyn SecretStore>>().is_none() {
+        builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(MemorySecretStore::new()));
+    }
     builder
         .register(OpenWorkspace)?
         .register(ListWorkspaces)?
@@ -59,6 +75,7 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(CreateRequest)?
         .register(UpdateRequest)?
         .register(DeleteRequest)?
+        .register(SendRequest)?
         .register(GetResponse)?;
     Ok(())
 }

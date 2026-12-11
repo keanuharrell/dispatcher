@@ -48,8 +48,13 @@ pub enum Event {
         /// The request id, such as `users/create-user`.
         id: String,
     },
+    /// `request.send` stored a response. Fetch it with `response.get`.
     ResponseReceived {
+        /// The workspace id (the manifest `id`).
+        workspace_id: String,
+        /// The request id, such as `users/create-user`.
         request_id: String,
+        /// The stored response's id.
         response_id: String,
     },
     /// A background job began running.

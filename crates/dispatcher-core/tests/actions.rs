@@ -135,6 +135,7 @@ fn register_installs_services_and_actions() {
             "request.create",
             "request.delete",
             "request.get",
+            "request.send",
             "request.update",
             "response.get",
             "workspace.list",
@@ -144,6 +145,11 @@ fn register_installs_services_and_actions() {
     assert!(registry.services().contains::<Workspaces>());
     assert!(registry.services().contains::<ResponseStore>());
     assert!(registry.services().contains::<Transports>());
+    assert!(
+        registry
+            .services()
+            .contains::<Arc<dyn dispatcher_core::SecretStore>>()
+    );
     for spec in registry.specs() {
         let schema = spec.input_schema.to_string();
         assert!(!schema.contains("$ref"), "{} input has a $ref", spec.id);
