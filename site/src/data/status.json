@@ -1,7 +1,7 @@
 {
   "$comment": "Project status, shown on the landing page and the introduction. Update it here when a milestone moves.",
-  "done": "Milestone 1 is done: workspaces, the action registry, HTTP, the dispatch CLI and daemon, and the desktop app.",
-  "inProgress": "Milestone 2 is in progress: the MCP server, approvals and an audit log for agent calls, and the built-in agent.",
+  "done": "Milestones 1 and 2 are done: workspaces, the action registry, HTTP, the dispatch CLI and daemon, the desktop app, and now the MCP server and client, approvals with an audit log, and the built-in agent.",
+  "inProgress": "Next up (M3): cURL and HAR import and a Chrome extension.",
   "later": "Models and containers come later.",
   "releases": "There are no binary releases yet; build from source."
 }
