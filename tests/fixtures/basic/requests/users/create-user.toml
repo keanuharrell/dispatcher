@@ -1,0 +1,28 @@
+# Creates a user. Hand-edited: the comments here must survive saves.
+name = "Create user"
+method = "POST"
+# The users endpoint.
+url = "{{base_url}}/users" # trailing comment
+# mode = "direct"                 # direct | impersonated | in_page
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"
+
+[[headers]]
+name = "Content-Type"
+value = "application/json"
+
+[body]
+type = "json"
+content = '''
+{
+  "name": "Ada",
+  "email": "ada@example.com",
+  "admin": null
+}
+'''
+
+[settings] # all optional
+timeout_ms = 30000
+follow_redirects = true

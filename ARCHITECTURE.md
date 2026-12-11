@@ -420,6 +420,28 @@ base_url = "https://api.dev.example.com"
 token = { description = "API token for dev" }
 ```
 
+### Saving and concurrent edits
+
+- **Comment-preserving merge.** A save serializes the value with `toml`, parses
+  that into a `toml_edit` document and merges it into the file's document:
+  tables merge key by key (absent keys removed, new keys appended), changed
+  scalars keep their old decor, unchanged values keep their exact text, and
+  arrays of tables merge element-wise when the length is unchanged (otherwise
+  they are replaced, keeping the comment above the first header). Saving an
+  unchanged value is byte-identical. Keys the model doesn't know are dropped
+  on save.
+- **Multi-line strings** are written as `'''` literals when the content allows
+  it (the `toml` serializer alone would pick `"""`).
+- **Revisions.** Several clients (windows, CLI, agents) and hand edits can touch
+  the same file. Every loaded request carries a `Revision`, a stable FNV-1a
+  64-bit hash of its bytes on disk. `save_request(id, request, expected)`
+  refuses with `Conflict { current }` when the file no longer has the
+  `expected` revision; `None` writes unconditionally (create).
+  `Workspace::reload_file(path)` refreshes one entry for a file watcher.
+- **Broken files don't block a workspace.** A request or environment file that
+  fails to parse becomes a diagnostic (path, line, column) and is skipped. A
+  missing or invalid `dispatcher.toml` is an error.
+
 ### Interpolation
 
 **Syntax.** `{{ name }}`, with whitespace around the name allowed. Write `\{{`

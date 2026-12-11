@@ -2,4 +2,19 @@
 
 pub mod action;
 pub mod entitlements;
+pub mod error;
 pub mod events;
+pub mod id;
+pub mod model;
+pub mod store;
+pub mod toml_merge;
+pub mod workspace;
+
+pub use error::{MethodError, RequestIdError, StoreError, WorkspaceError};
+pub use id::{FOLDER_FILE, RequestId};
+pub use model::{
+    Body, Environment, FORMAT_VERSION, KeyValue, LocalConfig, Manifest, Method, Request,
+    RequestSettings, SecretSpec, SendMode,
+};
+pub use store::{FsStore, WorkspaceStore};
+pub use workspace::{Diagnostic, Revision, TreeNode, Workspace, find_root};
