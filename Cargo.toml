@@ -21,6 +21,16 @@ serde_json = "1"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 
+# GPUI is pre-1.0 and breaks between minors, so it is pinned exactly
+# (ARCHITECTURE.md §7).
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
+# gpui-component's crates.io release targets a different GPUI copy; its main
+# moved to gpui 0.3.0, so pin a main revision until 0.14 ships. Only
+# dispatcher-app/src/ui/ may use it.
+gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "c4e62e5", features = ["tree-sitter"] }
+gpui-kit-assets = { git = "https://github.com/longbridge/gpui-kit", rev = "c4e62e5" }
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"
@@ -30,3 +40,23 @@ unwrap_used = "warn"
 expect_used = "warn"
 dbg_macro = "warn"
 todo = "warn"
+
+# Debug builds of GPUI apps are unusably slow unless the hot rendering, layout
+# and text crates are optimized. Copied from gpui-kit's root Cargo.toml,
+# keeping only packages in our dependency tree.
+[profile.dev.package]
+resvg = { opt-level = 3 }
+taffy = { opt-level = 3 }
+ttf-parser = { opt-level = 3 }
+smol = { opt-level = 3 }
+gpui = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
+gpui_platform_apple = { opt-level = 3 }
+png = { opt-level = 3 }
+fdeflate = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+crc32fast = { opt-level = 3 }
+tree-sitter = { opt-level = 3 }
+gpui_sum_tree = { opt-level = 3 }
+ropey = { opt-level = 3 }
+lsp-types = { opt-level = 3 }
