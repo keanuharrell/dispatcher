@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-http = { path = "../dispatcher-http" }
+dispatcher-protocol = { path = "../dispatcher-protocol" }
 futures.workspace = true
 keyring-core.workspace = true
 serde.workspace = true

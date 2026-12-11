@@ -1537,6 +1537,7 @@ dependencies = [
  "apple-native-keyring-store",
  "dispatcher-core",
  "dispatcher-http",
+ "dispatcher-protocol",
  "futures",
  "keyring-core",
  "schemars",

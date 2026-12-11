@@ -29,6 +29,7 @@
 //!
 //! The host logs through `tracing`; binaries install a subscriber.
 
+mod backend;
 mod host;
 pub mod keychain;
 
