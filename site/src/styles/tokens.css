@@ -1,0 +1,58 @@
+/*
+ * Design tokens for dispatche.rs.
+ *
+ * Dark first: a near-black page, raised panels and 1px hairlines, Geist and
+ * Geist Mono, large light-weight headlines. Signal yellow is the only accent
+ * and stays small (the logo lamp, status dots, focus rings, active markers);
+ * it is never a large fill. Cobalt survives only inside the blurred mesh
+ * gradient behind the product screenshot.
+ *
+ * Contrast (WCAG AA), checked:
+ *   text   #EDEEF0 on page #0A0B0D  17.0:1   on panel #121317  16.0:1
+ *   muted  #8B909A on page           6.1:1   on panel           5.8:1
+ *   signal #F2B705 on page          10.8:1
+ *   light: ink #0A0B0D on white     19.7:1   muted #5E636C on white 6.0:1
+ */
+
+:root {
+  /* Dark (default) */
+  --dr-page: #0a0b0d;
+  --dr-panel: #121317;
+  --dr-panel-2: #17181d;
+  --dr-hairline: #23252b;
+  --dr-hairline-strong: #33363e;
+  --dr-text: #edeef0;
+  --dr-muted: #8b909a;
+  --dr-faint: #5a5f69; /* decorative only (grid lines, ticks), never text */
+  --dr-signal: #f2b705;
+  --dr-white: #ffffff;
+
+  /* The one gradient: cobalt into violet, blurred, behind the screenshot. */
+  --dr-cobalt: #1f3a93;
+  --dr-violet: #4b2a8c;
+
+  /* Light (docs only) */
+  --dr-light-page: #ffffff;
+  --dr-light-panel: #f6f7f8;
+  --dr-light-hairline: #e4e5e8;
+  --dr-light-text: #0a0b0d;
+  --dr-light-muted: #5e636c;
+
+  /* Type */
+  --dr-font: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --dr-font-mono: 'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --dr-display-weight: 450;
+  --dr-display-tracking: -0.04em;
+  --dr-heading-weight: 500;
+  --dr-heading-tracking: -0.025em;
+
+  /* Shape */
+  --dr-radius-sm: 6px;
+  --dr-radius-lg: 16px;
+  --dr-max: 80rem; /* 1280px */
+
+  /* Focus: a signal-yellow ring on dark, ink on light. */
+  --dr-focus-color: var(--dr-signal);
+  --dr-focus: 2px solid var(--dr-focus-color);
+  --dr-focus-offset: 2px;
+}

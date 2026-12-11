@@ -7,6 +7,7 @@ pub mod approvals;
 pub mod call;
 pub mod console;
 pub mod daemon;
+pub mod docs;
 pub mod init;
 pub mod jobs;
 pub mod mcp;

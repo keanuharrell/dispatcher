@@ -31,6 +31,7 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Mcp(args) => commands::mcp::run(&cli.global, args),
         Command::Agent(args) => commands::agent::run(&cli.global, args),
         Command::Approvals(args) => commands::approvals::run(&cli.global, args),
+        Command::Docs(args) => commands::docs::run(args),
     };
     match result {
         Ok(code) => code.into(),

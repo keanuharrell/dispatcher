@@ -13,6 +13,7 @@ use crate::commands::agent::AgentArgs;
 use crate::commands::approvals::ApprovalsArgs;
 use crate::commands::call::CallArgs;
 use crate::commands::daemon::DaemonArgs;
+use crate::commands::docs::DocsArgs;
 use crate::commands::init::InitArgs;
 use crate::commands::jobs::JobsArgs;
 use crate::commands::mcp::McpArgs;
@@ -99,4 +100,7 @@ pub enum Command {
     /// Answer approvals agents and MCP clients are waiting for (needs the
     /// daemon).
     Approvals(ApprovalsArgs),
+    /// Export reference data for the website (hidden).
+    #[command(hide = true)]
+    Docs(DocsArgs),
 }

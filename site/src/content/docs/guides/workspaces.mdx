@@ -1,0 +1,121 @@
+---
+title: Workspaces and files
+description: How a Dispatcher workspace is laid out, and what goes in each file.
+---
+
+import { FileTree, Aside } from '@astrojs/starlight/components';
+
+A workspace is a folder you commit. Dispatcher reads and writes plain TOML: one file per
+request, one per environment and a manifest at the root. There is no database and no
+export step; what is in git is what the app shows.
+
+<FileTree>
+
+- my-api/
+  - dispatcher.toml the manifest; marks the workspace root
+  - environments/
+    - dev.toml
+    - prod.toml
+  - requests/
+    - health.toml
+    - users/
+      - list-users.toml
+      - create-user.toml
+  - .dispatcher/ local and gitignored
+    - local.toml your own variable overrides
+
+</FileTree>
+
+## Request ids
+
+A request's id is its path under `requests/` without the extension: `health`,
+`users/create-user`. Ids are what you pass to `dispatch run`, and what agents use to name a
+request. To rename a request, move its file. The display name lives inside the file.
+
+## The manifest
+
+`dispatcher.toml` names the workspace and gives it a stable id. Its presence marks the
+workspace root, like `Cargo.toml` does for a Rust crate.
+
+```toml title="dispatcher.toml"
+format = 1
+name = "My API"
+id = "0f6c2d7e-5b1a-4c8e-9a3f-2d4e6b8c0a1f"   # stable; namespaces keychain entries
+default_environment = "dev"
+
+[vars]                                        # workspace-wide defaults
+user_agent = "dispatcher"
+```
+
+All fields: [dispatcher.toml reference](/reference/files/manifest/).
+
+## Requests
+
+```toml title="requests/users/create-user.toml"
+name = "Create user"
+method = "POST"
+url = "{{base_url}}/users"
+
+[[query]]
+name = "verbose"
+value = "true"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"
+
+[[headers]]
+name = "X-Debug"
+value = "1"
+enabled = false            # stays in the file, isn't sent
+
+[body]
+type = "json"              # none | json | text | form
+content = '''
+{
+  "name": "Ada",
+  "email": "ada@example.com"
+}
+'''
+
+[settings]                 # all optional
+timeout_ms = 30000
+follow_redirects = true
+```
+
+A few choices worth knowing:
+
+- **Headers and query parameters are lists, not tables.** Order is kept, a name may appear
+  twice (HTTP allows it), and each entry can be switched off with `enabled = false`.
+- **JSON bodies are stored as text.** Your formatting, key order and `null` values survive,
+  and the diff looks like the JSON you pasted.
+- **Form bodies** use `[[body.fields]]` entries with `name`, `value` and `enabled`.
+
+All fields: [request file reference](/reference/files/request/).
+
+## Variables
+
+Write `{{name}}` anywhere in a URL, query, header or body. Dispatcher resolves it from these
+sources, highest first:
+
+1. `--var name=value` on the command line, or `vars` passed to `request.send`.
+2. `.dispatcher/local.toml`: your own overrides, never committed.
+3. The environment's secrets, from the keychain.
+4. The environment's `[vars]`.
+5. The manifest's `[vars]`.
+
+If a variable can't be resolved, the send fails and names every missing variable.
+Dispatcher never sends `{{token}}` literally. Write `\{{` for a literal `{{`.
+
+## Editing by hand
+
+Edit the files in any editor; the app and the daemon pick up the change. When the app or an
+agent saves a request, it keeps your comments, key order and any keys it doesn't know about.
+A file that fails to parse shows up as a warning with its line and column, and the rest of
+the workspace keeps working.
+
+<Aside title="Editor completion">
+  Each file type has a JSON Schema at `https://dispatche.rs/schema/`. Add a
+  `#:schema https://dispatche.rs/schema/request.json` line at the top of a request file and
+  a TOML language server such as Taplo will validate and complete it.
+</Aside>

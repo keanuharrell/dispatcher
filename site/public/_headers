@@ -1,0 +1,10 @@
+# Cache rules for Cloudflare Workers static assets (copied to dist/).
+
+# Hashed build output never changes.
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Workspace file schemas: editors fetch these; keep them fresh.
+/schema/*
+  Cache-Control: public, max-age=300
+  Access-Control-Allow-Origin: *

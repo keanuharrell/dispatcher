@@ -1,0 +1,14 @@
+// Cloudflare Workers static assets for dispatche.rs. Deployed by the
+// `deploy` job in .github/workflows/site.yml on pushes to main (see
+// ARCHITECTURE.md §12 for the one-time account setup).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "dispatche-rs",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    // Unknown paths get dist/404.html with a 404 status.
+    "not_found_handling": "404-page",
+    "html_handling": "auto-trailing-slash"
+  }
+}

@@ -1,0 +1,80 @@
+---
+title: CLI and daemon
+description: Run requests and call any action from the terminal, with or without the background daemon.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+The `dispatch` command line is a full client of Dispatcher. It can run requests, list every
+action and call any of them with JSON input. The complete list of commands and flags is in
+the [CLI reference](/reference/cli/dispatch/).
+
+## Running requests
+
+`dispatch run` takes request ids, request files or folders:
+
+```sh
+dispatch run users/create-user                 # one request, by id
+dispatch run requests/users/create-user.toml   # the same, by file
+dispatch run users                             # every request in a folder, recursively
+dispatch run . --parallel 4                    # the whole workspace, four at a time
+```
+
+Output keeps the order you asked for, even in parallel. Add `--show-body` to print response
+bodies, or `--output json` for one JSON document with every result and a summary.
+
+The workspace is found by walking up from the current directory to `dispatcher.toml`, or
+given with `--workspace DIR`.
+
+## Calling any action
+
+Everything the app can do is an action, and the CLI can call all of them:
+
+```sh
+dispatch actions list            # id, side effect and title
+dispatch actions list --json     # full specs with JSON Schemas
+dispatch call request.get --input '{"id":"users/list-users"}'
+dispatch call request.create --input '{"folder":"users","name":"Get user","url":"{{base_url}}/users/1"}'
+echo '{"id":"health"}' | dispatch call request.send --input -
+```
+
+If an action takes a `workspace` and you don't pass one, the workspace around the current
+directory is used. Errors are printed as JSON on stderr with a stable `code`. Each action is
+documented in the [action reference](/reference/actions/request/send/).
+
+## The daemon
+
+Dispatcher can run as a background daemon, one per user. It keeps workspaces open, runs
+long jobs and watches files for changes. The app and the CLI connect to it over a local
+socket that only your user can open.
+
+```sh
+dispatch daemon start     # in the background; exits after 30 idle minutes
+dispatch daemon status    # pid, uptime, clients, workspaces and jobs
+dispatch daemon stop
+dispatch daemon run -v    # in the foreground, with logs
+```
+
+The daemon is optional. When one is running, `dispatch run` uses it, so a request you send
+from the terminal shows up live in the app. When none is running, the CLI does the work
+itself and never starts a daemon behind your back.
+
+| Flag | Effect |
+| --- | --- |
+| *(none)* | Use the daemon if one answers, otherwise run in this process. |
+| `--daemon` | Use the daemon, starting it if needed. |
+| `--no-daemon` | Always run in this process. |
+
+<Aside>
+  With `$CI` set, `dispatch` always runs in-process. Background jobs (`dispatch call --detach`
+  and `dispatch jobs`) need the daemon, because a job started in-process would end with it.
+</Aside>
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Every request got a status below `--fail-on-status` (default 400). |
+| `1` | A status at or above `--fail-on-status`, or a network error. |
+| `2` | A usage or workspace problem: bad flags, no workspace, unknown target, missing variable. |
+| `3` | The daemon is not running (`daemon status`, `daemon stop`, `jobs`). |

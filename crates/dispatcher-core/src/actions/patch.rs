@@ -63,8 +63,10 @@ pub enum KeyValueOp {
     /// place and any other entries with that name are removed; if there is
     /// none, the entry is appended.
     Set {
+        /// The entry name. May contain `{{variables}}`.
         #[schemars(length(min = 1))]
         name: String,
+        /// The entry value. May contain `{{variables}}`.
         value: String,
         /// Whether the entry is sent. Defaults to true.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,11 +75,15 @@ pub enum KeyValueOp {
     /// Removes every entry with this name. Removing a missing name is not an
     /// error.
     Remove {
+        /// The entry name to remove.
         #[schemars(length(min = 1))]
         name: String,
     },
     /// Replaces the whole list with `items` (an empty list clears it).
-    ReplaceAll { items: Vec<KeyValue> },
+    ReplaceAll {
+        /// The new entries, in order.
+        items: Vec<KeyValue>,
+    },
 }
 
 /// Changes to the request settings. Omit a field to keep it, give `null` to
