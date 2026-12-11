@@ -89,11 +89,6 @@ impl AnthropicProvider {
         }
     }
 
-    /// The JSON body for `request` (public for tests and debugging).
-    pub fn request_body(&self, request: &ProviderRequest) -> Value {
-        build_body(&self.options, request)
-    }
-
     /// The `anthropic-beta` values sent with every request.
     pub fn betas(&self) -> Vec<&'static str> {
         let mut betas = Vec::new();
@@ -110,7 +105,10 @@ impl AnthropicProvider {
 fn build_body(options: &AnthropicOptions, request: &ProviderRequest) -> Value {
     let mut body = Map::new();
     body.insert("model".into(), json!(request.model));
-    body.insert("max_tokens".into(), json!(options.max_tokens));
+    body.insert(
+        "max_tokens".into(),
+        json!(request.max_tokens.unwrap_or(options.max_tokens)),
+    );
     body.insert("stream".into(), json!(true));
     body.insert(
         "system".into(),
@@ -218,8 +216,16 @@ impl Provider for AnthropicProvider {
         async move { this.open(request).await }.boxed()
     }
 
+    fn request_body(&self, request: &ProviderRequest) -> Value {
+        build_body(&self.options, request)
+    }
+
     fn user_message(&self, text: &str) -> Value {
         json!({"role": "user", "content": [{"type": "text", "text": text}]})
+    }
+
+    fn assistant_message(&self, text: &str) -> Value {
+        json!({"role": "assistant", "content": [{"type": "text", "text": text}]})
     }
 
     fn tool_result_messages(&self, results: &[ToolResult]) -> Vec<Value> {
@@ -809,6 +815,32 @@ mod tests {
         );
         // The replayed block still has an object input.
         assert_eq!(message.native["content"][0]["input"], json!({}));
+    }
+
+    #[test]
+    fn request_limits_and_sampling() {
+        use crate::credentials::{Credential, CredentialKind, CredentialResolver};
+        let provider = AnthropicProvider::new(
+            AnthropicOptions::default(),
+            Arc::new(CredentialResolver::fixed(
+                CredentialKind::Anthropic,
+                Credential::None,
+            )),
+        );
+        let mut request =
+            ProviderRequest::new("claude-haiku-5-5", "sys", vec![provider.user_message("hi")]);
+        // The agent's defaults: 64000 tokens.
+        assert_eq!(provider.request_body(&request)["max_tokens"], 64000);
+        request.max_tokens = Some(256);
+        request.temperature = Some(0.3);
+        let body = provider.request_body(&request);
+        assert_eq!(body["max_tokens"], 256);
+        // API version 2026-10-21 rejects sampling parameters.
+        assert!(body.get("temperature").is_none());
+        assert_eq!(
+            provider.assistant_message("earlier")["content"][0]["text"],
+            "earlier"
+        );
     }
 
     #[test]

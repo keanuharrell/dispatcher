@@ -43,6 +43,29 @@ pub struct ProviderRequest {
     pub tools: Vec<ToolDef>,
     /// Provider-native messages, oldest first.
     pub messages: Vec<Value>,
+    /// Output token limit; `None` is the provider's default (Anthropic:
+    /// [`AnthropicOptions::max_tokens`]; OpenAI-compatible: its option, else
+    /// the server's).
+    pub max_tokens: Option<u32>,
+    /// Sampling temperature, sent only by providers that accept it
+    /// (OpenAI-compatible). The Anthropic API (version `2026-10-21`) rejects
+    /// sampling parameters, so it is never sent there.
+    pub temperature: Option<f64>,
+}
+
+impl ProviderRequest {
+    /// A request with no tools and the provider's default limits.
+    pub fn new(model: impl Into<String>, system: impl Into<String>, messages: Vec<Value>) -> Self {
+        Self {
+            model: model.into(),
+            effort: None,
+            system: system.into(),
+            tools: Vec::new(),
+            messages,
+            max_tokens: None,
+            temperature: None,
+        }
+    }
 }
 
 /// Token usage of one model call (or a sum of them).
@@ -262,8 +285,22 @@ pub trait Provider: Send + Sync + fmt::Debug + 'static {
         request: ProviderRequest,
     ) -> BoxFuture<'static, Result<EventStream, ProviderError>>;
 
+    /// The JSON body [`stream`](Self::stream) would send for `request`,
+    /// for recording and debugging. Never contains credentials (those are
+    /// headers). `null` if the provider can't say.
+    fn request_body(&self, request: &ProviderRequest) -> Value {
+        let _ = request;
+        Value::Null
+    }
+
     /// The native message for a user's text prompt.
     fn user_message(&self, text: &str) -> Value;
+
+    /// The native message for an earlier assistant turn given as plain text
+    /// (a prompt file's `assistant` messages).
+    fn assistant_message(&self, text: &str) -> Value {
+        serde_json::json!({"role": "assistant", "content": text})
+    }
 
     /// The native message(s) carrying one turn's tool results, in order.
     fn tool_result_messages(&self, results: &[ToolResult]) -> Vec<Value>;

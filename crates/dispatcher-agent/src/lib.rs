@@ -26,11 +26,12 @@ pub mod agent;
 mod backend;
 pub mod config;
 pub mod credentials;
+mod factory;
 pub mod provider;
 pub mod session;
 pub mod tools;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -45,6 +46,7 @@ pub use actions::{
 };
 pub use backend::WeakRegistryBackend;
 pub use credentials::EnvLookup;
+pub use factory::ProviderFactory;
 
 /// Where the agent keeps its files, and what it reads credentials from.
 #[derive(Debug, Clone)]
@@ -83,10 +85,8 @@ pub struct AgentRuntime {
     backend: OnceLock<Arc<dyn Backend>>,
     /// Sessions with a run in progress.
     active: Mutex<HashSet<String>>,
-    /// Credential resolvers by provider, so cached tokens survive runs.
-    credentials: Mutex<HashMap<&'static str, Arc<credentials::CredentialResolver>>>,
-    /// Test hook: use this provider instead of building one from the config.
-    provider_override: OnceLock<Arc<dyn provider::Provider>>,
+    /// Builds providers; caches credential resolvers so tokens survive runs.
+    providers: ProviderFactory,
 }
 
 impl fmt::Debug for AgentRuntime {
@@ -101,11 +101,10 @@ impl fmt::Debug for AgentRuntime {
 impl AgentRuntime {
     pub fn new(options: AgentOptions) -> Self {
         Self {
+            providers: ProviderFactory::new(options.env.clone()),
             options,
             backend: OnceLock::new(),
             active: Mutex::new(HashSet::new()),
-            credentials: Mutex::new(HashMap::new()),
-            provider_override: OnceLock::new(),
         }
     }
 
@@ -122,7 +121,7 @@ impl AgentRuntime {
     /// (tests, embedders with their own provider). Only the first call
     /// counts.
     pub fn set_provider(&self, provider: Arc<dyn provider::Provider>) {
-        let _ = self.provider_override.set(provider);
+        self.providers.set_override(provider);
     }
 }
 

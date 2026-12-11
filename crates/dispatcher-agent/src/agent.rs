@@ -124,6 +124,8 @@ pub async fn run(
             system: SYSTEM_PROMPT.to_owned(),
             tools: tools.clone(),
             messages: session.history(),
+            max_tokens: None,
+            temperature: None,
         };
         let turn = match stream_turn(&*provider, request, &session_id, emit, cancel).await {
             Turn::Done(t) => t,

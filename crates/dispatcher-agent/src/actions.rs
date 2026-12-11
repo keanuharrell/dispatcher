@@ -12,10 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::AgentRuntime;
 use crate::agent::{self, EventSink, RunOptions};
 use crate::config::{self, AgentConfig, ConfigPatch, ProviderKind};
-use crate::credentials::{CredentialKind, CredentialResolver};
-use crate::provider::{
-    AnthropicOptions, AnthropicProvider, OpenAiCompatOptions, OpenAiCompatProvider, Provider, Usage,
-};
+use crate::provider::{Provider, Usage};
 use crate::session::{SessionError, SessionStore, SessionSummary, SessionView};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -128,10 +125,11 @@ async fn run_agent(cx: ActionContext, input: AgentRunInput) -> Result<AgentRunOu
         (None, ProviderKind::OpenaiCompat) => None,
     };
 
-    let provider: Arc<dyn Provider> = match runtime.provider_override.get() {
-        Some(p) => Arc::clone(p),
-        None => build_provider(&runtime, &cx, kind, &config),
-    };
+    let secrets: Option<Arc<dyn SecretStore>> = cx
+        .services()
+        .get::<Arc<dyn SecretStore>>()
+        .map(|s| Arc::clone(&*s));
+    let provider: Arc<dyn Provider> = runtime.providers.build(kind, &config, secrets);
     let mut session = store
         .open_or_create(input.session.as_deref(), provider.id(), &input.prompt)
         .map_err(session_error)?;
@@ -174,80 +172,6 @@ async fn run_agent(cx: ActionContext, input: AgentRunInput) -> Result<AgentRunOu
         usage: outcome.usage,
         stop_reason: outcome.stop_reason,
     })
-}
-
-fn build_provider(
-    runtime: &Arc<AgentRuntime>,
-    cx: &ActionContext,
-    kind: ProviderKind,
-    config: &AgentConfig,
-) -> Arc<dyn Provider> {
-    let store: Option<Arc<dyn SecretStore>> = cx
-        .services()
-        .get::<Arc<dyn SecretStore>>()
-        .map(|s| Arc::clone(&*s));
-    match kind {
-        ProviderKind::Anthropic => {
-            let creds = runtime.resolver("anthropic", || {
-                CredentialResolver::new(
-                    CredentialKind::Anthropic,
-                    store.clone(),
-                    runtime.options.env.clone(),
-                )
-            });
-            let thinking_display = match config.anthropic.thinking_display.as_str() {
-                "omitted" => None,
-                other => Some(other.to_owned()),
-            };
-            Arc::new(AnthropicProvider::new(
-                AnthropicOptions {
-                    base_url: config.anthropic.base_url.clone(),
-                    fallbacks: config.anthropic.fallbacks,
-                    thinking_display,
-                    eager_input_streaming: config.anthropic.eager_input_streaming,
-                    ..AnthropicOptions::default()
-                },
-                creds,
-            ))
-        }
-        ProviderKind::OpenaiCompat => {
-            // Local servers (Ollama, LM Studio) need no key.
-            let optional = !config.openai_compat.base_url.contains("api.openai.com");
-            let key = if optional {
-                "openai_compat_local"
-            } else {
-                "openai_compat"
-            };
-            let creds = runtime.resolver(key, || {
-                CredentialResolver::new(
-                    CredentialKind::OpenAi,
-                    store.clone(),
-                    runtime.options.env.clone(),
-                )
-                .optional(optional)
-            });
-            Arc::new(OpenAiCompatProvider::new(
-                OpenAiCompatOptions {
-                    base_url: config.openai_compat.base_url.clone(),
-                    ..OpenAiCompatOptions::default()
-                },
-                creds,
-            ))
-        }
-    }
-}
-
-impl AgentRuntime {
-    fn resolver(
-        &self,
-        key: &'static str,
-        make: impl FnOnce() -> CredentialResolver,
-    ) -> Arc<CredentialResolver> {
-        match self.credentials.lock() {
-            Ok(mut map) => Arc::clone(map.entry(key).or_insert_with(|| Arc::new(make()))),
-            Err(_) => Arc::new(make()),
-        }
-    }
 }
 
 /// Marks a session busy for the length of a run.
