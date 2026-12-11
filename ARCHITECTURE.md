@@ -271,7 +271,7 @@ pub trait Action: Send + Sync + 'static {
     `{"type": "...", ...}` for the wire.
   - Events include `WorkspaceOpened{workspace_id, root}`,
     `RequestChanged{workspace_id, id}`,
-    `ResponseReceived{request_id, response_id}`, `ActionCompleted{..}` /
+    `ResponseReceived{workspace_id, request_id, response_id}`, `ActionCompleted{..}` /
     `ActionFailed{..}`, and `JobStarted` / `JobProgress` / `JobLog` /
     `JobFinished`.
   - The app subscribes to the bus and refreshes the views those events affect.
@@ -297,8 +297,12 @@ pub trait Action: Send + Sync + 'static {
 ### M1 actions
 
 All of these live in `dispatcher_core::actions`. `actions::register(&mut builder)`
-installs the `Workspaces`, `ResponseStore` and `Transports` services (keeping
-any the host inserted first) and registers them.
+installs the `Workspaces`, `ResponseStore`, `Transports` and `Arc<dyn SecretStore>`
+services (keeping any the host inserted first) and registers them. The secret
+store service is keyed by the type `Arc<dyn SecretStore>`, so the host installs
+the keychain chain with
+`builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(store))`; without one,
+an empty `MemorySecretStore` is used (headless, tests).
 
 | id                | effect   | input                                         | output                      |
 |-------------------|----------|-----------------------------------------------|-----------------------------|
@@ -308,7 +312,7 @@ any the host inserted first) and registers them.
 | `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
 | `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
 | `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
-| `request.send`    | external | `{ workspace?, id, env?, vars?, overrides?: RequestPatch }` | `{ response_id, summary }` (next step) |
+| `request.send`    | external, long-running | `{ workspace?, id, env?, vars?: {name: value}, overrides?: RequestPatch }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms }` |
 | `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated` |
 
 - **Many workspaces.** The `Workspaces` service holds every open workspace,
@@ -338,6 +342,24 @@ any the host inserted first) and registers them.
   them into the `Transports` service (`builder.get_service::<Transports>()`).
 - **`request.send` with overrides** sends a modified request without saving it,
   which agents need.
+- **`request.send` steps.** Re-read the request file under the lock, apply
+  `overrides` to the copy, build the `Scope` (`env`, `vars`, secrets) and
+  release the lock; `prepare` (secrets are looked up here, outside the lock),
+  pick the transport by mode, send with the invocation's cancel token
+  (progress `sending`, `receiving`), store the response and emit
+  `ResponseReceived`. Output `url` is the final URL with secrets masked
+  (`PreparedRequest::redact`); the stored response's URLs and redirect hops
+  are masked the same way, so `response.get` can't leak them. Environment
+  files are not re-read before a send (only the request is).
+- **`request.send` errors.** Missing variables: `invalid_input`,
+  `details: { missing: [names] }` (every name at once). Unknown environment:
+  `invalid_input`, `details: { environment, available: [keys] }`. Bad
+  template or URL, `{{$env.X}}` not allowed: `invalid_input`. No transport for
+  the mode, unsupported `{{$name}}`: `unsupported`. Transport failure:
+  `transport`, `details: { kind }` (`dns`, `connect`, `tls`, `timeout`,
+  `too_many_redirects`, `invalid_request`, `other`), message masked.
+  Cancellation: `cancelled`. Secret store failure: `failed`. An HTTP 4xx/5xx
+  is a successful send.
 - **Responses.** The `ResponseStore` service keeps the last 20 per
   (workspace, request), ids time-ordered (ULID-like). `response.get` text mode
   is lossy UTF-8 (`body_encoding: "utf8" | "utf8_lossy"`), and truncation to

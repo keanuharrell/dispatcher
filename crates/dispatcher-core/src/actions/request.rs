@@ -24,7 +24,7 @@ const MAX_SLUG_SUFFIX: u32 = 10_000;
 
 /// Re-reads the request file and returns the request and its revision.
 /// Emits `RequestChanged` if the file changed on disk since it was loaded.
-fn refresh(
+pub(super) fn refresh(
     cx: &ActionContext,
     handle: &WorkspaceHandle,
     ws: &mut Workspace,
