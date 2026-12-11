@@ -42,7 +42,7 @@ impl WeakRegistryBackend {
 
 impl Backend for WeakRegistryBackend {
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
-        let specs = self.get().map(|r| r.specs().into_iter().cloned().collect());
+        let specs = self.get().map(|r| r.specs());
         future::ready(specs).boxed()
     }
 

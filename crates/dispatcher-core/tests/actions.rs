@@ -128,7 +128,8 @@ fn store(registry: &Registry) -> Arc<ResponseStore> {
 #[test]
 fn register_installs_services_and_actions() {
     let registry = registry();
-    let ids: Vec<&str> = registry.specs().iter().map(|s| s.id.as_str()).collect();
+    let specs = registry.specs();
+    let ids: Vec<&str> = specs.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(
         ids,
         [

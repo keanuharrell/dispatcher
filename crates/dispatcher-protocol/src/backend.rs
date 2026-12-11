@@ -139,7 +139,7 @@ impl RegistryBackend {
 
 impl Backend for RegistryBackend {
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
-        let specs = self.registry.specs().into_iter().cloned().collect();
+        let specs = self.registry.specs();
         future::ready(Ok(specs)).boxed()
     }
 

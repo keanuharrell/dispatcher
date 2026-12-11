@@ -216,7 +216,8 @@ fn invoke(
 #[test]
 fn specs_have_object_input_schemas() {
     let reg = builder().build();
-    let ids: Vec<_> = reg.specs().iter().map(|s| s.id.as_str()).collect();
+    let specs = reg.specs();
+    let ids: Vec<_> = specs.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["test.add", "test.echo", "test.slow"], "sorted by id");
 
     let add = reg.spec("test.add").unwrap();

@@ -72,6 +72,7 @@ impl Env {
             .env("NO_COLOR", "1")
             .env("DISPATCHER_SECRETS", "env")
             .env("DISPATCHER_SECRET_TOKEN", "t0ken")
+            .env("DISPATCHER_MCP_CONFIG", self.dir.path().join("mcp.toml"))
             .env("DISPATCHER_SECRET_PASSWORD", "hunter2")
             .arg("--no-daemon")
             .arg("--socket")

@@ -20,7 +20,12 @@
 //! 4. Serve until SIGINT/SIGTERM, a client's `daemon.shutdown`, or the idle
 //!    timeout (no clients and no running jobs for [`DaemonConfig::idle_timeout`]).
 //! 5. Stop accepting, cancel in-flight requests (the protocol server does
-//!    this), cancel running jobs, remove the socket file.
+//!    this), cancel running jobs, close the external MCP servers (stdio
+//!    servers are stopped, then killed), remove the socket file.
+//!
+//! [`run_blocking`] enables the host's MCP clients: the servers in
+//! `mcp.toml` connect in the background after the start, and their tools
+//! become `mcp.<server>.<tool>` actions.
 //!
 //! With [`DaemonConfig::mcp_http`] set, the daemon also serves MCP over
 //! streamable HTTP on a loopback address, behind a bearer token
@@ -269,6 +274,7 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     stop_tasks.cancel();
     while tasks.join_next().await.is_some() {}
     cancel_jobs(&host).await;
+    dispatcher_mcp::client::shutdown(host.registry()).await;
     if let Err(e) = fs::remove_file(&socket)
         && e.kind() != io::ErrorKind::NotFound
     {
@@ -307,8 +313,9 @@ async fn bind_mcp_http(
 }
 
 /// Builds a multi-threaded tokio runtime and a [`Host`] on it (interactive
-/// approvals, the JSONL audit log at `dispatcher_host::default_audit_path`), then
-/// runs the daemon. For `dispatch daemon run`.
+/// approvals, the JSONL audit log at `dispatcher_host::default_audit_path`,
+/// MCP clients for the servers in `mcp.toml`), then runs the daemon. For
+/// `dispatch daemon run`.
 pub fn run_blocking(config: DaemonConfig) -> Result<(), DaemonError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -317,7 +324,8 @@ pub fn run_blocking(config: DaemonConfig) -> Result<(), DaemonError> {
         .map_err(DaemonError::Runtime)?;
     let mut builder = Host::builder()
         .with_handle(runtime.handle().clone())
-        .approvals(ApprovalMode::Interactive);
+        .approvals(ApprovalMode::Interactive)
+        .mcp_clients(true);
     match FileAudit::open_default() {
         Ok(audit) => {
             tracing::info!(path = %audit.path().display(), "auditing agent and MCP invocations");

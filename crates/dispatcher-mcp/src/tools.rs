@@ -20,8 +20,10 @@ use serde_json::Value;
 
 /// Action id prefixes never offered as tools: `approval.*` (no MCP client
 /// may answer its own approval) and `agent.*` (the built-in agent is for the
-/// app; an MCP client is already an agent).
-pub const EXCLUDED_PREFIXES: &[&str] = &["approval.", "agent."];
+/// app; an MCP client is already an agent) and `secret.*` (writing or
+/// deleting keychain secrets is hard-denied to MCP callers, so they aren't
+/// listed either).
+pub const EXCLUDED_PREFIXES: &[&str] = &["approval.", "agent.", "secret."];
 
 /// Whether an action is offered as an MCP tool.
 pub fn is_exposed(id: &str) -> bool {
@@ -165,9 +167,12 @@ mod tests {
     }
 
     #[test]
-    fn excludes_approval_and_agent_actions() {
+    fn excludes_approval_agent_and_secret_actions() {
         assert!(!is_exposed("approval.respond"));
         assert!(!is_exposed("agent.run"));
+        assert!(!is_exposed("secret.set"));
+        assert!(!is_exposed("secret.delete"));
+        assert!(is_exposed("secrets.list"), "prefix match is per segment");
         assert!(is_exposed("request.send"));
         assert!(is_exposed("agents.list"));
     }
