@@ -694,3 +694,44 @@ async fn run_pulls_when_missing_and_labels() {
     assert_eq!(err.code, ErrorCode::InvalidInput);
     assert_eq!(err.details.unwrap()[0]["path"], "/ports/0");
 }
+
+#[tokio::test]
+async fn engines_without_sockets_are_named_in_the_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path().join("containers.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "discover = false\n[engines.gone]\nhost = \"unix://{}\"\n",
+            tmp.path().join("missing.sock").display()
+        ),
+    )
+    .unwrap();
+    let mut builder = Registry::builder().policy(InteractivePolicy::new());
+    dispatcher_containers::register(
+        &mut builder,
+        ContainersOptions {
+            config_path: Some(config),
+            env: Some(dispatcher_containers::DiscoveryEnv::default()),
+            ..ContainersOptions::default()
+        },
+    )
+    .unwrap();
+    let reg = builder.build();
+    let err = call(&reg, "container.list", json!({})).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Transport);
+    assert!(
+        err.message.contains("no socket for: gone"),
+        "{}",
+        err.message
+    );
+    let out = call(&reg, "container.engines", json!({})).await.unwrap();
+    assert_eq!(out["default"], Value::Null);
+    assert_eq!(out["engines"][0]["reachable"], false);
+    assert!(
+        out["engines"][0]["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("no socket at")
+    );
+}

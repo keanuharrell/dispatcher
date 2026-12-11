@@ -85,14 +85,14 @@ default. Other container.* actions take an optional `engine` name from this list
                 let is_default = default.as_deref() == Some(candidate.name.as_str());
                 async move {
                     let result = match connected {
-                        Err(e) => Err(e.message),
-                        Ok(_) if !candidate.present => Err(format!(
+                        _ if !candidate.present => Err(format!(
                             "no socket at {}",
                             candidate.socket_path().map_or_else(
                                 || candidate.host.clone(),
                                 |p| p.display().to_string()
                             )
                         )),
+                        Err(e) => Err(e.message),
                         Ok((_, client)) => {
                             match tokio::time::timeout(PING_TIMEOUT, client.version()).await {
                                 Ok(Ok(version)) => Ok(version),

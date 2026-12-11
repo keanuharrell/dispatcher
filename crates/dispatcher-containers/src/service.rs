@@ -196,10 +196,20 @@ impl Containers {
         let wanted = match name.filter(|n| !n.is_empty()) {
             Some(name) => name.to_owned(),
             None => snapshot.discovered.default.clone().ok_or_else(|| {
-                ActionError::transport(
-                    "no container engine found: start Docker Desktop, OrbStack, colima or \
-                     Podman, set DOCKER_HOST, or add one to containers.toml",
-                )
+                let found = if engines.is_empty() {
+                    "no container engine found".to_owned()
+                } else {
+                    // Configured or announced, but no socket on disk.
+                    let names: Vec<&str> = engines.iter().map(|e| e.name.as_str()).collect();
+                    format!(
+                        "no container engine is running (no socket for: {})",
+                        names.join(", ")
+                    )
+                };
+                ActionError::transport(format!(
+                    "{found}: start Docker Desktop, OrbStack, colima or Podman, set DOCKER_HOST, \
+                     or add one to containers.toml"
+                ))
                 .with_details(json!({
                     "kind": "no_engine",
                     "config_path": snapshot.config_path,

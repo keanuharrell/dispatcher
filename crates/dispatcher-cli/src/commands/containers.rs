@@ -843,7 +843,9 @@ async fn engines(backend: &dyn Backend, refresh: bool, json: bool) -> anyhow::Re
         "{}",
         table(&["NAME", "KIND", "SOURCE", "HOST", "STATUS"], &rows)
     );
-    eprintln!("* default engine");
+    if out["default"].is_string() {
+        eprintln!("* default engine");
+    }
     Ok(Code::OK)
 }
 
