@@ -1,0 +1,66 @@
+# Dispatcher: notes for Claude sessions
+
+Dispatcher is an AI-native, local-first developer workbench (HTTP client + LLM playground + containers), written in Rust with GPUI. Read `ARCHITECTURE.md` before changing anything structural; update it in the same commit when a decision changes.
+
+## Commands
+
+```sh
+cargo fmt --all                                            # format
+cargo clippy --workspace --all-targets -- -D warnings      # lint (also our "typecheck")
+cargo test --workspace                                     # tests
+cargo run -p dispatcher-cli -- run <request> --env dev     # CLI (binary name: dispatch)
+cargo run -p dispatcher-app                                # desktop app
+```
+
+Run fmt, clippy and tests before every commit. Commits are small and focused, with an imperative subject line.
+
+The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the latest stable Rust, so bump the toolchain together with gpui.
+
+## Crate boundaries (enforced in review)
+
+- **`dispatcher-core`** is the workspace model, TOML I/O, interpolation, action registry, events, and the `SecretStore`, `Transport` and `Entitlements` traits.
+  - No UI dependencies, no HTTP client, no tokio runtime (only `tokio::sync`).
+  - It depends on no other workspace crate.
+- **`dispatcher-http`** holds the transports. It registers `request.send` and depends only on core.
+- **`dispatcher-host`** is the composition root: it builds the registry with every first-party module and owns the tokio runtime.
+  - The CLI and the app create a `Host`. Neither assembles modules itself.
+- **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
+  - They invoke actions through the host and must not reimplement behavior.
+  - The app may import core model types for rendering.
+- **All mutation goes through actions.** If the UI needs to change something and no action does it, add the action (with schemas) first. This keeps the agent, MCP and CLI at parity with the UI.
+- **`gpui-component` stays inside `dispatcher-app/src/ui/`.** It churns weekly, so keep the blast radius small.
+
+## Conventions
+
+- **Action ids** are `noun.verb`, dotted, lowercase: `request.send`, `workspace.open`.
+  - Inputs and outputs are serde structs deriving `schemars::JsonSchema`.
+  - Every action declares a `SideEffect`: `Read`, `Write` or `External`.
+- **Errors.**
+  - Libraries use `thiserror` enums.
+  - At the action boundary, errors become `ActionError { code, message, details }`.
+  - Binaries may use `anyhow`.
+  - No `unwrap()` or `expect()` outside tests, except for invariants with a comment explaining why.
+- **Secrets** never appear in workspace files, logs, `Debug` output, or action outputs; wrap them in `Secret`. Tests use the mock or in-memory secret store, never the real keychain.
+- **Workspace writes** go through `toml_edit`, preserving the user's comments and key order. Round-trip tests protect this.
+- **Async.** GPUI has its own executor. To reach tokio, call `Host` methods from `cx.spawn`, which return runtime-agnostic futures. Never block the GPUI foreground thread.
+- **Dependency pins.**
+  - `gpui`, `gpui_platform` and `gpui-component` are pinned exactly.
+  - Before bumping them, read GPUI's `RELEASE_NOTES.md` and gpui-component's changelog.
+  - `jsonschema` is used with `default-features = false`.
+- **Open-core readiness** (ARCHITECTURE.md §10).
+  - Never gate a local feature behind payment.
+  - Paid features would be separate modules behind the `Entitlements` trait, in a separate repo. Don't add license checks to core code.
+
+## Layout
+
+```
+crates/dispatcher-{core,http,host,cli,app}/
+tests/fixtures/            shared fixture workspaces
+ARCHITECTURE.md            decisions and reasons
+```
+
+## Local setup notes
+
+- On macOS, gpui uses the `runtime_shaders` feature, so the Xcode Metal Toolchain isn't required to build.
+- On Linux, CI installs these packages: `libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1`.
+- The Chrome extension (M3, `extension/`) will be TypeScript. It needs a `typecheck` script (`tsc --noEmit`), and that script must run before commits.

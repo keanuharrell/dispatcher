@@ -1,0 +1,5 @@
+/target
+**/*.rs.bk
+.DS_Store
+# Local workspace state (history, local overrides, audit log) never goes in git.
+.dispatcher/

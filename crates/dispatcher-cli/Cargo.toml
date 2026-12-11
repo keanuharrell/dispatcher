@@ -1,0 +1,19 @@
+[package]
+name = "dispatcher-cli"
+description = "Headless Dispatcher runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dispatch"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true
