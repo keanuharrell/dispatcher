@@ -391,22 +391,39 @@ fn custom_policy_and_audit() {
     );
 }
 
-/// `request.send` is added to core concurrently; when it is registered, make
-/// sure it resolves through the host (the HTTP round trip itself is covered
-/// in core and dispatcher-http).
-#[test]
-fn request_send_is_registered_when_available() {
-    let host = memory_host().build().unwrap();
-    let Some(spec) = host
-        .specs()
-        .into_iter()
-        .find(|s| s.id.as_str() == "request.send")
-    else {
-        eprintln!("request.send is not registered yet; skipping");
-        return;
-    };
-    assert_eq!(
-        spec.side_effect,
-        dispatcher_core::action::SideEffect::External
+/// A full HTTP round trip through the host: the secret comes from the store
+/// the host was built with, through the `Arc<dyn SecretStore>` service that
+/// `request.send` reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_send_uses_the_host_secret_store() {
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/users"))
+        .and(header("authorization", "Bearer s3cret"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let store = MemorySecretStore::new().with(
+        SecretKey::new("6f1c2d7e-3b4a-4c5d-8e9f-0a1b2c3d4e5f", "dev", "token"),
+        "s3cret",
     );
+    // The host owns its runtime; this test's runtime only drives wiremock.
+    let host = memory_host().secret_store(Arc::new(store)).build().unwrap();
+    let (_dir, root) = temp_workspace();
+    host.invoke(open(&root)).await.unwrap();
+
+    let out = host
+        .invoke(Invocation::new(
+            "request.send",
+            json!({ "id": "users/list-users", "vars": { "base_url": server.uri() } }),
+            caller(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out["status"], 200);
 }

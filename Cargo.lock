@@ -1547,6 +1547,7 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-native-keyring-store",
+ "wiremock",
  "zbus-secret-service-keyring-store",
 ]
 

@@ -163,6 +163,19 @@ The CLI and the app depend on `protocol` (remote) and `host` (embedded).
 - **The host owns one multi-threaded tokio runtime.** It exposes
   `Host::invoke(...)`, which spawns on that runtime and returns a future that
   any executor can await.
+  - `HostBuilder::with_handle(Handle)` uses an existing runtime instead (the
+    daemon, async tests); the host then never shuts it down.
+  - An owned runtime is shut down with `shutdown_background` when the last
+    `Host` clone drops. That never blocks, so it is safe even inside an async
+    task, and pending `invoke` futures resolve to `cancelled`.
+  - The work runs whether or not the returned future is polled. Dropping the
+    future doesn't cancel it; pass a `CancellationToken` in the `Invocation`.
+  - Handlers do small synchronous file I/O (workspace load and save). On a
+    multi-threaded runtime, local actions (side effect `read` or `write`, not
+    `long_running`) run on tokio's blocking pool, via `spawn_blocking` plus
+    `Handle::block_on`. `external` and long-running actions, and every
+    background job, run as ordinary tasks.
+  - Jobs use `TokioSpawner`, the host's `Spawner`.
 - **GPUI runs its own executor, not tokio.** The app calls host actions from
   `cx.spawn` and awaits the returned future. The future is a oneshot receiver,
   so awaiting it doesn't depend on which runtime polls it. Results come back
@@ -563,6 +576,30 @@ injection.
 Fallback chain: the OS keychain, then `DISPATCHER_SECRET_*` env vars (CI, where
 there is no keychain). Tests use `keyring_core::mock::Store` or an in-memory
 `SecretStore`.
+
+How the host does it (`dispatcher-host`, `keychain.rs`):
+- `KeychainSecretStore` holds an explicit `Arc<keyring_core::CredentialStore>`
+  and creates entries with `Entry::new_in_store`. It never sets keyring-core's
+  process-wide default store, so tests pass `mock::Store` to
+  `KeychainSecretStore::with_store`.
+- The platform store is chosen by `cfg(target_os)`: `apple-native-keyring-store`
+  (feature `keychain`, login keychain), `zbus-secret-service-keyring-store`
+  (feature `rt-tokio-crypto-rust`, so no OpenSSL) and
+  `windows-native-keyring-store`. Other OSes get no keychain.
+- A missing entry is `Ok(None)`; deleting a missing entry is not an error.
+  Other errors become `SecretError::Backend`, built from keyring's `Display`,
+  which never includes the secret bytes.
+- If the platform store can't be opened (for example, headless Linux with no
+  D-Bus Secret Service), the host logs a warning and uses an env-only chain:
+  reads work through `DISPATCHER_SECRET_*`, and writes fail with
+  `NoWritableStore`. It never panics.
+- Keychain calls block (a D-Bus round trip, an unlock prompt). Inside a
+  multi-threaded tokio runtime they run under `block_in_place`; inside a
+  current-thread runtime they run on a scoped thread. This also keeps the
+  Linux store's own internal tokio runtime from being started inside ours.
+- The store is the registry service keyed by the type `Arc<dyn SecretStore>`
+  (`builder.insert_service::<Arc<dyn SecretStore>>(..)`); `request.send`
+  reads it with `cx.service::<Arc<dyn SecretStore>>()`.
 
 Browser cookies (M3) go in the same store, scoped per domain.
 

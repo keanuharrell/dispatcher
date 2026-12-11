@@ -34,6 +34,7 @@ windows-native-keyring-store.workspace = true
 schemars.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
+wiremock.workspace = true
 
 [lints]
 workspace = true
