@@ -1776,6 +1776,7 @@ version = "0.1.0"
 dependencies = [
  "apple-native-keyring-store",
  "dirs",
+ "dispatcher-agent",
  "dispatcher-core",
  "dispatcher-http",
  "dispatcher-protocol",

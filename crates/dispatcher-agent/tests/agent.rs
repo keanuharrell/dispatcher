@@ -26,9 +26,8 @@ use tokio::sync::broadcast;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
-/// Agents may read; anything else needs approval (M1 semantics: an
-/// `approval_required` error). Mirrors what the interactive policy does when
-/// no UI answers.
+/// Agents may read; anything else asks. With no approval broker installed,
+/// `Ask` is an `approval_required` error.
 struct ReadOnlyAgents;
 
 impl ApprovalPolicy for ReadOnlyAgents {
@@ -65,22 +64,9 @@ impl Harness {
         let mut builder = Registry::builder().policy(ReadOnlyAgents);
         dispatcher_core::actions::register(&mut builder).unwrap();
         dispatcher_agent::register_with(&mut builder, options).unwrap();
-        // An approval action must never be offered as a tool.
-        builder
-            .register_dynamic(
-                ActionSpec {
-                    id: dispatcher_core::action::ActionId::new("approval.respond").unwrap(),
-                    title: "Respond".into(),
-                    description: "Answers an approval.".into(),
-                    side_effect: SideEffect::Write,
-                    long_running: false,
-                    input_schema: json!({"type": "object"}),
-                    output_schema: json!({}),
-                },
-                Arc::new(|_cx, _input| async { Ok(json!({})) }.boxed()),
-            )
-            .unwrap();
         let registry = builder.build();
+        // Core registers approval.* (never offered as tools).
+        assert!(registry.spec("approval.respond").is_some());
         let handle = tokio::runtime::Handle::current();
         let spawner: Arc<dyn Spawner> = Arc::new(move |job: BoxFuture<'static, ()>| {
             handle.spawn(job);
