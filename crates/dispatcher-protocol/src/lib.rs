@@ -43,4 +43,4 @@ pub use paths::{
     MAX_SOCKET_PATH_BYTES, SOCKET_FILE, SOCKET_PATH_ENV, default_socket_path, prepare_socket_dir,
 };
 #[cfg(unix)]
-pub use server::{ServerConfig, serve, serve_with_config};
+pub use server::{ServerConfig, ServerStats, serve, serve_with_config};

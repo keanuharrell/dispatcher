@@ -49,6 +49,17 @@ pub enum Event {
         /// The request id, such as `users/create-user`.
         id: String,
     },
+    /// A workspace file other than a request changed on disk: the manifest
+    /// (`dispatcher.toml`) or an environment (`environments/<key>.toml`).
+    /// Emitted by the daemon's file watcher; re-fetch the workspace with
+    /// `workspace.open`.
+    WorkspaceChanged {
+        /// The workspace id (the manifest `id`, as it was when opened).
+        workspace_id: String,
+        /// The changed file, relative to the workspace root, with `/`
+        /// separators, such as `environments/dev.toml`.
+        path: String,
+    },
     /// `request.send` stored a response. Fetch it with `response.get`.
     ResponseReceived {
         /// The workspace id (the manifest `id`).

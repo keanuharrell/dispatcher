@@ -259,6 +259,18 @@ impl JobManager {
         before - slots.len()
     }
 
+    /// Forgets every job that finished before `cutoff_ms` (Unix
+    /// milliseconds); returns how many were removed. The daemon calls this
+    /// periodically to keep finished jobs around for a retention period.
+    pub fn remove_finished_before(&self, cutoff_ms: u64) -> usize {
+        let mut slots = self.lock();
+        let before = slots.len();
+        slots.retain(|_, s| {
+            !(s.job.state.is_finished() && s.job.finished_ms.is_some_and(|t| t < cutoff_ms))
+        });
+        before - slots.len()
+    }
+
     pub(crate) fn create(&self, action: &str, caller: &Caller, cancel: CancellationToken) -> JobId {
         let id = JobId::generate();
         let job = Job {
@@ -388,5 +400,23 @@ mod tests {
         ));
         assert_eq!(jobs.remove_finished(), 1);
         assert!(jobs.jobs().is_empty());
+    }
+
+    #[test]
+    fn remove_finished_before_keeps_recent_and_running_jobs() {
+        let jobs = JobManager::new(EventBus::new());
+        let caller = Caller::Cli { client: "c".into() };
+        let old = jobs.create("test.x", &caller, CancellationToken::new());
+        let recent = jobs.create("test.x", &caller, CancellationToken::new());
+        let running = jobs.create("test.x", &caller, CancellationToken::new());
+        assert!(jobs.start(&running));
+        jobs.finish(&old, Ok(Value::Null));
+        jobs.finish(&recent, Ok(Value::Null));
+        jobs.lock().get_mut(&old).unwrap().job.finished_ms = Some(1_000);
+        jobs.lock().get_mut(&recent).unwrap().job.finished_ms = Some(5_000);
+        assert_eq!(jobs.remove_finished_before(2_000), 1);
+        assert!(jobs.job(&old).is_none());
+        assert!(jobs.job(&recent).is_some());
+        assert!(jobs.job(&running).is_some());
     }
 }

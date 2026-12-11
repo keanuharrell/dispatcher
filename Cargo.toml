@@ -33,6 +33,9 @@ uuid = { version = "1.29", features = ["v4", "serde"] }
 reqwest = { version = "0.13", features = ["gzip", "brotli", "zstd", "deflate"] }
 wiremock = "0.6"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+# Daemon file watcher. No debouncer crate: the daemon batches events itself.
+notify = "9.0"
 # OS keychain (dispatcher-host only). Not the `keyring` crate: its `v1`
 # feature installs the platform store itself and blocks mock injection.
 keyring-core = "1.1"

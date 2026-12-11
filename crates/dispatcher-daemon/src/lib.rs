@@ -1,0 +1,390 @@
+//! The per-user Dispatcher daemon (ARCHITECTURE.md §2b): serves a [`Host`]
+//! on the protocol socket, watches open workspaces for external edits,
+//! cleans up finished jobs and exits when idle.
+//!
+//! ```no_run
+//! use dispatcher_daemon::{DaemonConfig, run_blocking};
+//!
+//! let config = DaemonConfig::from_env()?;
+//! run_blocking(config)?;
+//! # Ok::<_, Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Lifecycle
+//!
+//! 1. Create the socket directory (mode 0700).
+//! 2. Take the single-instance lock (`<socket stem>.lock`, `daemon.lock` for
+//!    the default socket). If another daemon holds it, fail with
+//!    [`DaemonError::AlreadyRunning`] without touching its socket.
+//! 3. Remove a stale socket file, bind, make the socket mode 0600.
+//! 4. Serve until SIGINT/SIGTERM, a client's `daemon.shutdown`, or the idle
+//!    timeout (no clients and no running jobs for [`DaemonConfig::idle_timeout`]).
+//! 5. Stop accepting, cancel in-flight requests (the protocol server does
+//!    this), cancel running jobs, remove the socket file.
+
+mod lock;
+mod logging;
+mod watcher;
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use dispatcher_core::action::{CancellationToken, JobState};
+use dispatcher_host::{Host, HostError};
+use dispatcher_protocol::{
+    Backend, ServerConfig, ServerStats, default_socket_path, prepare_socket_dir, serve_with_config,
+};
+use tokio::net::UnixListener;
+use tokio::task::JoinSet;
+
+use crate::lock::{InstanceLock, LockError};
+pub use crate::logging::{LogTarget, MAX_LOG_BYTES, RotatingFile, init_logging};
+
+/// Default [`DaemonConfig::idle_timeout`]: 30 minutes.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Default [`DaemonConfig::job_retention`]: one hour.
+pub const DEFAULT_JOB_RETENTION: Duration = Duration::from_secs(60 * 60);
+/// Default [`DaemonConfig::debounce`].
+pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// How long running jobs get to wind down after being cancelled on exit.
+const JOB_CANCEL_GRACE: Duration = Duration::from_secs(2);
+
+/// Daemon settings. Build with [`DaemonConfig::new`] or
+/// [`DaemonConfig::from_env`], then adjust fields.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct DaemonConfig {
+    /// The socket path. The lock and log files live next to it.
+    pub socket: PathBuf,
+    /// Exit after this long with no connected clients and no running jobs.
+    /// `None`: never.
+    pub idle_timeout: Option<Duration>,
+    /// Finished jobs are forgotten this long after they finish.
+    pub job_retention: Duration,
+    /// Watch open workspaces for external edits.
+    pub watch: bool,
+    /// File events are batched this long before being applied.
+    pub debounce: Duration,
+    /// Exit cleanly on SIGINT and SIGTERM. Tests turn this off.
+    pub handle_signals: bool,
+}
+
+impl DaemonConfig {
+    /// Defaults for a daemon on `socket`.
+    pub fn new(socket: impl Into<PathBuf>) -> Self {
+        Self {
+            socket: socket.into(),
+            idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
+            job_retention: DEFAULT_JOB_RETENTION,
+            watch: true,
+            debounce: DEFAULT_DEBOUNCE,
+            handle_signals: true,
+        }
+    }
+
+    /// Defaults on the per-user socket ([`default_socket_path`], which
+    /// honours `$DISPATCHER_SOCKET`).
+    pub fn from_env() -> io::Result<Self> {
+        default_socket_path().map(Self::new)
+    }
+
+    /// The single-instance lock file: the socket path with a `.lock`
+    /// extension (`daemon.lock` for the default socket).
+    pub fn lock_path(&self) -> PathBuf {
+        lock_path(&self.socket)
+    }
+
+    /// The detached daemon's log file: the socket path with a `.log`
+    /// extension (`daemon.log`).
+    pub fn log_path(&self) -> PathBuf {
+        log_path(&self.socket)
+    }
+}
+
+/// The lock file for a daemon on `socket`; see [`DaemonConfig::lock_path`].
+pub fn lock_path(socket: &Path) -> PathBuf {
+    socket.with_extension("lock")
+}
+
+/// The log file for a daemon on `socket`; see [`DaemonConfig::log_path`].
+pub fn log_path(socket: &Path) -> PathBuf {
+    socket.with_extension("log")
+}
+
+/// Why the daemon couldn't start or stopped abnormally.
+#[derive(Debug, thiserror::Error)]
+pub enum DaemonError {
+    /// Another daemon holds the lock for this socket.
+    #[error(
+        "a daemon is already running on {}{}",
+        socket.display(),
+        pid.map(|p| format!(" (pid {p})")).unwrap_or_default()
+    )]
+    AlreadyRunning { socket: PathBuf, pid: Option<u32> },
+    #[error("cannot prepare the socket directory for {}: {source}", socket.display())]
+    SocketDir {
+        socket: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot take the daemon lock {}: {source}", path.display())]
+    Lock {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot listen on {}: {source}", socket.display())]
+    Bind {
+        socket: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("the socket server failed: {0}")]
+    Serve(#[source] io::Error),
+    #[error("cannot start the tokio runtime: {0}")]
+    Runtime(#[source] io::Error),
+    #[error(transparent)]
+    Host(#[from] HostError),
+}
+
+/// Runs the daemon until it is told to stop (signal, `daemon.shutdown`, idle
+/// timeout). `host` should spawn on the current runtime
+/// (`HostBuilder::with_handle`).
+pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
+    let socket = config.socket.clone();
+    prepare_socket_dir(&socket).map_err(|source| DaemonError::SocketDir {
+        socket: socket.clone(),
+        source,
+    })?;
+    let lock = match InstanceLock::acquire(&config.lock_path()) {
+        Ok(lock) => lock,
+        Err(LockError::Held(pid)) => return Err(DaemonError::AlreadyRunning { socket, pid }),
+        Err(LockError::Io(source)) => {
+            return Err(DaemonError::Lock {
+                path: config.lock_path(),
+                source,
+            });
+        }
+    };
+    // We hold the lock, so a socket file here belongs to a daemon that died.
+    if fs::symlink_metadata(&socket).is_ok() {
+        tracing::info!(socket = %socket.display(), "removing stale socket");
+        fs::remove_file(&socket).map_err(|source| DaemonError::Bind {
+            socket: socket.clone(),
+            source,
+        })?;
+    }
+    let bind_err = |source| DaemonError::Bind {
+        socket: socket.clone(),
+        source,
+    };
+    let listener = UnixListener::bind(&socket).map_err(bind_err)?;
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(bind_err)?;
+    tracing::info!(
+        pid = std::process::id(),
+        version = env!("CARGO_PKG_VERSION"),
+        socket = %socket.display(),
+        lock = %lock.path().display(),
+        idle_timeout = ?config.idle_timeout,
+        "daemon listening"
+    );
+
+    let shutdown = CancellationToken::new();
+    let reason: Arc<OnceLock<&'static str>> = Arc::default();
+    let stats = ServerStats::new();
+    let stop_tasks = CancellationToken::new();
+    let mut tasks = JoinSet::new();
+    if config.watch {
+        tasks.spawn(watcher::watch(
+            host.clone(),
+            config.debounce,
+            stop_tasks.clone(),
+        ));
+    }
+    tasks.spawn(collect_jobs(
+        host.clone(),
+        config.job_retention,
+        stop_tasks.clone(),
+    ));
+    if let Some(timeout) = config.idle_timeout {
+        tasks.spawn(idle_timer(
+            host.clone(),
+            stats.clone(),
+            timeout,
+            Stopper::new(&shutdown, &reason),
+            stop_tasks.clone(),
+        ));
+    }
+    if config.handle_signals {
+        tasks.spawn(signals(
+            Stopper::new(&shutdown, &reason),
+            stop_tasks.clone(),
+        ));
+    }
+
+    let server_config = ServerConfig {
+        stats,
+        ..ServerConfig::default()
+    };
+    let backend: Arc<dyn Backend> = Arc::new(host.clone());
+    let served = serve_with_config(listener, backend, shutdown, server_config).await;
+    tracing::info!(
+        reason = reason.get().copied().unwrap_or("daemon.shutdown"),
+        "daemon shutting down"
+    );
+
+    stop_tasks.cancel();
+    while tasks.join_next().await.is_some() {}
+    cancel_jobs(&host).await;
+    if let Err(e) = fs::remove_file(&socket)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(socket = %socket.display(), error = %e, "cannot remove the socket");
+    }
+    drop(lock);
+    tracing::info!("daemon stopped");
+    served.map_err(DaemonError::Serve)
+}
+
+/// Builds a multi-threaded tokio runtime and a default [`Host`] on it, then
+/// runs the daemon. For `dispatch daemon run`.
+pub fn run_blocking(config: DaemonConfig) -> Result<(), DaemonError> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("dispatcher-daemon")
+        .build()
+        .map_err(DaemonError::Runtime)?;
+    let host = Host::builder()
+        .with_handle(runtime.handle().clone())
+        .build()?;
+    let result = runtime.block_on(run(config, host));
+    // Blocking tasks (a slow reload) must not hold up exit forever.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
+}
+
+/// Cancels the server's token and records why, once.
+#[derive(Clone)]
+struct Stopper {
+    shutdown: CancellationToken,
+    reason: Arc<OnceLock<&'static str>>,
+}
+
+impl Stopper {
+    fn new(shutdown: &CancellationToken, reason: &Arc<OnceLock<&'static str>>) -> Self {
+        Self {
+            shutdown: shutdown.clone(),
+            reason: Arc::clone(reason),
+        }
+    }
+
+    fn stop(&self, reason: &'static str) {
+        let _ = self.reason.set(reason);
+        self.shutdown.cancel();
+    }
+}
+
+fn has_live_jobs(host: &Host) -> bool {
+    host.jobs()
+        .iter()
+        .any(|j| matches!(j.state, JobState::Queued | JobState::Running))
+}
+
+/// Stops the daemon once nobody is connected and no job runs for `timeout`.
+async fn idle_timer(
+    host: Host,
+    stats: ServerStats,
+    timeout: Duration,
+    stopper: Stopper,
+    stop: CancellationToken,
+) {
+    let check = (timeout / 4).clamp(Duration::from_millis(10), Duration::from_secs(1));
+    let mut idle_since: Option<tokio::time::Instant> = None;
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(check) => {}
+        }
+        if stats.clients() > 0 || has_live_jobs(&host) {
+            idle_since = None;
+            continue;
+        }
+        let since = *idle_since.get_or_insert_with(tokio::time::Instant::now);
+        if since.elapsed() >= timeout {
+            tracing::info!(?timeout, "no clients and no running jobs; exiting");
+            stopper.stop("idle timeout");
+            return;
+        }
+    }
+}
+
+/// Stops the daemon on SIGINT or SIGTERM.
+async fn signals(stopper: Stopper, stop: CancellationToken) {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (mut int, mut term) = match (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) {
+        (Ok(int), Ok(term)) => (int, term),
+        (Err(e), _) | (_, Err(e)) => {
+            tracing::warn!(error = %e, "cannot install signal handlers");
+            return;
+        }
+    };
+    tokio::select! {
+        () = stop.cancelled() => {}
+        _ = int.recv() => stopper.stop("SIGINT"),
+        _ = term.recv() => stopper.stop("SIGTERM"),
+    }
+}
+
+/// Forgets finished jobs older than `retention`.
+async fn collect_jobs(host: Host, retention: Duration, stop: CancellationToken) {
+    let every = (retention / 4).clamp(Duration::from_millis(100), Duration::from_secs(300));
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(every) => {}
+        }
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        let retention_ms = u64::try_from(retention.as_millis()).unwrap_or(u64::MAX);
+        let removed = host
+            .registry()
+            .job_manager()
+            .remove_finished_before(now_ms.saturating_sub(retention_ms));
+        if removed > 0 {
+            tracing::debug!(removed, "forgot finished jobs");
+        }
+    }
+}
+
+/// Cancels queued and running jobs and gives them a moment to wind down.
+async fn cancel_jobs(host: &Host) {
+    let live: Vec<_> = host
+        .jobs()
+        .into_iter()
+        .filter(|j| matches!(j.state, JobState::Queued | JobState::Running))
+        .collect();
+    if live.is_empty() {
+        return;
+    }
+    for job in &live {
+        host.cancel_job(&job.id);
+    }
+    tracing::info!(
+        jobs = live.len(),
+        "cancelled running jobs because the daemon is exiting"
+    );
+    let deadline = tokio::time::Instant::now() + JOB_CANCEL_GRACE;
+    while has_live_jobs(host) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
