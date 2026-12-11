@@ -1,6 +1,6 @@
 # Dispatcher: notes for Claude sessions
 
-Dispatcher is an AI-native, local-first developer workbench (HTTP client + LLM playground + containers), written in Rust with GPUI. Read `ARCHITECTURE.md` before changing anything structural; update it in the same commit when a decision changes.
+Dispatcher is an AI-native, local-first developer workbench (HTTP client + browser bridge, usable by AI agents through actions and MCP), written in Rust with GPUI. Read `ARCHITECTURE.md` before changing anything structural; update it in the same commit when a decision changes.
 
 ## Commands
 

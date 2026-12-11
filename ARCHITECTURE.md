@@ -10,7 +10,6 @@ Research baseline: December 2026, with these versions:
 - `wreq` 0.16
 - `rmcp` 3.13
 - `wasmtime` 51
-- `bollard` 0.22
 - `keyring` 4 / `keyring-core` 1
 - `schemars` 1.2
 - `jsonschema` 0.65
@@ -36,7 +35,7 @@ Research baseline: December 2026, with these versions:
    into workspace files.
 4. **First-party modules use the plugin API shape.** A module contributes
    actions (and later transports, importers and panels) through a registration
-   function. WASM plugins (M7) will register through the same interfaces.
+   function. WASM plugins (M5) will register through the same interfaces.
 
 ## 2. Crates
 
@@ -57,8 +56,7 @@ crates/
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
-  dispatcher-containers M6: bollard
-  dispatcher-plugin-api M7: WIT + wasmtime host
+  dispatcher-plugin-api M5: WIT + wasmtime host
 extension/              M3: Chrome MV3 extension (TypeScript; §8c)
 ```
 
@@ -93,7 +91,7 @@ a separate `dispatcherd` binary may come later). It owns:
 - the open workspaces
 - the action registry
 - the response store
-- background jobs (monitors, long streams, agent runs, container log tails)
+- background jobs (monitors, long streams, agent runs)
 - the event bus
 
 Every interface is a client of the daemon:
@@ -317,7 +315,7 @@ outgoing queue fills, the broadcast channel drops events for it, and it gets
 ## 4. Action registry
 
 ```rust
-pub enum SideEffect { Read, Write, External }   // External = leaves the machine (network, browser, containers)
+pub enum SideEffect { Read, Write, External }   // External = leaves the machine (network, browser)
 
 pub struct ActionSpec {
     pub id: ActionId,               // "request.send"; dotted, namespace first
@@ -2007,7 +2005,6 @@ keep that door open without building any of it now.
 - the built-in agent with the user's own API keys
 - MCP
 - the browser bridge
-- containers
 - plugins
 
 A paid feature never takes away or cripples a local capability.

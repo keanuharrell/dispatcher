@@ -2,14 +2,15 @@
 
 **An AI-native, local-first developer workbench**, written in Rust with [GPUI](https://gpui.rs).
 
-Dispatcher is an HTTP client today and grows into Postman, an LLM playground and
-Docker Desktop in one fast native app. Workspaces are plain TOML files you
+Dispatcher is an HTTP client with a bridge to your browser, in one fast native
+app that your coding agent can drive safely. Workspaces are plain TOML files you
 commit next to your code, secrets stay in your OS keychain, and **everything
 you can do, an AI agent can do too**: every capability is a typed action that
 the app, the `dispatch` CLI and (soon) agents over MCP all call the same way.
 
-> **Status:** Milestone 1 is done: workspace format, action registry, direct
-> HTTP sending, the `dispatch` CLI, a background daemon and the desktop app.
+> **Status:** Milestones 1–3 are done: workspace format, action registry, direct
+> HTTP sending, the `dispatch` CLI, a background daemon, the desktop app, the
+> built-in agent and MCP, cURL/HAR import and the browser extension.
 > It's early and nothing is stable yet. There are no binary releases; build
 > from source.
 
@@ -297,12 +298,10 @@ is audited. See [ARCHITECTURE.md §8c](ARCHITECTURE.md#8c-browser-bridge-m3).
 | Milestone | Scope |
 |-----------|-------|
 | **M1** ✅ | Workspace format, action registry, HTTP direct mode, `dispatch` CLI and daemon, desktop app with editor, response viewer and command palette |
-| M2 | Agent panel; MCP server (expose actions) and client (consume tools) |
+| **M2** ✅ | Agent panel; MCP server (expose actions) and client (consume tools) |
 | **M3** ✅ | cURL/HAR import, Chrome extension: capture, cookie sync, in-page requests |
 | M4 | Impersonated mode (browser TLS/HTTP2 fingerprints), CDP agent-driven browsing |
-| M5 | AI module: prompt playground, model comparison, tool-call inspection, evals, MCP inspector |
-| M6 | Containers module (Docker/Podman) |
-| M7 | Stable WASM component plugin API |
+| M5 | Stable WASM component plugin API |
 
 Impersonated and in-page modes are meant for your own applications and for
 authorized testing. See [CHANGELOG.md](CHANGELOG.md) for what shipped and
