@@ -976,6 +976,13 @@ pub trait Transport: Send + Sync {
     `request_id`, `env` and `path` from context. If required fields are
     still missing it opens a JSON input pre-filled with a skeleton of the
     schema's required properties. The result or error is a notification.
+    Two entries act on the clipboard (M3): "Copy as cURL" (the
+    `request.to_curl` spec; also `Invoke { id: "request.to_curl" }` without
+    input) renders the open request with `{{variables}}` kept and writes
+    the command to the clipboard; "Import cURL from Clipboard" (a UI
+    command) sends the clipboard's text to `request.from_curl` in the open
+    request's folder, then selects the new request and notifies the
+    variables its credentials became.
   - `ApprovalStack` (M2, `approvals.rs`): non-modal cards at the bottom
     right, one per pending approval from any caller. A card shows the caller
     (`Agent · <session title>`, `MCP client · <name>`), the action's spec
