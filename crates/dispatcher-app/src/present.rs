@@ -1,0 +1,285 @@
+//! Pure presentation helpers: badge colors, sizes, readable errors, JSON
+//! formatting. No GPUI types, so they are testable on their own; the `ui`
+//! module maps the tones to theme colors.
+
+use dispatcher_core::action::{ActionError, ErrorCode};
+use dispatcher_core::transport::Header;
+use serde_json::Value;
+
+/// The palette slot a method badge uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadgeTone {
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Red,
+    Cyan,
+    Muted,
+}
+
+/// The methods offered in the method select. Requests may use others.
+pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+/// The short label drawn in sidebar badges, which have room for 3-4 chars.
+pub fn badge_label(method: &str) -> &str {
+    match method {
+        "DELETE" => "DEL",
+        "OPTIONS" => "OPT",
+        other => other,
+    }
+}
+
+/// Follows the convention most HTTP clients share, so users read it at a glance.
+pub fn badge_tone(method: &str) -> BadgeTone {
+    match method {
+        "GET" => BadgeTone::Green,
+        "POST" => BadgeTone::Yellow,
+        "PUT" => BadgeTone::Blue,
+        "PATCH" => BadgeTone::Magenta,
+        "DELETE" => BadgeTone::Red,
+        "HEAD" => BadgeTone::Cyan,
+        _ => BadgeTone::Muted,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusClass {
+    Success,
+    Redirect,
+    ClientError,
+    ServerError,
+}
+
+impl StatusClass {
+    pub fn of(status: u16) -> Self {
+        match status {
+            0..=299 => StatusClass::Success,
+            300..=399 => StatusClass::Redirect,
+            400..=499 => StatusClass::ClientError,
+            _ => StatusClass::ServerError,
+        }
+    }
+}
+
+/// Formats a byte count the way the status line shows it: `512 B`, `1.2 KB`.
+pub fn format_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    // Precision loss is irrelevant for a human-readable size.
+    #[allow(clippy::cast_precision_loss)]
+    let b = bytes as f64;
+    if b < KB {
+        format!("{bytes} B")
+    } else if b < KB * KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{:.1} MB", b / (KB * KB))
+    }
+}
+
+/// Formats a duration in milliseconds: `87 ms`, `1.24 s`.
+pub fn format_duration(ms: f64) -> String {
+    if ms < 1000.0 {
+        format!("{ms:.0} ms")
+    } else {
+        format!("{:.2} s", ms / 1000.0)
+    }
+}
+
+/// An action error, split into a headline and detail lines for display.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorView {
+    pub title: String,
+    pub lines: Vec<String>,
+}
+
+/// Turns an action error into something a person can read: missing
+/// variables are listed by name, transport errors name their kind, and
+/// validation errors list their paths.
+pub fn describe_error(error: &ActionError) -> ErrorView {
+    let details = error.details.as_ref();
+    let strings = |key: &str| -> Vec<String> {
+        details
+            .and_then(|d| d.get(key))
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    match error.code {
+        ErrorCode::InvalidInput if !strings("missing").is_empty() => {
+            let missing = strings("missing");
+            let title = if missing.len() == 1 {
+                "Missing variable".to_owned()
+            } else {
+                format!("{} missing variables", missing.len())
+            };
+            let mut lines: Vec<String> = missing.iter().map(|m| format!("{{{{{m}}}}}")).collect();
+            lines.push("Define them in the environment, or pick another one.".to_owned());
+            ErrorView { title, lines }
+        }
+        ErrorCode::InvalidInput if details.and_then(|d| d.get("environment")).is_some() => {
+            let available = strings("available");
+            ErrorView {
+                title: "Unknown environment".to_owned(),
+                lines: vec![
+                    error.message.clone(),
+                    if available.is_empty() {
+                        "This workspace has no environments.".to_owned()
+                    } else {
+                        format!("Available: {}", available.join(", "))
+                    },
+                ],
+            }
+        }
+        ErrorCode::Transport => {
+            let kind = details
+                .and_then(|d| d.get("kind"))
+                .and_then(Value::as_str)
+                .unwrap_or("other");
+            ErrorView {
+                title: format!("Request failed ({})", transport_kind_label(kind)),
+                lines: vec![error.message.clone()],
+            }
+        }
+        ErrorCode::Cancelled => ErrorView {
+            title: "Cancelled".to_owned(),
+            lines: Vec::new(),
+        },
+        _ => {
+            let mut lines = vec![error.message.clone()];
+            if let Some(Value::Array(items)) = details {
+                lines.extend(items.iter().filter_map(|item| {
+                    let path = item.get("path")?.as_str()?;
+                    let message = item.get("message")?.as_str()?;
+                    Some(format!("{path}: {message}"))
+                }));
+            }
+            ErrorView {
+                title: format!("Error: {}", error.code.as_str()),
+                lines,
+            }
+        }
+    }
+}
+
+fn transport_kind_label(kind: &str) -> &str {
+    match kind {
+        "dns" => "DNS lookup",
+        "connect" => "connection",
+        "tls" => "TLS",
+        "timeout" => "timeout",
+        "too_many_redirects" => "too many redirects",
+        "invalid_request" => "invalid request",
+        other => other,
+    }
+}
+
+/// A one-line summary of an error, for notifications.
+pub fn error_summary(error: &ActionError) -> String {
+    let view = describe_error(error);
+    match view.lines.first() {
+        Some(line) if !line.is_empty() => format!("{}: {line}", view.title),
+        _ => view.title,
+    }
+}
+
+/// Whether the response's `Content-Type` says JSON (`application/json`,
+/// `application/problem+json`, ...).
+pub fn is_json_content_type(headers: &[Header]) -> bool {
+    headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("content-type"))
+        .is_some_and(|h| {
+            let mime = h
+                .value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            mime == "application/json" || mime.ends_with("+json") || mime == "text/json"
+        })
+}
+
+/// Pretty-prints `text` if it is JSON. Slow for big bodies: run it on the
+/// background executor.
+pub fn pretty_json(text: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    serde_json::to_string_pretty(&value).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn badges() {
+        assert_eq!(badge_label("DELETE"), "DEL");
+        assert_eq!(badge_label("PURGE"), "PURGE");
+        assert_eq!(badge_tone("GET"), BadgeTone::Green);
+        assert_eq!(badge_tone("PURGE"), BadgeTone::Muted);
+        let tones: Vec<_> = METHODS.iter().map(|m| badge_tone(m)).collect();
+        for (i, a) in tones.iter().enumerate() {
+            assert!(!tones[i + 1..].contains(a), "{a:?} used twice");
+        }
+    }
+
+    #[test]
+    fn formats_sizes_and_durations() {
+        assert_eq!(format_size(512), "512 B");
+        assert_eq!(format_size(1536), "1.5 KB");
+        assert_eq!(format_size(3 * 1024 * 1024), "3.0 MB");
+        assert_eq!(format_duration(87.4), "87 ms");
+        assert_eq!(format_duration(1240.0), "1.24 s");
+        assert_eq!(StatusClass::of(204), StatusClass::Success);
+        assert_eq!(StatusClass::of(404), StatusClass::ClientError);
+    }
+
+    #[test]
+    fn missing_variables_are_listed() {
+        let error = ActionError::invalid_input("missing variables")
+            .with_details(json!({ "missing": ["base_url", "token"] }));
+        let view = describe_error(&error);
+        assert_eq!(view.title, "2 missing variables");
+        assert_eq!(view.lines[..2], ["{{base_url}}", "{{token}}"]);
+    }
+
+    #[test]
+    fn transport_errors_name_their_kind() {
+        let error =
+            ActionError::transport("connection refused").with_details(json!({ "kind": "connect" }));
+        let view = describe_error(&error);
+        assert_eq!(view.title, "Request failed (connection)");
+        assert_eq!(view.lines, ["connection refused"]);
+        assert_eq!(
+            error_summary(&error),
+            "Request failed (connection): connection refused"
+        );
+    }
+
+    #[test]
+    fn detects_json_and_pretty_prints() {
+        let header = |v: &str| Header {
+            name: "Content-Type".into(),
+            value: v.into(),
+        };
+        assert!(is_json_content_type(&[header(
+            "application/json; charset=utf-8"
+        )]));
+        assert!(is_json_content_type(&[header("application/problem+json")]));
+        assert!(!is_json_content_type(&[header("text/html")]));
+        assert!(!is_json_content_type(&[]));
+        assert_eq!(
+            pretty_json(r#"{"a":1}"#).as_deref(),
+            Some("{\n  \"a\": 1\n}")
+        );
+        assert_eq!(pretty_json("nope"), None);
+    }
+}

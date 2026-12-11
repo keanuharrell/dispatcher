@@ -1,14 +1,18 @@
 //! The response viewer: status line, then Pretty / Raw / Headers tabs.
 
+use dispatcher_core::actions::ResponseView;
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Window, div,
-    px, relative,
+    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    Styled as _, Task, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 
 use crate::{
-    model::{Response, format_size},
+    present::{self, ErrorView, StatusClass},
     ui::{self, ActiveTheme as _, Editor, EditorState, Sizable as _, StyledExt as _, Tab, TabBar},
 };
+
+/// The most body bytes the viewer asks `response.get` for.
+pub const MAX_BODY_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResponseTab {
@@ -29,11 +33,16 @@ impl ResponseTab {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ResponseState {
     Empty,
     Loading,
-    Ready(Response),
+    Ready {
+        response: Box<ResponseView>,
+        /// The body is JSON, so Pretty shows it formatted.
+        json: bool,
+    },
+    Failed(ErrorView),
 }
 
 pub struct ResponseViewer {
@@ -41,6 +50,7 @@ pub struct ResponseViewer {
     pretty: Entity<EditorState>,
     raw: Entity<EditorState>,
     active_tab: ResponseTab,
+    _format_task: Option<Task<()>>,
 }
 
 impl ResponseViewer {
@@ -52,6 +62,7 @@ impl ResponseViewer {
             pretty,
             raw,
             active_tab: ResponseTab::Pretty,
+            _format_task: None,
         }
     }
 
@@ -60,22 +71,59 @@ impl ResponseViewer {
         &self.state
     }
 
+    /// The id of the response on screen, if any.
+    pub fn response_id(&self) -> Option<String> {
+        match &self.state {
+            ResponseState::Ready { response, .. } => Some(response.id.to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.state = ResponseState::Empty;
+        self._format_task = None;
+        cx.notify();
+    }
+
     pub fn set_loading(&mut self, cx: &mut Context<Self>) {
         self.state = ResponseState::Loading;
         cx.notify();
     }
 
+    pub fn set_error(&mut self, error: ErrorView, cx: &mut Context<Self>) {
+        self.state = ResponseState::Failed(error);
+        cx.notify();
+    }
+
+    /// Shows `response`. JSON is formatted on the background executor, so a
+    /// big body never stalls the UI; Raw shows the text at once.
     pub fn set_response(
         &mut self,
-        response: Response,
+        response: ResponseView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let body = response.body.clone();
-        self.pretty
+        let body = response.body.clone().unwrap_or_default();
+        let json = present::is_json_content_type(&response.headers);
+        self.raw
             .update(cx, |s, cx| s.set_value(body.clone(), window, cx));
-        self.raw.update(cx, |s, cx| s.set_value(body, window, cx));
-        self.state = ResponseState::Ready(response);
+        self.pretty.update(cx, |s, cx| s.set_value("", window, cx));
+        self._format_task = json.then(|| {
+            let format =
+                cx.background_spawn(async move { present::pretty_json(&body).unwrap_or(body) });
+            cx.spawn_in(window, async move |this, cx| {
+                let pretty = format.await;
+                this.update_in(cx, |this, window, cx| {
+                    this.pretty
+                        .update(cx, |s, cx| s.set_value(pretty, window, cx));
+                })
+                .ok();
+            })
+        });
+        self.state = ResponseState::Ready {
+            response: Box::new(response),
+            json,
+        };
         cx.notify();
     }
 
@@ -94,54 +142,77 @@ impl ResponseViewer {
         match &self.state {
             ResponseState::Empty => row.child(div().text_color(muted).child("Not sent yet")),
             ResponseState::Loading => row.child(div().text_color(muted).child("Sending…")),
-            ResponseState::Ready(r) => row
+            ResponseState::Failed(error) => row.child(
+                div()
+                    .font_semibold()
+                    .text_color(theme.danger)
+                    .child(error.title.clone()),
+            ),
+            ResponseState::Ready { response: r, .. } => row
                 .child(
                     div()
                         .font_semibold()
-                        .text_color(ui::status_color(r.status_class(), cx))
-                        .child(format!("{} {}", r.status, r.status_text)),
+                        .text_color(ui::status_color(StatusClass::of(r.status), cx))
+                        .child(r.status.to_string()),
                 )
                 .child(
                     div()
                         .text_color(muted)
-                        .child(format!("{} ms", r.elapsed_ms)),
+                        .child(present::format_duration(r.timing.total_ms)),
                 )
-                .child(div().text_color(muted).child(format_size(r.size_bytes()))),
+                .child(
+                    div()
+                        .text_color(muted)
+                        .child(present::format_size(r.body_size)),
+                )
+                .child(div().text_color(muted).child(r.http_version.clone())),
         }
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let response = match &self.state {
-            ResponseState::Ready(r) => r,
-            ResponseState::Empty | ResponseState::Loading => {
-                let hint = if self.state == ResponseState::Loading {
-                    "Waiting for the response…"
-                } else {
-                    send_hint()
-                };
-                return div()
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let centered = |text: String| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(muted)
+                .child(text)
+                .into_any_element()
+        };
+        let (response, json) = match &self.state {
+            ResponseState::Ready { response, json } => (response, *json),
+            ResponseState::Loading => return centered("Waiting for the response…".into()),
+            ResponseState::Empty => return centered(send_hint().into()),
+            ResponseState::Failed(error) => {
+                return ui::v_flex()
                     .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .p_4()
+                    .gap_1()
                     .text_sm()
-                    .text_color(muted)
-                    .child(hint)
+                    .child(
+                        div()
+                            .font_semibold()
+                            .text_color(theme.danger)
+                            .child(error.title.clone()),
+                    )
+                    .children(error.lines.iter().map(|line| div().child(line.clone())))
                     .into_any_element();
             }
         };
-        match self.active_tab {
-            ResponseTab::Pretty => div()
+        let editor = |state: &Entity<EditorState>| {
+            div()
                 .size_full()
                 .p_2()
-                .child(Editor::new(&self.pretty).readonly(true).h(relative(1.)))
-                .into_any_element(),
-            ResponseTab::Raw => div()
-                .size_full()
-                .p_2()
-                .child(Editor::new(&self.raw).readonly(true).h(relative(1.)))
-                .into_any_element(),
+                .child(Editor::new(state).readonly(true).h(relative(1.)))
+                .into_any_element()
+        };
+        let content = match self.active_tab {
+            ResponseTab::Pretty if json => editor(&self.pretty),
+            ResponseTab::Pretty | ResponseTab::Raw => editor(&self.raw),
             ResponseTab::Headers => ui::v_flex()
                 .size_full()
                 .p_3()
@@ -152,15 +223,34 @@ impl ResponseViewer {
                         .gap_3()
                         .child(
                             div()
-                                .w(px(180.))
+                                .w(px(220.))
                                 .flex_none()
                                 .text_color(muted)
-                                .child(h.key.clone()),
+                                .child(h.name.clone()),
                         )
                         .child(div().flex_1().truncate().child(h.value.clone()))
                 }))
                 .into_any_element(),
-        }
+        };
+        let truncated = response.body_truncated && self.active_tab != ResponseTab::Headers;
+        ui::v_flex()
+            .size_full()
+            .when(truncated, |d| {
+                d.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_xs()
+                        .bg(theme.warning.opacity(0.15))
+                        .child(format!(
+                            "Body truncated: showing the first {} of {}.",
+                            present::format_size(MAX_BODY_BYTES),
+                            present::format_size(response.body_size)
+                        )),
+                )
+            })
+            .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
     }
 }
 
