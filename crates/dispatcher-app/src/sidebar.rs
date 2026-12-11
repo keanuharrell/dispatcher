@@ -1,41 +1,44 @@
-//! The workspace tree: folders and requests with method badges.
+//! The workspace tree: folders and requests with method badges, from the
+//! `tree` that `workspace.open` returns.
 
 use std::{collections::HashMap, rc::Rc};
 
+use dispatcher_core::TreeNode;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Window, div, px,
 };
 
 use crate::{
-    model::{Method, Node},
+    present,
     ui::{
-        self, ActiveTheme as _, IconName, ListItem, Sizable as _, StyledExt as _, TreeItem,
-        TreeState,
+        self, ActiveTheme as _, Button, ButtonVariants as _, IconName, ListItem, Sizable as _,
+        StyledExt as _, TreeItem, TreeState,
     },
 };
 
-/// Emitted when the user selects a request (by click or keyboard).
+/// What the sidebar asks of the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
+    /// The user selected a request (by click or keyboard).
     RequestSelected(SharedString),
+    /// The user pressed "New request".
+    NewRequest,
 }
 
 pub struct Sidebar {
     workspace_name: SharedString,
     tree: Entity<TreeState>,
     /// The method of each request row, by tree item id. Folders are absent.
-    methods: Rc<HashMap<SharedString, Method>>,
+    methods: Rc<HashMap<SharedString, String>>,
     selected: Option<SharedString>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(workspace_name: &str, nodes: &[Node], cx: &mut Context<Self>) -> Self {
-        let mut methods = HashMap::new();
-        let items = tree_items(nodes, &mut methods);
-        let tree = cx.new(|cx| TreeState::new(cx).items(items));
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let tree = cx.new(|cx| TreeState::new(cx));
         // TreeState has no selection event; it notifies on every change, so
         // compare against the last selection we reported.
         cx.observe(&tree, |this: &mut Self, tree, cx| {
@@ -49,11 +52,29 @@ impl Sidebar {
         })
         .detach();
         Self {
-            workspace_name: workspace_name.to_owned().into(),
+            workspace_name: "No workspace".into(),
             tree,
-            methods: Rc::new(methods),
+            methods: Rc::new(HashMap::new()),
             selected: None,
         }
+    }
+
+    /// Replaces the tree, keeping the selection if the request still exists.
+    pub fn set_tree(&mut self, workspace_name: &str, nodes: &[TreeNode], cx: &mut Context<Self>) {
+        let mut methods = HashMap::new();
+        let items = tree_items(nodes, &mut methods);
+        let keep = self.selected.clone().filter(|id| methods.contains_key(id));
+        self.workspace_name = workspace_name.to_owned().into();
+        self.methods = Rc::new(methods);
+        // Set before the tree notifies, so re-selecting the same row is not
+        // reported as a new selection.
+        self.selected.clone_from(&keep);
+        self.tree.update(cx, |tree, cx| {
+            tree.set_items(items, cx);
+            let ix = keep.as_ref().and_then(|id| tree.index_of(id));
+            tree.set_selected_index(ix, cx);
+        });
+        cx.notify();
     }
 
     /// Selects the request with `id`, as if the user had clicked it.
@@ -65,35 +86,44 @@ impl Sidebar {
     }
 
     #[cfg(test)]
-    pub fn selected(&self) -> Option<&SharedString> {
-        self.selected.as_ref()
+    pub fn request_ids(&self) -> Vec<SharedString> {
+        let mut ids: Vec<_> = self.methods.keys().cloned().collect();
+        ids.sort();
+        ids
     }
 }
 
-fn tree_items(nodes: &[Node], methods: &mut HashMap<SharedString, Method>) -> Vec<TreeItem> {
+fn tree_items(nodes: &[TreeNode], methods: &mut HashMap<SharedString, String>) -> Vec<TreeItem> {
     nodes
         .iter()
         .map(|node| match node {
-            Node::Folder { id, name, children } => TreeItem::new(id.clone(), name.clone())
+            // Folder ids get a prefix that request ids can't contain, so a
+            // folder and a request never share an id.
+            TreeNode::Folder {
+                name,
+                path,
+                children,
+            } => TreeItem::new(format!("dir:{path}"), name.clone())
                 .expanded(true)
                 .children(tree_items(children, methods)),
-            Node::Request(r) => {
-                methods.insert(r.id.clone().into(), r.method);
-                TreeItem::new(r.id.clone(), r.name.clone())
+            TreeNode::Request { id, name, method } => {
+                let id: SharedString = id.to_string().into();
+                methods.insert(id.clone(), method.as_str().to_owned());
+                TreeItem::new(id, name.clone())
             }
         })
         .collect()
 }
 
-fn method_badge(method: Method, cx: &App) -> impl IntoElement {
+fn method_badge(method: &str, cx: &App) -> impl IntoElement {
     div()
         .w(px(40.))
         .flex_none()
         .whitespace_nowrap()
         .text_xs()
         .font_semibold()
-        .text_color(ui::badge_color(method.badge_tone(), cx))
-        .child(method.badge_label())
+        .text_color(ui::badge_color(present::badge_tone(method), cx))
+        .child(present::badge_label(method).to_owned())
 }
 
 impl Render for Sidebar {
@@ -107,7 +137,8 @@ impl Render for Sidebar {
             .child(
                 ui::h_flex()
                     .h(px(36.))
-                    .px_3()
+                    .pl_3()
+                    .pr_1()
                     .gap_2()
                     .flex_none()
                     .border_b_1()
@@ -115,9 +146,21 @@ impl Render for Sidebar {
                     .child(ui::Icon::new(IconName::LayoutDashboard).small())
                     .child(
                         div()
+                            .flex_1()
+                            .truncate()
                             .text_sm()
                             .font_semibold()
                             .child(self.workspace_name.clone()),
+                    )
+                    .child(
+                        Button::new("new-request")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip("New request")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(SidebarEvent::NewRequest);
+                            })),
                     ),
             )
             .child(div().flex_1().min_h_0().p_1().child(ui::tree(
@@ -125,7 +168,7 @@ impl Render for Sidebar {
                 move |ix, entry, _selected, _window, cx| {
                     let item = entry.item();
                     let leading = match methods.get(&item.id) {
-                        Some(method) => method_badge(*method, cx).into_any_element(),
+                        Some(method) => method_badge(method, cx).into_any_element(),
                         None => ui::Icon::new(if entry.is_expanded() {
                             IconName::FolderOpen
                         } else {

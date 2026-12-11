@@ -1583,10 +1583,20 @@ dependencies = [
 name = "dispatcher-app"
 version = "0.1.0"
 dependencies = [
+ "dirs",
+ "dispatcher-core",
+ "dispatcher-host",
+ "dispatcher-protocol",
+ "futures",
  "gpui",
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

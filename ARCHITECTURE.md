@@ -829,21 +829,68 @@ pub trait Transport: Send + Sync {
     MB.
   - It ships breaking releases weekly, so all use of it stays inside
     `dispatcher-app/src/ui/`, which keeps the blast radius small.
+- **Backend.** `DispatcherApp` holds an `Api`: an `Arc<dyn Backend>` plus the
+  window's `Caller::Ui`. At startup the app connects to the daemon socket
+  (`default_socket_path()`, client kind `ui`, 800 ms budget, on a small
+  tokio runtime of its own that drives the client). If no daemon answers it
+  falls back to an embedded `Host` with keychain secrets. It doesn't spawn
+  the daemon yet. A status bar shows `daemon` or `embedded`.
+  - The UI never mutates state itself: every change is an `Invocation`
+    through the backend.
+- **Startup workspace.** The first CLI argument, else `DISPATCHER_WORKSPACE`,
+  else the last opened workspace (remembered in
+  `<config dir>/dispatcher/app.json`), else an empty state with an
+  "Open Workspace…" button (native directory prompt). The startup workspace
+  and its first request are read before the event loop starts, so the first
+  frame shows them.
 - **Structure.**
-  - `DispatcherApp` (root): holds the `Host` handle and the open workspace
-    snapshot, and subscribes to the host event bus.
-  - `Sidebar`: the workspace tree, virtualized.
-  - `RequestEditor`: method select, URL input, and tabs for query, headers,
-    body and settings. Edits are debounced into `request.update` calls.
-  - `ResponseViewer`: status, timing and size; tabs for Pretty (JSON editor,
-    read-only, folding), Raw (virtualized lines) and Headers.
-  - `CommandPalette`: lists `host.registry().specs()` plus UI actions, with a
-    fuzzy filter. If the chosen action needs input the UI can't infer, it opens
-    a small JSON-schema-driven form, or a JSON input as the M1 fallback.
-- **Keymap.** Defaults are defined in code as `KeyBinding`s. A user keymap JSON
-  file in the platform config directory loads in M2.
+  - `DispatcherApp` (root): the backend handle, the open workspace summary,
+    the environment select, the send in flight. It subscribes to backend
+    events:
+    - `RequestChanged` for the open workspace refreshes the tree
+      (`workspace.open` again, coalesced) and tells the editor;
+    - `ResponseReceived` for the open request (sent by the CLI, an agent,
+      another window) loads it into the viewer.
+  - `Sidebar`: the tree `workspace.open` returns, virtualized, with a
+    "New request" button (`request.create`).
+  - `RequestEditor`: method select, URL input, and tabs for query, headers
+    (rows with enable checkboxes) and body (none / json / text / form).
+    - Edits are debounced (400 ms) into `request.update`: a `RequestPatch`
+      diffed against the last saved request (lists replaced whole) with
+      `expected_revision`. The returned revision is kept.
+    - A `conflict` reloads the request and shows "Request changed on disk;
+      reloaded".
+    - An external change never clobbers unsaved typing: while an edit is
+      pending or a save is in flight, the reload waits until the save
+      completes. A reload whose revision equals the editor's is a no-op, so
+      the editor's own saves don't reset the inputs.
+    - Sending while a save is pending passes the unsaved patch as
+      `overrides`.
+  - `ResponseViewer`: status, time and size; tabs for Pretty (JSON
+    formatted on the background executor, shown in a read-only JSON editor;
+    non-JSON bodies show the raw text), Raw and Headers. `response.get` is
+    called with `body: "text"` and `max_bytes` 2 MiB; a truncated body shows
+    a notice. Send errors are rendered readably (missing variables by name,
+    transport errors by kind).
+  - `CommandPalette`: lists `backend.specs()` (title, id, side effect) plus
+    UI actions (Open Workspace, Toggle Sidebar, Focus URL), with our own
+    fuzzy filter (gpui-component's `Command` with local filtering off). A
+    chosen registry action gets `workspace`, `id` (for `request.*`),
+    `request_id`, `env` and `path` from context. If required fields are
+    still missing it opens a JSON input pre-filled with a skeleton of the
+    schema's required properties. The result or error is a notification.
+- **Keymap.** Defaults are defined in code as `KeyBinding`s: ⌘↵ is
+  `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
+  the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B
+  toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace. A user
+  keymap JSON file in the platform config directory loads in M2.
 - **Large responses.** Pretty-printing and parsing run on the background
-  executor. Bodies over 2 MiB open in the virtualized raw view first.
+  executor. The viewer fetches at most 2 MiB of a body and says when it is
+  truncated.
+- **gpui-component notes.** `InputState::set_value` emits no `Change`
+  event, which is what lets programmatic loads skip the save path.
+  Notifications and dialogs need the window to be wrapped in `Root`, tests
+  included.
 
 ## 8. CLI
 

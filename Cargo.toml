@@ -14,6 +14,7 @@ publish = false
 [workspace.dependencies]
 # Added as crates start using them.
 base64 = "0.22"
+dirs = "6"
 bytes = "1"
 form_urlencoded = "1.2"
 futures = "0.3"

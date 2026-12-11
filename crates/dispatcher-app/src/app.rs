@@ -1,34 +1,105 @@
 //! The root entity, window setup and action handlers.
+//!
+//! `DispatcherApp` holds the backend handle ([`Api`]) and the open workspace
+//! snapshot, and listens to backend events so changes made elsewhere (the
+//! CLI, agents, other windows) show up live (ARCHITECTURE.md §7).
 
-use std::time::Duration;
+use std::{path::PathBuf, rc::Rc};
 
+use dispatcher_core::{
+    RequestId, TreeNode,
+    action::{ActionError, ActionSpec, CancellationToken},
+    actions::{
+        CreateRequestOutput, OpenWorkspaceOutput, RequestOutput, ResponseView, SendRequestOutput,
+        WorkspaceSummary,
+    },
+    events::Event,
+};
+use futures::StreamExt as _;
 use gpui::{
     App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, QuitMode, Render, Styled as _, TaskExt as _, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, px, size,
+    IntoElement, ParentElement as _, PathPromptOptions, QuitMode, Render, SharedString,
+    Styled as _, Task, TaskExt as _, TitlebarOptions, Window, WindowBounds, WindowOptions, div,
+    prelude::FluentBuilder as _, px, size,
 };
+use serde_json::{Value, json};
 
 use crate::{
-    actions::{self, APP_CONTEXT, FocusUrl, OpenCommandPalette, SendRequest, ToggleSidebar},
-    model::{self, Node},
-    request_editor::RequestEditor,
-    response_viewer::ResponseViewer,
+    actions::{
+        self, APP_CONTEXT, CancelSend, FocusUrl, Invoke, OpenCommandPalette, OpenWorkspace,
+        ToggleSidebar,
+    },
+    api::{Api, decode},
+    config,
+    palette::{self, InputContext, Palette, PaletteChosen, PaletteCommand, UiCommand},
+    present,
+    request_editor::{EditorEvent, RequestEditor},
+    response_viewer::{MAX_BODY_BYTES, ResponseViewer},
     sidebar::{Sidebar, SidebarEvent},
-    ui::{self, ActiveTheme as _},
+    ui::{
+        self, ActiveTheme as _, Button, ButtonVariants as _, IconName, NoticeKind, Select,
+        SelectState, Sizable as _,
+    },
 };
-
-/// How long the fake transport takes to "answer", to exercise the async path.
-pub const FAKE_LATENCY: Duration = Duration::from_millis(300);
 
 /// Starts the app and opens the main window. Returns when the app quits.
 pub fn run() {
+    let api = match Api::connect(&format!("app-{}", std::process::id())) {
+        Ok(api) => api,
+        Err(e) => {
+            eprintln!("dispatcher: {e}");
+            std::process::exit(1);
+        }
+    };
+    // Opening the startup workspace before the event loop starts lets the
+    // first frame show it; GPUI's foreground executor isn't running yet, so
+    // nothing is blocked.
+    let preloaded = initial_workspace().map(|path| preload(&api, path));
     gpui_platform::application()
         .with_assets(ui::assets())
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(|cx: &mut App| {
+        .run(move |cx: &mut App| {
             init(cx);
-            open_main_window(cx);
+            open_main_window(api, preloaded, cx);
         });
+}
+
+/// The workspace to open at startup: the first argument, else
+/// `DISPATCHER_WORKSPACE`, else the last one opened.
+fn initial_workspace() -> Option<PathBuf> {
+    std::env::args_os()
+        .nth(1)
+        .or_else(|| std::env::var_os("DISPATCHER_WORKSPACE"))
+        .map(PathBuf::from)
+        .or_else(config::last_workspace)
+        .map(|path| std::path::absolute(&path).unwrap_or(path))
+}
+
+/// The startup workspace, read before the window opens.
+// Built once at startup; its size is irrelevant.
+#[allow(clippy::large_enum_variant)]
+pub enum Preloaded {
+    Opened {
+        workspace: OpenWorkspaceOutput,
+        first: Option<(RequestId, RequestOutput)>,
+    },
+    /// Opening failed; the window retries and reports the error.
+    Failed(PathBuf),
+}
+
+fn preload(api: &Api, path: PathBuf) -> Preloaded {
+    let open = api.call::<OpenWorkspaceOutput>("workspace.open", json!({ "path": path }));
+    let Ok(workspace) = futures::executor::block_on(open) else {
+        return Preloaded::Failed(path);
+    };
+    let first = first_request(&workspace.tree).cloned().and_then(|id| {
+        let get = api.call::<RequestOutput>(
+            "request.get",
+            json!({ "workspace": workspace.workspace.id, "id": id }),
+        );
+        futures::executor::block_on(get).ok().map(|out| (id, out))
+    });
+    Preloaded::Opened { workspace, first }
 }
 
 /// Registers the widget library, theme and keymap.
@@ -37,7 +108,7 @@ pub fn init(cx: &mut App) {
     actions::bind_keys(cx);
 }
 
-fn open_main_window(cx: &mut App) {
+fn open_main_window(api: Api, preloaded: Option<Preloaded>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -49,7 +120,17 @@ fn open_main_window(cx: &mut App) {
         ..Default::default()
     };
     cx.open_window(options, |window, cx| {
-        let app = cx.new(|cx| DispatcherApp::new(window, cx));
+        let app = cx.new(|cx| {
+            let mut app = DispatcherApp::new(api, true, window, cx);
+            match preloaded {
+                Some(Preloaded::Opened { workspace, first }) => {
+                    app.show_workspace(workspace, first, window, cx);
+                }
+                Some(Preloaded::Failed(path)) => app.open_workspace(path, window, cx),
+                None => {}
+            }
+            app
+        });
         let focus = app.read(cx).focus_handle.clone();
         focus.focus(window, cx);
         ui::root(app, window, cx)
@@ -57,38 +138,277 @@ fn open_main_window(cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
+/// A send in flight.
+struct Sending {
+    cancel: CancellationToken,
+    _task: Task<()>,
+}
+
 pub struct DispatcherApp {
     focus_handle: FocusHandle,
-    workspace: Vec<Node>,
+    api: Api,
+    /// Write the last opened workspace to the app config (off in tests).
+    remember: bool,
+    workspace: Option<WorkspaceSummary>,
     pub(crate) sidebar: Entity<Sidebar>,
     pub(crate) request_editor: Entity<RequestEditor>,
     pub(crate) response_viewer: Entity<ResponseViewer>,
+    env: Entity<SelectState<Vec<SharedString>>>,
     sidebar_visible: bool,
+    sending: Option<Sending>,
+    specs: Option<Vec<ActionSpec>>,
+    /// A tree refresh is in flight; `refresh_again` asks for one more.
+    refreshing: bool,
+    refresh_again: bool,
+    /// Every notification shown, for tests.
+    pub(crate) notices: Vec<String>,
+    tasks: Vec<Task<()>>,
+    _events: Task<()>,
 }
 
 impl DispatcherApp {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let workspace = model::fake_workspace();
-        let sidebar = cx.new(|cx| Sidebar::new("Acme API", &workspace, cx));
-        let request_editor = cx.new(|cx| RequestEditor::new(window, cx));
+    pub fn new(api: Api, remember: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sidebar = cx.new(Sidebar::new);
+        let request_editor = cx.new(|cx| RequestEditor::new(api.clone(), window, cx));
         let response_viewer = cx.new(|cx| ResponseViewer::new(window, cx));
+        let env = ui::string_select(Vec::new(), None, window, cx);
         cx.subscribe_in(&sidebar, window, Self::on_sidebar_event)
             .detach();
+        cx.subscribe_in(
+            &request_editor,
+            window,
+            |this, _, event: &EditorEvent, window, cx| {
+                let EditorEvent::Notify(message) = event;
+                this.notify(NoticeKind::Warning, message.clone(), window, cx);
+            },
+        )
+        .detach();
 
-        let this = Self {
+        let events = Self::listen(api.clone(), window, cx);
+        let specs = api.specs();
+        let load_specs = cx.spawn(async move |this, cx| {
+            if let Ok(specs) = specs.await {
+                this.update(cx, |this, _| this.specs = Some(specs)).ok();
+            }
+        });
+        Self {
             focus_handle: cx.focus_handle(),
-            workspace,
+            api,
+            remember,
+            workspace: None,
             sidebar,
             request_editor,
             response_viewer,
+            env,
             sidebar_visible: true,
-        };
-        // Start with the first request open rather than an empty editor.
-        if let Some(first) = model::requests(&this.workspace).first() {
-            let id = first.id.clone();
-            this.sidebar.update(cx, |s, cx| s.select(&id, cx));
+            sending: None,
+            specs: None,
+            refreshing: false,
+            refresh_again: false,
+            notices: Vec::new(),
+            tasks: vec![load_specs],
+            _events: events,
         }
-        this
+    }
+
+    /// Forwards backend events into the app until the window closes.
+    fn listen(api: Api, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        let subscribe = api.subscribe();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut stream = match subscribe.await {
+                Ok(stream) => stream,
+                Err(e) => {
+                    eprintln!("dispatcher: cannot subscribe to events: {}", e.message);
+                    return;
+                }
+            };
+            while let Some(item) = stream.next().await {
+                let alive = this.update_in(cx, |this, window, cx| match item {
+                    Ok(event) => this.on_backend_event(event, window, cx),
+                    // Events were dropped: resync what they would have told us.
+                    Err(_) => {
+                        this.refresh_tree(window, cx);
+                        this.request_editor
+                            .update(cx, |e, cx| e.external_change(window, cx));
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn on_backend_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        let open_ws = self.workspace.as_ref().map(|w| w.id.as_str());
+        match event {
+            Event::RequestChanged { workspace_id, id }
+                if Some(workspace_id.as_str()) == open_ws =>
+            {
+                self.refresh_tree(window, cx);
+                if self.selected_request(cx).as_deref() == Some(id.as_str()) {
+                    self.request_editor
+                        .update(cx, |e, cx| e.external_change(window, cx));
+                }
+            }
+            Event::ResponseReceived {
+                workspace_id,
+                request_id,
+                response_id,
+            } if Some(workspace_id.as_str()) == open_ws
+                && self.selected_request(cx).as_deref() == Some(request_id.as_str())
+                // Our own send shows its response itself.
+                && self.sending.is_none() =>
+            {
+                let shown = self.response_viewer.read(cx).response_id();
+                if shown.as_deref() != Some(response_id.as_str()) {
+                    self.load_response(json!({ "response_id": response_id }), window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn notify(
+        &mut self,
+        kind: NoticeKind,
+        message: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        ui::notify(window, kind, message.clone(), cx);
+        self.notices.push(message);
+    }
+
+    /// The request open in the editor.
+    fn selected_request(&self, cx: &App) -> Option<String> {
+        self.request_editor
+            .read(cx)
+            .request_id()
+            .map(ToString::to_string)
+    }
+
+    fn selected_env(&self, cx: &App) -> Option<String> {
+        self.env.read(cx).selected_value().map(ToString::to_string)
+    }
+
+    fn input_context(&self, cx: &App) -> InputContext {
+        InputContext {
+            workspace: self.workspace.as_ref().map(|w| w.id.clone()),
+            workspace_root: self.workspace.as_ref().map(|w| w.root.clone()),
+            request_id: self.selected_request(cx),
+            env: self.selected_env(cx),
+        }
+    }
+
+    // ---- Workspace -------------------------------------------------------
+
+    pub fn open_workspace(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self
+            .api
+            .call::<OpenWorkspaceOutput>("workspace.open", json!({ "path": path }));
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = open.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(out) => this.show_workspace(out, None, window, cx),
+                Err(e) => {
+                    let message = format!(
+                        "Cannot open {}: {}",
+                        path.display(),
+                        present::error_summary(&e)
+                    );
+                    this.notify(NoticeKind::Error, message, window, cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.push(task);
+    }
+
+    /// Shows an opened workspace. `first`, when given, is the first request
+    /// already read, shown at once instead of after a `request.get`.
+    fn show_workspace(
+        &mut self,
+        out: OpenWorkspaceOutput,
+        first: Option<(RequestId, RequestOutput)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let summary = out.workspace;
+        let same = self.workspace.as_ref().is_some_and(|w| w.id == summary.id);
+        if self.remember {
+            config::remember_workspace(std::path::Path::new(&summary.root));
+        }
+        if !summary.diagnostics.is_empty() {
+            let n = summary.diagnostics.len();
+            let message =
+                format!("{n} file(s) in the workspace could not be loaded and were skipped");
+            self.notify(NoticeKind::Warning, message, window, cx);
+        }
+        let envs: Vec<SharedString> = summary
+            .environments
+            .iter()
+            .map(|e| SharedString::from(e.key.clone()))
+            .collect();
+        let selected = summary
+            .default_environment
+            .as_ref()
+            .and_then(|d| summary.environments.iter().position(|e| &e.key == d))
+            .or(if envs.is_empty() { None } else { Some(0) });
+        self.env = ui::string_select(envs, selected, window, cx);
+        self.sidebar
+            .update(cx, |s, cx| s.set_tree(&summary.name, &out.tree, cx));
+        self.workspace = Some(summary);
+        if !same {
+            self.request_editor.update(cx, |e, cx| e.clear(window, cx));
+            self.response_viewer.update(cx, |v, cx| v.clear(cx));
+            let workspace_id = self
+                .workspace
+                .as_ref()
+                .map(|w| w.id.clone())
+                .unwrap_or_default();
+            if let Some((id, request)) = first {
+                self.request_editor
+                    .update(cx, |e, cx| e.show(workspace_id, id, request, window, cx));
+            }
+            if let Some(first) = first_request(&out.tree) {
+                let first = first.to_string();
+                self.sidebar.update(cx, |s, cx| s.select(&first, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    /// Re-reads the tree (`workspace.open` on an open workspace is cheap).
+    /// Refreshes requested while one runs are coalesced into one more.
+    fn refresh_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        if self.refreshing {
+            self.refresh_again = true;
+            return;
+        }
+        self.refreshing = true;
+        let open = self
+            .api
+            .call::<OpenWorkspaceOutput>("workspace.open", json!({ "path": root }));
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = open.await;
+            this.update_in(cx, |this, window, cx| {
+                this.refreshing = false;
+                if let Ok(out) = result {
+                    this.sidebar
+                        .update(cx, |s, cx| s.set_tree(&out.workspace.name, &out.tree, cx));
+                }
+                if std::mem::take(&mut this.refresh_again) {
+                    this.refresh_tree(window, cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.retain(|t| !t.is_ready());
+        self.tasks.push(task);
     }
 
     fn on_sidebar_event(
@@ -100,27 +420,304 @@ impl DispatcherApp {
     ) {
         match event {
             SidebarEvent::RequestSelected(id) => self.open_request(id, window, cx),
+            SidebarEvent::NewRequest => self.new_request(window, cx),
         }
     }
 
     pub fn open_request(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(request) = model::find_request(&self.workspace, id) {
-            self.request_editor
-                .update(cx, |editor, cx| editor.load(request, window, cx));
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
+            return;
+        };
+        if self.selected_request(cx).as_deref() != Some(id) {
+            self.response_viewer.update(cx, |v, cx| v.clear(cx));
+            // Show the last response this request got, if any.
+            self.load_response(
+                json!({ "workspace": workspace, "request_id": id }),
+                window,
+                cx,
+            );
+        }
+        self.request_editor
+            .update(cx, |e, cx| e.open(&workspace, id, window, cx));
+    }
+
+    fn new_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
+            return;
+        };
+        let folder = self
+            .selected_request(cx)
+            .and_then(|id| RequestId::new(id).ok())
+            .and_then(|id| id.folder().map(str::to_owned));
+        let create = self.api.call::<CreateRequestOutput>(
+            "request.create",
+            json!({ "workspace": workspace, "folder": folder, "name": "New request" }),
+        );
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = create.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(out) => {
+                    let id = out.id.to_string();
+                    this.refresh_tree_then_select(id, window, cx);
+                }
+                Err(e) => this.notify(NoticeKind::Error, present::error_summary(&e), window, cx),
+            })
+            .ok();
+        });
+        self.tasks.push(task);
+    }
+
+    fn refresh_tree_then_select(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.workspace.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let open = self
+            .api
+            .call::<OpenWorkspaceOutput>("workspace.open", json!({ "path": root }));
+        let task = cx.spawn_in(window, async move |this, cx| {
+            if let Ok(out) = open.await {
+                this.update_in(cx, |this, window, cx| {
+                    this.sidebar.update(cx, |s, cx| {
+                        s.set_tree(&out.workspace.name, &out.tree, cx);
+                        s.select(&id, cx);
+                    });
+                    this.request_editor
+                        .read(cx)
+                        .url_focus_handle(cx)
+                        .focus(window, cx);
+                })
+                .ok();
+            }
+        });
+        self.tasks.push(task);
+    }
+
+    // ---- Send ------------------------------------------------------------
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending.is_some() {
+            return;
+        }
+        let (Some(workspace), Some(id)) = (
+            self.workspace.as_ref().map(|w| w.id.clone()),
+            self.selected_request(cx),
+        ) else {
+            self.notify(
+                NoticeKind::Info,
+                "Select a request to send".into(),
+                window,
+                cx,
+            );
+            return;
+        };
+        let mut input = json!({ "workspace": workspace, "id": id });
+        if let Some(env) = self.selected_env(cx) {
+            input["env"] = Value::String(env);
+        }
+        // Typing that the debounced save hasn't stored yet still goes out.
+        if let Some(patch) = self.request_editor.read(cx).unsaved_patch(cx) {
+            input["overrides"] = serde_json::to_value(patch).unwrap_or(Value::Null);
+        }
+        let cancel = CancellationToken::new();
+        let send = self
+            .api
+            .invoke_cancellable("request.send", input, cancel.clone());
+        let api = self.api.clone();
+        self.response_viewer.update(cx, |v, cx| v.set_loading(cx));
+        self.request_editor
+            .update(cx, |e, cx| e.set_sending(true, cx));
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result: Result<ResponseView, ActionError> = async {
+                let sent: SendRequestOutput = decode(send.await?)?;
+                api.call(
+                    "response.get",
+                    json!({
+                        "response_id": sent.response_id,
+                        "workspace": workspace,
+                        "body": "text",
+                        "max_bytes": MAX_BODY_BYTES,
+                    }),
+                )
+                .await
+            }
+            .await;
+            this.update_in(cx, |this, window, cx| {
+                this.sending = None;
+                this.request_editor
+                    .update(cx, |e, cx| e.set_sending(false, cx));
+                this.response_viewer.update(cx, |v, cx| match result {
+                    Ok(response) => v.set_response(response, window, cx),
+                    Err(e) => v.set_error(present::describe_error(&e), cx),
+                });
+            })
+            .ok();
+        });
+        self.sending = Some(Sending {
+            cancel,
+            _task: task,
+        });
+    }
+
+    fn cancel_send(&mut self, _: &CancelSend, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(sending) = &self.sending {
+            sending.cancel.cancel();
         }
     }
 
-    fn send_request(&mut self, _: &SendRequest, window: &mut Window, cx: &mut Context<Self>) {
-        let draft = self.request_editor.read(cx).draft(cx);
-        let viewer = self.response_viewer.clone();
-        viewer.update(cx, |v, cx| v.set_loading(cx));
-        let timer = cx.background_executor().timer(FAKE_LATENCY);
-        cx.spawn_in(window, async move |_, cx| {
-            timer.await;
-            let response = model::fake_response(&draft);
-            viewer.update_in(cx, |v, window, cx| v.set_response(response, window, cx))
-        })
-        .detach_and_log_err(cx);
+    /// Shows the response `response.get` finds for `selector` (a
+    /// `response_id`, or a `request_id` for its latest response).
+    fn load_response(&mut self, selector: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let mut input = selector;
+        input["body"] = json!("text");
+        input["max_bytes"] = json!(MAX_BODY_BYTES);
+        let get = self.api.call::<ResponseView>("response.get", input);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            // No response yet is the normal case for a fresh request.
+            if let Ok(response) = get.await {
+                this.update_in(cx, |this, window, cx| {
+                    this.response_viewer
+                        .update(cx, |v, cx| v.set_response(response, window, cx));
+                })
+                .ok();
+            }
+        });
+        self.tasks.retain(|t| !t.is_ready());
+        self.tasks.push(task);
+    }
+
+    // ---- Registry actions ------------------------------------------------
+
+    fn on_invoke(&mut self, action: &Invoke, window: &mut Window, cx: &mut Context<Self>) {
+        match &action.input {
+            None if action.id == "request.send" => self.send(window, cx),
+            None => self.invoke_from_context(&action.id, window, cx),
+            Some(input) => self.run_action(action.id.clone(), input.clone(), window, cx),
+        }
+    }
+
+    /// Runs `id` with its input filled from context, or asks for the rest
+    /// in a JSON dialog when required fields can't be inferred.
+    fn invoke_from_context(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(spec) = self
+            .specs
+            .as_ref()
+            .and_then(|specs| specs.iter().find(|s| s.id.as_str() == id))
+            .cloned()
+        else {
+            let message = format!("Unknown action {id}");
+            self.notify(NoticeKind::Error, message, window, cx);
+            return;
+        };
+        let inferred = palette::infer_input(id, &spec.input_schema, &self.input_context(cx));
+        if inferred.missing.is_empty() {
+            self.run_action(id.to_owned(), Value::Object(inferred.input), window, cx);
+            return;
+        }
+        let skeleton = palette::skeleton(&spec.input_schema, &inferred);
+        let text = serde_json::to_string_pretty(&skeleton).unwrap_or_else(|_| "{}".into());
+        let editor = ui::json_editor(text, window, cx);
+        let this = cx.weak_entity();
+        let action_id = id.to_owned();
+        let on_run: ui::OnRun = Rc::new(move |text, window, cx| {
+            let action_id = action_id.clone();
+            this.update(cx, |this, cx| match serde_json::from_str::<Value>(&text) {
+                Ok(input) => this.run_action(action_id, input, window, cx),
+                Err(e) => this.notify(NoticeKind::Error, format!("Invalid JSON: {e}"), window, cx),
+            })
+            .ok();
+        });
+        let hint = format!("Fill in {} and run.", inferred.missing.join(", "));
+        ui::open_json_dialog(spec.title.into(), hint.into(), editor, on_run, window, cx);
+    }
+
+    /// Invokes a registry action and reports the outcome as a notification.
+    fn run_action(
+        &mut self,
+        id: String,
+        input: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let call = self.api.invoke(&id, input);
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(output) => {
+                    if id == "workspace.open"
+                        && let Ok(out) = decode::<OpenWorkspaceOutput>(output.clone())
+                    {
+                        this.show_workspace(out, None, window, cx);
+                    }
+                    let message = format!("{id}: {}", summarize(&output));
+                    this.notify(NoticeKind::Success, message, window, cx);
+                }
+                Err(e) => {
+                    let message = format!("{id}: {}", present::error_summary(&e));
+                    this.notify(NoticeKind::Error, message, window, cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.retain(|t| !t.is_ready());
+        self.tasks.push(task);
+    }
+
+    // ---- Palette and UI actions ------------------------------------------
+
+    fn open_command_palette(
+        &mut self,
+        _: &OpenCommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = palette::entries(self.specs.as_deref().unwrap_or_default());
+        let palette = cx.new(|cx| Palette::new(entries, window, cx));
+        cx.subscribe_in(
+            &palette,
+            window,
+            |this, _, PaletteChosen(entry), window, cx| {
+                ui::close_dialog(window, cx);
+                match &entry.command {
+                    PaletteCommand::Registry(id) if id == "request.send" => this.send(window, cx),
+                    PaletteCommand::Registry(id) => this.invoke_from_context(id, window, cx),
+                    PaletteCommand::Ui(UiCommand::ToggleSidebar) => {
+                        this.toggle_sidebar(&ToggleSidebar, window, cx)
+                    }
+                    PaletteCommand::Ui(UiCommand::FocusUrl) => {
+                        this.focus_url(&FocusUrl, window, cx)
+                    }
+                    PaletteCommand::Ui(UiCommand::OpenWorkspace) => {
+                        this.prompt_workspace(&OpenWorkspace, window, cx)
+                    }
+                }
+            },
+        )
+        .detach();
+        let focus = palette.read(cx).state().read(cx).focus_handle(cx);
+        ui::open_view_dialog(palette.into(), focus, window, cx);
+    }
+
+    fn prompt_workspace(&mut self, _: &OpenWorkspace, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open Workspace".into()),
+        });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                this.update_in(cx, |this, window, cx| this.open_workspace(path, window, cx))
+                    .ok();
+            }
+        });
+        self.tasks.push(task);
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
@@ -133,14 +730,122 @@ impl DispatcherApp {
         handle.focus(window, cx);
     }
 
-    fn open_command_palette(
-        &mut self,
-        _: &OpenCommandPalette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Placeholder until the real palette (ARCHITECTURE.md §7) lands.
-        ui::notify(window, "The command palette is coming soon.", cx);
+    // ---- Rendering -------------------------------------------------------
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let has_envs = self
+            .workspace
+            .as_ref()
+            .is_some_and(|w| !w.environments.is_empty());
+        ui::h_flex()
+            .h(px(40.))
+            .px_2()
+            .gap_2()
+            .flex_none()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.title_bar)
+            .child(
+                Button::new("open-workspace")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .label("Open Workspace…")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWorkspace), cx)),
+            )
+            .child(div().flex_1())
+            .when(has_envs, |row| {
+                row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Environment"),
+                )
+                .child(div().w(px(140.)).child(Select::new(&self.env).small()))
+            })
+            .child(
+                Button::new("palette")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Search)
+                    .tooltip("Command palette (⌘K)")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(OpenCommandPalette), cx)
+                    }),
+            )
+    }
+
+    fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mode = self.api.mode();
+        let root = self
+            .workspace
+            .as_ref()
+            .map(|w| w.root.clone())
+            .unwrap_or_else(|| "No workspace".into());
+        ui::h_flex()
+            .h(px(24.))
+            .px_3()
+            .gap_3()
+            .flex_none()
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.title_bar)
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(
+                ui::h_flex()
+                    .gap_1()
+                    .child(div().size(px(6.)).rounded_full().bg(match mode {
+                        crate::api::BackendMode::Daemon => theme.success,
+                        crate::api::BackendMode::Embedded => theme.info,
+                    }))
+                    .child(mode.label()),
+            )
+            .child(div().flex_1().truncate().child(root))
+    }
+
+    fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        ui::v_flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(div().text_lg().child("No workspace open"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Open a directory containing a dispatcher.toml."),
+            )
+            .child(
+                Button::new("empty-open")
+                    .primary()
+                    .label("Open Workspace…")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWorkspace), cx)),
+            )
+    }
+}
+
+/// The first request in the tree, depth first.
+fn first_request(nodes: &[TreeNode]) -> Option<&RequestId> {
+    nodes.iter().find_map(|node| match node {
+        TreeNode::Request { id, .. } => Some(id),
+        TreeNode::Folder { children, .. } => first_request(children),
+    })
+}
+
+/// A short, single-line rendering of an action output for a notification.
+fn summarize(output: &Value) -> String {
+    const MAX: usize = 160;
+    let text = output.to_string();
+    if text.chars().count() > MAX {
+        let cut: String = text.chars().take(MAX).collect();
+        format!("{cut}…")
+    } else {
+        text
     }
 }
 
@@ -152,114 +857,62 @@ impl Focusable for DispatcherApp {
 
 impl Render for DispatcherApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = if self.workspace.is_none() {
+            self.render_empty(cx).into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    ui::h_resizable("main")
+                        .child(
+                            ui::resizable_panel()
+                                .visible(self.sidebar_visible)
+                                .size(px(260.))
+                                .size_range(px(180.)..px(480.))
+                                .child(self.sidebar.clone()),
+                        )
+                        .child(
+                            ui::resizable_panel().child(
+                                ui::v_resizable("editor-response")
+                                    .child(
+                                        ui::resizable_panel()
+                                            .size(px(380.))
+                                            .size_range(px(160.)..px(2000.))
+                                            .child(self.request_editor.clone()),
+                                    )
+                                    .child(
+                                        ui::resizable_panel()
+                                            .size_range(px(120.)..px(2000.))
+                                            .child(self.response_viewer.clone()),
+                                    ),
+                            ),
+                        ),
+                )
+                .into_any_element()
+        };
+        let toolbar = self.render_toolbar(cx).into_any_element();
+        let status_bar = self.render_status_bar(cx).into_any_element();
         let theme = cx.theme();
         ui::v_flex()
             .id("dispatcher-app")
             .key_context(APP_CONTEXT)
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::send_request))
+            .on_action(cx.listener(Self::on_invoke))
+            .on_action(cx.listener(Self::cancel_send))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::focus_url))
             .on_action(cx.listener(Self::open_command_palette))
+            .on_action(cx.listener(Self::prompt_workspace))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
-            .child(
-                ui::h_resizable("main")
-                    .child(
-                        ui::resizable_panel()
-                            .visible(self.sidebar_visible)
-                            .size(px(260.))
-                            .size_range(px(180.)..px(480.))
-                            .child(self.sidebar.clone()),
-                    )
-                    .child(
-                        ui::resizable_panel().child(
-                            ui::v_resizable("editor-response")
-                                .child(
-                                    ui::resizable_panel()
-                                        .size(px(380.))
-                                        .size_range(px(160.)..px(2000.))
-                                        .child(self.request_editor.clone()),
-                                )
-                                .child(
-                                    ui::resizable_panel()
-                                        .size_range(px(120.)..px(2000.))
-                                        .child(self.response_viewer.clone()),
-                                ),
-                        ),
-                    ),
-            )
+            .child(toolbar)
+            .child(body)
+            .child(status_bar)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
-
-    use super::*;
-    use crate::{model::Method, response_viewer::ResponseState};
-
-    fn open_app(cx: &mut TestAppContext) -> (Entity<DispatcherApp>, &mut VisualTestContext) {
-        cx.update(init);
-        let (app, cx) = cx.add_window_view(DispatcherApp::new);
-        cx.run_until_parked();
-        (app, cx)
-    }
-
-    #[gpui::test]
-    fn opens_the_first_request(cx: &mut TestAppContext) {
-        let (app, cx) = open_app(cx);
-        let draft = app.read_with(cx, |app, cx| app.request_editor.read(cx).draft(cx));
-        assert_eq!(draft.id, "users.list");
-        assert_eq!(draft.method, Method::Get);
-        assert_eq!(draft.query.len(), 2);
-    }
-
-    #[gpui::test]
-    fn selecting_a_request_loads_it_into_the_editor(cx: &mut TestAppContext) {
-        let (app, cx) = open_app(cx);
-        let sidebar = app.read_with(cx, |app, _| app.sidebar.clone());
-        sidebar.update(cx, |s, cx| s.select("users.create", cx));
-        cx.run_until_parked();
-
-        let selected = sidebar.read_with(cx, |s, _| s.selected().cloned());
-        assert_eq!(selected.as_deref(), Some("users.create"));
-        let draft = app.read_with(cx, |app, cx| app.request_editor.read(cx).draft(cx));
-        assert_eq!(draft.method, Method::Post);
-        assert_eq!(draft.url, "{{base_url}}/v1/users");
-        assert!(draft.body.contains("Ada Lovelace"));
-        assert!(draft.headers.iter().any(|h| h.key == "Content-Type"));
-    }
-
-    #[gpui::test]
-    fn send_request_fills_the_response_after_the_delay(cx: &mut TestAppContext) {
-        let (app, cx) = open_app(cx);
-        let viewer = app.read_with(cx, |app, _| app.response_viewer.clone());
-        app.update_in(cx, |app, window, cx| {
-            app.send_request(&SendRequest, window, cx);
-        });
-        cx.run_until_parked();
-        let state = viewer.read_with(cx, |v, _| v.state().clone());
-        assert_eq!(state, ResponseState::Loading);
-
-        cx.executor().advance_clock(FAKE_LATENCY);
-        cx.run_until_parked();
-        let state = viewer.read_with(cx, |v, _| v.state().clone());
-        let ResponseState::Ready(response) = state else {
-            panic!("expected a response, got {state:?}");
-        };
-        assert_eq!(response.status, 200);
-        assert!(response.body.contains("/v1/users"));
-    }
-
-    #[gpui::test]
-    fn toggle_sidebar_flips_visibility(cx: &mut TestAppContext) {
-        let (app, cx) = open_app(cx);
-        app.update_in(cx, |app, window, cx| {
-            app.toggle_sidebar(&ToggleSidebar, window, cx);
-        });
-        assert!(!app.read_with(cx, |app, _| app.sidebar_visible));
-    }
-}
+mod tests;
