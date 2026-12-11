@@ -543,15 +543,21 @@ fn interactive_approval_with_audit() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    let actions: Vec<&str> = lines
-        .iter()
-        .map(|l| l["action"].as_str().unwrap())
-        .collect();
-    assert_eq!(actions, ["approval.respond", "test.touch"]);
-    assert_eq!(lines[0]["caller"]["kind"], "ui");
-    assert_eq!(lines[1]["caller"]["kind"], "mcp");
-    assert_eq!(lines[1]["input"]["token"], REDACTED);
-    assert_eq!(lines[1]["outcome"]["status"], "completed");
+    // The approver's call and the call it unblocks finish on separate tasks,
+    // so their records can land in either order.
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    let by_action = |action: &str| {
+        lines
+            .iter()
+            .find(|l| l["action"] == action)
+            .unwrap_or_else(|| panic!("no audit record for {action}: {lines:?}"))
+    };
+    let respond = by_action("approval.respond");
+    let touch = by_action("test.touch");
+    assert_eq!(respond["caller"]["kind"], "ui");
+    assert_eq!(touch["caller"]["kind"], "mcp");
+    assert_eq!(touch["input"]["token"], REDACTED);
+    assert_eq!(touch["outcome"]["status"], "completed");
 }
 
 #[test]
