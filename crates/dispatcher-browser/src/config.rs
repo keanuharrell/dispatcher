@@ -355,11 +355,8 @@ fn shape_error(path: &Path) -> ConfigError {
 fn read_doc(path: &Path) -> Result<toml_edit::DocumentMut, ConfigError> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(text.parse()?),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(
-            "# Dispatcher browser bridge: per-domain consent (ARCHITECTURE.md §8c).\n\
-             # Managed by `dispatch browser`; hand edits and comments are kept.\n"
-                .parse()?,
-        ),
+        // A new file gets HEADER when it is written.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(toml_edit::DocumentMut::new()),
         Err(source) => Err(ConfigError::Io {
             path: path.to_owned(),
             source,
@@ -367,8 +364,12 @@ fn read_doc(path: &Path) -> Result<toml_edit::DocumentMut, ConfigError> {
     }
 }
 
+/// The comment a new `browser.toml` starts with.
+const HEADER: &str = "# Dispatcher browser bridge: per-domain consent (ARCHITECTURE.md §8c).\n\
+                      # Managed by `dispatch browser`; hand edits and comments are kept.\n\n";
+
 /// Writes through a temporary file and a rename, so a crash never leaves a
-/// half-written file.
+/// half-written file. A new file starts with [`HEADER`].
 fn write_doc(path: &Path, doc: &toml_edit::DocumentMut) -> Result<(), ConfigError> {
     let io_err = |source| ConfigError::Io {
         path: path.to_owned(),
@@ -384,7 +385,12 @@ fn write_doc(path: &Path, doc: &toml_edit::DocumentMut) -> Result<(), ConfigErro
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "browser.toml".into());
     let tmp = path.with_file_name(format!(".{file_name}.tmp-{}", std::process::id()));
-    fs::write(&tmp, doc.to_string()).map_err(io_err)?;
+    let text = if path.exists() {
+        doc.to_string()
+    } else {
+        format!("{HEADER}{doc}")
+    };
+    fs::write(&tmp, text).map_err(io_err)?;
     fs::rename(&tmp, path).map_err(io_err)
 }
 
@@ -561,6 +567,18 @@ mod tests {
         let config = BrowserConfig::load(&path).unwrap();
         assert!(!config.domains.contains_key("example.com"));
         assert!(fs::read_to_string(&path).unwrap().contains("# my notes"));
+    }
+
+    #[test]
+    fn a_new_file_starts_with_the_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("browser.toml");
+        set_domain(&path, "app.test", Setting::InPage, true).unwrap();
+        set_domain(&path, "b.test", Setting::Cookies, true).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("# Dispatcher browser bridge"), "{text}");
+        assert_eq!(text.matches("# Dispatcher").count(), 1, "{text}");
+        assert!(BrowserConfig::parse(&text).unwrap().domains["app.test"].in_page);
     }
 
     #[test]
