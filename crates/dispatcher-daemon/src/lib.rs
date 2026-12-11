@@ -323,23 +323,28 @@ async fn idle_timer(
     }
 }
 
-/// Stops the daemon on SIGINT or SIGTERM.
+/// Stops the daemon on SIGINT or SIGTERM. SIGHUP is ignored: a daemon
+/// started from a terminal must survive the terminal closing.
 async fn signals(stopper: Stopper, stop: CancellationToken) {
     use tokio::signal::unix::{SignalKind, signal};
-    let (mut int, mut term) = match (
+    let (mut int, mut term, mut hup) = match (
         signal(SignalKind::interrupt()),
         signal(SignalKind::terminate()),
+        signal(SignalKind::hangup()),
     ) {
-        (Ok(int), Ok(term)) => (int, term),
-        (Err(e), _) | (_, Err(e)) => {
+        (Ok(int), Ok(term), Ok(hup)) => (int, term, hup),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
             tracing::warn!(error = %e, "cannot install signal handlers");
             return;
         }
     };
-    tokio::select! {
-        () = stop.cancelled() => {}
-        _ = int.recv() => stopper.stop("SIGINT"),
-        _ = term.recv() => stopper.stop("SIGTERM"),
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            _ = int.recv() => return stopper.stop("SIGINT"),
+            _ = term.recv() => return stopper.stop("SIGTERM"),
+            _ = hup.recv() => tracing::info!("ignoring SIGHUP"),
+        }
     }
 }
 
