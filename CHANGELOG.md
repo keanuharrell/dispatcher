@@ -28,6 +28,8 @@ Milestone 6: containers.
   and **`dispatch images`** `ls|pull|rm`, with `--engine` and `--json`.
   `logs -f` follows until Ctrl-C or the container stops; `exec` exits with
   the command's exit code.
+- **Containers panel** in the app (⌘⇧C): containers with their state,
+  start/stop/restart, a logs viewer that follows, and the inspect JSON.
 
 ## [Unreleased] — M1
 

@@ -968,11 +968,31 @@ pub trait Transport: Send + Sync {
       agent reads first). The key is never shown or logged. Without the
       action (`not_found`) or a store that can save (`unsupported`) the
       dialog says "secret storage unavailable".
+  - `ContainersPanel` (M6, `containers_panel.rs`): toggled with ⌘⇧C, the
+    toolbar's drive button or the palette; it takes the place of the editor
+    and response viewer (containers don't need a workspace). A header with
+    the engine select (`container.engines`; unreachable ones marked
+    "(down)"), "Stopped too" and Refresh; the container list (state dot,
+    name, compose project, image, status, ports) from `container.list`; and
+    for the selected container Start / Stop / Restart and two tabs:
+    - **Logs**: a running container is followed with a `container.logs
+      { follow: true, tail: 500 }` job whose `ContainerLog` events append to
+      a 5000-line buffer (gpui `uniform_list`, stderr in red, auto-scroll);
+      a stopped one shows a snapshot. Lines that arrive before `spawn_job`
+      answers are matched by container id; a generation counter cancels a
+      job whose answer comes after the user moved on. Selecting another
+      container, Pause, or hiding the panel cancels the job; `JobFinished`
+      (the container stopped) ends it.
+    - **Inspect**: `container.inspect`'s masked JSON in a JSON editor.
+    The list refreshes on `ContainerChanged`, after a lag, and every 5 s
+    while visible. A hidden panel does nothing, so a window that never
+    opens it never discovers engines. app.rs only holds the entity, the
+    toggle and the event forwarding.
 - **Keymap.** Defaults are defined in code as `KeyBinding`s: ⌘↵ is
   `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
   the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B
   toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace, ⌘I toggles
-  the agent panel. In a focused approval card (context `ApprovalCard`) ⌘↵
+  the agent panel, ⌘⇧C toggles the Containers panel. In a focused approval card (context `ApprovalCard`) ⌘↵
   allows once and ⌘⌫ denies; in the agent panel (`AgentPanel`) ⌘↵ sends
   the prompt. These nested contexts win over the app's ⌘↵. Ctrl replaces ⌘
   off macOS. A user keymap JSON file in the platform config directory loads

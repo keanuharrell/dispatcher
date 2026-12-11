@@ -330,3 +330,4 @@ fn cmd_enter_sends_the_selected_request(cx: &mut TestAppContext) {
 }
 
 mod agent;
+mod containers;

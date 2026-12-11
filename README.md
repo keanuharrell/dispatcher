@@ -262,6 +262,10 @@ dispatch containers stop pg && dispatch containers rm pg
 dispatch images pull redis:7                # with layer progress
 ```
 
+In the app, ⌘⇧C opens the Containers panel: the list with each container's
+state, Start / Stop / Restart, logs that follow as they're written, and the
+inspect JSON.
+
 `--engine NAME` picks another engine; `containers.toml` in the config
 directory sets the default or adds remote ones. Agents and MCP clients can
 read containers and logs freely, but starting, stopping, removing, exec, run

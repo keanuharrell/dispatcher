@@ -66,6 +66,9 @@ actions!(
         DenyApproval,
         /// Sends the agent panel's prompt.
         SendPrompt,
+        /// Shows or hides the Containers panel (in place of the request
+        /// editor).
+        ToggleContainersPanel,
     ]
 );
 
@@ -96,6 +99,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         // In the agent panel ⌘↵ sends the prompt, not the selected request.
         KeyBinding::new(primary!("enter"), SendPrompt, Some(AGENT_CONTEXT)),
         KeyBinding::new(primary!("i"), ToggleAgentPanel, ctx),
+        KeyBinding::new(primary!("shift-c"), ToggleContainersPanel, ctx),
         KeyBinding::new(primary!("enter"), Invoke::send(), ctx),
         KeyBinding::new(primary!("."), CancelSend, ctx),
         KeyBinding::new(primary!("b"), ToggleSidebar, ctx),

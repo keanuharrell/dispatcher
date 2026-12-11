@@ -6,6 +6,7 @@ mod api;
 mod app;
 mod approvals;
 mod config;
+mod containers_panel;
 mod palette;
 mod present;
 mod request_editor;
