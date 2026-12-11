@@ -115,7 +115,7 @@ pub enum LogLevel {
 
 /// Where a job is, with its result once finished. Serialized as
 /// `{ "state": "succeeded", "result": ... }`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", content = "result", rename_all = "snake_case")]
 pub enum JobState {
     Queued,
@@ -159,7 +159,7 @@ impl JobStatus {
 }
 
 /// A snapshot of one job.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
     pub id: JobId,
     pub action: String,
@@ -349,10 +349,20 @@ mod tests {
             started_ms: Some(2),
             finished_ms: Some(3),
         };
-        let v = serde_json::to_value(job).unwrap();
+        let v = serde_json::to_value(&job).unwrap();
         assert_eq!(v["state"], "succeeded");
         assert_eq!(v["result"], json!({"ok": true}));
         assert_eq!(v["id"], "j");
+        // Daemon clients read jobs back off the wire.
+        assert_eq!(serde_json::from_value::<Job>(v).unwrap(), job);
+        let queued = Job {
+            state: JobState::Queued,
+            started_ms: None,
+            finished_ms: None,
+            ..job
+        };
+        let v = serde_json::to_value(&queued).unwrap();
+        assert_eq!(serde_json::from_value::<Job>(v).unwrap(), queued);
     }
 
     #[test]

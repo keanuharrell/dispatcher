@@ -54,7 +54,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 ## Layout
 
 ```
-crates/dispatcher-{core,http,host,cli,app}/
+crates/dispatcher-{core,http,host,protocol,cli,app}/
 tests/fixtures/            shared fixture workspaces
 ARCHITECTURE.md            decisions and reasons
 ```

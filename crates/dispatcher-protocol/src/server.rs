@@ -1,0 +1,509 @@
+//! The server loop: accepts connections on a Unix socket and serves the
+//! protocol from a [`Backend`].
+
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use dispatcher_core::action::{ActionError, Caller, CancellationToken, Invocation};
+use futures::StreamExt;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::net::unix::OwnedWriteHalf;
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::mpsc;
+use tokio::task::{AbortHandle, JoinSet};
+
+use crate::backend::{Backend, EventStream, is_running};
+use crate::frame::{Frame, read_frame};
+use crate::wire::{
+    self, CancelJobResult, CancelRequestParams, Capabilities, DaemonStatus, DetachedResult, Empty,
+    InitializeParams, InitializeResult, InvokeParams, JobParams, PROTOCOL_VERSION, RpcError,
+    ServerInfo, SubscribeParams, error_codes, methods, notifications,
+};
+
+/// How long connections get to finish (flush responses, let cancelled work
+/// wind down) after shutdown or a disconnect before they are aborted.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Server settings.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// Largest message accepted or sent. Default
+    /// [`DEFAULT_MAX_MESSAGE_BYTES`](crate::DEFAULT_MAX_MESSAGE_BYTES).
+    pub max_message_bytes: usize,
+    /// Outgoing messages buffered per connection. When a client reads too
+    /// slowly, its event forwarder stalls, the event bus drops events for it
+    /// and it gets an `events.lagged` notification.
+    pub write_queue: usize,
+    /// Reported in `initialize` and `daemon.status`.
+    pub server_name: String,
+    pub server_version: String,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            max_message_bytes: wire::DEFAULT_MAX_MESSAGE_BYTES,
+            write_queue: 256,
+            server_name: "dispatcher".into(),
+            server_version: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+}
+
+/// Serves the protocol on `listener` until `shutdown` is cancelled (by the
+/// owner, or by a client's `daemon.shutdown`).
+///
+/// Each connection is handled on its own task and each request on its own
+/// task, so responses can come back out of order (matched by id). When a
+/// connection closes, its in-flight `actions.invoke` calls are cancelled;
+/// detached jobs keep running.
+pub async fn serve(
+    listener: UnixListener,
+    backend: Arc<dyn Backend>,
+    shutdown: CancellationToken,
+) -> io::Result<()> {
+    serve_with_config(listener, backend, shutdown, ServerConfig::default()).await
+}
+
+/// [`serve`] with explicit settings.
+pub async fn serve_with_config(
+    listener: UnixListener,
+    backend: Arc<dyn Backend>,
+    shutdown: CancellationToken,
+    config: ServerConfig,
+) -> io::Result<()> {
+    let shared = Arc::new(Shared {
+        backend,
+        config,
+        started: Instant::now(),
+        clients: AtomicUsize::new(0),
+        shutdown: shutdown.clone(),
+    });
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            () = shutdown.cancelled() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    connections.spawn(connection(stream, Arc::clone(&shared)));
+                }
+                // Typically EMFILE or a connection reset before accept; the
+                // listener itself is fine, so back off briefly and go on.
+                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+            },
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
+        }
+    }
+    // Connections watch `shutdown` too; give them a moment to flush.
+    let drain = async { while connections.join_next().await.is_some() {} };
+    if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
+        connections.abort_all();
+    }
+    Ok(())
+}
+
+struct Shared {
+    backend: Arc<dyn Backend>,
+    config: ServerConfig,
+    started: Instant,
+    clients: AtomicUsize,
+    shutdown: CancellationToken,
+}
+
+impl Shared {
+    fn server_info(&self) -> ServerInfo {
+        ServerInfo {
+            name: self.config.server_name.clone(),
+            version: self.config.server_version.clone(),
+            pid: std::process::id(),
+        }
+    }
+}
+
+/// Per-connection state shared with request tasks.
+struct Conn {
+    shared: Arc<Shared>,
+    out: mpsc::Sender<Vec<u8>>,
+    /// Cancel tokens of in-flight requests, keyed by the request id's JSON.
+    inflight: Mutex<HashMap<String, CancellationToken>>,
+    /// The event forwarder task, while subscribed.
+    subscription: Mutex<Option<AbortHandle>>,
+}
+
+impl Conn {
+    /// Queues a message, replacing a response that is too large with an
+    /// error so the client isn't left waiting.
+    async fn send(&self, msg: Value) {
+        let Ok(mut bytes) = serde_json::to_vec(&msg) else {
+            return;
+        };
+        let max = self.shared.config.max_message_bytes;
+        if bytes.len() > max {
+            let Some(id) = msg.get("id").filter(|_| msg.get("method").is_none()) else {
+                // An oversized notification is dropped.
+                return;
+            };
+            let replacement = wire::response(id, Err(RpcError::too_large(max)));
+            let Ok(b) = serde_json::to_vec(&replacement) else {
+                return;
+            };
+            bytes = b;
+        }
+        // Fails only once the writer is gone (client disconnected).
+        let _ = self.out.send(bytes).await;
+    }
+
+    async fn respond(&self, id: &Value, result: Result<Value, RpcError>) {
+        self.send(wire::response(id, result)).await;
+    }
+
+    fn set_subscription(&self, handle: Option<AbortHandle>) {
+        let old = std::mem::replace(
+            &mut *self
+                .subscription
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            handle,
+        );
+        if let Some(old) = old {
+            old.abort();
+        }
+    }
+
+    fn take_inflight(&self, key: &str) -> Option<CancellationToken> {
+        self.inflight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(key)
+    }
+}
+
+async fn connection(stream: UnixStream, shared: Arc<Shared>) {
+    shared.clients.fetch_add(1, Ordering::SeqCst);
+    let (read, write) = stream.into_split();
+    let (out, out_rx) = mpsc::channel(shared.config.write_queue.max(1));
+    let writer = tokio::spawn(write_loop(write, out_rx));
+    let conn = Arc::new(Conn {
+        shared: Arc::clone(&shared),
+        out,
+        inflight: Mutex::default(),
+        subscription: Mutex::default(),
+    });
+
+    let mut reader = BufReader::new(read);
+    let mut buf = Vec::new();
+    let mut caller: Option<Caller> = None;
+    let mut requests = JoinSet::new();
+    let max = shared.config.max_message_bytes;
+    loop {
+        // Reap finished request tasks. (Not inside the select below: a
+        // `read_frame` interrupted midway would lose a partial line.)
+        while requests.try_join_next().is_some() {}
+        let frame = tokio::select! {
+            () = shared.shutdown.cancelled() => break,
+            frame = read_frame(&mut reader, max, &mut buf) => frame,
+        };
+        match frame {
+            Ok(Frame::Line) => {}
+            Ok(Frame::TooLarge) => {
+                conn.respond(&Value::Null, Err(RpcError::too_large(max)))
+                    .await;
+                continue;
+            }
+            Ok(Frame::Eof) | Err(_) => break,
+        }
+        if buf.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let msg: Value = match serde_json::from_slice(&buf) {
+            Ok(msg) => msg,
+            Err(e) => {
+                let err = RpcError::new(error_codes::PARSE_ERROR, format!("parse error: {e}"));
+                conn.respond(&Value::Null, Err(err)).await;
+                continue;
+            }
+        };
+        let Some(obj) = msg.as_object() else {
+            let err = RpcError::new(
+                error_codes::INVALID_REQUEST,
+                "expected a JSON-RPC object (batches are not supported)",
+            );
+            conn.respond(&Value::Null, Err(err)).await;
+            continue;
+        };
+        let id = obj.get("id").filter(|id| !id.is_null()).cloned();
+        let method = obj.get("method").and_then(Value::as_str).map(str::to_owned);
+        let params = obj.get("params").cloned();
+        let (Some(method), Some(id)) = (method, id) else {
+            // A notification, or a response (we never send requests).
+            if obj.get("method").and_then(Value::as_str) == Some(methods::CANCEL_REQUEST)
+                && let Ok(p) = parse_params::<CancelRequestParams>(params)
+                && let Some(token) = conn.take_inflight(&p.id.to_string())
+            {
+                token.cancel();
+            }
+            continue;
+        };
+        if obj.get("jsonrpc").and_then(Value::as_str) != Some(wire::JSONRPC_VERSION) {
+            let err = RpcError::new(error_codes::INVALID_REQUEST, "jsonrpc must be \"2.0\"");
+            conn.respond(&id, Err(err)).await;
+            continue;
+        }
+
+        // `initialize` runs inline so the caller is fixed before the next
+        // message is read.
+        if method == methods::INITIALIZE {
+            let result = initialize(&shared, &mut caller, params);
+            conn.respond(&id, result).await;
+            continue;
+        }
+        let Some(caller) = caller.clone() else {
+            let err = RpcError::new(
+                error_codes::NOT_INITIALIZED,
+                "the first request must be initialize",
+            );
+            conn.respond(&id, Err(err)).await;
+            continue;
+        };
+        let key = id.to_string();
+        let token = CancellationToken::new();
+        conn.inflight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone(), token.clone());
+        let conn = Arc::clone(&conn);
+        requests.spawn(async move {
+            let result = dispatch(&conn, caller, &method, params, token).await;
+            conn.take_inflight(&key);
+            match result {
+                Dispatched::Reply(result) => conn.respond(&id, result).await,
+                Dispatched::Shutdown => {
+                    conn.respond(&id, Ok(json!({}))).await;
+                    conn.shared.shutdown.cancel();
+                }
+            }
+        });
+    }
+
+    // Disconnected (or shutting down): cancel in-flight invocations. Detached
+    // jobs aren't tracked here, so they keep running.
+    let tokens: Vec<_> = conn
+        .inflight
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .drain()
+        .map(|(_, t)| t)
+        .collect();
+    for token in tokens {
+        token.cancel();
+    }
+    conn.set_subscription(None);
+    let drain = async { while requests.join_next().await.is_some() {} };
+    if tokio::time::timeout(DRAIN_TIMEOUT, drain).await.is_err() {
+        requests.abort_all();
+    }
+    drop(conn);
+    // The writer ends once every sender (conn, forwarder) is gone.
+    if tokio::time::timeout(DRAIN_TIMEOUT, writer).await.is_err() {
+        // Peer isn't reading; dropping the task closes the socket.
+    }
+    shared.clients.fetch_sub(1, Ordering::SeqCst);
+}
+
+async fn write_loop(mut write: OwnedWriteHalf, mut rx: mpsc::Receiver<Vec<u8>>) {
+    while let Some(mut line) = rx.recv().await {
+        line.push(b'\n');
+        if write.write_all(&line).await.is_err() {
+            return;
+        }
+    }
+    let _ = write.shutdown().await;
+}
+
+fn initialize(
+    shared: &Shared,
+    caller: &mut Option<Caller>,
+    params: Option<Value>,
+) -> Result<Value, RpcError> {
+    if caller.is_some() {
+        return Err(RpcError::new(
+            error_codes::ALREADY_INITIALIZED,
+            "initialize was already called on this connection",
+        ));
+    }
+    let params: InitializeParams = parse_params(params)?;
+    if params.protocol_version != PROTOCOL_VERSION {
+        return Err(RpcError::new(
+            error_codes::VERSION_MISMATCH,
+            format!(
+                "protocol version {} is not supported (server speaks {PROTOCOL_VERSION})",
+                params.protocol_version
+            ),
+        )
+        .with_data(json!({ "supported": [PROTOCOL_VERSION] })));
+    }
+    let derived = params.client.caller();
+    *caller = Some(derived.clone());
+    to_value(InitializeResult {
+        protocol_version: PROTOCOL_VERSION,
+        server: shared.server_info(),
+        capabilities: Capabilities {
+            events: true,
+            detach: true,
+            cancel_request: true,
+            max_message_bytes: u64::try_from(shared.config.max_message_bytes).unwrap_or(u64::MAX),
+        },
+        caller: derived,
+    })
+}
+
+enum Dispatched {
+    Reply(Result<Value, RpcError>),
+    /// Reply `{}`, then stop the server.
+    Shutdown,
+}
+
+async fn dispatch(
+    conn: &Arc<Conn>,
+    caller: Caller,
+    method: &str,
+    params: Option<Value>,
+    cancel: CancellationToken,
+) -> Dispatched {
+    let backend = &conn.shared.backend;
+    let result = match method {
+        methods::ACTIONS_LIST => backend.specs().await.map_err(action).and_then(to_value),
+        methods::ACTIONS_INVOKE => match parse_params::<InvokeParams>(params) {
+            Err(e) => Err(e),
+            Ok(p) if p.detach => {
+                // A fresh token: the job outlives this connection.
+                let invocation = Invocation::new(p.action, p.input, caller);
+                backend
+                    .spawn_job(invocation)
+                    .await
+                    .map_err(action)
+                    .and_then(|job_id| to_value(DetachedResult { job_id }))
+            }
+            Ok(p) => {
+                let invocation = Invocation::new(p.action, p.input, caller).with_cancel(cancel);
+                backend.invoke(invocation).await.map_err(action)
+            }
+        },
+        methods::JOBS_LIST => backend.jobs().await.map_err(action).and_then(to_value),
+        methods::JOBS_GET => match parse_params::<JobParams>(params) {
+            Err(e) => Err(e),
+            Ok(p) => backend
+                .job(p.job_id)
+                .await
+                .map_err(action)
+                .and_then(to_value),
+        },
+        methods::JOBS_CANCEL => match parse_params::<JobParams>(params) {
+            Err(e) => Err(e),
+            Ok(p) => backend
+                .cancel_job(p.job_id)
+                .await
+                .map_err(action)
+                .and_then(|cancelled| to_value(CancelJobResult { cancelled })),
+        },
+        methods::EVENTS_SUBSCRIBE => match parse_params::<SubscribeParams>(params) {
+            Err(e) => Err(e),
+            Ok(p) => match backend.subscribe().await {
+                Err(e) => Err(action(e)),
+                Ok(stream) => {
+                    let filter = p.types.map(|t| t.into_iter().collect());
+                    let task = tokio::spawn(forward_events(stream, filter, conn.out.clone()));
+                    conn.set_subscription(Some(task.abort_handle()));
+                    to_value(Empty {})
+                }
+            },
+        },
+        methods::EVENTS_UNSUBSCRIBE => {
+            conn.set_subscription(None);
+            to_value(Empty {})
+        }
+        methods::DAEMON_STATUS => match backend.jobs().await {
+            Err(e) => Err(action(e)),
+            Ok(jobs) => {
+                let shared = &conn.shared;
+                to_value(DaemonStatus {
+                    server: shared.server_info(),
+                    uptime_ms: u64::try_from(shared.started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    clients: shared.clients.load(Ordering::SeqCst),
+                    open_workspaces: backend.open_workspaces(),
+                    jobs_running: jobs.iter().filter(|j| is_running(j)).count(),
+                })
+            }
+        },
+        methods::DAEMON_SHUTDOWN => return Dispatched::Shutdown,
+        other => Err(RpcError::new(
+            error_codes::METHOD_NOT_FOUND,
+            format!("unknown method {other:?}"),
+        )),
+    };
+    Dispatched::Reply(result)
+}
+
+async fn forward_events(
+    mut stream: EventStream,
+    filter: Option<HashSet<String>>,
+    out: mpsc::Sender<Vec<u8>>,
+) {
+    while let Some(item) = stream.next().await {
+        let msg = match item {
+            Ok(event) => {
+                let Ok(value) = serde_json::to_value(&event) else {
+                    continue;
+                };
+                if let Some(filter) = &filter {
+                    let ty = value.get("type").and_then(Value::as_str).unwrap_or("");
+                    if !filter.contains(ty) {
+                        continue;
+                    }
+                }
+                wire::notification(notifications::EVENT, value)
+            }
+            Err(lagged) => wire::notification(
+                notifications::EVENTS_LAGGED,
+                serde_json::to_value(lagged).unwrap_or(Value::Null),
+            ),
+        };
+        let Ok(bytes) = serde_json::to_vec(&msg) else {
+            continue;
+        };
+        // Awaiting here is the backpressure: a slow client stalls this task,
+        // the broadcast channel overflows for it, and the next item is a lag.
+        if out.send(bytes).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Params of a method; absent or `null` params read as `{}`.
+fn parse_params<T: DeserializeOwned>(params: Option<Value>) -> Result<T, RpcError> {
+    let params = match params {
+        None | Some(Value::Null) => json!({}),
+        Some(p) => p,
+    };
+    serde_json::from_value(params).map_err(|e| RpcError::invalid_params(format!("{e}")))
+}
+
+fn to_value(value: impl Serialize) -> Result<Value, RpcError> {
+    serde_json::to_value(value).map_err(|e| {
+        RpcError::new(
+            error_codes::INTERNAL_ERROR,
+            format!("cannot serialize result: {e}"),
+        )
+    })
+}
+
+fn action(error: ActionError) -> RpcError {
+    RpcError::action(&error)
+}

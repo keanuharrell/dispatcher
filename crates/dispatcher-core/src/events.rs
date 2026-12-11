@@ -4,7 +4,7 @@
 //! Ids are plain strings here so this module doesn't depend on the workspace
 //! model types.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
 use crate::action::{Caller, ErrorCode, JobId, JobStatus, LogLevel};
@@ -14,9 +14,10 @@ use crate::action::{Caller, ErrorCode, JobId, JobStatus, LogLevel};
 pub const EVENT_BUS_CAPACITY: usize = 1024;
 
 /// Something that happened. Serialized as `{ "type": "action_completed", ... }`
-/// for the wire (daemon clients). Non-exhaustive: new events are added
-/// freely, so match with a wildcard arm.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// for the wire (daemon clients), and deserialized by them. Non-exhaustive:
+/// new events are added freely, so match with a wildcard arm (and a client
+/// should skip a `type` it doesn't know).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum Event {
@@ -158,7 +159,7 @@ mod tests {
             code: ErrorCode::Denied,
         };
         assert_eq!(
-            serde_json::to_value(event).unwrap(),
+            serde_json::to_value(&event).unwrap(),
             json!({
                 "type": "action_failed",
                 "id": "test.echo",
@@ -166,5 +167,7 @@ mod tests {
                 "code": "denied"
             })
         );
+        let back: Event = serde_json::from_value(serde_json::to_value(&event).unwrap()).unwrap();
+        assert_eq!(back, event);
     }
 }

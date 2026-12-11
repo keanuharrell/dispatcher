@@ -49,6 +49,7 @@ crates/
   dispatcher-core/      model, workspace I/O, interpolation, action registry, events, secrets trait. No UI, no HTTP client.
   dispatcher-http/      transports (Direct now; Impersonated later behind a feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
+  dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
@@ -129,12 +130,12 @@ Every interface is a client of the daemon:
     `InProcess(Host)` and `Remote(Client)`. Behavior is identical either way,
     because both go through `Registry::invoke`.
 - **Protocol** (`dispatcher-protocol` crate):
-  - JSON-RPC 2.0 framed as length-prefixed or newline-delimited JSON, over a
-    Unix domain socket (a named pipe on Windows) in a user-only directory
-    (mode 0700).
+  - JSON-RPC 2.0 framed as newline-delimited JSON, over a Unix domain socket
+    in a user-only directory (mode 0700). Windows will use a named pipe in a
+    later milestone; until then the transport is `cfg(unix)`.
   - Methods: `initialize` (client name and kind, which yields the `Caller`),
-    `actions.list`, `invoke`, `jobs.*`, `events.subscribe`. Events arrive as
-    notifications.
+    `actions.list`, `actions.invoke`, `jobs.*`, `events.subscribe`. Events
+    arrive as notifications. See "Wire protocol" below.
   - It is versioned in `initialize`.
   - The MCP server is a thin adapter over the same Host:
     - stdio: `dispatch mcp` proxies to the daemon, auto-starting it.
@@ -153,6 +154,71 @@ Crates added by this model:
   `dispatcher-host`.
 
 The CLI and the app depend on `protocol` (remote) and `host` (embedded).
+
+### Wire protocol
+
+`dispatcher-protocol` depends only on `dispatcher-core`.
+
+- **Framing.** One JSON-RPC 2.0 message per line. A message is capped at
+  64 MiB on both sides. An oversized request gets a `-32004` error with
+  `id: null` and the server skips to the next line. A response that would be
+  oversized is replaced by a `-32004` error for its id. Batches aren't
+  supported.
+- **Handshake.** `initialize` must be the first request (anything else gets
+  `-32001`), and it can't be sent twice (`-32002`).
+  - `protocol_version` is a major version, and any value other than the
+    server's is rejected with `-32003`. Additive changes don't bump it.
+  - The connection's `Caller` comes from `client.kind` and `client.name`:
+    `ui`, `cli` and `mcp` map to the variant of the same name, `agent` maps to
+    `Agent { session: name }`, and `other` maps to
+    `Mcp { client: "other:<name>" }`, the least trusted caller.
+  - Every invocation on the connection runs as that caller. There is no way
+    to pass another caller.
+- **Concurrency.** Every request runs on its own task, so responses can
+  arrive out of order and are matched by id.
+  - When a connection closes, its in-flight `actions.invoke` calls are
+    cancelled. Detached jobs keep running.
+  - `$/cancelRequest { id }` cancels a single call.
+- **Errors.** Standard JSON-RPC codes are used, plus `-32000`, whose `data` is
+  the `ActionError` `{ code, message, details? }`.
+- **`Backend` trait.** Clients program against `Backend`.
+  - `RegistryBackend` (registry + `Spawner`) and `Client` implement it, and
+    the host will too. `serve(listener, Arc<dyn Backend>, shutdown)` exposes
+    any implementation on a socket.
+  - Every method returns a `'static` `BoxFuture`, including `jobs` and
+    `spawn_job`. Over the socket each call is a round trip, and a sync
+    signature would block a thread (fatal on GPUI's executor).
+  - In-process implementations return ready futures.
+- **Socket path.**
+  - `$DISPATCHER_SOCKET` takes priority if it is set.
+  - Otherwise the path is `~/Library/Application Support/dispatcher/daemon.sock`
+    on macOS and `$XDG_RUNTIME_DIR/dispatcher/daemon.sock` on other Unix.
+  - If the path is unavailable or longer than 103 bytes (the `sun_path`
+    limit), it falls back to `<tmp>/dispatcher-<uid>/daemon.sock`.
+  - `prepare_socket_dir` creates the directory with mode 0700. It refuses a
+    directory owned by someone else.
+  - `connect_or_spawn(path, spawn)` connects. If that fails, it calls `spawn`
+    and retries with backoff for about 5 s.
+
+| method | params | result |
+|---|---|---|
+| `initialize` | `{ protocol_version, client: { name, kind: ui\|cli\|mcp\|agent\|other, version } }` | `{ protocol_version, server: { name, version, pid }, capabilities: { events, detach, cancel_request, max_message_bytes }, caller }` |
+| `actions.list` | none | `[ActionSpec]` |
+| `actions.invoke` | `{ action, input?, detach? }` | the output (or a `-32000` error); `{ job_id }` if `detach` |
+| `jobs.list` | none | `[Job]` |
+| `jobs.get` | `{ job_id }` | `Job` or `null` |
+| `jobs.cancel` | `{ job_id }` | `{ cancelled }` |
+| `events.subscribe` | `{ types?: [event type] }` (a repeat replaces the filter) | `{}` |
+| `events.unsubscribe` | none | `{}` |
+| `daemon.status` | none | `{ server, uptime_ms, clients, open_workspaces, jobs_running }` |
+| `daemon.shutdown` | none | `{}`, after which the server stops |
+| `$/cancelRequest` (client notification) | `{ id }` | none |
+| `event` (server notification) | an `Event`, `{ "type": ..., ... }` | none |
+| `events.lagged` (server notification) | `{ missed }` | none |
+
+The last notification goes to a subscriber that reads too slowly. Once its
+outgoing queue fills, the broadcast channel drops events for it, and it gets
+`events.lagged` instead of being disconnected.
 
 ## 3. Async model
 

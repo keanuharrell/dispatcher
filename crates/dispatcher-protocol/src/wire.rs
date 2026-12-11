@@ -1,0 +1,378 @@
+//! Wire types: the JSON-RPC 2.0 envelope, method names, error codes and the
+//! typed params and results of every method.
+//!
+//! These types are platform independent; only the socket transport is
+//! `cfg(unix)`.
+
+use dispatcher_core::action::{ActionError, Caller, JobId};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// The `jsonrpc` member of every message.
+pub const JSONRPC_VERSION: &str = "2.0";
+
+/// The protocol version a client sends in `initialize`. It is a major
+/// version: the server rejects any other value with
+/// [`error_codes::VERSION_MISMATCH`]. Additive changes (new methods, new
+/// optional fields, new event types) don't bump it.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Default cap on one message (one line), in bytes, on both sides.
+pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Request method names.
+pub mod methods {
+    /// Must be the first request on a connection. Fixes the connection's
+    /// [`Caller`](dispatcher_core::action::Caller).
+    pub const INITIALIZE: &str = "initialize";
+    pub const ACTIONS_LIST: &str = "actions.list";
+    pub const ACTIONS_INVOKE: &str = "actions.invoke";
+    pub const JOBS_LIST: &str = "jobs.list";
+    pub const JOBS_GET: &str = "jobs.get";
+    pub const JOBS_CANCEL: &str = "jobs.cancel";
+    pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
+    pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
+    pub const DAEMON_STATUS: &str = "daemon.status";
+    pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
+    /// Client-to-server notification `{ id }`: cancel an in-flight request
+    /// (only `actions.invoke` reacts). Its response is still sent, normally
+    /// a `cancelled` action error.
+    pub const CANCEL_REQUEST: &str = "$/cancelRequest";
+}
+
+/// Server-to-client notification method names.
+pub mod notifications {
+    /// `params` is a serialized [`Event`](dispatcher_core::events::Event).
+    pub const EVENT: &str = "event";
+    /// `params` is [`Lagged`](super::Lagged): the subscriber fell behind and
+    /// `missed` events were dropped. Resynchronize from the source of truth.
+    pub const EVENTS_LAGGED: &str = "events.lagged";
+}
+
+/// JSON-RPC error codes. The `-327xx`/`-326xx` ones are the standard codes;
+/// the `-320xx` ones are Dispatcher's.
+pub mod error_codes {
+    pub const PARSE_ERROR: i64 = -32700;
+    pub const INVALID_REQUEST: i64 = -32600;
+    pub const METHOD_NOT_FOUND: i64 = -32601;
+    pub const INVALID_PARAMS: i64 = -32602;
+    pub const INTERNAL_ERROR: i64 = -32603;
+    /// The action failed; `data` is the [`ActionError`](dispatcher_core::action::ActionError).
+    pub const ACTION_ERROR: i64 = -32000;
+    /// A request other than `initialize` arrived before `initialize`.
+    pub const NOT_INITIALIZED: i64 = -32001;
+    /// `initialize` was sent twice on one connection.
+    pub const ALREADY_INITIALIZED: i64 = -32002;
+    /// The client's `protocol_version` isn't supported; `data` is
+    /// `{ "supported": [..] }`.
+    pub const VERSION_MISMATCH: i64 = -32003;
+    /// A message exceeded the size cap; `data` is `{ "max_bytes": n }`.
+    pub const MESSAGE_TOO_LARGE: i64 = -32004;
+}
+
+/// The `error` member of a JSON-RPC response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
+#[error("JSON-RPC error {code}: {message}")]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+impl RpcError {
+    pub fn new(code: i64, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            data: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_data(mut self, data: Value) -> Self {
+        self.data = Some(data);
+        self
+    }
+
+    /// An action failure: code [`error_codes::ACTION_ERROR`], the
+    /// `ActionError` as `data`.
+    pub fn action(error: &ActionError) -> Self {
+        Self {
+            code: error_codes::ACTION_ERROR,
+            message: error.to_string(),
+            data: serde_json::to_value(error).ok(),
+        }
+    }
+
+    /// The `ActionError` carried by an [`error_codes::ACTION_ERROR`].
+    pub fn action_error(&self) -> Option<ActionError> {
+        if self.code != error_codes::ACTION_ERROR {
+            return None;
+        }
+        serde_json::from_value(self.data.clone()?).ok()
+    }
+
+    pub fn invalid_params(message: impl Into<String>) -> Self {
+        Self::new(error_codes::INVALID_PARAMS, message)
+    }
+
+    pub fn too_large(max_bytes: usize) -> Self {
+        Self::new(
+            error_codes::MESSAGE_TOO_LARGE,
+            format!("message exceeds the {max_bytes}-byte limit"),
+        )
+        .with_data(json!({ "max_bytes": max_bytes }))
+    }
+}
+
+/// A request message.
+pub fn request(id: &Value, method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": JSONRPC_VERSION, "id": id, "method": method, "params": params })
+}
+
+/// A notification message (no id, no response).
+pub fn notification(method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": JSONRPC_VERSION, "method": method, "params": params })
+}
+
+/// A response message.
+pub fn response(id: &Value, result: Result<Value, RpcError>) -> Value {
+    let mut msg = Map::new();
+    msg.insert("jsonrpc".into(), JSONRPC_VERSION.into());
+    msg.insert("id".into(), id.clone());
+    match result {
+        Ok(value) => msg.insert("result".into(), value),
+        Err(error) => msg.insert(
+            "error".into(),
+            serde_json::to_value(error).unwrap_or(Value::Null),
+        ),
+    };
+    Value::Object(msg)
+}
+
+/// What kind of program is connecting. Together with
+/// [`ClientInfo::name`] it decides the connection's [`Caller`], and so what
+/// the approval policy lets it do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientKind {
+    /// A desktop app window.
+    Ui,
+    /// The `dispatch` CLI.
+    Cli,
+    /// An MCP client, through the stdio shim.
+    Mcp,
+    /// An agent session.
+    Agent,
+    /// Anything else. Treated as an external, untrusted client.
+    Other,
+}
+
+/// Who is connecting, sent in `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientInfo {
+    /// Identifies the client, e.g. `dispatch-cli` or `window-2`. Ends up in
+    /// the [`Caller`], hence in events and the audit log.
+    pub name: String,
+    pub kind: ClientKind,
+    #[serde(default)]
+    pub version: String,
+}
+
+impl ClientInfo {
+    pub fn new(name: impl Into<String>, kind: ClientKind, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            kind,
+            version: version.into(),
+        }
+    }
+
+    /// The caller every invocation on this connection runs as.
+    ///
+    /// `other` has no `Caller` variant of its own yet; it maps to
+    /// `Mcp { client: "other:<name>" }`, the least trusted caller, so an
+    /// unknown tool never gets the UI's or CLI's permissions.
+    pub fn caller(&self) -> Caller {
+        let name = self.name.clone();
+        match self.kind {
+            ClientKind::Ui => Caller::Ui { client: name },
+            ClientKind::Cli => Caller::Cli { client: name },
+            ClientKind::Mcp => Caller::Mcp { client: name },
+            ClientKind::Agent => Caller::Agent { session: name },
+            ClientKind::Other => Caller::Mcp {
+                client: format!("other:{name}"),
+            },
+        }
+    }
+}
+
+/// `initialize` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InitializeParams {
+    pub protocol_version: u32,
+    pub client: ClientInfo,
+}
+
+/// The daemon's identity, in `initialize`'s result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    pub name: String,
+    pub version: String,
+    pub pid: u32,
+}
+
+/// What the server supports, in `initialize`'s result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    /// `events.subscribe` / `events.unsubscribe` and `event` notifications.
+    pub events: bool,
+    /// `actions.invoke` with `detach: true`, and `jobs.*`.
+    pub detach: bool,
+    /// `$/cancelRequest`.
+    pub cancel_request: bool,
+    /// The largest message the server accepts or sends.
+    pub max_message_bytes: u64,
+}
+
+/// `initialize` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InitializeResult {
+    pub protocol_version: u32,
+    pub server: ServerInfo,
+    pub capabilities: Capabilities,
+    /// The caller this connection's invocations run as.
+    pub caller: Caller,
+}
+
+/// `actions.invoke` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvokeParams {
+    pub action: String,
+    /// Defaults to `{}`.
+    #[serde(default = "empty_object")]
+    pub input: Value,
+    /// Run as a background job and return `{ job_id }` at once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detach: bool,
+}
+
+fn empty_object() -> Value {
+    Value::Object(Map::new())
+}
+
+/// `actions.invoke` result with `detach: true`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetachedResult {
+    pub job_id: JobId,
+}
+
+/// `jobs.get` and `jobs.cancel` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobParams {
+    pub job_id: JobId,
+}
+
+/// `jobs.cancel` result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelJobResult {
+    /// `false` if the job is unknown or already finished.
+    pub cancelled: bool,
+}
+
+/// `events.subscribe` params.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscribeParams {
+    /// Event `type`s to receive (`"request_changed"`, `"job_finished"`, ...).
+    /// Omitted or `null`: every event. Subscribing again replaces the filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub types: Option<Vec<String>>,
+}
+
+/// `events.lagged` params: a subscriber fell behind the event bus and
+/// `missed` events were dropped for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, thiserror::Error)]
+#[error("event subscriber lagged; {missed} events were dropped")]
+pub struct Lagged {
+    pub missed: u64,
+}
+
+/// `$/cancelRequest` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelRequestParams {
+    pub id: Value,
+}
+
+/// `daemon.status` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub server: ServerInfo,
+    pub uptime_ms: u64,
+    /// Open connections.
+    pub clients: usize,
+    /// `null` when the backend doesn't track workspaces.
+    pub open_workspaces: Option<usize>,
+    /// Jobs in the `running` state.
+    pub jobs_running: usize,
+}
+
+/// The result of methods that return nothing: `{}`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Empty {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caller_derivation() {
+        let caller = |kind| ClientInfo::new("c", kind, "1").caller();
+        assert_eq!(caller(ClientKind::Ui), Caller::Ui { client: "c".into() });
+        assert_eq!(caller(ClientKind::Cli), Caller::Cli { client: "c".into() });
+        assert_eq!(caller(ClientKind::Mcp), Caller::Mcp { client: "c".into() });
+        assert_eq!(
+            caller(ClientKind::Agent),
+            Caller::Agent {
+                session: "c".into()
+            }
+        );
+        assert_eq!(
+            caller(ClientKind::Other),
+            Caller::Mcp {
+                client: "other:c".into()
+            }
+        );
+    }
+
+    #[test]
+    fn invoke_params_defaults() {
+        let p: InvokeParams = serde_json::from_value(json!({"action": "a.b"})).unwrap();
+        assert_eq!(p.input, json!({}));
+        assert!(!p.detach);
+        assert_eq!(
+            serde_json::to_value(&p).unwrap(),
+            json!({"action": "a.b", "input": {}})
+        );
+    }
+
+    #[test]
+    fn action_error_round_trip() {
+        let err = ActionError::failed("boom").with_details(json!({"x": 1}));
+        let rpc = RpcError::action(&err);
+        assert_eq!(rpc.code, error_codes::ACTION_ERROR);
+        assert_eq!(rpc.action_error(), Some(err));
+        assert_eq!(RpcError::invalid_params("x").action_error(), None);
+    }
+
+    #[test]
+    fn response_shapes() {
+        let ok = response(&json!(1), Ok(json!({"a": 1})));
+        assert_eq!(ok, json!({"jsonrpc": "2.0", "id": 1, "result": {"a": 1}}));
+        let err = response(&json!("x"), Err(RpcError::new(-1, "m")));
+        assert_eq!(
+            err,
+            json!({"jsonrpc": "2.0", "id": "x", "error": {"code": -1, "message": "m"}})
+        );
+    }
+}
