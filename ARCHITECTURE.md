@@ -2304,6 +2304,11 @@ cost money to run or serve teams:
   headers, JSON/text/form bodies, redirects, timeouts and timing presence.
 - **CLI:** `assert_cmd` tests against a fixture workspace and wiremock, checking
   exit codes and JSON output.
+- **Browser (CDP, M4):** the CDP client against an in-memory peer; sessions,
+  actions, policy, capture and in-page fetches against a fake Chrome
+  (`tests/cdp.rs`, injected with `CdpSessions::set_launcher`). One
+  `#[ignore]` test drives a real headless Chrome when
+  `DISPATCHER_TEST_CHROME=1` and checks that no Chrome is left behind.
 - **App:** `#[gpui::test]` for view-model logic such as palette filtering and
   editor-to-patch conversion. No pixel tests in M1.
 - **CI (GitHub Actions):** a matrix of `ubuntu-latest` and `macos-latest`
