@@ -971,6 +971,63 @@ dispatch daemon status [--json]              # pid, version, uptime, clients, wo
 - **`init`** calls `Workspace::init` directly: creating a workspace has no
   action yet (nothing is open to act on). An existing workspace is exit 2.
 
+## 8b. Agents, approvals and MCP (M2)
+
+### Approvals
+
+An agent or MCP client must never perform a write or external action that the
+user didn't allow.
+
+- **Policy.** `InteractivePolicy` replaces `DefaultPolicy` in the host.
+  - `Ui` and `Cli` callers are allowed.
+  - `Agent` and `Mcp` callers:
+    - `read` actions are allowed;
+    - `write` and `external` actions are **ask**;
+    - `approval.*` actions are **always denied**, so no agent can approve itself.
+  - Rules can be overridden in a user policy file.
+- **`ApprovalBroker` service in core.** On `Ask`, the registry:
+  1. parks the invocation;
+  2. emits `Event::ApprovalRequested { approval_id, caller, action, summary, input (redacted) }`;
+  3. waits for a decision.
+
+  The decision comes from the `approval.respond` action: `allow_once`, `allow_session` (remembered for that caller and action until the daemon restarts) or `deny`. Pending approvals time out as denied, after 10 minutes by default. `approval.list` shows what is waiting.
+- **Who can answer.** Any UI window, or `dispatch approvals`, can respond. Embedded mode with no UI denies at once with a message pointing to the app or the daemon.
+- **Audit.** The daemon installs a JSONL audit sink at `<state dir>/dispatcher/audit.jsonl`. It records every `Agent` and `Mcp` invocation and every approval decision, with secret-redacted inputs.
+
+### Built-in agent (`dispatcher-agent`)
+
+The agent loop runs locally, on the Messages API:
+- its tools are the user's local actions;
+- approvals happen locally;
+- it must work with local models.
+
+Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative backend later.
+
+- **Providers.** A `Provider` trait, with streaming. Two implementations:
+  - **Anthropic** — raw HTTP to `POST /v1/messages`, because there is no official Rust SDK. Defaults:
+    - model `claude-opus-5-5`, adaptive thinking, streaming
+    - `fallbacks: "default"` (with the `server-side-fallback-2026-07-01` beta)
+    - `stop_reason: "refusal"` is handled
+  - **OpenAI-compatible chat completions** — OpenAI, Ollama, LM Studio.
+- **Credentials.** In this order:
+  1. the keychain (`dispatcher:providers` / `<provider>`)
+  2. `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`
+  3. for Anthropic, the `ant auth login` profile, via `ant auth print-credentials --access-token`
+- **Loop.** A manual tool loop over `Backend::specs()`. Action ids map to tool names (`request.send` → `request_send`), because API tool names can't contain dots. The registry validates each tool input against its schema. `agent.*` and `approval.*` actions are never offered as tools.
+- **Sessions.** Each run happens as `Caller::Agent { session }`, so policy, approvals and audit apply per session. Transcripts are stored as JSONL under the state dir.
+- **Actions.**
+  - `agent.run` is long-running, runs as a job, and streams `AgentDelta`, `AgentToolCall` and `AgentToolResult` events.
+  - `agent.sessions`, `agent.session`, and `agent.config` (provider and model).
+
+### MCP (`dispatcher-mcp`, rmcp 3.x)
+
+- **Server.** It exposes `Backend::specs()` as MCP tools: read actions are annotated read-only, write actions destructive, external ones open-world. Each MCP client is `Caller::Mcp { client }`.
+  - Transports:
+    - stdio: `dispatch mcp`, a proxy to the daemon that auto-starts it
+    - streamable HTTP: served by the daemon on 127.0.0.1, with a bearer token stored in a 0600 file
+  - `dispatch mcp config` prints client config snippets.
+- **Client.** External MCP servers are configured in the user config. Their tools are registered as dynamic actions `mcp.<server>.<tool>` with side effect `external`, so they always go through approval. The built-in agent can use them like any other action.
+
 ## 9. Security model (forward-looking)
 
 - **Cookies and tokens are credentials.** They live only in the OS keychain,
