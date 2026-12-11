@@ -12,8 +12,11 @@
 //!   serves.
 //! - [`serve_stdio`]: the stdio transport, for `dispatch mcp`.
 
+pub mod client;
 pub mod http;
 pub mod server;
+#[cfg(feature = "test-server")]
+pub mod test_server;
 pub mod tools;
 
 pub use server::{
