@@ -55,10 +55,10 @@ crates/
   dispatcher-agent/     M2: LLM providers, tool loop over the registry (`agent.*`). Depends on core + protocol.
   dispatcher-ai/        M5: prompt files, runs (playground, comparison, tool-call recording), evals. Reuses dispatcher-agent's providers (§8d). Depends on core, protocol and agent.
   dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport. Depends on core only. (CDP: M4)
+  dispatcher-containers/ M6: Docker/Podman engines over bollard behind a `ContainerEngine` trait, engine discovery, `container.*`/`image.*` actions. Depends only on core; installed by host (§8e).
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
-  dispatcher-containers M6: bollard
   dispatcher-plugin-api M7: WIT + wasmtime host
 extension/              M3: Chrome MV3 extension (TypeScript; §8c)
 ```
@@ -75,7 +75,7 @@ Dependency direction (arrows point at dependencies):
 ```
 cli ─┐
 app ─┼─> host ─> http ─> core
-     │        ├─> agent, mcp (client), browser ─> core
+     │        ├─> agent, mcp (client), browser, containers ─> core
      │        └─> ai ─> agent
 cli ───> daemon ─> host, protocol, mcp, browser
 cli ───> mcp ─> protocol, core
@@ -84,7 +84,7 @@ cli, app ─> protocol ─> core
 ```
 
 - `core` depends on no other workspace crate.
-- `http` depends only on `core`.
+- `http` and `containers` depend only on `core`.
 - `app` must not reach past `host` into module internals for behavior. It may
   use `core` model types for rendering.
 
@@ -1044,12 +1044,34 @@ pub trait Transport: Send + Sync {
       agent reads first). The key is never shown or logged. Without the
       action (`not_found`) or a store that can save (`unsupported`) the
       dialog says "secret storage unavailable".
+  - `ContainersPanel` (M6, `containers_panel.rs`): toggled with ⌘⇧C, the
+    toolbar's drive button or the palette; it takes the place of the editor
+    and response viewer (containers don't need a workspace). A header with
+    the engine select (`container.engines`; unreachable ones marked
+    "(down)"), "Stopped too" and Refresh; the container list (state dot,
+    name, compose project, image, status, ports) from `container.list`; and
+    for the selected container Start / Stop / Restart and two tabs:
+    - **Logs**: a running container is followed with a `container.logs
+      { follow: true, tail: 500 }` job whose `ContainerLog` events append to
+      a 5000-line buffer (gpui `uniform_list`, stderr in red, auto-scroll);
+      a stopped one shows a snapshot. Lines that arrive before `spawn_job`
+      answers are matched by container id; a generation counter cancels a
+      job whose answer comes after the user moved on. Selecting another
+      container, Pause, or hiding the panel cancels the job; `JobFinished`
+      (the container stopped) ends it.
+    - **Inspect**: `container.inspect`'s masked JSON in a JSON editor.
+    The list refreshes on `ContainerChanged`, after a lag, and every 5 s
+    while visible. A hidden panel does nothing, so a window that never
+    opens it never discovers engines. app.rs only holds the entity, the
+    toggle and the event forwarding.
 - **Keymap.** Defaults are defined in code as `KeyBinding`s: ⌘↵ is
   `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
   the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B
   toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace, ⌘I toggles
-  the agent panel, ⌘⇧A toggles the prompt playground (§8d). In a focused
-  approval card (context `ApprovalCard`) ⌘↵ allows once and ⌘⌫ denies; in the agent panel (`AgentPanel`) ⌘↵ sends
+  the agent panel, ⌘⇧A toggles the prompt playground (§8d) and ⌘⇧C the
+  Containers panel (§8e); the two share the center, so opening one closes
+  the other. In a focused approval card (context `ApprovalCard`) ⌘↵
+  allows once and ⌘⌫ denies; in the agent panel (`AgentPanel`) ⌘↵ sends
   the prompt. These nested contexts win over the app's ⌘↵. Ctrl replaces ⌘
   off macOS. A user keymap JSON file in the platform config directory loads
   later.
@@ -1097,6 +1119,13 @@ dispatch prompt list [--json] | run <ID> [--var k=v]... [--env E] [--model M] [-
                | compare <ID> --model M --model M... [--var k=v]... [--json]   # §8d
 dispatch eval list [--json] | run <ID> [--model M]... [--env E] [--concurrency N] [--json]
 dispatch mcp inspect <SERVER> [--call TOOL [--args JSON]] [--wait-ms MS] [--json]
+dispatch containers [--engine E] ls [-a] [--name N] [--label L]... [--status S] [--project P] [--json]
+                    | inspect <C> [--json] | start|stop|restart <C>... [-t SECS] [--json]
+                    | rm <C>... [-f] [--volumes] | logs <C> [-f] [-n N|all] [--since S] [-t] [--json]
+                    | stats [<C>...] [--json] | exec <C> [-e K=V]... [-w DIR] [-u USER] [--timeout SECS] -- CMD...
+                    | run <IMAGE> [--name N] [-p PORTS]... [-e K=V]... [-l K=V]... [--rm] [--pull P] [-- CMD...]
+                    | engines [--refresh] [--json]
+dispatch images [--engine E] ls [--json] | pull <IMAGE> [--platform P] [--json] | rm <IMAGE>... [-f]
 # global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
@@ -1413,7 +1442,7 @@ Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative
 
 ### MCP (`dispatcher-mcp`, rmcp 3.x)
 
-- **Server.** It exposes `Backend::specs()` as MCP tools: read actions are annotated read-only, write actions as non-destructive edits (`*.delete` destructive), external ones open-world. Each MCP client is `Caller::Mcp { client }`.
+- **Server.** It exposes `Backend::specs()` as MCP tools: read actions are annotated read-only, write actions as non-destructive edits (`*.delete` and `*.remove` destructive), external ones open-world. Each MCP client is `Caller::Mcp { client }`.
   - Transports:
     - stdio: `dispatch mcp`, a proxy to the daemon that auto-starts it
     - streamable HTTP: served by the daemon on 127.0.0.1, with a bearer token stored in a 0600 file
@@ -1445,7 +1474,7 @@ each request's `_meta`). We read the client name with
     requires user approval)". `inputSchema` is the input schema;
     `outputSchema` the output schema when its root is `type: object`.
     Annotations: read → `readOnlyHint`; write → `destructiveHint: false`
-    except `*.delete`; external → `openWorldHint`. `title` = action title.
+    except `*.delete` and `*.remove`; external → `openWorldHint`. `title` = action title.
   - **Calls** run as `Caller::Mcp { client: clientInfo.name }` (`unknown` if
     absent). Success: `structuredContent` (when the output is an object) and
     the same output as pretty JSON text. An `ActionError` (including
@@ -2275,6 +2304,222 @@ passed by root path).
   inspector view (`mcp.inspect` / `mcp.call`), editing tools, params and
   earlier messages in the playground, a run-history browser
   (`prompt.runs`), and showing the raw request/response JSON of each turn.
+
+## 8e. Containers (M6)
+
+The containers module lets every client (app, CLI, agent, MCP) see and drive
+the local container engines a developer already runs: Docker Desktop,
+OrbStack, colima, Rancher Desktop, Podman. It is a client of their Docker
+Engine API; it never manages the engines themselves.
+
+### Crate: `dispatcher-containers`
+
+- **Depends on core only**, like `dispatcher-http`. It uses tokio (bollard
+  needs it) but owns no runtime; actions run on the host's.
+- **`bollard` 0.22** with its default features only (`http`, `pipe`: Unix
+  sockets, named pipes and plain `tcp://`/`http://`). No `ssl` (no TLS
+  daemons over TCP yet), no `ssh`, no `buildkit`, no `chrono` (timestamps
+  stay strings).
+- `dispatcher_containers::register(&mut builder, ContainersOptions)` installs
+  the `Containers` service and the `container.*` / `image.*` actions. The host
+  calls it by default (`HostBuilder::containers(false)` turns it off).
+  Building the host does no I/O: engines are discovered and connected on
+  first use.
+
+### `ContainerEngine` trait
+
+```rust
+pub trait ContainerEngine: Send + Sync + 'static {
+    fn version(&self) -> BoxFuture<'static, Result<EngineVersion, EngineError>>;
+    fn list_containers(&self, filter: ListFilter) -> BoxFuture<'static, Result<Vec<ContainerSummary>, EngineError>>;
+    fn inspect_container(&self, id: &str) -> BoxFuture<'static, Result<Value, EngineError>>;  // raw Engine API JSON
+    fn start / stop(timeout) / restart(timeout) -> Result<bool, EngineError>;  // false: already in that state (304)
+    fn remove(force, volumes) -> Result<(), EngineError>;
+    fn logs(&self, id: &str, opts: LogOptions) -> BoxStream<'static, Result<LogChunk, EngineError>>;
+    fn stats(&self, id: &str) -> BoxFuture<'static, Result<StatsSample, EngineError>>;
+    fn exec(&self, id: &str, spec: ExecSpec) -> BoxFuture<'static, Result<ExecOutput, EngineError>>;
+    fn list_images / remove_image / has_image / run(RunSpec);  // run = create + start
+    fn pull_image(&self, image: &str, platform: Option<&str>) -> BoxStream<'static, Result<PullProgress, EngineError>>;
+}
+```
+
+- Our own small types, not bollard's: the actions' schemas then don't
+  depend on a generated 700-type model that changes every release, and a fake
+  engine is easy to write. `inspect_container` is the exception: it returns
+  the engine's JSON as is, because its value is completeness.
+- `DockerEngine` implements it with bollard. Podman's Docker-compatible API
+  (`podman system service`, the machine socket on macOS) is the same code.
+- `EngineError { kind, message }`, kind `not_found` (404), `conflict` (409,
+  e.g. removing a running container), `invalid` (400), `unreachable` (no
+  socket, connection refused, timeout), `failed`. A 304 from start/stop is
+  not an error: the change is reported as `changed: false` (and no
+  `ContainerChanged` event is emitted).
+- Tests implement the trait with `FakeEngine` (feature `test-util`), and
+  test `DockerEngine` against a wiremock'd Engine API over `http://` (bollard
+  talks plain HTTP to it). `exec` needs an HTTP upgrade that wiremock can't
+  serve, so it is tested through the fake and an `#[ignore]`d test against a
+  real engine (`DISPATCHER_TEST_DOCKER=1`).
+
+### Engines and discovery
+
+An **engine** is a named endpoint: `{ name, host, source, kind }`
+(`discovery::discover`, which only reads files; `DiscoveryEnv` injects
+`HOME`, `DOCKER_*` and `XDG_RUNTIME_DIR` so tests never see the real
+machine). Candidates, in priority order:
+
+1. `$DOCKER_HOST` → engine `env`.
+2. The current Docker CLI context: `$DOCKER_CONTEXT`, else `currentContext`
+   in `$DOCKER_CONFIG/config.json` (`~/.docker`), looked up in
+   `contexts/meta/*/meta.json` and named after itself (`desktop-linux`,
+   `orbstack`, `colima`, ...). `default` means the platform socket (4).
+   This is how Docker Desktop, OrbStack and colima announce themselves, and
+   how users switch between them.
+3. Well-known sockets that exist on disk: `/var/run/docker.sock` (`docker`),
+   `~/.docker/run/docker.sock` (`docker-desktop`), `~/.orbstack/run/docker.sock`
+   (`orbstack`), `~/.colima/<profile>/docker.sock` (`colima`,
+   `colima-<profile>`), `~/.rd/docker.sock` (`rancher-desktop`),
+   `$XDG_RUNTIME_DIR/podman/podman.sock` (`podman`, rootless),
+   `~/.local/share/containers/podman/machine/[<vm>/]podman.sock`
+   (`podman-machine[-<vm>]`, macOS), `/run/podman/podman.sock`
+   (`podman-rootful`).
+4. `containers.toml` entries (below), sorted by name. An entry replaces a
+   discovered engine of the same name.
+5. The other Docker contexts, sorted by name.
+
+- Unix socket candidates are **deduplicated by canonical path** (symlinks
+  resolved: `/var/run/docker.sock` usually points at Docker Desktop or
+  OrbStack); the first name wins and the others are listed as `aliases`.
+- `kind` (`docker` | `podman`) comes from `/version` (a `Podman Engine`
+  component means Podman), else from the name.
+- The result is cached in the service; `container.engines { refresh: true }`
+  discovers again. Connections (`bollard::Docker`) are cached per engine and
+  dropped on refresh.
+- The **default engine** for an action without `engine`: `default` from
+  `containers.toml`; else the first candidate whose socket exists (or that is
+  not a socket: `tcp://`), in the order above. So `DOCKER_HOST` and the
+  current Docker context behave like they do for the `docker` CLI. An
+  unknown engine name is `not_found` listing the known ones; no engine at all
+  is `transport` with `details.kind: "no_engine"`.
+
+**Config** `<config dir>/dispatcher/containers.toml` (`$DISPATCHER_CONTAINERS_CONFIG`
+overrides the path; tests point it at a temp file). Per-user, like `mcp.toml`
+and `policy.toml`, not per-workspace: engines belong to the machine.
+
+```toml
+default = "orbstack"        # engine used when an action names none
+discover = true             # also probe DOCKER_HOST, contexts and sockets (default true)
+
+[engines.builder]           # extra or overriding engines
+host = "tcp://10.0.0.5:2375"   # unix://, tcp://, http://, npipe:// (Windows)
+kind = "docker"                # optional
+```
+
+A file that doesn't parse is logged and ignored (discovery still runs) and
+reported in `container.engines` as `config_error`.
+
+### Actions
+
+Every action takes `engine?: String`; containers are named by id, id prefix
+or name (the engine resolves them). Errors: `EngineError` kinds map to
+`not_found`, `conflict`, `invalid_input`, `transport` (details `{ kind:
+"engine_unreachable", engine, host }`) and `failed`.
+
+| id | effect | notes |
+|---|---|---|
+| `container.engines` | read | `{ refresh? }` → every engine with reachability, version, kind, `is_default`; pings in parallel, 2 s each |
+| `container.list` | read | `{ all?, name?, label?, status? }` → summaries (id, names, image, state, status, ports, labels, compose project/service, created) |
+| `container.inspect` | read | → `{ container: <engine JSON, env masked>, summary }` |
+| `container.start` / `stop` / `restart` | write | `{ container, timeout_s? }` → `{ id, changed, state }` |
+| `container.remove` | write | `{ container, confirm: true, force?, volumes? }`; without `confirm` it is `invalid_input`; a running container without `force` is `conflict` |
+| `container.logs` | read, long-running | snapshot `{ container, tail? (default 200), since?, timestamps? }`, or `follow: true` (below) |
+| `container.stats` | read | `{ container? }` (none: every running one) → CPU %, memory, network, block I/O, pids; one sample |
+| `container.exec` | external | `{ container, command: [..], env?, workdir?, user?, timeout_ms?, max_output_bytes? }` → `{ exit_code, stdout, stderr, truncated, duration_ms }`; no TTY, no stdin |
+| `container.run` | external | compose-lite: `{ image, name?, command?, env?, ports?, labels?, pull?: missing\|always\|never }` → `{ id, name }` |
+| `image.list` | read | → id, tags, size, created |
+| `image.pull` | external, long-running | `{ image, platform? }`; progress as `JobProgress` |
+| `image.remove` | write | `{ image, confirm: true, force? }` |
+
+- **Side effects.** Reads (list, inspect, logs, stats, engines) run at once for
+  agents. Start/stop/restart/remove change local state (`write`); exec, run
+  and pull run arbitrary code or reach the network (`external`). Both ask for
+  approval when the caller is an agent or MCP client (§8b), so an agent can
+  look at containers freely but can't stop, remove or exec without the user.
+- **Explicit confirmation.** `container.remove` and `image.remove` require
+  `confirm: true` in the input, so a destructive call is never the result of
+  a default. The approval card shows it. Dispatcher's MCP server marks
+  `*.remove` (like `*.delete`) as `destructiveHint`.
+- **Secrets in inspect.** `container.inspect` masks environment values whose
+  name looks like a credential (`action::is_sensitive_key`, plus `PASS`,
+  `PASSWD`, `KEY`, `CREDENTIAL`, `PRIVATE`, `DSN`) and the password part of
+  any `scheme://user:password@host` value, as `••••`. There is no unmasked
+  mode: `docker inspect` is one command away for the user, and the output
+  goes to agents and MCP clients as well. Env values are never logged.
+  `exec` and `run` take `env` as a map, so the registry's redaction masks
+  sensitive names in approval cards and the audit log.
+
+### Streams: logs, pulls and jobs
+
+- **Log follow.** `container.logs { follow: true }` streams until the
+  container stops, `timeout_ms` passes, or the invocation is cancelled. Run it
+  as a job (`spawn_job`; the CLI and the app do). Lines are emitted as
+  `Event::ContainerLog { job_id, engine, container, lines: [{ stream, text,
+  ts? }] }`, batched per chunk the engine sends (`ready_chunks(256)`), so a
+  chatty container doesn't flood the bus one event per line. A subscriber that
+  lags gets `events.lagged`, as for any event. The output is the last
+  1000 lines (`line_count` counts all). Cancelling the job (`job.cancel`,
+  Ctrl-C in the CLI, Stop in the app) drops the stream, which closes the HTTP
+  connection to the engine.
+- **Bounded for agents.** An agent or MCP follow is capped at `timeout_ms` ≤
+  5 minutes (default 30 s), so a tool call always ends.
+- **Pull progress.** `image.pull` sums the layers' `current/total` bytes into
+  `JobProgress { message: "3/7 layers", fraction }` (never decreasing: a
+  layer's size is only known once it starts). No `X-Registry-Auth` is sent
+  yet, so private registries need the `docker` CLI; reading credentials from
+  `~/.docker/config.json` and its helpers is deferred.
+- **Changes.** Start/stop/restart/remove/run/pull/image-remove emit
+  `Event::ContainerChanged { engine, container?, image?, change }` so other
+  windows refresh. Changes made outside Dispatcher (the `docker` CLI) are not
+  watched in M6; the app refreshes its list on a 5 s poll while the panel is
+  visible. An `/events` subscription in the daemon is a later step.
+
+### Workspaces
+
+Kept modest in M6: containers are not part of the workspace format. The
+planned link (not built) is an optional `[containers]` table in
+`dispatcher.toml` naming a preferred `engine` and a `compose` file, so the
+panel can filter to the project's containers (`com.docker.compose.project`
+label) and an agent knows which services back the API under test. M6 only
+surfaces the compose project and service of each container, and
+`container.list { label }` filters on them.
+
+### CLI and app
+
+- `dispatch containers ls|inspect|start|stop|restart|rm|logs [-f]|stats|exec|run|engines`
+  (`commands/containers.rs`, alias `container`) and `dispatch images
+  ls|pull|rm` (`commands/images.rs`), with `--engine`, `--json` and the
+  usual backend selection and exit codes (§8): 2 for `invalid_input` and
+  `not_found` (unknown container, image or engine), 1 for the rest
+  (unreachable engine, `conflict`), 130 for Ctrl-C.
+  - Tables like `docker ps` / `docker images` / `docker stats`; `inspect`
+    prints the (masked) inspect JSON.
+  - `rm` passes `confirm: true`: typing the command is the confirmation, as
+    with `docker rm`. Several targets run one by one; the worst exit code
+    wins.
+  - `logs` prints stdout lines on stdout and stderr lines on stderr. `-f`
+    runs `container.logs { follow: true }` as a job (`spawn_job` after
+    `subscribe`, in the daemon or the embedded host) and prints its
+    `ContainerLog` events (NDJSON with `--json`) until the job ends (the
+    container stopped) or Ctrl-C, which cancels it (exit 130).
+  - `exec` prints the command's stdout and stderr and **exits with its exit
+    code**, like `docker exec`; errors before it runs use 1/2.
+  - `images pull` runs `image.pull` as a job and redraws one progress line
+    on stderr (on a terminal); Ctrl-C cancels the pull.
+  - Tests run against a wiremock'd Engine API configured through
+    `DISPATCHER_CONTAINERS_CONFIG` (`discover = false`), with a temp `HOME`
+    and `DOCKER_HOST` removed, so no real engine is touched.
+- The app's Containers panel lists containers (state dot, image, ports),
+  offers start/stop/restart, follows logs through a `container.logs` job and
+  shows the inspect JSON. It lives in its own files; app.rs only toggles it.
 
 ## 9. Security model (forward-looking)
 

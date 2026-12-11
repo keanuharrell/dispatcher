@@ -7,6 +7,7 @@ mod app;
 mod approvals;
 mod browser_status;
 mod config;
+mod containers_panel;
 mod palette;
 mod playground;
 mod playground_model;

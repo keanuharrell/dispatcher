@@ -204,6 +204,42 @@ pub enum Event {
         model: String,
         passed: bool,
     },
+    /// Lines a followed container wrote (`container.logs { follow: true }`),
+    /// batched per chunk the engine sent.
+    ContainerLog {
+        /// The job following the logs; `None` when the action runs inline.
+        job_id: Option<JobId>,
+        /// The engine name (`orbstack`, `podman`, ...).
+        engine: String,
+        /// The container as the caller named it (id, prefix or name).
+        container: String,
+        lines: Vec<ContainerLogLine>,
+    },
+    /// Dispatcher changed a container or an image (start, stop, restart,
+    /// remove, run, pull). Re-fetch `container.list` / `image.list`.
+    /// Changes made outside Dispatcher are not reported.
+    ContainerChanged {
+        engine: String,
+        /// The container id, for container changes.
+        container: Option<String>,
+        /// The image reference, for image changes.
+        image: Option<String>,
+        /// `started`, `stopped`, `restarted`, `removed`, `created`,
+        /// `pulled` or `image_removed`.
+        change: String,
+    },
+}
+
+/// One line of container output, in [`Event::ContainerLog`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ContainerLogLine {
+    /// `stdout`, `stderr` or `console` (a TTY container's single stream).
+    pub stream: String,
+    /// The line, without its trailing newline. Invalid UTF-8 is replaced.
+    pub text: String,
+    /// The engine's RFC 3339 timestamp, when timestamps were requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ts: Option<String>,
 }
 
 /// A cloneable handle to the broadcast channel. Clones share the channel.
@@ -290,6 +326,39 @@ mod tests {
         );
         let back: Event = serde_json::from_value(serde_json::to_value(&event).unwrap()).unwrap();
         assert_eq!(back, event);
+    }
+
+    #[test]
+    fn container_events_round_trip() {
+        let log = Event::ContainerLog {
+            job_id: Some(JobId::from_string("j1")),
+            engine: "orbstack".into(),
+            container: "web".into(),
+            lines: vec![ContainerLogLine {
+                stream: "stderr".into(),
+                text: "boom".into(),
+                ts: None,
+            }],
+        };
+        let value = serde_json::to_value(&log).unwrap();
+        assert_eq!(value["type"], "container_log");
+        assert_eq!(
+            value["lines"][0],
+            json!({"stream": "stderr", "text": "boom"})
+        );
+        let back: Event = serde_json::from_value(value).unwrap();
+        assert_eq!(back, log);
+
+        let changed = Event::ContainerChanged {
+            engine: "podman".into(),
+            container: Some("abc".into()),
+            image: None,
+            change: "stopped".into(),
+        };
+        let value = serde_json::to_value(&changed).unwrap();
+        assert_eq!(value["type"], "container_changed");
+        let back: Event = serde_json::from_value(value).unwrap();
+        assert_eq!(back, changed);
     }
 
     #[test]

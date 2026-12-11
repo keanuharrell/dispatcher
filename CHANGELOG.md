@@ -6,7 +6,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project will adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 once it has releases.
 
-## [Unreleased] — M5: AI module
+## [Unreleased] — M6
+
+Milestone 6: containers.
+
+### Added
+
+- **Containers module** (`dispatcher-containers`, bollard 0.22). Finds the
+  Docker-compatible engines on the machine (`DOCKER_HOST`, Docker contexts,
+  Docker Desktop, OrbStack, colima, Rancher Desktop, rootless and rootful
+  Podman, plus `containers.toml`) and exposes them as actions:
+  `container.engines`, `container.list`, `container.inspect`,
+  `container.start`, `container.stop`, `container.restart`,
+  `container.remove` (needs `confirm: true`), `container.logs` (snapshot, or
+  a follow job streaming `container_log` events), `container.stats`,
+  `container.exec`, `container.run`, `image.list`, `image.pull` (job with
+  layer progress) and `image.remove`. Reads run at once for agents and MCP
+  clients; changes, exec, run and pulls need approval. Credential-looking
+  environment values are masked in `container.inspect`.
+- **`dispatch containers`** `ls|inspect|start|stop|restart|rm|logs [-f]|stats|exec|run|engines`
+  and **`dispatch images`** `ls|pull|rm`, with `--engine` and `--json`.
+  `logs -f` follows until Ctrl-C or the container stops; `exec` exits with
+  the command's exit code.
+- **Containers panel** in the app (⌘⇧C): containers with their state,
+  start/stop/restart, a logs viewer that follows, and the inspect JSON.
+
+## [Unreleased] — M5
+
+Milestone 5: the AI module.
 
 ### Added
 
@@ -42,6 +69,7 @@ once it has releases.
 - **CLI.** `dispatch prompt list|run|compare`, `dispatch eval list|run`
   (exit 1 when an eval fails, for CI) and `dispatch mcp inspect <server>
   [--call TOOL --args JSON]`.
+
 ## [Unreleased] — M3
 
 Milestone 3: the browser bridge and cURL/HAR import.

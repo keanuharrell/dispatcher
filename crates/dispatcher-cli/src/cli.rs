@@ -13,9 +13,11 @@ use crate::commands::agent::AgentArgs;
 use crate::commands::approvals::ApprovalsArgs;
 use crate::commands::browser::BrowserArgs;
 use crate::commands::call::CallArgs;
+use crate::commands::containers::ContainersArgs;
 use crate::commands::daemon::DaemonArgs;
 use crate::commands::eval::EvalArgs;
 use crate::commands::export::ExportArgs;
+use crate::commands::images::ImagesArgs;
 use crate::commands::import::ImportArgs;
 use crate::commands::init::InitArgs;
 use crate::commands::jobs::JobsArgs;
@@ -115,4 +117,11 @@ pub enum Command {
     Prompt(PromptArgs),
     /// Eval files under evals/: list, run (exit 1 when an eval fails).
     Eval(EvalArgs),
+    /// Docker and Podman containers: list, inspect, start/stop, logs,
+    /// stats, exec, run.
+    #[command(alias = "container")]
+    Containers(ContainersArgs),
+    /// Docker and Podman images: list, pull, remove.
+    #[command(alias = "image")]
+    Images(ImagesArgs),
 }

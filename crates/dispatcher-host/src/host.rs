@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dispatcher_browser::BrowserOptions;
+use dispatcher_containers::ContainersOptions;
 use dispatcher_core::action::{
     Action, ActionError, ActionSpec, ApprovalBroker, ApprovalPolicy, AuditRecord, AuditSink,
     BrokerMode, Caller, DEFAULT_APPROVAL_TIMEOUT, Decision, InteractivePolicy, Invocation, Job,
@@ -96,9 +97,10 @@ type Module = Box<dyn FnOnce(&mut RegistryBuilder) -> Result<(), RegistryError> 
 
 /// Configures a [`Host`]. The default is what the CLI and app use: the core
 /// actions, the direct HTTP transport, the built-in agent (`agent.*`), the
-/// AI module (`prompt.*`, `eval.*`), the browser bridge (`browser.*`, the
-/// in-page transport and `BrowserPolicy`; only the daemon serves its socket),
-/// the keychain-then-env secret store,
+/// AI module (`prompt.*`, `eval.*`), the containers module (`container.*`,
+/// `image.*`), the browser bridge (`browser.*`, the in-page transport and
+/// `BrowserPolicy`; only the daemon serves its socket), the keychain-then-env
+/// secret store,
 /// `InteractivePolicy` with the user's policy file ([`load_policy`]),
 /// [`ApprovalMode::NoResponder`], no audit sink, `AllFeatures`, and an owned
 /// multi-threaded tokio runtime.
@@ -116,6 +118,8 @@ pub struct HostBuilder {
     ai: bool,
     /// `Some` when the browser module is enabled.
     browser: Option<BrowserOptions>,
+    /// `Some` when the containers module is enabled.
+    containers: Option<ContainersOptions>,
     /// `Some` when MCP clients are enabled.
     mcp_clients: Option<McpClientOptions>,
     modules: Vec<Module>,
@@ -136,6 +140,7 @@ impl Default for HostBuilder {
             agent: true,
             ai: true,
             browser: Some(BrowserOptions::default()),
+            containers: Some(ContainersOptions::default()),
             mcp_clients: None,
             modules: Vec::new(),
         }
@@ -156,6 +161,7 @@ impl fmt::Debug for HostBuilder {
             .field("agent", &self.agent)
             .field("ai", &self.ai)
             .field("browser", &self.browser)
+            .field("containers", &self.containers)
             .field("mcp_clients", &self.mcp_clients)
             .field("modules", &self.modules.len())
             .finish_non_exhaustive()
@@ -285,6 +291,23 @@ impl HostBuilder {
         self
     }
 
+    /// Whether to register the containers module's `container.*` and
+    /// `image.*` actions (default: `true`). Building the host does no I/O:
+    /// engines are discovered on first use.
+    #[must_use]
+    pub fn containers(mut self, enabled: bool) -> Self {
+        self.containers = enabled.then(|| self.containers.take().unwrap_or_default());
+        self
+    }
+
+    /// Enables the containers module with these options (config file,
+    /// discovery environment, fixed engines for tests).
+    #[must_use]
+    pub fn containers_options(mut self, options: ContainersOptions) -> Self {
+        self.containers = Some(options);
+        self
+    }
+
     /// Whether to connect to the external MCP servers in `mcp.toml` and
     /// register their tools as `mcp.<server>.<tool>` actions, plus
     /// `mcp.servers`, `mcp.reload` and `mcp.server_tools` (default: `false`;
@@ -377,6 +400,9 @@ impl HostBuilder {
         }
         if self.ai {
             dispatcher_ai::register(&mut builder)?;
+        }
+        if let Some(options) = self.containers {
+            dispatcher_containers::register(&mut builder, options)?;
         }
         if let Some(options) = self.mcp_clients {
             dispatcher_mcp::client::register(&mut builder, options)?;

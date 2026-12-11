@@ -24,6 +24,7 @@ pub enum UiCommand {
     /// `request.from_curl` with the clipboard's text.
     ImportCurlFromClipboard,
     TogglePlayground,
+    ToggleContainersPanel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +57,7 @@ pub fn entries(specs: &[ActionSpec]) -> Vec<PaletteEntry> {
             UiCommand::ImportCurlFromClipboard,
         ),
         ("Toggle Prompt Playground", UiCommand::TogglePlayground),
+        ("Toggle Containers Panel", UiCommand::ToggleContainersPanel),
     ]
     .into_iter()
     .map(|(title, command)| PaletteEntry {

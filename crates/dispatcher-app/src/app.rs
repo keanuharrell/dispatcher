@@ -33,13 +33,15 @@ use serde_json::{Value, json};
 use crate::{
     actions::{
         self, APP_CONTEXT, CancelSend, FocusApprovals, FocusUrl, Invoke, OpenCommandPalette,
-        OpenWorkspace, SetApiKey, ToggleAgentPanel, TogglePlayground, ToggleSidebar,
+        OpenWorkspace, SetApiKey, ToggleAgentPanel, ToggleContainersPanel, TogglePlayground,
+        ToggleSidebar,
     },
     agent_panel::{AgentPanel, AgentPanelEvent},
     api::{Api, decode},
     approvals::{ApprovalEvent, ApprovalStack},
     browser_status::BrowserIndicator,
     config,
+    containers_panel::{ContainersPanel, ContainersPanelEvent},
     palette::{self, InputContext, Palette, PaletteChosen, PaletteCommand, UiCommand},
     playground::{Playground, PlaygroundEvent},
     present,
@@ -200,6 +202,9 @@ pub struct DispatcherApp {
     pub(crate) playground: Entity<Playground>,
     playground_visible: bool,
     pub(crate) approvals: Entity<ApprovalStack>,
+    pub(crate) containers_panel: Entity<ContainersPanel>,
+    /// The Containers panel replaces the editor and response viewer.
+    containers_visible: bool,
     env: Entity<SelectState<Vec<SharedString>>>,
     sidebar_visible: bool,
     agent_visible: bool,
@@ -293,6 +298,16 @@ impl DispatcherApp {
             },
         )
         .detach();
+        let containers_panel = cx.new(|cx| ContainersPanel::new(api.clone(), window, cx));
+        cx.subscribe_in(
+            &containers_panel,
+            window,
+            |this, _, event: &ContainersPanelEvent, window, cx| {
+                let ContainersPanelEvent::Notify(kind, message) = event;
+                this.notify(*kind, message.clone(), window, cx);
+            },
+        )
+        .detach();
         // Approvals raised before this window opened.
         approvals.update(cx, |a, cx| a.resync(window, cx));
 
@@ -325,6 +340,8 @@ impl DispatcherApp {
             playground,
             playground_visible: false,
             approvals,
+            containers_panel,
+            containers_visible: false,
             env,
             sidebar_visible: true,
             agent_visible: false,
@@ -378,6 +395,8 @@ impl DispatcherApp {
                             .update(cx, |p, cx| p.refresh_sessions(window, cx));
                         let task = Self::load_browser(&this.api, cx);
                         this.tasks.push(task);
+                        this.containers_panel
+                            .update(cx, |p, cx| p.refresh(window, cx));
                     }
                 });
                 if alive.is_err() {
@@ -425,9 +444,20 @@ impl DispatcherApp {
             | Event::AgentThinking { .. }
             | Event::AgentToolCall { .. }
             | Event::AgentToolResult { .. }
-            | Event::AgentFinished { .. }
-            | Event::JobFinished { .. } => {
+            | Event::AgentFinished { .. } => {
                 self.agent_panel
+                    .update(cx, |p, cx| p.on_event(&event, window, cx));
+                return;
+            }
+            Event::JobFinished { .. } => {
+                self.agent_panel
+                    .update(cx, |p, cx| p.on_event(&event, window, cx));
+                self.containers_panel
+                    .update(cx, |p, cx| p.on_event(&event, window, cx));
+                return;
+            }
+            Event::ContainerLog { .. } | Event::ContainerChanged { .. } => {
+                self.containers_panel
                     .update(cx, |p, cx| p.on_event(&event, window, cx));
                 return;
             }
@@ -1020,6 +1050,9 @@ impl DispatcherApp {
                     PaletteCommand::Ui(UiCommand::TogglePlayground) => {
                         this.toggle_playground(&TogglePlayground, window, cx)
                     }
+                    PaletteCommand::Ui(UiCommand::ToggleContainersPanel) => {
+                        this.toggle_containers_panel(&ToggleContainersPanel, window, cx)
+                    }
                 }
             },
         )
@@ -1074,6 +1107,23 @@ impl DispatcherApp {
         cx.notify();
     }
 
+    pub(crate) fn toggle_containers_panel(
+        &mut self,
+        _: &ToggleContainersPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.containers_visible = !self.containers_visible;
+        let visible = self.containers_visible;
+        // The playground and the containers panel share the center.
+        if visible {
+            self.playground_visible = false;
+        }
+        self.containers_panel
+            .update(cx, |p, cx| p.set_visible(visible, window, cx));
+        cx.notify();
+    }
+
     /// Reopens the agent panel where it was left (app config), with the
     /// state read before the window opened.
     fn restore_agent_panel(
@@ -1103,10 +1153,16 @@ impl DispatcherApp {
     pub(crate) fn toggle_playground(
         &mut self,
         _: &TogglePlayground,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.playground_visible = !self.playground_visible;
+        // The playground and the containers panel share the center.
+        if self.playground_visible && self.containers_visible {
+            self.containers_visible = false;
+            self.containers_panel
+                .update(cx, |p, cx| p.set_visible(false, window, cx));
+        }
         cx.notify();
     }
 
@@ -1174,6 +1230,17 @@ impl DispatcherApp {
                     .tooltip("Prompt playground (⌘⇧A)")
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(TogglePlayground), cx)
+                    }),
+            )
+            .child(
+                Button::new("containers-toggle")
+                    .ghost()
+                    .small()
+                    .icon(IconName::HardDrive)
+                    .selected(self.containers_visible)
+                    .tooltip("Containers (⌘⇧C)")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ToggleContainersPanel), cx)
                     }),
             )
             .child(
@@ -1308,7 +1375,9 @@ impl Focusable for DispatcherApp {
 
 impl Render for DispatcherApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let center = if self.workspace.is_none() {
+        let center = if self.containers_visible {
+            ui::resizable_panel().child(self.containers_panel.clone())
+        } else if self.workspace.is_none() {
             ui::resizable_panel().child(self.render_empty(cx))
         } else if self.playground_visible {
             ui::resizable_panel().child(self.playground.clone())
@@ -1361,6 +1430,7 @@ impl Render for DispatcherApp {
             .on_action(cx.listener(Self::prompt_workspace))
             .on_action(cx.listener(Self::toggle_agent_panel))
             .on_action(cx.listener(Self::toggle_playground))
+            .on_action(cx.listener(Self::toggle_containers_panel))
             .on_action(cx.listener(Self::set_api_key))
             .on_action(cx.listener(Self::focus_approvals))
             .relative()

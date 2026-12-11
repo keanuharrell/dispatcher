@@ -36,6 +36,8 @@ pub fn run(cli: Cli) -> ExitCode {
         Command::Browser(args) => commands::browser::run(&cli.global, args),
         Command::Prompt(args) => commands::prompt::run(&cli.global, args),
         Command::Eval(args) => commands::eval::run(&cli.global, args),
+        Command::Containers(args) => commands::containers::run(&cli.global, args),
+        Command::Images(args) => commands::images::run(&cli.global, args),
     };
     match result {
         Ok(code) => code.into(),

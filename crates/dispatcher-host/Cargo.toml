@@ -16,6 +16,7 @@ categories = ["development-tools"]
 dispatcher-agent = { path = "../dispatcher-agent" }
 dispatcher-ai = { path = "../dispatcher-ai" }
 dispatcher-browser = { path = "../dispatcher-browser" }
+dispatcher-containers = { path = "../dispatcher-containers" }
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-http = { path = "../dispatcher-http" }
 dispatcher-mcp = { path = "../dispatcher-mcp" }
@@ -41,6 +42,7 @@ zbus-secret-service-keyring-store = { workspace = true, features = ["rt-tokio-cr
 windows-native-keyring-store.workspace = true
 
 [dev-dependencies]
+dispatcher-containers = { path = "../dispatcher-containers", features = ["test-util"] }
 schemars.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }
