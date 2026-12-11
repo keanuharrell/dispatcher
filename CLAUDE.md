@@ -44,6 +44,10 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 - **`dispatcher-mcp`** is the MCP server (rmcp 3.x): `DispatcherMcpServer` turns any `Backend`'s specs into tools (`approval.*` and `agent.*` excluded; tool name = action id) and calls into it as `Caller::Mcp { client }`. It also holds the streamable HTTP router (token + origin guard). It depends on core and protocol only; the daemon serves its HTTP endpoint, the CLI its stdio transport (`dispatch mcp`). stdout of `dispatch mcp` is the MCP channel: log to stderr only.
   - It is also the MCP **client** (`dispatcher_mcp::client`): servers from `<config dir>/dispatcher/mcp.toml` (`$DISPATCHER_MCP_CONFIG`) connect in the background and their tools become runtime actions `mcp.<server>.<tool>` (`Registry::register_runtime`/`replace_runtime`, which emit `ActionsChanged`). The host installs it only with `HostBuilder::mcp_clients(true)`; the daemon does, embedded hosts don't. Our MCP server hides `mcp.<server>.<tool>` unless `expose_mcp_client_tools(true)`.
   - Client tests use the `test-server` feature (a small rmcp server and the `dispatcher-mcp-test-server` binary), turned on for tests by the crate's dev-dependency on itself. Tests must not leave child processes behind (`pgrep -fl dispatcher-mcp-test-server`).
+- **`dispatcher-browser`** is the browser bridge (ARCHITECTURE.md §8c): the `BrowserBridge` service (a private Unix socket next to the daemon's, served only by the daemon), the native-messaging relay (`dispatch browser native-host`), host-manifest install, the `browser.*` actions, `BrowserPolicy` and the in-page transport. It depends on core and protocol, never on host.
+  - Cookies live only in the `SecretStore` (`dispatcher:browser` / `cookies/<domain>`); never in config, outputs, events, logs or `Debug`. Captured sensitive headers are masked on arrival.
+  - Tests use a fake extension peer on a temp socket and in-memory pipes for native-messaging framing; never a real browser or keychain.
+- **`extension/`** is the Chrome MV3 extension (TypeScript, pnpm). `pnpm typecheck` (`tsc --noEmit`) and `pnpm test` must pass before commits that touch it; `pnpm build` writes `extension/dist/`.
 - **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
   - They invoke actions through the host and must not reimplement behavior.
   - The app may import core model types for rendering.
@@ -79,7 +83,8 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 ## Layout
 
 ```
-crates/dispatcher-{core,http,host,protocol,daemon,mcp,cli,app}/
+crates/dispatcher-{core,http,host,protocol,daemon,mcp,agent,browser,cli,app}/
+extension/                 Chrome MV3 extension (TypeScript)
 tests/fixtures/            shared fixture workspaces
 ARCHITECTURE.md            decisions and reasons
 ```
