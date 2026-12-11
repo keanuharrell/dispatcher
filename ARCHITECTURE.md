@@ -428,8 +428,14 @@ token = { description = "API token for dev" }
   scalars keep their old decor, unchanged values keep their exact text, and
   arrays of tables merge element-wise when the length is unchanged (otherwise
   they are replaced, keeping the comment above the first header). Saving an
-  unchanged value is byte-identical. Keys the model doesn't know are dropped
-  on save.
+  unchanged value is byte-identical.
+- **Unknown keys are kept.** Keys the model doesn't know (hand edits, files
+  from a newer version) survive saves: the merge only removes keys the type
+  knows, a set derived per table from the type's JSON schema (`KnownKeys`,
+  following `$ref`s, `items`, enum variants and map `additionalProperties`).
+  Loading reports each unknown key as a `Diagnostic` with severity `warning`.
+  One limit: when an array of tables changes length it is replaced, so unknown
+  keys inside its entries are lost.
 - **Multi-line strings** are written as `'''` literals when the content allows
   it (the `toml` serializer alone would pick `"""`).
 - **Revisions.** Several clients (windows, CLI, agents) and hand edits can touch

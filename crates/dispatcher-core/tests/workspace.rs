@@ -296,7 +296,7 @@ fn local_config_is_loaded() {
 
 fn assert_round_trips<T>(path: &Path)
 where
-    T: serde::de::DeserializeOwned + serde::Serialize,
+    T: serde::de::DeserializeOwned + serde::Serialize + schemars::JsonSchema,
 {
     let original = fs::read_to_string(path).unwrap();
     let value: T = toml::from_str(&original).unwrap();
@@ -632,4 +632,112 @@ fn reload_file_tracks_external_changes() {
 
     // Not a workspace file: ignored.
     ws.reload_file(Path::new("notes.txt")).unwrap();
+}
+
+const WITH_UNKNOWN_KEYS: &str = r#"name = "Unknown keys"
+method = "GET"
+url = "https://example.com"
+tags = ["a", "b"] # from a newer version
+
+[[headers]]
+name = "Accept"
+value = "*/*"
+note = "hand-written"
+
+[settings]
+timeout_ms = 1000
+retries = 3
+
+[docs]
+summary = "kept"
+"#;
+
+#[test]
+fn unknown_keys_survive_an_edit_and_are_warned_about() {
+    let (dir, _) = scratch();
+    let rel = "requests/unknown.toml";
+    fs::write(dir.path().join(rel), WITH_UNKNOWN_KEYS).unwrap();
+    let mut ws = Workspace::load(Arc::new(FsStore::new(dir.path()))).unwrap();
+
+    let warnings: Vec<String> = ws.diagnostics().iter().map(|d| d.to_string()).collect();
+    assert_eq!(
+        warnings,
+        [
+            "requests/unknown.toml:4:1: unknown key `tags` is ignored (it is kept when the file is saved)",
+            "requests/unknown.toml:9:1: unknown key `headers[0].note` is ignored (it is kept when the file is saved)",
+            "requests/unknown.toml:13:1: unknown key `settings.retries` is ignored (it is kept when the file is saved)",
+            "requests/unknown.toml:15:2: unknown key `docs` is ignored (it is kept when the file is saved)",
+        ]
+    );
+    assert!(
+        ws.diagnostics()
+            .iter()
+            .all(|d| d.severity == dispatcher_core::Severity::Warning)
+    );
+
+    let id = id("unknown");
+    let (request, revision) = ws.request(&id).map(|(r, rev)| (r.clone(), rev)).unwrap();
+    // Unchanged: byte-identical, unknown keys included.
+    ws.save_request(&id, &request, Some(revision)).unwrap();
+    assert_eq!(read(dir.path(), rel), WITH_UNKNOWN_KEYS);
+
+    // Edit known keys, and remove one (timeout_ms).
+    let mut edited = request.clone();
+    edited.url = "https://example.com/v2".into();
+    edited.headers[0].value = "application/json".into();
+    edited.settings.timeout_ms = None;
+    edited.settings.follow_redirects = Some(false);
+    ws.save_request(&id, &edited, None).unwrap();
+    assert_eq!(
+        read(dir.path(), rel),
+        r#"name = "Unknown keys"
+method = "GET"
+url = "https://example.com/v2"
+tags = ["a", "b"] # from a newer version
+
+[[headers]]
+name = "Accept"
+value = "application/json"
+note = "hand-written"
+
+[settings]
+retries = 3
+follow_redirects = false
+
+[docs]
+summary = "kept"
+"#
+    );
+    // The warnings are still there after the save.
+    assert_eq!(ws.diagnostics().len(), 4);
+}
+
+#[test]
+fn unknown_keys_in_manifest_and_environments_survive() {
+    let (dir, _) = scratch();
+    let env = "name = \"QA\"\ncolor = \"red\"\n\n[secrets]\ntoken = { description = \"t\", rotate = 30 }\n";
+    fs::write(dir.path().join("environments/qa.toml"), env).unwrap();
+    let ws = Workspace::load(Arc::new(FsStore::new(dir.path()))).unwrap();
+    let paths: Vec<String> = ws.diagnostics().iter().map(|d| d.message.clone()).collect();
+    assert_eq!(
+        paths,
+        [
+            "unknown key `color` is ignored (it is kept when the file is saved)",
+            "unknown key `secrets.token.rotate` is ignored (it is kept when the file is saved)",
+        ]
+    );
+    let mut value = ws.environment("qa").unwrap().clone();
+    value.name = Some("Quality".into());
+    let rendered = render(Some(env), &value).unwrap();
+    assert_eq!(
+        rendered,
+        "name = \"Quality\"\ncolor = \"red\"\n\n[secrets]\ntoken = { description = \"t\", rotate = 30 }\n"
+    );
+
+    let manifest_src = read(dir.path(), "dispatcher.toml") + "\n[plugins]\nfoo = true\n";
+    let manifest: Manifest = toml::from_str(&manifest_src).unwrap();
+    assert_eq!(
+        render(Some(&manifest_src), &manifest).unwrap(),
+        manifest_src
+    );
 }

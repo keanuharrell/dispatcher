@@ -18,4 +18,4 @@ pub use model::{
     RequestSettings, SecretSpec, SendMode,
 };
 pub use store::{FsStore, WorkspaceStore};
-pub use workspace::{Diagnostic, Revision, TreeNode, Workspace, find_root};
+pub use workspace::{Diagnostic, Revision, Severity, TreeNode, Workspace, find_root};
