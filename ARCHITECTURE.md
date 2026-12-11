@@ -52,6 +52,7 @@ crates/
   dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
   dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
   dispatcher-mcp/       M2: rmcp server (any Backend's actions as MCP tools; stdio helper, the daemon's HTTP router) and MCP client (external servers' tools as mcp.<server>.<tool> runtime actions; installed by host). Depends on core + protocol.
+  dispatcher-ai/        M5: prompt files, runs (playground, comparison, tool-call recording), evals. Reuses dispatcher-agent's providers (§8c).
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
   # later
@@ -74,7 +75,8 @@ Dependency direction (arrows point at dependencies):
 ```
 cli ─┐
 app ─┼─> host ─> http ─> core
-     │        └─> agent, mcp (client) ─> core
+     │        ├─> agent, mcp (client) ─> core
+     │        └─> ai ─> agent
 cli ───> daemon ─> host, protocol, mcp
 cli ───> mcp ─> protocol, core
 cli, app ─> protocol ─> core
@@ -1500,6 +1502,284 @@ depends on core only; the host installs it.
   dev-dependency on itself turns the feature on for tests, so
   `CARGO_BIN_EXE_dispatcher-mcp-test-server` is set; normal builds skip the
   binary. HTTP tests serve the same handler in-process on `127.0.0.1:0`.
+
+## 8c. AI module: prompts, comparison, evals, MCP inspector (M5)
+
+The AI module is for people who build on LLMs: a prompt playground, the same
+prompt over several models side by side, every tool call the model makes, evals
+that run in CI, and an inspector for MCP servers. Like everything else it is a
+set of actions; the CLI and the app are clients of them.
+
+### Where it lives: `dispatcher-ai`
+
+A new crate, `dispatcher-ai`, depends on `core`, `protocol` and `agent`. It
+reuses the agent's provider layer instead of growing its own:
+
+- **Why not inside `dispatcher-agent`.** The agent is a tool loop over the
+  registry with sessions and approvals; the playground is a one-shot runner over
+  user-authored prompt files with recording, comparison and grading. They share
+  only the providers and the credential lookup. Keeping them apart keeps the
+  agent crate focused and lets the AI module evolve (persistence, datasets) on
+  its own.
+- **Why not a provider crate of its own.** Moving `provider` and `credentials`
+  out of `dispatcher-agent` would churn every agent import and its tests for no
+  behavior change. `dispatcher-agent` already depends only on core and protocol,
+  so `dispatcher-ai → dispatcher-agent` adds no cycle and no heavy dependency.
+- **The refactor in `dispatcher-agent`** is small and keeps agent behavior and
+  tests unchanged:
+  - `ProviderFactory` (public) builds an `Arc<dyn Provider>` for a
+    `ProviderKind` from `AgentConfig` (base URLs, fallbacks, thinking display)
+    and the host `SecretStore`, caching one `CredentialResolver` per provider
+    so an `ant` token is fetched once. `AgentRuntime` now holds one; its test
+    override (`set_provider`) moved into it.
+  - `ProviderRequest` gains `max_tokens: Option<u32>` and
+    `temperature: Option<f64>`. The agent leaves both `None`, so its requests
+    are byte-identical. Anthropic uses `max_tokens` (default 64000) and never
+    sends `temperature` (API version `2026-10-21` rejects sampling
+    parameters on every model); OpenAI-compatible sends
+    `max_completion_tokens` and `temperature`.
+  - `Provider::request_body(&ProviderRequest) -> Value` (default `null`),
+    implemented by both providers, so a run can record the exact JSON body
+    it sent. Bodies hold no credentials (those are headers).
+- **Credentials** are exactly the agent's: keychain `dispatcher:providers` /
+  `api-key/<provider>`, then `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`, then
+  `ant auth`. Defaults (provider, model, effort, base URLs) come from the same
+  `agent.toml`. Keys never appear in outputs, records or events.
+- **Host.** `HostBuilder::ai(bool)`, default on; `dispatcher_ai::register`
+  after the agent, `dispatcher_ai::bind(&registry, spawner)` after `build()`
+  (for tools bound to actions, like the agent's `bind`). Tests use
+  `register_with(builder, AiOptions { config_path, env, ... })` with
+  wiremock as `base_url`.
+- **The MCP inspector lives in `dispatcher-mcp`**, next to the client it
+  inspects (it needs each server's live rmcp `Peer`). It extends `mcp.servers`
+  / `mcp.server_tools` instead of duplicating them.
+
+Dependency direction after M5:
+
+```
+host ─> ai ─> agent ─> protocol ─> core
+```
+
+### Workspace files
+
+Prompts and evals are plain TOML in the workspace, next to `requests/`:
+
+```
+my-api/
+  prompts/
+    summarize.toml
+    support/triage.toml        # id "support/triage", like request ids
+  evals/
+    triage.toml
+```
+
+Ids are paths under `prompts/` (or `evals/`) without `.toml`, with the same
+rules as request ids (`RequestId` validation, `slugify` for new names). Files
+are read and written through the workspace's `WorkspaceStore` (§10 seam 4),
+re-read on every action (no cache to go stale; the files are small), and
+saved with `toml_merge::render`, so comments, key order and unknown keys
+survive. Every file carries a `Revision` (content hash) for
+`expected_revision` checks, as requests do. A file that doesn't parse is a
+diagnostic in `prompt.list`/`eval.list` and a `failed` error when used.
+
+#### Prompt file (`prompts/support/triage.toml`)
+
+```toml
+name = "Triage a ticket"
+description = "Classifies a support ticket"    # optional
+# provider = "anthropic"          # anthropic | openai_compat; default: from the model, else agent.toml
+model = "claude-sonnet-5-5"       # default: agent.toml's model for the provider
+system = '''
+You triage support tickets for {{product}}.
+'''
+
+[params]                          # all optional
+max_tokens = 1024                 # default: provider default (Anthropic 64000)
+effort = "low"                    # low | medium | high | xhigh | max (Anthropic; reasoning_effort for OpenAI-compatible)
+temperature = 0.2                 # OpenAI-compatible only; never sent to Anthropic
+max_turns = 4                     # model calls per run when tools answer (default 4)
+
+[vars]                            # defaults for {{variables}}
+product = "Dispatcher"
+
+[[messages]]
+role = "user"                     # user | assistant
+content = "Ticket: {{ticket}}"
+
+[[tools]]
+name = "lookup_order"
+description = "Looks up an order by id"
+input_schema = '''
+{"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
+'''
+response = '''{"status": "shipped"}'''   # optional canned result (JSON text)
+# action = "request.send"               # or: run a Dispatcher action (approvals apply)
+```
+
+- **Interpolation reuses core's.** `system`, every message `content` and each
+  tool's `response` are rendered with `interpolate::render_strings`, the same
+  parser, strictness and `Scope` as requests: every missing variable is
+  reported at once (`invalid_input`, `details.missing`). Precedence, highest
+  first: run input `vars`; the prompt's `[vars]`; then, when the run names a
+  workspace environment (or the manifest has a default), the usual layers
+  (`.dispatcher/local.toml`, environment secrets, environment vars, workspace
+  vars). Secret values that went into a prompt are masked as `••••` in the
+  recorded run, its events and its outputs (the model still sees them).
+- **JSON is stored as text** (`input_schema`, `response`), like JSON bodies.
+- **Tools.** A tool with neither `response` nor `action` is *inspect-only*: the
+  run records the model's call and stops (`stop_reason: "tool_use"`). When
+  every call of a turn can be answered (canned `response` or `action`), the
+  results go back and the run continues, up to `max_turns`. `action` tools
+  run through the registry as `Caller::Agent { session: "prompt:<run_id>" }`,
+  so policy, approvals and audit apply exactly as for the agent. A tool's
+  input is validated against its `input_schema` before an action runs.
+
+#### Eval file (`evals/triage.toml`)
+
+```toml
+name = "Triage accuracy"
+prompt = "support/triage"            # prompt id
+models = ["claude-haiku-5-5", "claude-sonnet-5-5"]   # optional; default the prompt's model
+concurrency = 4                       # cases in flight (default 4, max 16)
+threshold = 1.0                       # pass rate needed for the eval to pass (default 1.0)
+
+[[assert]]                            # applies to every case
+type = "not_contains"
+value = "I cannot help"
+
+[[cases]]
+name = "refund"
+vars = { ticket = "I want my money back" }
+
+[[cases.assert]]
+type = "contains"                     # contains | not_contains | equals | regex | json_valid | json_schema | tool_called | llm_judge
+value = "refund"
+# case_sensitive = false              # contains / not_contains / equals; default true
+
+[[cases.assert]]
+type = "llm_judge"
+rubric = "The answer classifies the ticket as a refund request."
+# model = "claude-haiku-5-5"          # default: the eval's judge_model, else the prompt's model
+```
+
+Assertions, on the run's final text:
+- `contains` / `not_contains` / `equals` (`value`, `case_sensitive`;
+  `equals` trims whitespace);
+- `regex` (`pattern`, Rust `regex` syntax);
+- `json_valid`; `json_schema` (`schema`, JSON text; the text, or the first
+  fenced ```json block in it, must validate);
+- `tool_called` (`name`, optional `input_contains` JSON object: a subset match);
+- `llm_judge` (`rubric`, optional `model`): one extra model call that must
+  answer with a first line of `PASS` or `FAIL` and a reason; anything else
+  fails the assertion with the judge's text.
+
+A case passes when its run succeeded and every assertion (eval-level then
+case-level) passed.
+
+### Runs and results (in memory)
+
+Runs live in an `AiRuns` service, in memory like responses: the last 200
+prompt runs and the last 20 eval runs, ids from core's `time_ordered_id`
+(ULID-like, sortable, unique across restarts) so they can be persisted later
+(`.dispatcher/runs/`, JSONL) without changing ids.
+
+A **run record** keeps everything needed to inspect a call:
+
+```
+{ run_id, group?, prompt_id?, workspace_id?, provider, model, model_used?,
+  started_ms, latency_ms, ttft_ms?, stop_reason, ok, error?: ActionError,
+  usage: { input_tokens, output_tokens, cache_* }, text, thinking[],
+  turns: [{ request (the JSON body sent), response (the assistant message as
+            returned), stop_reason, usage, latency_ms, ttft_ms? }],
+  tool_calls: [{ turn, call_id, name, input, source: "mock"|"action"|"none",
+                 output?, is_error, duration_ms? }] }
+```
+
+`group` ties the runs of one `prompt.compare` or `eval.run` together.
+
+### Actions
+
+| id | effect | input → output |
+|---|---|---|
+| `prompt.list` | read | `{workspace?}` → `{prompts: [{id, name, model?, description?}], diagnostics}` |
+| `prompt.get` | read | `{workspace?, id}` → `{id, prompt, revision}` |
+| `prompt.create` | write | `{workspace?, folder?, name, prompt?}` → `{id, prompt, revision}` (id = folder/slugify(name), `-2`… on collision) |
+| `prompt.update` | write | `{workspace?, id, patch, expected_revision?}` → `{id, prompt, revision}`; each field present in `patch` replaces the stored one |
+| `prompt.delete` | write | `{workspace?, id, expected_revision?}` → `{id}` |
+| `prompt.run` | external, long-running | `{workspace?, id? \| prompt?, vars?, env?, model?, provider?, params?, run_id?}` → run record |
+| `prompt.compare` | external, long-running | `{workspace?, id? \| prompt?, models: [2..8], vars?, env?, params?, group_id?}` → `{group_id, runs: [run record]}` |
+| `prompt.runs` | read | `{prompt?, group?, limit?}` → `{runs: [run summary]}` newest first |
+| `prompt.result` | read | `{run_id}` → run record |
+| `eval.list` | read | `{workspace?}` → `{evals: [{id, name, prompt, cases, models}], diagnostics}` |
+| `eval.get` | read | `{workspace?, id}` → `{id, eval, revision}` |
+| `eval.run` | external, long-running | `{workspace?, id, models?, env?, concurrency?, eval_run_id?}` → eval result |
+| `eval.result` | read | `{eval_run_id}` → eval result |
+| `mcp.inspect` | read | `{server, wait_ms?}` → server info, protocol version, capabilities, instructions, tools (full schemas and annotations), resources, resource templates, prompts |
+| `mcp.call` | external | `{server, tool, arguments?}` → `{request, response, is_error, duration_ms}`: the JSON-RPC `tools/call` request and its raw result |
+| `mcp.read_resource` | external | `{server, uri}` → `{request, response, duration_ms}` |
+| `mcp.get_prompt` | external | `{server, name, arguments?}` → `{request, response, duration_ms}` |
+
+- **Models.** A model string is `[provider:]model`: `anthropic:` and
+  `openai_compat:` (or `openai:`) prefixes pick the provider; otherwise a
+  `claude-*` model is Anthropic and anything else uses the prompt's provider,
+  else `agent.toml`'s. So `llama3.2:latest` stays a local model.
+- **Errors.** A provider failure of `prompt.run` is the agent's
+  `provider_error` (`failed`/`transport`, `details.kind`) with
+  `details.run_id`; the failed record is still stored. In `prompt.compare`
+  and `eval.run` a failed run is a result (`ok: false`, `error`), not an
+  action error; only bad input fails the whole action.
+- **Parallelism.** `prompt.compare` runs every model at once (`join_all`);
+  `eval.run` runs case × model pairs through `buffer_unordered(concurrency)`.
+  Both honour the invocation's cancellation.
+- **`mcp.*` inspector actions** need MCP clients (the daemon, or a host
+  built with `mcp_clients(true)`), and a server that is `ready`
+  (`failed` otherwise, with its status). The `request` in their output is the
+  JSON-RPC message as Dispatcher built it (`{jsonrpc, method, params}`; rmcp
+  assigns the id on the wire) and `response` the raw result object.
+  `mcp.call` reaches tools by their server name, so it also works for tools
+  Dispatcher couldn't register as actions (a non-object schema).
+- **Approval.** Under `InteractivePolicy`, agents and MCP clients need
+  approval for `prompt.run`, `prompt.compare`, `eval.run` (external) and the
+  prompt writes; the MCP server offers them like any action.
+
+### Events
+
+New `Event` variants, all carrying `run_id` (and `group` when part of a
+compare or eval) so clients can filter: `PromptRunStarted {run_id, group,
+prompt_id, provider, model}`, `PromptRunDelta {run_id, text}`,
+`PromptRunToolCall {run_id, call_id, name, input}` and `PromptRunFinished
+{run_id, group, ok, stop_reason}`; `EvalCaseFinished {eval_run_id, case,
+model, passed}`. Inputs carry an optional client-chosen `run_id` / `group_id`
+/ `eval_run_id` (`[A-Za-z0-9_-]{1,64}`) so a client can subscribe before the
+action answers, like `agent.run`'s session.
+
+### CLI
+
+```
+dispatch prompt list [--json]
+dispatch prompt run <ID> [--var k=v]... [--env NAME] [--model M] [--json]   # streams text; stats on stderr
+dispatch prompt compare <ID> --model M --model M... [--var k=v]... [--json]
+dispatch eval run <ID> [--model M]... [--env NAME] [--json]                 # exit 1 when the eval fails
+dispatch mcp inspect <SERVER> [--json] [--call TOOL [--args JSON]]
+```
+
+`prompt` and `eval` use the default backend selection (daemon if running,
+else embedded). Exit codes: 0 ok; 1 a failed run, refusal or a failed eval
+(pass rate below `threshold`); 2 usage, workspace, unknown id, missing
+variables or `no_credentials`. `mcp inspect` uses the daemon if one runs;
+otherwise it builds an embedded host with MCP clients on, waits up to 20 s for
+the server and tears the servers down on exit.
+
+### App
+
+A **Playground** panel (`playground.rs`, toggled with ⌘⇧A or the palette):
+a prompt select (`prompt.list`), the system prompt and messages as editable
+text, vars, model(s), Run (a detached `prompt.run` job; deltas stream in),
+Compare (several models, one column each), and per run: tokens, latency,
+time to first token, stop reason and the tool-call list. Edits save through
+`prompt.update` (debounced, `expected_revision`). Evals and the MCP inspector
+start as a results table and a server/tool tree in the same panel's tabs;
+see the as-built notes for what landed.
 
 ## 9. Security model (forward-looking)
 
