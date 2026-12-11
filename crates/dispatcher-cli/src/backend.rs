@@ -7,14 +7,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use dispatcher_core::EnvSecretStore;
-use dispatcher_host::{Host, SecretStoreChoice};
+use dispatcher_host::{ApprovalMode, Host, SecretStoreChoice};
 use dispatcher_protocol::Backend;
 
 use crate::daemon_spawn::{SpawnOptions, connect, connect_or_start};
 
-/// Selects the secret store of an embedded host: `keychain` (the default:
-/// the OS keychain, then `DISPATCHER_SECRET_*`) or `env` (only
-/// `DISPATCHER_SECRET_*`, never touching the keychain; for CI and tests).
+/// Selects the secret store of an embedded host, and of a daemon started by
+/// `dispatch daemon run` (including auto-started ones, which inherit the
+/// environment): `keychain` (the default: the OS keychain, then
+/// `DISPATCHER_SECRET_*`), `env` (only `DISPATCHER_SECRET_*`, never touching
+/// the keychain; for CI and tests) or `memory` (an empty in-process store;
+/// tests of `secret.set`).
 pub const SECRETS_ENV: &str = "DISPATCHER_SECRETS";
 
 /// Where actions run (`--daemon`, `--no-daemon`, or neither).
@@ -128,9 +131,21 @@ pub async fn open_backend(
     socket: &Path,
     spawn: &SpawnOptions,
 ) -> anyhow::Result<OpenedBackend> {
+    open_backend_with(mode, socket, spawn, ApprovalMode::default()).await
+}
+
+/// [`open_backend`], with `approvals` as the embedded host's approval mode.
+/// `dispatch agent --no-daemon` passes [`ApprovalMode::Interactive`] when it
+/// can prompt on the terminal, so it answers its agent's approvals itself.
+pub async fn open_backend_with(
+    mode: BackendMode,
+    socket: &Path,
+    spawn: &SpawnOptions,
+    approvals: ApprovalMode,
+) -> anyhow::Result<OpenedBackend> {
     let embedded = |reason| -> anyhow::Result<OpenedBackend> {
         Ok(OpenedBackend {
-            backend: Arc::new(embedded_host()?),
+            backend: Arc::new(embedded_host_with(approvals)?),
             kind: BackendKind::Embedded(reason),
         })
     };
@@ -166,16 +181,34 @@ pub async fn open_backend(
     Ok(opened)
 }
 
-/// The in-process host: the default one, except that
-/// `DISPATCHER_SECRETS=env` reads secrets only from `DISPATCHER_SECRET_*`.
+/// The in-process host: the default one, except for the secret store
+/// ([`secrets_from_env`]).
 pub fn embedded_host() -> anyhow::Result<Host> {
-    let mut builder = Host::builder();
-    match std::env::var(SECRETS_ENV).as_deref() {
-        Ok("env") => {
-            builder = builder.secrets(SecretStoreChoice::Custom(Arc::new(EnvSecretStore::new())));
-        }
-        Ok("keychain") | Ok("") | Err(_) => {}
-        Ok(other) => anyhow::bail!("{SECRETS_ENV} must be `keychain` or `env`, not {other:?}"),
+    embedded_host_with(ApprovalMode::default())
+}
+
+/// [`embedded_host`] with an approval mode.
+pub fn embedded_host_with(approvals: ApprovalMode) -> anyhow::Result<Host> {
+    let mut builder = Host::builder().approvals(approvals);
+    if let Some(choice) = secrets_from_env()? {
+        builder = builder.secrets(choice);
     }
     Ok(builder.build()?)
+}
+
+/// The secret store `$DISPATCHER_SECRETS` asks for: `None` for the default
+/// chain (`keychain`, empty or unset), `env` for `DISPATCHER_SECRET_*` only,
+/// `memory` for an empty in-process store (tests of the write path). Both
+/// keep the process away from the OS keychain.
+pub fn secrets_from_env() -> anyhow::Result<Option<SecretStoreChoice>> {
+    match std::env::var(SECRETS_ENV).as_deref() {
+        Ok("env") => Ok(Some(SecretStoreChoice::Custom(Arc::new(
+            EnvSecretStore::new(),
+        )))),
+        Ok("memory") => Ok(Some(SecretStoreChoice::Memory)),
+        Ok("keychain") | Ok("") | Err(_) => Ok(None),
+        Ok(other) => {
+            anyhow::bail!("{SECRETS_ENV} must be `keychain`, `env` or `memory`, not {other:?}")
+        }
+    }
 }

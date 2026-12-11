@@ -9,9 +9,11 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Args, Subcommand};
 use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging, run_blocking};
+use dispatcher_host::{ApprovalMode, FileAudit, Host, SecretStoreChoice};
 use dispatcher_protocol::{DaemonStatus, prepare_socket_dir};
 use tracing::level_filters::LevelFilter;
 
+use crate::backend::secrets_from_env;
 use crate::cli::GlobalArgs;
 use crate::commands::block_on;
 use crate::daemon_spawn::{SpawnOptions, connect, connect_or_start};
@@ -136,10 +138,34 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     }
     // Errors are printed by `crate::run`; a detached daemon's stderr is its
     // log file, so they land there too.
-    match run_blocking(config) {
-        Ok(()) => Ok(Code::OK),
-        Err(e) => Err(e.into()),
+    match secrets_from_env()? {
+        None => run_blocking(config)?,
+        Some(secrets) => run_with_secrets(config, secrets)?,
     }
+    Ok(Code::OK)
+}
+
+/// `run_blocking` with another secret store (`DISPATCHER_SECRETS=env` or
+/// `memory`), so tests and CI daemons never touch the keychain. Otherwise
+/// the same host: interactive approvals and the default audit log.
+fn run_with_secrets(config: DaemonConfig, secrets: SecretStoreChoice) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("dispatcher-daemon")
+        .build()
+        .context("cannot start the tokio runtime")?;
+    let mut builder = Host::builder()
+        .with_handle(runtime.handle().clone())
+        .approvals(ApprovalMode::Interactive)
+        .secrets(secrets);
+    match FileAudit::open_default() {
+        Ok(audit) => builder = builder.audit(audit),
+        Err(e) => tracing::warn!(error = %e, "cannot open the audit log; auditing is off"),
+    }
+    let host = builder.build()?;
+    let result = runtime.block_on(dispatcher_daemon::run(config, host));
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    Ok(result?)
 }
 
 async fn start_daemon(
