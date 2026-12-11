@@ -663,3 +663,138 @@ mod own_server {
         tokio::task::spawn_blocking(move || drop(f)).await.unwrap();
     }
 }
+
+#[test]
+fn inspector_lists_everything_and_talks_to_the_server() {
+    let f = host(&stdio_entry("test"));
+    wait_status(&f.host, "test", "ready");
+
+    let out = invoke(&f.host, "mcp.inspect", json!({"server": "test"}), cli()).unwrap();
+    assert_eq!(out["server"]["status"], "ready");
+    assert_eq!(out["server_info"]["name"], "dispatcher-test-server");
+    assert!(out["protocol_version"].as_str().is_some());
+    assert!(out["capabilities"]["tools"].is_object());
+    assert!(out["capabilities"]["resources"].is_object());
+    let tools = out["tools"].as_array().unwrap();
+    let echo = tools
+        .iter()
+        .find(|t| t["definition"]["name"] == "echo")
+        .unwrap();
+    assert_eq!(echo["action"], "mcp.test.echo");
+    assert_eq!(echo["side_effect"], "read");
+    assert_eq!(
+        echo["definition"]["inputSchema"]["required"],
+        json!(["text"])
+    );
+    // A tool Dispatcher couldn't register still shows, without an action.
+    let weird = tools
+        .iter()
+        .find(|t| t["definition"]["name"] == "weird")
+        .unwrap();
+    assert_eq!(weird["action"], Value::Null);
+    assert_eq!(out["resources"][0]["uri"], "test://greeting");
+    assert_eq!(out["prompts"][0]["name"], "greet");
+    assert_eq!(out["prompts"][0]["arguments"][0]["name"], "name");
+    assert_eq!(out["errors"], json!([]));
+
+    // Calls show the JSON-RPC request and the raw result.
+    let call = invoke(
+        &f.host,
+        "mcp.call",
+        json!({"server": "test", "tool": "add", "arguments": {"a": 2, "b": 3}}),
+        cli(),
+    )
+    .unwrap();
+    assert_eq!(call["request"]["jsonrpc"], "2.0");
+    assert_eq!(call["request"]["method"], "tools/call");
+    assert_eq!(call["request"]["params"]["name"], "add");
+    assert_eq!(
+        call["request"]["params"]["arguments"],
+        json!({"a": 2, "b": 3})
+    );
+    assert_eq!(call["response"]["structuredContent"]["sum"], 5.0);
+    assert_eq!(call["is_error"], false);
+    assert!(call["duration_ms"].is_u64());
+
+    // A tool error is a result, not an action error.
+    let failed = invoke(
+        &f.host,
+        "mcp.call",
+        json!({"server": "test", "tool": "fail"}),
+        cli(),
+    )
+    .unwrap();
+    assert_eq!(failed["is_error"], true);
+    assert_eq!(
+        failed["response"]["content"][0]["text"],
+        "it failed on purpose"
+    );
+
+    // Unknown tools are JSON-RPC errors.
+    let err = invoke(
+        &f.host,
+        "mcp.call",
+        json!({"server": "test", "tool": "nope"}),
+        cli(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Failed);
+    assert!(err.details.unwrap()["jsonrpc_error"]["code"].is_i64());
+
+    let read = invoke(
+        &f.host,
+        "mcp.read_resource",
+        json!({"server": "test", "uri": "test://greeting"}),
+        cli(),
+    )
+    .unwrap();
+    assert_eq!(read["request"]["method"], "resources/read");
+    assert_eq!(read["response"]["contents"][0]["text"], "hello");
+
+    let prompt = invoke(
+        &f.host,
+        "mcp.get_prompt",
+        json!({"server": "test", "name": "greet", "arguments": {"name": "Ada"}}),
+        cli(),
+    )
+    .unwrap();
+    assert_eq!(
+        prompt["response"]["messages"][0]["content"]["text"],
+        "Say hello to Ada."
+    );
+
+    // The inspector's calls are external: agents need approval.
+    let err = invoke(
+        &f.host,
+        "mcp.call",
+        json!({"server": "test", "tool": "echo", "arguments": {"text": "x"}}),
+        agent(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err.code,
+        ErrorCode::Denied | ErrorCode::ApprovalRequired
+    ));
+
+    let err = invoke(&f.host, "mcp.inspect", json!({"server": "missing"}), cli()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn inspector_reports_servers_that_are_not_connected() {
+    let f = host("[servers.off]\ncommand = \"/nonexistent/dispatcher-test\"\nenabled = false\n");
+    let err = invoke(
+        &f.host,
+        "mcp.inspect",
+        json!({"server": "off", "wait_ms": 0}),
+        cli(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Failed);
+    assert!(
+        err.message.contains("not connected (disabled"),
+        "{}",
+        err.message
+    );
+    assert_eq!(err.details.unwrap()["status"], "disabled");
+}

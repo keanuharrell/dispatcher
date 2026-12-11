@@ -33,6 +33,7 @@
 
 mod actions;
 pub mod config;
+mod inspect;
 pub mod names;
 pub mod tool;
 
@@ -66,6 +67,11 @@ pub use actions::{
 pub use config::{
     CONFIG_PATH_ENV, ConfigError, McpConfig, ResolvedServer, ServerConfig, ServerKind, add_server,
     default_config_path, secret_key,
+};
+pub use inspect::{
+    McpCallAction, McpCallInput, McpExchange, McpGetPromptAction, McpGetPromptInput,
+    McpInspectAction, McpInspectInput, McpInspectOutput, McpReadResourceAction,
+    McpReadResourceInput,
 };
 pub use names::{ToolNames, is_client_tool, sanitize_segment};
 
@@ -173,6 +179,8 @@ struct Live {
     attempts: u32,
     server_info: Option<String>,
     stderr: VecDeque<String>,
+    /// The live connection while `ready` (for the inspector).
+    peer: Option<Peer<RoleClient>>,
 }
 
 impl Live {
@@ -185,6 +193,7 @@ impl Live {
             attempts: 0,
             server_info: None,
             stderr: VecDeque::new(),
+            peer: None,
         }
     }
 }
@@ -247,7 +256,8 @@ impl fmt::Debug for McpClients {
 }
 
 /// Registers the `mcp.servers`, `mcp.reload` and `mcp.server_tools`
-/// actions and installs the [`McpClients`] service. Call [`bind`] after
+/// actions, the inspector's `mcp.inspect`, `mcp.call`, `mcp.read_resource`
+/// and `mcp.get_prompt`, and installs the [`McpClients`] service. Call [`bind`] after
 /// building the registry.
 pub fn register(
     builder: &mut RegistryBuilder,
@@ -257,6 +267,10 @@ pub fn register(
     builder.register(McpServersAction)?;
     builder.register(McpReloadAction)?;
     builder.register(McpServerToolsAction)?;
+    builder.register(McpInspectAction)?;
+    builder.register(McpCallAction)?;
+    builder.register(McpReadResourceAction)?;
+    builder.register(McpGetPromptAction)?;
     Ok(())
 }
 
@@ -322,6 +336,47 @@ impl McpClients {
             .or_else(|| slots.iter().find(|s| s.segment == server))?;
         let tools = lock(&slot.live).tools.clone();
         Some((slot.name.clone(), tools))
+    }
+
+    /// The connection to `server` (its `mcp.toml` name or action segment)
+    /// and its status: `not_found` for an unknown server, `failed` (with the
+    /// status in `details`) when it isn't connected.
+    pub fn peer(
+        &self,
+        server: &str,
+    ) -> Result<(ServerStatus, Peer<RoleClient>), dispatcher_core::action::ActionError> {
+        use dispatcher_core::action::ActionError;
+        let slots = lock(&self.slots);
+        let Some(slot) = slots
+            .iter()
+            .find(|s| s.name == server)
+            .or_else(|| slots.iter().find(|s| s.segment == server))
+        else {
+            let known: Vec<String> = slots.iter().map(|s| s.name.clone()).collect();
+            return Err(
+                ActionError::not_found(format!("no MCP server named {server:?}"))
+                    .with_details(serde_json::json!({ "servers": known })),
+            );
+        };
+        let status = slot.status();
+        let peer = lock(&slot.live).peer.clone();
+        match peer {
+            Some(peer) if status.status == ServerState::Ready => Ok((status, peer)),
+            _ => Err(ActionError::failed(format!(
+                "MCP server `{}` is not connected ({}{})",
+                status.name,
+                serde_json::to_value(status.status)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                status
+                    .error
+                    .as_deref()
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_default()
+            ))
+            .with_details(serde_json::to_value(&status).unwrap_or_default())),
+        }
     }
 
     /// Waits until no server is `connecting`, or `timeout`.
@@ -547,7 +602,11 @@ impl ServerTask {
             let started = Instant::now();
             let ended = self.session().await;
             self.unregister_tools();
-            lock(&self.live).pid = None;
+            {
+                let mut live = lock(&self.live);
+                live.pid = None;
+                live.peer = None;
+            }
             let error = match ended {
                 Ended::Stopped => break,
                 Ended::Failed(error) => error,
@@ -606,6 +665,7 @@ impl ServerTask {
             lock(&self.live).server_info = Some(format!("{} {}", server.name, server.version));
         }
         let peer = running.peer().clone();
+        lock(&self.live).peer = Some(peer.clone());
         let close = running.cancellation_token();
         let mut done = pin!(running.waiting());
 
