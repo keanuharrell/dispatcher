@@ -46,7 +46,7 @@ pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};
 pub use error::{ActionError, ErrorCode, RegistryError};
 pub use id::{ActionId, InvalidActionId};
-pub(crate) use jobs::time_ordered_id;
+pub use jobs::time_ordered_id;
 pub use jobs::{Job, JobId, JobManager, JobState, JobStatus, LogLevel, ProgressUpdate, Spawner};
 pub use policy::{
     AllowAll, ApprovalPolicy, Decision, DefaultPolicy, InteractivePolicy, PolicyFileError,
@@ -237,7 +237,7 @@ pub fn output_schema_for<T: JsonSchema + ?Sized>() -> Value {
 }
 
 /// Unix milliseconds, saturating; 0 if the clock is before 1970.
-pub(crate) fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))

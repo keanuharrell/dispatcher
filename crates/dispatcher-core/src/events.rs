@@ -158,6 +158,39 @@ pub enum Event {
         session: String,
         stop_reason: String,
     },
+    /// A prompt run started (`prompt.run`, or one model of `prompt.compare`
+    /// or one case of `eval.run`, which set `group`).
+    PromptRunStarted {
+        run_id: String,
+        group: Option<String>,
+        prompt_id: Option<String>,
+        provider: String,
+        model: String,
+    },
+    /// A prompt run streamed answer text. Secret values are masked.
+    PromptRunDelta { run_id: String, text: String },
+    /// The model called a tool in a prompt run. Secret values are masked.
+    PromptRunToolCall {
+        run_id: String,
+        call_id: String,
+        name: String,
+        input: Value,
+    },
+    /// A prompt run ended (`end_turn`, `tool_use`, `max_tokens`, `refusal`,
+    /// `max_turns`, `cancelled`, `error`, ...).
+    PromptRunFinished {
+        run_id: String,
+        group: Option<String>,
+        ok: bool,
+        stop_reason: String,
+    },
+    /// One case × model of an `eval.run` was graded.
+    EvalCaseFinished {
+        eval_run_id: String,
+        case: String,
+        model: String,
+        passed: bool,
+    },
 }
 
 /// A cloneable handle to the broadcast channel. Clones share the channel.

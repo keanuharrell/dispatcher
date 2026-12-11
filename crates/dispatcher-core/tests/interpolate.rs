@@ -530,3 +530,38 @@ fn fixture_end_to_end() {
         Layer::Secret
     );
 }
+
+#[test]
+fn render_strings_reports_every_missing_variable() {
+    use dispatcher_core::interpolate::render_strings;
+    let scope = Scope::from_vars(IndexMap::from([(
+        "product".to_owned(),
+        "Dispatcher".to_owned(),
+    )]));
+    let ok = render_strings(
+        &[
+            ("system".into(), "You help with {{product}}.".into()),
+            ("messages[0].content".into(), "plain".into()),
+        ],
+        &scope,
+    )
+    .unwrap();
+    assert_eq!(ok.values, ["You help with Dispatcher.", "plain"]);
+    assert!(ok.secret_values.is_empty());
+
+    let err = render_strings(
+        &[
+            ("system".into(), "{{a}} {{product}}".into()),
+            ("messages[0].content".into(), "{{b}} {{a}}".into()),
+        ],
+        &scope,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        PrepareError::MissingVariables(vec!["a".into(), "b".into()])
+    );
+
+    let err = render_strings(&[("system".into(), "{{".into())], &scope).unwrap_err();
+    assert!(matches!(err, PrepareError::Template { field, .. } if field == "system"));
+}
