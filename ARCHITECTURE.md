@@ -1654,7 +1654,8 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
   `404.html` with a 404 status. `site/public/_headers` caches `/_astro/*`
   for a year (`immutable`, the file names are content hashes) and
   `/schema/*` for five minutes, with CORS open so editors can fetch the
-  schemas. The `deploy` job in `site.yml` runs on pushes to `main` only, and
+  schemas. The `deploy` job in `site.yml` runs on pushes to `main` when the
+  site build ran, and on a manual `workflow_dispatch` from `main`; it
   skips with a notice unless both secrets below exist. One-time setup, in
   the Cloudflare dashboard and the GitHub repository settings:
   1. Cloudflare dashboard, My Profile, API Tokens: create a token from the
