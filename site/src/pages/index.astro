@@ -1,25 +1,21 @@
 ---
-import '@fontsource/overpass/400.css';
-import '@fontsource/overpass/700.css';
-import '@fontsource/overpass/800.css';
-import '@fontsource/overpass-mono/400.css';
-import '@fontsource/overpass-mono/600.css';
+import '@fontsource-variable/geist';
+import '@fontsource-variable/geist-mono';
 import '../styles/tokens.css';
 
 import { Code } from 'astro:components';
 import { Image } from 'astro:assets';
-import DepartureBoard from '../components/DepartureBoard.astro';
 import Logo from '../components/Logo.astro';
+import RegistryDiagram from '../components/RegistryDiagram.astro';
 import screenshot from '../assets/screenshot.png';
 import actions from '../../generated/actions.json';
 
 const GITHUB = 'https://github.com/keanuharrell/dispatcher';
-const title = 'Dispatcher: requests, models and containers in one native app';
+const title = 'Dispatcher: one native workbench for requests, models and containers';
 const description =
-  'An AI-native, local-first developer workbench written in Rust. Workspaces are plain TOML files in git, secrets stay in your OS keychain, and every action is callable by an AI agent.';
+  'A local-first developer workbench written in Rust. Workspaces are plain TOML files in git, secrets stay in your OS keychain, and every action is a typed tool your agents can call.';
 
-const requestToml = `# requests/users/create-user.toml
-name = "Create user"
+const requestToml = `name = "Create user"
 method = "POST"
 url = "{{base_url}}/users"
 
@@ -33,18 +29,20 @@ content = '''
 { "name": "Ada" }
 '''`;
 
-// The same table `dispatch actions list` prints, built from the exported
-// registry so it never drifts from the code.
-const idWidth = Math.max(2, ...actions.map((a) => a.id.length));
-const effectWidth = Math.max(6, ...actions.map((a) => a.side_effect.length));
-const actionsList = [
-  '$ dispatch actions list',
-  `${'ID'.padEnd(idWidth)}  ${'EFFECT'.padEnd(effectWidth)}  TITLE`,
-  ...actions.map(
-    (a) =>
-      `${a.id.padEnd(idWidth)}  ${a.side_effect.padEnd(effectWidth)}  ${a.title}${a.long_running ? ' (long-running)' : ''}`,
-  ),
-].join('\n');
+/** The first sentence of an action description, for the grid. */
+function summary(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').replace(/`/g, '').trim();
+  return flat.match(/^(.+?[.!?])(\s|$)/)?.[1] ?? flat;
+}
+
+/** The generated reference page of an action id (`request.send`). */
+function actionHref(id: string): string {
+  const [namespace, ...rest] = id.split('.');
+  return `/reference/actions/${namespace}/${rest.join('-')}/`;
+}
+
+const githubIcon =
+  'M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3';
 ---
 
 <!doctype html>
@@ -63,149 +61,187 @@ const actionsList = [
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
     <meta property="og:url" content={new URL('/', Astro.site)} />
-    <meta name="theme-color" content="#1F3A93" />
+    <meta name="theme-color" content="#0A0B0D" />
+    <meta name="color-scheme" content="dark" />
   </head>
   <body>
     <a class="skip" href="#main">Skip to content</a>
     <header class="masthead">
       <nav class="wrap nav" aria-label="Main">
-        <a href="/" class="brand"><Logo height={28} /><span class="sr-only">Dispatcher home</span></a>
+        <a href="/" class="brand" aria-label="dispatche.rs home"><Logo size={17} /></a>
         <ul>
-          <li><a href="/introduction/">Docs</a></li>
-          <li><a href="/reference/cli/dispatch/">Reference</a></li>
-          <li><a href={GITHUB}>GitHub</a></li>
+          <li class="hide-sm"><a href="/introduction/">Docs</a></li>
+          <li class="hide-sm"><a href="/reference/cli/dispatch/">Reference</a></li>
+          <li>
+            <a href={GITHUB} class="icon-link" aria-label="GitHub">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d={githubIcon} fill="currentColor"></path></svg>
+            </a>
+          </li>
+          <li><a class="button small solid" href="/quickstart/">Quickstart</a></li>
         </ul>
       </nav>
     </header>
 
     <main id="main">
       <section class="hero wrap" aria-labelledby="headline">
-        <DepartureBoard />
-        <div class="hero-text">
-          <h1 id="headline">Requests, models and containers, dispatched from one native app.</h1>
-          <p class="subhead">
-            Workspaces are plain TOML files you keep in git, secrets stay in your OS keychain, and every action the
-            app can take, an AI agent can call too.
-          </p>
-          <div class="actions">
-            <a class="button primary" href="/quickstart/">Read the quickstart</a>
-            <a class="button secondary" href={GITHUB}>View on GitHub</a>
+        <p class="kicker mono"><span class="dot" aria-hidden="true"></span>Early release: build from source</p>
+        <h1 id="headline">
+          One native workbench for requests, models and containers.{' '}
+          <span class="muted">Every action is open to your agents.</span>
+        </h1>
+        <p class="subline">
+          Workspaces are plain TOML files in git. Secrets stay in your OS keychain. The app, the CLI and AI agents call
+          the same typed actions.
+        </p>
+        <div class="actions">
+          <a class="button solid" href="/quickstart/">Read the quickstart</a>
+          <a class="button outline" href={GITHUB}>View on GitHub</a>
+        </div>
+      </section>
+
+      <section class="wrap" aria-labelledby="one-registry">
+        <div class="panels two">
+          <div class="panel text">
+            <h2 id="one-registry" class="slash mono">/one-registry</h2>
+            <p class="lead">Every capability is a typed action. Everyone calls the same ones.</p>
+            <p>
+              Sending a request, editing a file, reading a response: each is an action with an id, a JSON Schema for its
+              input and output, and a side effect of read, write or external.
+            </p>
+            <p>
+              The desktop app's command palette, the <code>dispatch</code> CLI and agents over MCP all go through one
+              registry, with the same validation, the same approval policy and the same audit log.
+            </p>
+          </div>
+          <div class="panel figure">
+            <RegistryDiagram />
           </div>
         </div>
       </section>
 
-      <section class="feature wrap" aria-labelledby="files">
-        <div class="feature-text">
-          <h2 id="files">Workspaces are files</h2>
-          <p>
-            A workspace is a folder you commit next to your code: a manifest, one file per environment and one file per
-            request. Diffs are readable, reviews happen in pull requests, and saves from the app keep your comments and
-            key order.
-          </p>
-          <p>
-            Environment files list the names of the secrets they need. The values live in the keychain, or in
-            <code>DISPATCHER_SECRET_*</code> variables in CI.
-          </p>
-          <p><a href="/guides/workspaces/">How workspaces work</a></p>
-        </div>
-        <div class="panel">
-          <Code code={requestToml} lang="toml" theme="github-dark-default" />
-        </div>
+      <section class="wrap shot-section" aria-labelledby="the-app">
+        <h2 id="the-app" class="sr-only">The desktop app</h2>
+        <figure class="shot">
+          <div class="mesh" aria-hidden="true"></div>
+          <figcaption class="mono">The desktop app, built with GPUI. Native, no web view.</figcaption>
+          <Image
+            src={screenshot}
+            alt="The Dispatcher desktop app: a request tree on the left, a request editor and a JSON response for the Acme API workspace."
+            widths={[640, 960, 1600]}
+            sizes="(min-width: 80rem) 68rem, 92vw"
+            loading="eager"
+          />
+        </figure>
       </section>
 
-      <section class="feature wrap" aria-labelledby="registry">
-        <div class="feature-text">
-          <h2 id="registry">One action registry for the app, the CLI and agents</h2>
+      <section class="wrap section" aria-labelledby="actions">
+        <div class="section-head">
+          <h2 id="actions">Actions available today</h2>
           <p>
-            Every capability is an action with an id, a JSON Schema for its input and output, and a side effect: read,
-            write or external. The command palette, the <code>dispatch</code> CLI and AI agents all call the same
-            actions through the same validation and approval checks.
+            Generated from the registry on every build. Call any of them with <code>dispatch call</code>, or let an
+            agent call them as tools. <a href="/reference/actions/request/send/">Action reference</a>
           </p>
-          <p><a href="/reference/actions/request/send/">Browse the actions</a></p>
         </div>
-        <div class="panel">
-          <pre class="terminal" tabindex="0" aria-label="Output of dispatch actions list"><code>{actionsList}</code></pre>
-        </div>
+        <ul class="grid" role="list">
+          {
+            actions.map((a) => (
+              <li>
+                <a href={actionHref(a.id)}>
+                  <span class="cell-head">
+                    <span class="mono id">{a.id}</span>
+                    <span class:list={['mono', 'effect', `effect-${a.side_effect}`]}>{a.side_effect}</span>
+                  </span>
+                  <span class="cell-desc">{summary(a.description)}</span>
+                </a>
+              </li>
+            ))
+          }
+        </ul>
       </section>
 
-      <section class="status wrap" aria-labelledby="status">
-        <h2 id="status">Status: early</h2>
-        <div class="status-grid">
-          <div>
+      <section class="wrap section" aria-labelledby="files">
+        <div class="panels two">
+          <div class="panel text">
+            <h2 id="files" class="slash mono">/workspaces-are-files</h2>
+            <p class="lead">A workspace is a folder you commit next to your code.</p>
             <p>
-              The first milestone is done: the workspace format, the action registry, HTTP requests, the
-              <code>dispatch</code> CLI with a background daemon, and the desktop app. Agents over MCP come next; models
-              and containers come later.
+              One TOML file per request and per environment, readable diffs, reviews in pull requests. Saves from the
+              app keep your comments and key order.
             </p>
             <p>
-              Nothing is stable yet and there are no binary releases. To try it, build from source with Rust. The
-              <a href={`${GITHUB}/blob/main/CHANGELOG.md`}>changelog</a> lists what has shipped.
+              Environment files name the secrets they need. The values live in the keychain, or in
+              <code>DISPATCHER_SECRET_*</code> variables in CI.
             </p>
-            <p><a href="/quickstart/">Build it from source</a></p>
+            <p><a class="text-link" href="/guides/workspaces/">How workspaces work</a></p>
           </div>
-          <figure>
-            <Image
-              src={screenshot}
-              alt="The Dispatcher desktop app: a request tree on the left, a request editor and a JSON response for the Acme API workspace."
-              widths={[640, 960, 1600]}
-              sizes="(min-width: 64rem) 40rem, 100vw"
-              loading="lazy"
-            />
-          </figure>
+          <div class="panel code">
+            <p class="file mono">requests/users/create-user.toml</p>
+            <Code code={requestToml} lang="toml" theme="min-dark" />
+          </div>
         </div>
+      </section>
+
+      <section class="wrap status" aria-labelledby="status">
+        <h2 id="status" class="sr-only">Status</h2>
+        <p>
+          <span class="dot" aria-hidden="true"></span>
+          <span>
+            Milestone 1 is done: workspaces, the action registry, HTTP, the CLI and daemon, and the desktop app. Agents
+            over MCP are next; models and containers come later. No binary releases yet.{' '}
+            <a class="text-link" href={`${GITHUB}/blob/main/CHANGELOG.md`}>Changelog</a>
+          </span>
+        </p>
       </section>
     </main>
 
     <footer class="footer">
       <div class="wrap footer-inner">
-        <Logo height={20} />
-        <p>Dual licensed under Apache 2.0 and MIT.</p>
-        <ul>
+        <Logo size={15} />
+        <ul class="mono">
           <li><a href="/introduction/">Docs</a></li>
+          <li><a href="/reference/cli/dispatch/">Reference</a></li>
           <li><a href={GITHUB}>GitHub</a></li>
           <li><a href={`${GITHUB}/blob/main/CHANGELOG.md`}>Changelog</a></li>
         </ul>
+        <p class="mono license">Apache-2.0 or MIT</p>
       </div>
     </footer>
 
     <script is:inline>
-      // Split-flap arrival: each row of the board flips in after the previous
-      // one. Skipped entirely when the user prefers reduced motion.
+      // One pass of a signal-yellow dot along the MCP route, through the
+      // registry and out to the network. Skipped under reduced motion.
       (() => {
         if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-        const glyphs = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/-';
-        const rows = [...document.querySelectorAll('[data-flap-row]')];
-        rows.forEach((row) => {
-          row.classList.remove('on');
-          row.querySelectorAll('.t').forEach((t) => (t.textContent = ' '));
-        });
-        const flip = (t) => {
-          t.classList.remove('flip');
-          void t.offsetWidth;
-          t.classList.add('flip');
+        const svg = [...document.querySelectorAll('[data-blueprint]')].find((s) => s.getBoundingClientRect().width > 0);
+        if (!svg) return;
+        const legs = [svg.querySelector('[data-route="2"]'), svg.querySelector('[data-route="out"]')];
+        const dot = svg.querySelector('[data-pulse]');
+        const center = svg.querySelector('[data-center]');
+        const net = svg.querySelector('[data-net]');
+        const speed = 0.22; // viewBox units per ms
+        let leg = 0;
+        let start = 0;
+        const step = (now) => {
+          const path = legs[leg];
+          const length = path.getTotalLength();
+          if (!start) start = now;
+          const t = Math.min(1, ((now - start) * speed) / length);
+          const p = path.getPointAtLength(t * length);
+          dot.setAttribute('cx', p.x);
+          dot.setAttribute('cy', p.y);
+          if (t < 1) return requestAnimationFrame(step);
+          if (leg === 0) center.classList.add('lit');
+          leg += 1;
+          start = 0;
+          if (leg < legs.length) return setTimeout(() => requestAnimationFrame(step), 500);
+          net.classList.add('lit');
+          dot.style.transition = 'opacity 600ms ease 400ms';
+          dot.style.opacity = '0';
         };
-        rows.forEach((row, i) => {
-          const tiles = [...row.querySelectorAll('.t')];
-          setTimeout(() => {
-            let pending = tiles.length;
-            tiles.forEach((t, j) => {
-              const final = t.dataset.c ?? ' ';
-              let steps = final === ' ' ? 0 : 3 + ((j * 7 + i * 3) % 6);
-              const tick = () => {
-                if (steps-- > 0) {
-                  t.textContent = glyphs[Math.floor(Math.random() * glyphs.length)];
-                  flip(t);
-                  setTimeout(tick, 60);
-                } else {
-                  t.textContent = final;
-                  if (final !== ' ') flip(t);
-                  if (--pending === 0) row.classList.add('on');
-                }
-              };
-              setTimeout(tick, j * 12);
-            });
-          }, 250 + i * 380);
-        });
+        setTimeout(() => {
+          dot.style.opacity = '1';
+          requestAnimationFrame(step);
+        }, 700);
       })();
     </script>
   </body>
@@ -217,61 +253,36 @@ const actionsList = [
   *::after {
     box-sizing: border-box;
   }
-  :root {
-    --bg: var(--dr-enamel);
-    --text: var(--dr-ink);
-    --muted: var(--dr-rail-text);
-    --link: var(--dr-cobalt);
-    --rule: #dcded6;
-    --code-bg: #e7e9e1;
-    color-scheme: light;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: var(--dr-slate-deep);
-      --text: var(--dr-flap-ink);
-      --muted: var(--dr-rail-text-dark);
-      --link: var(--dr-cobalt-tint);
-      --rule: #343a45;
-      --code-bg: var(--dr-slate-raised);
-      --dr-focus-color: var(--dr-signal);
-      color-scheme: dark;
-    }
-  }
-  @media (prefers-color-scheme: light) {
-    :root {
-      --dr-focus-color: var(--dr-ink);
-    }
-  }
   html {
-    background: var(--bg);
-    color: var(--text);
+    background: var(--dr-page);
+    color: var(--dr-text);
+    color-scheme: dark;
     font-family: var(--dr-font);
     font-size: 100%;
-    line-height: 1.6;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
     -webkit-text-size-adjust: 100%;
   }
   body {
     margin: 0;
   }
   a {
-    color: var(--link);
-    text-underline-offset: 0.18em;
-    text-decoration-thickness: 1px;
-  }
-  a:hover {
-    text-decoration-thickness: 2px;
+    color: inherit;
   }
   :focus-visible {
     outline: var(--dr-focus);
     outline-offset: var(--dr-focus-offset);
   }
-  code {
+  code,
+  .mono {
     font-family: var(--dr-font-mono);
-    font-size: 0.9em;
-    background: var(--code-bg);
-    padding: 0.1em 0.3em;
-    border-radius: 3px;
+  }
+  p code {
+    font-size: 0.88em;
+    padding: 0.08em 0.35em;
+    border: 1px solid var(--dr-hairline);
+    border-radius: 4px;
+    background: var(--dr-panel);
   }
   .sr-only {
     position: absolute;
@@ -288,16 +299,21 @@ const actionsList = [
 
 <style>
   .wrap {
-    width: min(72rem, 100% - 2.5rem);
+    width: min(var(--dr-max), 100% - 3rem);
     margin-inline: auto;
+  }
+  @media (max-width: 40rem) {
+    .wrap {
+      width: calc(100% - 2.5rem);
+    }
   }
 
   .skip {
     position: absolute;
     left: 1rem;
     top: -3rem;
-    background: var(--dr-signal);
-    color: var(--dr-ink);
+    background: var(--dr-text);
+    color: var(--dr-page);
     padding: 0.5rem 0.75rem;
     z-index: 10;
   }
@@ -305,214 +321,419 @@ const actionsList = [
     top: 0.75rem;
   }
 
-  /* Masthead: an enamel sign. */
+  /* Header: thin, near-black, one hairline. */
   .masthead {
-    background: var(--dr-cobalt);
-    color: var(--dr-white);
-    border-block-end: 3px solid var(--dr-signal);
-    --dr-focus-color: var(--dr-signal);
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: color-mix(in srgb, var(--dr-page) 82%, transparent);
+    backdrop-filter: blur(12px);
+    border-block-end: 1px solid var(--dr-hairline);
   }
   .nav {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 1rem;
-    min-height: 4rem;
+    height: 3.5rem;
   }
   .brand {
-    color: var(--dr-white);
+    color: var(--dr-text);
+    text-decoration: none;
     display: flex;
   }
   .nav ul {
     display: flex;
+    align-items: center;
     gap: 1.5rem;
     list-style: none;
     margin: 0;
     padding: 0;
+    font-size: 0.875rem;
   }
-  .nav ul a {
-    color: var(--dr-white);
-    font-weight: 700;
+  .nav ul a:not(.button) {
+    color: var(--dr-muted);
     text-decoration: none;
   }
-  .nav ul a:hover {
-    text-decoration: underline;
-    text-decoration-color: var(--dr-signal);
-    text-decoration-thickness: 2px;
+  .nav ul a:not(.button):hover {
+    color: var(--dr-text);
+  }
+  .icon-link {
+    display: flex;
+  }
+  @media (max-width: 30rem) {
+    .hide-sm {
+      display: none;
+    }
+    .nav ul {
+      gap: 1rem;
+    }
   }
 
-  h1,
-  h2 {
-    font-weight: var(--dr-heading-weight);
-    letter-spacing: var(--dr-heading-tracking);
-    line-height: 1.08;
-    margin: 0 0 0.6em;
-    text-wrap: balance;
+  /* Buttons: flat rectangles. */
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 2.75rem;
+    padding: 0 1.25rem;
+    border-radius: var(--dr-radius-sm);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    text-decoration: none;
+    border: 1px solid transparent;
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease;
+  }
+  .button.small {
+    height: 2rem;
+    padding: 0 0.85rem;
+    font-size: 0.875rem;
+  }
+  .button.solid {
+    background: var(--dr-text);
+    color: var(--dr-page);
+  }
+  .button.solid:hover {
+    background: #c9ccd1;
+  }
+  .button.outline {
+    border-color: var(--dr-hairline-strong);
+    color: var(--dr-text);
+  }
+  .button.outline:hover {
+    border-color: var(--dr-muted);
   }
 
   /* Hero */
   .hero {
-    padding-block: clamp(2rem, 5vw, 4rem) clamp(3rem, 7vw, 5.5rem);
+    padding-block: clamp(4rem, 11vw, 9rem) clamp(3.5rem, 8vw, 6.5rem);
   }
-  .hero-text {
-    max-width: 48rem;
-    margin-block-start: clamp(2rem, 4vw, 3rem);
+  .kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0 0 2rem;
+    font-size: 0.8125rem;
+    color: var(--dr-muted);
+  }
+  .dot {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--dr-signal);
+    box-shadow: 0 0 0 3px rgb(242 183 5 / 0.15);
+    flex: none;
   }
   h1 {
-    font-size: clamp(2.1rem, 5.2vw, 3.75rem);
-  }
-  .subhead {
-    font-size: clamp(1.1rem, 1.8vw, 1.3rem);
-    color: var(--muted);
-    max-width: 40rem;
+    max-width: 17ch;
     margin: 0 0 2rem;
+    font-size: clamp(2.6rem, 7vw, 5.5rem);
+    font-weight: var(--dr-display-weight);
+    letter-spacing: var(--dr-display-tracking);
+    line-height: 1;
+    text-wrap: balance;
+  }
+  h1 .muted {
+    color: var(--dr-muted);
+  }
+  .subline {
+    max-width: 36rem;
+    margin: 0 0 2.5rem;
+    font-size: clamp(1.05rem, 1.5vw, 1.2rem);
+    color: var(--dr-muted);
   }
   .actions {
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem;
   }
-  .button {
-    display: inline-flex;
+
+  /* Panels: hairline boxes in a grid. */
+  .panels {
+    display: grid;
+    border: 1px solid var(--dr-hairline);
+    border-radius: var(--dr-radius-sm);
+    overflow: hidden;
+  }
+  .panels.two {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  }
+  .panel {
+    padding: clamp(1.5rem, 3vw, 2.5rem);
+    min-width: 0;
+  }
+  .panel + .panel {
+    border-inline-start: 1px solid var(--dr-hairline);
+  }
+  .panel.figure {
+    display: flex;
     align-items: center;
-    min-height: 3rem;
-    padding: 0.7rem 1.35rem 0.6rem;
-    border-radius: var(--dr-radius);
-    font-weight: 700;
-    text-decoration: none;
-    border: 2px solid var(--dr-cobalt);
+    padding: clamp(1rem, 2vw, 1.5rem);
   }
-  .button.primary {
-    background: var(--dr-cobalt);
-    color: var(--dr-white);
+  .panel.text p {
+    margin: 0 0 1rem;
+    color: var(--dr-muted);
+    max-width: 32rem;
   }
-  .button.primary:hover {
-    background: var(--dr-cobalt-deep);
-    border-color: var(--dr-cobalt-deep);
+  .panel.text .lead {
+    color: var(--dr-text);
+    font-size: 1.25rem;
+    line-height: 1.35;
+    letter-spacing: -0.015em;
   }
-  .button.secondary {
-    color: var(--text);
-    border-color: currentColor;
+  .slash {
+    margin: 0 0 1.75rem;
+    font-size: 0.8125rem;
+    font-weight: 400;
+    color: var(--dr-muted);
   }
-  .button.secondary:hover {
-    background: var(--code-bg);
+  @media (max-width: 56rem) {
+    .panels.two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .panel + .panel {
+      border-inline-start: 0;
+      border-block-start: 1px solid var(--dr-hairline);
+    }
   }
 
-  /* Features: text beside a panel, no cards. */
-  .feature {
+  /* Screenshot on the mesh gradient. */
+  .shot-section {
+    padding-block: clamp(4rem, 8vw, 6.5rem);
+  }
+  .shot {
+    position: relative;
+    margin: 0;
+    padding: clamp(1rem, 5vw, 4.5rem) clamp(1rem, 5vw, 4.5rem) 0;
+    border: 1px solid var(--dr-hairline);
+    border-radius: var(--dr-radius-lg);
+    overflow: hidden;
+    background: #0d0e14;
+    isolation: isolate;
+  }
+  .mesh {
+    position: absolute;
+    inset: -20%;
+    z-index: -1;
+    background:
+      radial-gradient(48% 58% at 20% 28%, var(--dr-cobalt) 0%, transparent 72%),
+      radial-gradient(52% 62% at 80% 64%, var(--dr-violet) 0%, transparent 72%),
+      radial-gradient(36% 40% at 52% 100%, #2a2f7a 0%, transparent 72%);
+    filter: blur(56px) saturate(1.15);
+  }
+  .shot :global(img) {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 10px 10px 0 0;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    border-block-end: 0;
+    box-shadow: 0 30px 80px rgb(0 0 0 / 0.45);
+  }
+  .shot figcaption {
+    position: absolute;
+    left: clamp(1rem, 5vw, 4.5rem);
+    top: clamp(0.4rem, 1.6vw, 1.6rem);
+    font-size: 0.75rem;
+    color: rgb(237 238 240 / 0.8);
+  }
+  @media (max-width: 40rem) {
+    .shot {
+      padding-block-start: 0;
+    }
+    .shot {
+      padding-inline: 0.75rem;
+    }
+    .shot figcaption {
+      position: static;
+      padding: 0.85rem 0.25rem;
+    }
+  }
+
+  /* Sections */
+  .section {
+    padding-block: clamp(3rem, 6vw, 5rem);
+    border-block-start: 1px solid var(--dr-hairline);
+  }
+  .section-head {
     display: grid;
     grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-    gap: clamp(1.5rem, 4vw, 4rem);
-    align-items: start;
-    padding-block: clamp(2.5rem, 5vw, 4rem);
-    border-block-start: 1px solid var(--rule);
+    gap: 2rem;
+    align-items: end;
+    margin-block-end: 2.5rem;
   }
-  .feature h2,
-  .status h2 {
-    font-size: clamp(1.6rem, 3vw, 2.25rem);
+  .section-head h2 {
+    margin: 0;
+    font-size: clamp(1.9rem, 3.6vw, 3rem);
+    font-weight: var(--dr-display-weight);
+    letter-spacing: -0.035em;
+    line-height: 1.05;
   }
-  .feature-text p {
-    margin: 0 0 1rem;
+  .section-head p {
+    margin: 0;
+    color: var(--dr-muted);
     max-width: 34rem;
   }
-  .feature-text a,
-  .status a {
-    font-weight: 700;
+  .section-head a,
+  .text-link {
+    color: var(--dr-text);
+    text-decoration-color: var(--dr-hairline-strong);
+    text-underline-offset: 0.2em;
   }
-  .panel :global(pre) {
+  .section-head a:hover,
+  .text-link:hover {
+    text-decoration-color: var(--dr-signal);
+  }
+  @media (max-width: 56rem) {
+    .section-head {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1rem;
+    }
+  }
+
+  /* Actions grid: hairline cells. */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
     margin: 0;
-    padding: 1.25rem 1.5rem;
-    border-radius: var(--dr-radius);
-    background: var(--dr-slate) !important;
-    border: 1px solid #343a45;
-    overflow-x: auto;
-    font-family: var(--dr-font-mono);
-    font-size: 0.875rem;
-    line-height: 1.65;
-  }
-  .panel :global(pre code) {
-    background: none;
     padding: 0;
-    font-size: inherit;
+    list-style: none;
+    background: var(--dr-hairline);
+    border: 1px solid var(--dr-hairline);
+    border-radius: var(--dr-radius-sm);
+    overflow: hidden;
   }
-  .terminal {
-    color: var(--dr-flap-ink);
+  .grid li {
+    background: var(--dr-page);
+  }
+  .grid a {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    height: 100%;
+    padding: 1.25rem 1.4rem 1.4rem;
+    text-decoration: none;
+    transition: background-color 150ms ease;
+  }
+  .grid a:hover {
+    background: var(--dr-panel);
+  }
+  .grid a:focus-visible {
+    outline-offset: -2px;
+  }
+  .cell-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+  }
+  .id {
+    font-size: 0.9rem;
+    color: var(--dr-text);
+  }
+  .effect {
+    font-size: 0.75rem;
+    color: var(--dr-muted);
+  }
+  .effect-external::before {
+    content: '';
+    display: inline-block;
+    width: 0.4rem;
+    height: 0.4rem;
+    margin-inline-end: 0.4rem;
+    border-radius: 50%;
+    background: var(--dr-signal);
+    vertical-align: 0.1em;
+  }
+  .cell-desc {
+    font-size: 0.875rem;
+    color: var(--dr-muted);
+    line-height: 1.5;
+  }
+  @media (max-width: 64rem) {
+    .grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 40rem) {
+    .grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  /* Code panel */
+  .panel.code {
+    background: var(--dr-panel);
+    padding: 0;
+  }
+  .file {
+    margin: 0;
+    padding: 0.85rem 1.5rem;
+    border-block-end: 1px solid var(--dr-hairline);
+    font-size: 0.75rem;
+    color: var(--dr-muted);
+  }
+  .panel.code :global(pre) {
+    margin: 0;
+    padding: 1.5rem;
+    background: transparent !important;
+    font-size: 0.8125rem;
+    line-height: 1.7;
+    overflow-x: auto;
   }
 
   /* Status */
   .status {
-    padding-block: clamp(2.5rem, 5vw, 4rem) clamp(3rem, 6vw, 5rem);
-    border-block-start: 1px solid var(--rule);
+    padding-block: 2.5rem 4rem;
+    border-block-start: 1px solid var(--dr-hairline);
   }
-  .status-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-    gap: clamp(1.5rem, 4vw, 4rem);
-    align-items: start;
-  }
-  .status-grid p {
-    margin: 0 0 1rem;
-    max-width: 34rem;
-  }
-  figure {
+  .status p {
+    display: flex;
+    gap: 0.85rem;
+    align-items: baseline;
     margin: 0;
-  }
-  figure :global(img) {
-    display: block;
-    width: 100%;
-    height: auto;
-    border-radius: var(--dr-radius);
-    border: 1px solid var(--rule);
+    max-width: 52rem;
+    color: var(--dr-muted);
   }
 
   /* Footer */
   .footer {
-    background: var(--dr-slate);
-    color: var(--dr-flap-ink);
-    padding-block: 2rem;
-    --dr-focus-color: var(--dr-signal);
+    border-block-start: 1px solid var(--dr-hairline);
+    padding-block: 2rem 2.5rem;
   }
   .footer-inner {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 1rem 2rem;
-  }
-  .footer p {
-    margin: 0;
-    color: var(--dr-rail-text-dark);
+    gap: 1rem 2.5rem;
   }
   .footer ul {
     display: flex;
-    gap: 1.25rem;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
     list-style: none;
-    margin: 0 0 0 auto;
+    margin: 0;
     padding: 0;
+    font-size: 0.8125rem;
   }
   .footer a {
-    color: var(--dr-flap-ink);
+    color: var(--dr-muted);
+    text-decoration: none;
   }
-
-  @media (max-width: 52rem) {
-    .feature,
-    .status-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
+  .footer a:hover {
+    color: var(--dr-text);
   }
-  @media (max-width: 30rem) {
-    .nav ul {
-      gap: 0.9rem;
-      font-size: 0.95rem;
-    }
-    .brand :global(svg.wordmark) {
-      width: 7.25rem;
-      height: auto;
-    }
-    .brand :global(svg.mark) {
-      width: 1.75rem;
-      height: auto;
-    }
-    .footer ul {
+  .license {
+    margin: 0 0 0 auto;
+    font-size: 0.8125rem;
+    color: var(--dr-muted);
+  }
+  @media (max-width: 40rem) {
+    .license {
       margin-inline-start: 0;
     }
   }

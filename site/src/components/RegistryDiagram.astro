@@ -1,0 +1,249 @@
+---
+// Blueprint of the action registry: three clients call the same typed
+// action, which runs through one pipeline and out to the network. Two
+// layouts of the same drawing (wide, and tall for narrow screens); CSS shows
+// one. The landing page's inline script sends a yellow dot along the MCP
+// route once on load, unless the reader prefers reduced motion.
+
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+interface Layout {
+  name: 'wide' | 'tall';
+  w: number;
+  h: number;
+  clients: Box[];
+  center: Box;
+  net: Box;
+  routes: string[];
+  out: string;
+}
+
+const clients = [
+  { n: '01', name: 'Desktop app', caller: 'Caller::Ui' },
+  { n: '02', name: 'dispatch CLI', caller: 'Caller::Cli' },
+  { n: '03', name: 'MCP agent', caller: 'Caller::Mcp' },
+];
+const steps = ['validate input', 'check policy', 'run handler', 'write audit'];
+
+const layouts: Layout[] = [
+  {
+    name: 'wide',
+    w: 720,
+    h: 440,
+    clients: [
+      { x: 32, y: 52, w: 168, h: 56 },
+      { x: 32, y: 192, w: 168, h: 56 },
+      { x: 32, y: 332, w: 168, h: 56 },
+    ],
+    center: { x: 296, y: 132, w: 232, h: 176 },
+    net: { x: 592, y: 192, w: 104, h: 56 },
+    routes: ['M200 80 H248 V220 H296', 'M200 220 H296', 'M200 360 H248 V220 H296'],
+    out: 'M528 220 H592',
+  },
+  {
+    name: 'tall',
+    w: 360,
+    h: 560,
+    clients: [
+      { x: 12, y: 24, w: 104, h: 60 },
+      { x: 128, y: 24, w: 104, h: 60 },
+      { x: 244, y: 24, w: 104, h: 60 },
+    ],
+    center: { x: 64, y: 172, w: 232, h: 176 },
+    net: { x: 128, y: 452, w: 104, h: 56 },
+    routes: ['M64 84 V128 H180 V172', 'M180 84 V172', 'M296 84 V128 H180 V172'],
+    out: 'M180 348 V452',
+  },
+];
+
+function ticks(b: Box): string {
+  const t = 6;
+  return [
+    [b.x, b.y],
+    [b.x + b.w, b.y],
+    [b.x, b.y + b.h],
+    [b.x + b.w, b.y + b.h],
+  ]
+    .map(([x, y]) => `M${x! - t} ${y} H${x! + t} M${x} ${y! - t} V${y! + t}`)
+    .join(' ');
+}
+---
+
+<div class="diagram">
+  {
+    layouts.map((l) => (
+      <svg
+        class:list={['blueprint', l.name]}
+        viewBox={`0 0 ${l.w} ${l.h}`}
+        role="img"
+        aria-labelledby={`bp-title-${l.name} bp-desc-${l.name}`}
+        data-blueprint
+      >
+        <title id={`bp-title-${l.name}`}>One action, three callers</title>
+        <desc id={`bp-desc-${l.name}`}>
+          The desktop app, the dispatch CLI and an MCP agent all call request.send. The registry validates the input,
+          checks the approval policy, runs the handler and writes the audit log, then the request goes out to the
+          network.
+        </desc>
+        <defs>
+          <pattern id={`grid-${l.name}`} width="16" height="16" patternUnits="userSpaceOnUse">
+            <path d="M16 0 H0 V16" fill="none" class="grid" />
+          </pattern>
+        </defs>
+        <rect width={l.w} height={l.h} fill={`url(#grid-${l.name})`} />
+
+        {l.routes.map((d, i) => <path d={d} class="wire" data-route={i} />)}
+        <path d={l.out} class="wire" data-route="out" />
+
+        {clients.map((c, i) => {
+          const b = l.clients[i]!;
+          return (
+            <g class="node">
+              <rect x={b.x} y={b.y} width={b.w} height={b.h} rx="4" />
+              <text x={b.x + 12} y={b.y + (l.name === 'wide' ? 24 : 26)} class="label">
+                {c.name}
+              </text>
+              <text x={b.x + 12} y={b.y + (l.name === 'wide' ? 42 : 46)} class="mono">
+                {c.caller}
+              </text>
+              <circle cx={b.x + b.w} cy={b.y} r="10" class="callout" />
+              <text x={b.x + b.w} y={b.y + 3.5} class="callout-n">
+                {c.n}
+              </text>
+            </g>
+          );
+        })}
+
+        <g class="node center" data-center>
+          <rect x={l.center.x} y={l.center.y} width={l.center.w} height={l.center.h} rx="4" />
+          <path d={ticks(l.center)} class="tick" />
+          <text x={l.center.x + 16} y={l.center.y + 30} class="mono strong">
+            request.send
+          </text>
+          <text x={l.center.x + l.center.w - 16} y={l.center.y + 30} class="mono dim" text-anchor="end">
+            external
+          </text>
+          <line
+            x1={l.center.x}
+            x2={l.center.x + l.center.w}
+            y1={l.center.y + 46}
+            y2={l.center.y + 46}
+            class="rule"
+          />
+          {steps.map((s, i) => (
+            <>
+              <text x={l.center.x + 16} y={l.center.y + 74 + i * 26} class="mono dim">
+                {`0${i + 1}`}
+              </text>
+              <text x={l.center.x + 44} y={l.center.y + 74 + i * 26} class="mono">
+                {s}
+              </text>
+            </>
+          ))}
+        </g>
+
+        <g class="node" data-net>
+          <rect x={l.net.x} y={l.net.y} width={l.net.w} height={l.net.h} rx="4" />
+          <text x={l.net.x + 12} y={l.net.y + 24} class="label">
+            Network
+          </text>
+          <text x={l.net.x + 12} y={l.net.y + 42} class="mono">
+            Transport
+          </text>
+        </g>
+
+        <circle r="4" class="pulse" data-pulse />
+      </svg>
+    ))
+  }
+</div>
+
+<style>
+  .diagram {
+    width: 100%;
+  }
+  .blueprint {
+    display: block;
+    width: 100%;
+    height: auto;
+    font-family: var(--dr-font);
+  }
+  .blueprint.tall {
+    display: none;
+    max-width: 30rem;
+    margin-inline: auto;
+  }
+  @media (max-width: 40rem) {
+    .blueprint.wide {
+      display: none;
+    }
+    .blueprint.tall {
+      display: block;
+    }
+  }
+  .grid {
+    stroke: #16171b;
+    stroke-width: 1;
+  }
+  .wire {
+    fill: none;
+    stroke: var(--dr-hairline-strong);
+    stroke-width: 1;
+  }
+  .node rect {
+    fill: var(--dr-page);
+    stroke: var(--dr-hairline-strong);
+    stroke-width: 1;
+  }
+  .center rect {
+    fill: var(--dr-panel);
+    transition: stroke 300ms ease;
+  }
+  .center.lit rect,
+  .node.lit rect {
+    stroke: var(--dr-muted);
+  }
+  .tick {
+    stroke: var(--dr-muted);
+    stroke-width: 1;
+  }
+  .rule {
+    stroke: var(--dr-hairline);
+  }
+  .label {
+    fill: var(--dr-text);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .mono {
+    fill: var(--dr-muted);
+    font-family: var(--dr-font-mono);
+    font-size: 11px;
+  }
+  .mono.strong {
+    fill: var(--dr-text);
+    font-size: 14px;
+  }
+  .mono.dim {
+    fill: var(--dr-muted);
+    opacity: 0.85;
+  }
+  .callout {
+    fill: var(--dr-page);
+    stroke: var(--dr-hairline-strong);
+  }
+  .callout-n {
+    fill: var(--dr-muted);
+    font-family: var(--dr-font-mono);
+    font-size: 9px;
+    text-anchor: middle;
+  }
+  .pulse {
+    fill: var(--dr-signal);
+    opacity: 0;
+  }
+</style>
