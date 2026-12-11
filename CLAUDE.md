@@ -16,6 +16,8 @@ cargo run -p dispatcher-cli -- daemon run -v               # daemon in the foreg
 cargo run -p dispatcher-cli -- daemon run --mcp-http       # ... also serving MCP over HTTP on 127.0.0.1:7377
 cargo run -p dispatcher-cli -- mcp                         # MCP server on stdio (proxies to the daemon; --no-daemon embeds)
 cargo run -p dispatcher-cli -- mcp config --client claude-code [--http]  # client config snippet
+cargo run -p dispatcher-cli -- mcp add github -- npx -y @modelcontextprotocol/server-github  # external MCP server (mcp.toml)
+cargo run -p dispatcher-cli -- mcp servers | reload       # external servers' status / reconnect (daemon)
 cargo run -p dispatcher-cli -- agent "PROMPT"              # built-in agent, one turn (no prompt: REPL; `-`: stdin; --json)
 cargo run -p dispatcher-cli -- agent login|logout|status   # provider key in the keychain (secret.set); which credential is used
 cargo run -p dispatcher-cli -- agent sessions | show <id>  # transcripts
@@ -43,6 +45,8 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 - **`dispatcher-agent`** is the built-in agent: providers (Anthropic, OpenAI-compatible), the tool loop and the `agent.*` actions. It depends on core and protocol, never on host. Its tests use wiremock and fixed env lookups; never a real API or keychain.
 - **`dispatcher-daemon`** is the daemon process (lock, socket lifecycle, file watcher, job GC, idle exit, optional MCP HTTP endpoint), built on host, protocol and mcp. `dispatch daemon run` is its entry point.
 - **`dispatcher-mcp`** is the MCP server (rmcp 3.x): `DispatcherMcpServer` turns any `Backend`'s specs into tools (`approval.*` and `agent.*` excluded; tool name = action id) and calls into it as `Caller::Mcp { client }`. It also holds the streamable HTTP router (token + origin guard). It depends on core and protocol only; the daemon serves its HTTP endpoint, the CLI its stdio transport (`dispatch mcp`). stdout of `dispatch mcp` is the MCP channel: log to stderr only.
+  - It is also the MCP **client** (`dispatcher_mcp::client`): servers from `<config dir>/dispatcher/mcp.toml` (`$DISPATCHER_MCP_CONFIG`) connect in the background and their tools become runtime actions `mcp.<server>.<tool>` (`Registry::register_runtime`/`replace_runtime`, which emit `ActionsChanged`). The host installs it only with `HostBuilder::mcp_clients(true)`; the daemon does, embedded hosts don't. Our MCP server hides `mcp.<server>.<tool>` unless `expose_mcp_client_tools(true)`.
+  - Client tests use the `test-server` feature (a small rmcp server and the `dispatcher-mcp-test-server` binary), turned on for tests by the crate's dev-dependency on itself. Tests must not leave child processes behind (`pgrep -fl dispatcher-mcp-test-server`).
 - **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
   - They invoke actions through the host and must not reimplement behavior.
   - The app may import core model types for rendering.
@@ -57,6 +61,8 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 - **Action ids** are `noun.verb`, dotted, lowercase: `request.send`, `workspace.open`.
   - Inputs and outputs are serde structs deriving `schemars::JsonSchema`.
   - Every action declares a `SideEffect`: `Read`, `Write` or `External`.
+  - `mcp.<server>.<tool>` ids are generated (names sanitized to `[a-z][a-z0-9_]*`); don't hand-write actions under `mcp.<x>.<y>`.
+  - `Registry::specs()`/`spec()` return owned specs: runtime actions can change at any time.
 - **Errors.**
   - Libraries use `thiserror` enums.
   - At the action boundary, errors become `ActionError { code, message, details }`.

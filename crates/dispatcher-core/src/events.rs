@@ -35,6 +35,13 @@ pub enum Event {
         caller: Caller,
         code: ErrorCode,
     },
+    /// Runtime actions were added, removed or changed (MCP client tools;
+    /// `Registry::register_runtime` and friends). Re-fetch the action list.
+    /// A changed action is listed under both `removed` and `added`.
+    ActionsChanged {
+        added: Vec<String>,
+        removed: Vec<String>,
+    },
     /// A workspace was opened (not emitted when an already open workspace is
     /// opened again).
     WorkspaceOpened {

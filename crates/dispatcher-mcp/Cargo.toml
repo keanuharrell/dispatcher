@@ -12,18 +12,49 @@ readme.workspace = true
 keywords = ["mcp", "model-context-protocol", "ai", "agents"]
 categories = ["development-tools"]
 
+[features]
+# A tiny MCP server (`test_server`, and the `dispatcher-mcp-test-server`
+# binary) for the client tests. Dev-only: the dev-dependency on this crate
+# below turns it on for `cargo test`, so `CARGO_BIN_EXE_...` is set.
+test-server = ["tokio/rt-multi-thread", "tokio/io-std"]
+
+[[bin]]
+name = "dispatcher-mcp-test-server"
+path = "src/bin/dispatcher-mcp-test-server.rs"
+required-features = ["test-server"]
+test = false
+doc = false
+
 [dependencies]
 axum.workspace = true
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }
 futures.workspace = true
-rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
+rmcp = { workspace = true, features = [
+    "client",
+    "reqwest",
+    "transport-child-process",
+    "transport-streamable-http-client-reqwest",
+    "transport-streamable-http-server",
+] }
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "kill-on-drop", "process-group"] }
+reqwest.workspace = true
+dirs.workspace = true
+schemars.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "sync"] }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "process", "rt", "sync", "time"] }
+toml.workspace = true
+toml_edit.workspace = true
 tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
 dispatcher-host = { path = "../dispatcher-host" }
+dispatcher-mcp = { path = ".", features = ["test-server"] }
 rmcp = { workspace = true, features = ["client"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "time"] }

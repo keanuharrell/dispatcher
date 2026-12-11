@@ -15,6 +15,7 @@ use dispatcher_core::entitlements::{AllFeatures, Entitlements};
 use dispatcher_core::events::{Event, EventBus};
 use dispatcher_core::secrets::{MemorySecretStore, SecretStore};
 use dispatcher_core::transport::Transports;
+use dispatcher_mcp::client::McpClientOptions;
 use futures::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -109,6 +110,8 @@ pub struct HostBuilder {
     worker_threads: Option<usize>,
     http: bool,
     agent: bool,
+    /// `Some` when MCP clients are enabled.
+    mcp_clients: Option<McpClientOptions>,
     modules: Vec<Module>,
 }
 
@@ -125,6 +128,7 @@ impl Default for HostBuilder {
             worker_threads: None,
             http: true,
             agent: true,
+            mcp_clients: None,
             modules: Vec::new(),
         }
     }
@@ -142,6 +146,7 @@ impl fmt::Debug for HostBuilder {
             .field("worker_threads", &self.worker_threads)
             .field("http", &self.http)
             .field("agent", &self.agent)
+            .field("mcp_clients", &self.mcp_clients)
             .field("modules", &self.modules.len())
             .finish_non_exhaustive()
     }
@@ -242,6 +247,24 @@ impl HostBuilder {
         self
     }
 
+    /// Whether to connect to the external MCP servers in `mcp.toml` and
+    /// register their tools as `mcp.<server>.<tool>` actions, plus
+    /// `mcp.servers`, `mcp.reload` and `mcp.server_tools` (default: `false`;
+    /// the daemon turns it on). Servers connect in the background; building
+    /// the host never waits for them.
+    #[must_use]
+    pub fn mcp_clients(mut self, enabled: bool) -> Self {
+        self.mcp_clients = enabled.then(|| self.mcp_clients.take().unwrap_or_default());
+        self
+    }
+
+    /// Enables MCP clients with these options (config file, timeouts).
+    #[must_use]
+    pub fn mcp_client_options(mut self, options: McpClientOptions) -> Self {
+        self.mcp_clients = Some(options);
+        self
+    }
+
     /// Runs `register` after the first-party modules, to add actions or
     /// services (tests, add-on modules).
     #[must_use]
@@ -314,6 +337,9 @@ impl HostBuilder {
         if self.agent {
             dispatcher_agent::register(&mut builder)?;
         }
+        if let Some(options) = self.mcp_clients {
+            dispatcher_mcp::client::register(&mut builder, options)?;
+        }
         for module in self.modules {
             module(&mut builder)?;
         }
@@ -321,6 +347,9 @@ impl HostBuilder {
         // The agent runs its tools through the registry; a no-op unless an
         // agent module was registered.
         dispatcher_agent::bind(&registry, Arc::new(TokioSpawner(runtime.handle.clone())));
+        // Starts connecting to MCP servers in the background; a no-op unless
+        // MCP clients are enabled.
+        dispatcher_mcp::client::bind(&registry, runtime.handle.clone());
         tracing::debug!(
             actions = registry.specs().len(),
             owned_runtime = runtime.owned.is_some(),
@@ -467,7 +496,7 @@ impl Host {
 
     /// Every action spec, sorted by id.
     pub fn specs(&self) -> Vec<ActionSpec> {
-        self.inner.registry.specs().into_iter().cloned().collect()
+        self.inner.registry.specs()
     }
 
     /// A receiver for every event emitted after this call.

@@ -20,11 +20,18 @@
 //! # Tool list changes
 //!
 //! The tool list is read from [`Backend::specs`] on every `tools/list`, so
-//! it is always current. Pushing `notifications/tools/list_changed` needs a
-//! trigger; no core event announces spec changes yet. When one exists (for
-//! example when MCP-client actions `mcp.<server>.<tool>` are registered at
-//! runtime), call [`DispatcherMcpServer::notify_tool_list_changed`] from a
-//! task watching [`Backend::subscribe`].
+//! it is always current. Once a client has initialized, a task watches
+//! [`Backend::subscribe`] and sends `notifications/tools/list_changed` on
+//! every `ActionsChanged` event that adds or removes an offered action (MCP
+//! client tools coming and going), until the client disconnects.
+//!
+//! # MCP client tools
+//!
+//! The `mcp.<server>.<tool>` actions (tools Dispatcher imports from external
+//! MCP servers, see [`crate::client`]) are not offered unless
+//! [`DispatcherMcpServer::expose_mcp_client_tools`] is set, so a client
+//! connected to Dispatcher doesn't get a proxy of servers it likely runs
+//! itself.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -47,6 +54,7 @@ use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ErrorData, Peer, RoleServer, ServerHandler};
 use serde_json::Value;
 
+use crate::client::is_client_tool;
 use crate::tools::{action_id, error_result, is_exposed, success_result, tool_for};
 
 /// The client name used when an MCP client sent none.
@@ -155,20 +163,30 @@ pub struct DispatcherMcpServer {
     backends: Arc<dyn BackendProvider>,
     /// The connection's peer, once initialized; for list-changed pushes.
     peer: Arc<Mutex<Option<Peer<RoleServer>>>>,
+    /// Offer `mcp.<server>.<tool>` actions (tools of Dispatcher's own MCP
+    /// clients) as tools. Off by default; see
+    /// [`expose_mcp_client_tools`](Self::expose_mcp_client_tools).
+    expose_mcp_client_tools: bool,
 }
 
 impl fmt::Debug for DispatcherMcpServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DispatcherMcpServer")
+            .field("expose_mcp_client_tools", &self.expose_mcp_client_tools)
             .finish_non_exhaustive()
     }
 }
+
+/// How often the list-changed watcher checks that its client is still
+/// connected.
+const PEER_CHECK: Duration = Duration::from_secs(2);
 
 impl DispatcherMcpServer {
     pub fn new(backends: impl BackendProvider) -> Self {
         Self {
             backends: Arc::new(backends),
             peer: Arc::default(),
+            expose_mcp_client_tools: false,
         }
     }
 
@@ -177,9 +195,26 @@ impl DispatcherMcpServer {
         Self::new(SharedBackend(backend))
     }
 
+    /// Whether to offer the tools Dispatcher itself imports from external
+    /// MCP servers (`mcp.<server>.<tool>`). Default `false`: an MCP client
+    /// connected to Dispatcher (say Claude Code) usually has those servers
+    /// configured itself, and a proxy of its own tools would only confuse
+    /// it. The built-in agent always sees them; `mcp.servers` and the other
+    /// management actions are offered either way.
+    #[must_use]
+    pub fn expose_mcp_client_tools(mut self, expose: bool) -> Self {
+        self.expose_mcp_client_tools = expose;
+        self
+    }
+
+    /// Whether the action `id` is offered as a tool.
+    fn offers(&self, id: &str) -> bool {
+        is_exposed(id) && (self.expose_mcp_client_tools || !is_client_tool(id))
+    }
+
     /// Sends `notifications/tools/list_changed` to the client, if it has
-    /// initialized. The extension point for runtime tool changes (see the
-    /// module docs).
+    /// initialized. Called on every `ActionsChanged` event that touches an
+    /// offered action (see `on_initialized`).
     pub async fn notify_tool_list_changed(&self) {
         let peer = self
             .peer
@@ -207,8 +242,47 @@ impl DispatcherMcpServer {
             .map_err(|e| ErrorData::internal_error(format!("cannot list actions: {e}"), None))?;
         Ok(specs
             .into_iter()
-            .filter(|s| is_exposed(s.id.as_str()))
+            .filter(|s| self.offers(s.id.as_str()))
             .collect())
+    }
+
+    /// Until the client disconnects: on every `ActionsChanged` that adds or
+    /// removes an offered action, sends `notifications/tools/list_changed`.
+    async fn watch_actions(self, client: String, peer: Peer<RoleServer>) {
+        let Ok(backend) = self.backends.backend(&client).await else {
+            return;
+        };
+        let mut events = match backend.subscribe().await {
+            Ok(events) => events,
+            Err(error) => {
+                tracing::debug!(%error, "cannot watch for action changes");
+                return;
+            }
+        };
+        let mut check = tokio::time::interval(PEER_CHECK);
+        loop {
+            let changed = tokio::select! {
+                item = events.next() => match item {
+                    Some(Ok(Event::ActionsChanged { added, removed })) => {
+                        added.iter().chain(&removed).any(|id| self.offers(id))
+                    }
+                    // Missed events: maybe a change among them.
+                    Some(Err(_lagged)) => true,
+                    Some(Ok(_)) => false,
+                    None => return,
+                },
+                _ = check.tick() => {
+                    if peer.is_transport_closed() {
+                        return;
+                    }
+                    false
+                }
+            };
+            if changed && let Err(error) = peer.notify_tool_list_changed().await {
+                tracing::debug!(%error, "cannot send tools/list_changed; client gone");
+                return;
+            }
+        }
     }
 }
 
@@ -242,7 +316,14 @@ impl ServerHandler for DispatcherMcpServer {
     }
 
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
-        *self.peer.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.peer);
+        let peer = context.peer;
+        *self.peer.lock().unwrap_or_else(PoisonError::into_inner) = Some(peer.clone());
+        let client = peer
+            .peer_info()
+            .map(|info| info.client_info.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| UNKNOWN_CLIENT.to_owned());
+        tokio::spawn(self.clone().watch_actions(client, peer));
     }
 
     async fn list_tools(
