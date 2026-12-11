@@ -5,6 +5,11 @@
 //!   `impersonate allow|revoke`, `agents allow|revoke`: per-domain consent
 //!   (`browser.*` actions);
 //! - `capture ...` ([`super::browser_capture`]);
+//! - `session start|stop|list` ([`super::browser_session`]) and the page
+//!   commands `navigate`, `snapshot`, `click`, `type`, `screenshot`,
+//!   `wait`, `eval` ([`super::browser_page`]): agent browsing over CDP
+//!   (§8d), in the daemon;
+//! - `page-auth allow|revoke`: borrowing the page's Authorization header;
 //! - `install`, `uninstall`, `native-host` ([`super::browser_host`]).
 //!
 //! Actions run in the daemon when one is running (so the extension hears
@@ -16,7 +21,8 @@ use serde_json::{Value, json};
 
 use crate::cli::GlobalArgs;
 use crate::commands::{
-    block_on, browser_capture, browser_host, code_for, invoke, open, stdout_is_tty, to_json,
+    block_on, browser_capture, browser_host, browser_page, browser_session, code_for, invoke, open,
+    stdout_is_tty, to_json,
 };
 use crate::exit::{Code, Exit};
 
@@ -48,9 +54,32 @@ pub enum BrowserCommand {
     /// without asking.
     #[command(subcommand)]
     Agents(ConsentCommand),
+    /// Whether in-page requests over a Dispatcher browser session may borrow
+    /// the Authorization header the page's own scripts computed (e.g.
+    /// Google's SAPISIDHASH), in memory only.
+    #[command(name = "page-auth", subcommand)]
+    PageAuth(ConsentCommand),
     /// Record the requests the browser makes, and save them as requests.
     #[command(subcommand)]
     Capture(browser_capture::CaptureCommand),
+    /// Dispatcher-controlled Chrome sessions (their own profiles), for
+    /// agent browsing. Uses the daemon, starting it if needed.
+    #[command(subcommand)]
+    Session(browser_session::SessionCommand),
+    /// Open a URL in a session's page.
+    Navigate(browser_page::NavigateArgs),
+    /// Print the page as an accessibility outline with element refs.
+    Snapshot(browser_page::SnapshotArgs),
+    /// Click an element by its ref (from `snapshot`).
+    Click(browser_page::ClickArgs),
+    /// Type into a text field by its ref (never into password fields).
+    Type(browser_page::TypeArgs),
+    /// Save a screenshot of the page and print its path.
+    Screenshot(browser_page::ScreenshotArgs),
+    /// Wait for text, a CSS selector or a URL.
+    Wait(browser_page::WaitArgs),
+    /// Evaluate JavaScript in the page and print the value.
+    Eval(browser_page::EvalArgs),
     /// Install the native-messaging host for Chrome, Chromium, Brave and
     /// Edge, so the extension can reach Dispatcher.
     Install(browser_host::InstallArgs),
@@ -135,7 +164,17 @@ pub fn run(global: &GlobalArgs, args: &BrowserArgs) -> anyhow::Result<Code> {
         }
         C::Agents(ConsentCommand::Allow(d)) => consent(global, "browser.agents.allow", d),
         C::Agents(ConsentCommand::Revoke(d)) => consent(global, "browser.agents.revoke", d),
+        C::PageAuth(ConsentCommand::Allow(d)) => consent(global, "browser.page_auth.allow", d),
+        C::PageAuth(ConsentCommand::Revoke(d)) => consent(global, "browser.page_auth.revoke", d),
         C::Capture(c) => browser_capture::run(global, c),
+        C::Session(c) => browser_session::run(global, c),
+        C::Navigate(a) => browser_page::navigate(global, a),
+        C::Snapshot(a) => browser_page::snapshot(global, a),
+        C::Click(a) => browser_page::click(global, a),
+        C::Type(a) => browser_page::type_text(global, a),
+        C::Screenshot(a) => browser_page::screenshot(global, a),
+        C::Wait(a) => browser_page::wait(global, a),
+        C::Eval(a) => browser_page::eval(global, a),
         C::Install(a) => browser_host::install(global, a),
         C::Uninstall(a) => browser_host::uninstall(a),
         C::NativeHost(a) => browser_host::native_host(global, a),
@@ -209,6 +248,9 @@ fn describe(settings: &Value) -> String {
     if settings["agents"] == "allow" {
         parts.push("agents without approval");
     }
+    if settings["page_auth"] == true {
+        parts.push("page auth borrowing");
+    }
     if parts.is_empty() {
         "nothing allowed".into()
     } else {
@@ -253,6 +295,10 @@ async fn status(global: &GlobalArgs, json: bool) -> anyhow::Result<Code> {
         println!("capture    on ({filter}), {} captured", capture["count"]);
     } else {
         println!("capture    off, {} captured", capture["count"]);
+    }
+    match output["sessions"].as_u64().unwrap_or(0) {
+        0 => println!("sessions   none (`dispatch browser session start`)"),
+        n => println!("sessions   {n} running (`dispatch browser session list`)"),
     }
     print_domains(&output);
     if let Some(hint) = output["hint"].as_str() {

@@ -312,6 +312,16 @@ pub struct RawCapture {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<f64>,
+    /// The response body as text (CDP captures only; masked on arrival).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body: Option<String>,
+    /// Why the response body is missing (too large, binary).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body_omitted: Option<String>,
+    /// Where it came from: `extension` (default) or `cdp:<session>`. Set
+    /// by the daemon, never trusted from the extension.
+    #[serde(skip)]
+    pub source: Option<String>,
 }
 
 impl fmt::Debug for RawCapture {

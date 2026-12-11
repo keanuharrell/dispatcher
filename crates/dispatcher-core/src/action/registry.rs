@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::approval::ApprovalBroker;
+use super::approval::{ApprovalBroker, GrantScope};
 use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
@@ -569,18 +569,23 @@ impl Registry {
         }
 
         // 3. Approval policy.
-        match self.policy.check(&inv.caller, &entry.spec, &inv.input) {
-            Decision::Allow => {}
+        let (prompt, scope) = match self.policy.check(&inv.caller, &entry.spec, &inv.input) {
+            Decision::Allow => (None, GrantScope::Action),
             Decision::Deny(reason) => return Err(ActionError::denied(reason)),
-            Decision::Ask(prompt) => match self.services.get::<ApprovalBroker>() {
+            Decision::Ask(prompt) => (Some(prompt), GrantScope::Action),
+            Decision::AskScoped { prompt, scope } => (Some(prompt), GrantScope::from_scope(scope)),
+        };
+        if let Some(prompt) = prompt {
+            match self.services.get::<ApprovalBroker>() {
                 Some(broker) => {
                     broker
-                        .request(
+                        .request_scoped(
                             &self.events,
                             &inv.caller,
                             &entry.spec,
                             &inv.input,
                             prompt,
+                            scope,
                             &inv.cancel,
                         )
                         .await?;
@@ -589,7 +594,7 @@ impl Registry {
                     return Err(ActionError::approval_required(prompt.clone())
                         .with_details(json!({ "prompt": prompt })));
                 }
-            },
+            }
         }
 
         // 4. Handler, raced against cancellation.

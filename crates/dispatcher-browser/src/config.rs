@@ -53,6 +53,11 @@ pub struct DomainSettings {
     /// Whether agents and MCP clients need approval here.
     #[serde(default)]
     pub agents: AgentAccess,
+    /// Let in-page sends over CDP borrow the `Authorization` header the
+    /// page's own scripts computed (ARCHITECTURE.md §8d, "Page-computed
+    /// auth headers").
+    #[serde(default)]
+    pub page_auth: bool,
 }
 
 impl DomainSettings {
@@ -244,6 +249,7 @@ pub enum Setting {
     InPage,
     Impersonate,
     Agents,
+    PageAuth,
 }
 
 impl Setting {
@@ -254,6 +260,7 @@ impl Setting {
             Self::InPage => "in_page",
             Self::Impersonate => "impersonate",
             Self::Agents => "agents",
+            Self::PageAuth => "page_auth",
         }
     }
 
@@ -269,6 +276,7 @@ impl Setting {
                     AgentAccess::Ask
                 }
             }
+            Self::PageAuth => settings.page_auth = on,
         }
     }
 }
@@ -318,6 +326,7 @@ pub fn set_domain(
             Setting::Impersonate => {
                 table.insert("impersonate", toml_edit::value(settings.impersonate))
             }
+            Setting::PageAuth => table.insert("page_auth", toml_edit::value(settings.page_auth)),
             Setting::Agents => table.insert(
                 "agents",
                 toml_edit::value(match settings.agents {
@@ -570,8 +579,10 @@ mod tests {
         set_domain(&path, "new.org", Setting::Agents, true).unwrap();
         set_domain(&path, "new.org", Setting::Impersonate, true).unwrap();
         assert!(BrowserConfig::load(&path).unwrap().domains["new.org"].impersonate);
+        set_domain(&path, "new.org", Setting::PageAuth, true).unwrap();
         let config = BrowserConfig::load(&path).unwrap();
         assert_eq!(config.domains["new.org"].agents, AgentAccess::Allow);
+        assert!(config.domains["new.org"].page_auth);
 
         set_domain(&path, "example.com", Setting::Cookies, false).unwrap();
         set_domain(&path, "example.com", Setting::InPage, false).unwrap();

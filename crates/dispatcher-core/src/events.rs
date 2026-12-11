@@ -120,6 +120,17 @@ pub enum Event {
         created_ms: u64,
         /// Unix milliseconds; denied as expired after this.
         expires_ms: u64,
+        /// Whether `allow_session` is remembered (else it counts as
+        /// `allow_once`).
+        #[serde(
+            default = "crate::events::yes",
+            skip_serializing_if = "crate::events::is_true"
+        )]
+        grantable: bool,
+        /// What an `allow_session` grant covers besides caller and action
+        /// (e.g. a host).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant_scope: Option<String>,
     },
     /// A pending approval ended: answered, expired or cancelled.
     ApprovalResolved {
@@ -145,6 +156,9 @@ pub enum Event {
         capturing: bool,
         /// Captures held by the daemon.
         captured: usize,
+        /// Running Dispatcher browser sessions (CDP, §8d).
+        #[serde(default)]
+        sessions: usize,
     },
     /// The built-in agent streamed answer text (`agent.run`).
     AgentDelta { session: String, text: String },
@@ -211,6 +225,14 @@ impl Default for EventBus {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +293,8 @@ mod tests {
             input: json!({"id": "health", "token": "••••"}),
             created_ms: 1,
             expires_ms: 2,
+            grantable: true,
+            grant_scope: None,
         };
         let value = serde_json::to_value(&requested).unwrap();
         assert_eq!(value["type"], "approval_requested");

@@ -387,6 +387,8 @@ impl DispatcherApp {
                 input,
                 created_ms,
                 expires_ms,
+                grantable,
+                grant_scope,
             } => {
                 let approval = PendingApproval {
                     approval_id: approval_id.clone(),
@@ -396,6 +398,8 @@ impl DispatcherApp {
                     input: input.clone(),
                     created_ms: *created_ms,
                     expires_ms: *expires_ms,
+                    grantable: *grantable,
+                    grant_scope: grant_scope.clone(),
                 };
                 self.approvals
                     .update(cx, |a, cx| a.requested(approval, window, cx));
@@ -1192,7 +1196,7 @@ impl DispatcherApp {
                 let tooltip = SharedString::from(browser.tooltip());
                 let dot = if browser.capturing {
                     theme.danger
-                } else if browser.connected {
+                } else if browser.active() {
                     theme.success
                 } else {
                     theme.muted_foreground

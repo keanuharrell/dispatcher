@@ -40,7 +40,7 @@ use serde_json::Value;
 
 pub use approval::{
     ApprovalBroker, ApprovalDecision, ApprovalOutcome, BrokerMode, DEFAULT_APPROVAL_TIMEOUT,
-    NO_RESPONDER_MESSAGE, PendingApproval, SessionGrant, ThreadTimer, Timer,
+    GrantScope, NO_RESPONDER_MESSAGE, PendingApproval, SessionGrant, ThreadTimer, Timer,
 };
 pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};

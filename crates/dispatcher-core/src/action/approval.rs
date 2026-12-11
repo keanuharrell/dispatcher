@@ -115,6 +115,43 @@ impl From<ApprovalDecision> for ApprovalOutcome {
     }
 }
 
+/// What an `allow_session` answer remembers (see
+/// [`Decision::AskScoped`](super::Decision::AskScoped)).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum GrantScope {
+    /// The caller may run the action again without asking (`Ask`).
+    Action,
+    /// Only calls with the same key (a host, say) skip the prompt.
+    Key(String),
+    /// Nothing: `allow_session` counts as `allow_once`.
+    Never,
+}
+
+impl GrantScope {
+    /// From `AskScoped`'s `scope`.
+    pub fn from_scope(scope: Option<String>) -> Self {
+        match scope {
+            Some(key) => Self::Key(key),
+            None => Self::Never,
+        }
+    }
+
+    fn key(&self) -> Option<String> {
+        match self {
+            Self::Key(key) => Some(key.clone()),
+            Self::Action | Self::Never => None,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 /// An invocation waiting for a human. What `approval.list` returns and
 /// [`Event::ApprovalRequested`] carries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -134,6 +171,14 @@ pub struct PendingApproval {
     pub created_ms: u64,
     /// Unix milliseconds; the approval is denied as expired after this.
     pub expires_ms: u64,
+    /// Whether `allow_session` is remembered; when `false` it counts as
+    /// `allow_once` (the action asks every time).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub grantable: bool,
+    /// What an `allow_session` grant covers besides the caller and the
+    /// action, e.g. a host; `None`: every call of the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_scope: Option<String>,
 }
 
 /// A remembered `allow_session` answer.
@@ -146,6 +191,10 @@ pub struct SessionGrant {
     pub caller: Caller,
     /// The action id the grant applies to.
     pub action: String,
+    /// Only calls with this key (e.g. a host) are covered; `None`: every
+    /// call of the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// Who answered `allow_session`.
     pub granted_by: Caller,
     /// Unix milliseconds.
@@ -167,7 +216,7 @@ struct Pending {
 #[derive(Default)]
 struct State {
     pending: BTreeMap<String, Pending>,
-    grants: HashMap<(Caller, String), SessionGrant>,
+    grants: HashMap<(Caller, String, Option<String>), SessionGrant>,
 }
 
 struct Inner {
@@ -292,11 +341,20 @@ impl ApprovalBroker {
         list
     }
 
-    /// Whether `caller` holds a session grant for `action`.
+    /// Whether `caller` holds a session grant for every call of `action`.
     pub fn is_granted(&self, caller: &Caller, action: &str) -> bool {
+        self.is_granted_scoped(caller, action, &GrantScope::Action)
+    }
+
+    /// Whether `caller` holds a session grant for `action` within `scope`.
+    /// Never for [`GrantScope::Never`].
+    pub fn is_granted_scoped(&self, caller: &Caller, action: &str, scope: &GrantScope) -> bool {
+        if *scope == GrantScope::Never {
+            return false;
+        }
         self.state()
             .grants
-            .contains_key(&(caller.clone(), action.to_owned()))
+            .contains_key(&(caller.clone(), action.to_owned(), scope.key()))
     }
 
     /// Removes a session grant. Returns it, or `None` if no grant has that
@@ -325,8 +383,32 @@ impl ApprovalBroker {
         prompt: String,
         cancel: &CancellationToken,
     ) -> Result<(), ActionError> {
+        self.request_scoped(
+            events,
+            caller,
+            spec,
+            input,
+            prompt,
+            GrantScope::Action,
+            cancel,
+        )
+        .await
+    }
+
+    /// [`request`](Self::request) with what `allow_session` remembers.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_scoped(
+        &self,
+        events: &EventBus,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        prompt: String,
+        scope: GrantScope,
+        cancel: &CancellationToken,
+    ) -> Result<(), ActionError> {
         let action = spec.id.as_str();
-        if self.is_granted(caller, action) {
+        if self.is_granted_scoped(caller, action, &scope) {
             return Ok(());
         }
         if self.inner.mode == BrokerMode::NoResponder {
@@ -347,6 +429,8 @@ impl ApprovalBroker {
             input: redact_action_input(action, input),
             created_ms,
             expires_ms: created_ms.saturating_add(timeout_ms),
+            grantable: scope != GrantScope::Never,
+            grant_scope: scope.key(),
         };
         let id = info.approval_id.clone();
         let (tx, rx) = oneshot::channel();
@@ -371,6 +455,8 @@ impl ApprovalBroker {
             input: info.input,
             created_ms: info.created_ms,
             expires_ms: info.expires_ms,
+            grantable: info.grantable,
+            grant_scope: info.grant_scope,
         });
 
         let sleep = self.inner.timer.sleep(self.inner.timeout);
@@ -450,12 +536,13 @@ impl ApprovalBroker {
     /// Answers pending approval `approval_id` on behalf of `by`. Emits
     /// [`Event::ApprovalResolved`]. `allow_session` also stores a
     /// [`SessionGrant`] for the waiting caller and action. Fails with
-    /// `not_found` if no approval with that id is pending.
+    /// `not_found` if no approval with that id is pending. On an approval
+    /// that isn't `grantable`, `allow_session` is taken as `allow_once`.
     pub fn respond(
         &self,
         events: &EventBus,
         approval_id: &str,
-        decision: ApprovalDecision,
+        mut decision: ApprovalDecision,
         reason: Option<String>,
         by: &Caller,
     ) -> Result<PendingApproval, ActionError> {
@@ -466,12 +553,20 @@ impl ApprovalBroker {
                     "no pending approval {approval_id:?}; it may have been answered, expired or cancelled"
                 ))
             })?;
+            if decision == ApprovalDecision::AllowSession && !pending.info.grantable {
+                decision = ApprovalDecision::AllowOnce;
+            }
             if decision == ApprovalDecision::AllowSession {
-                let key = (pending.info.caller.clone(), pending.info.action.clone());
+                let key = (
+                    pending.info.caller.clone(),
+                    pending.info.action.clone(),
+                    pending.info.grant_scope.clone(),
+                );
                 state.grants.entry(key).or_insert_with(|| SessionGrant {
                     grant_id: time_ordered_id(),
                     caller: pending.info.caller.clone(),
                     action: pending.info.action.clone(),
+                    scope: pending.info.grant_scope.clone(),
                     granted_by: by.clone(),
                     granted_ms: now_ms(),
                 });

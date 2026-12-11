@@ -96,7 +96,8 @@ impl Action for RespondApproval {
     const ID: &'static str = "approval.respond";
     const TITLE: &'static str = "Answer Approval";
     const DESCRIPTION: &'static str = "Answer a pending approval: allow_once, allow_session (remember for this caller and \
-action until the daemon restarts) or deny, with an optional reason. Fails with not_found if it was already answered, \
+action, or for the approval's grant_scope, until the daemon restarts; allow_once when the approval is not \
+grantable) or deny, with an optional reason. Fails with not_found if it was already answered, \
 expired or cancelled.";
     const SIDE_EFFECT: SideEffect = SideEffect::Write;
     type Input = RespondApprovalInput;
@@ -115,9 +116,15 @@ expired or cancelled.";
                 input.reason,
                 cx.caller(),
             )?;
+            // allow_session on an approval that can't be remembered is
+            // allow_once.
+            let decision = match input.decision {
+                ApprovalDecision::AllowSession if !pending.grantable => ApprovalDecision::AllowOnce,
+                other => other,
+            };
             Ok(RespondApprovalOutput {
                 approval_id: pending.approval_id,
-                decision: input.decision,
+                decision,
                 caller: pending.caller,
                 action: pending.action,
             })

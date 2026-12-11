@@ -21,8 +21,8 @@
 //!    timeout (no clients and no running jobs for [`DaemonConfig::idle_timeout`]).
 //! 5. Stop accepting, cancel in-flight requests (the protocol server does
 //!    this), cancel running jobs, close the external MCP servers (stdio
-//!    servers are stopped, then killed), close the browser bridge, remove
-//!    the socket file.
+//!    servers are stopped, then killed), close the browser bridge and the
+//!    browser sessions (ARCHITECTURE.md §8d), remove the socket file.
 //!
 //! Next to its socket the daemon serves the browser bridge
 //! (`<socket stem>.browser.sock`, ARCHITECTURE.md §8c), which the Chrome
@@ -295,6 +295,10 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     if let Some(bridge) = bridge {
         bridge.shutdown().await;
     }
+    // Dispatcher-launched browsers (CDP sessions): closed, then killed.
+    if let Some(browser) = dispatcher_browser::bridge(host.registry()) {
+        browser.cdp().shutdown().await;
+    }
     if let Err(e) = fs::remove_file(&socket)
         && e.kind() != io::ErrorKind::NotFound
     {
@@ -402,7 +406,8 @@ fn has_live_jobs(host: &Host) -> bool {
     host.jobs()
         .iter()
         .any(|j| matches!(j.state, JobState::Queued | JobState::Running))
-        // A browser capture in progress is work too.
+        // A browser capture in progress, or a running browser session, is
+        // work too.
         || dispatcher_browser::bridge(host.registry()).is_some_and(|b| b.busy())
 }
 

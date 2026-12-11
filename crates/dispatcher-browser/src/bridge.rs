@@ -24,12 +24,14 @@ use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::capture::{CaptureBuffer, DEFAULT_MAX_CAPTURES, MAX_CAPTURE_BODY_BYTES};
+use crate::cdp::CdpSessions;
 use crate::config::{ConfigStore, covers, normalize_domain};
 use crate::framing::{read_line, write_line};
 use crate::wire::POPUP_ACTIONS;
 use crate::wire::{
     Cookie, DaemonInfo, ExtensionInfo, MAX_FROM_EXTENSION_BYTES, MAX_TO_EXTENSION_BYTES,
-    PROTOCOL_VERSION, PeerCapture, PeerConfig, ToDaemon, ToExtension, WireError, extension_id_of,
+    PROTOCOL_VERSION, PeerCapture, PeerConfig, RawCapture, ToDaemon, ToExtension, WireError,
+    extension_id_of,
 };
 
 /// The keychain service of synced cookies: `dispatcher:browser`.
@@ -128,6 +130,8 @@ struct State {
 /// call from any task. Locks are never held across an `.await`.
 pub struct BrowserBridge {
     config: Arc<ConfigStore>,
+    /// Dispatcher-launched browsers (CDP, ARCHITECTURE.md §8d).
+    cdp: Arc<CdpSessions>,
     state: Mutex<State>,
     events: OnceLock<EventBus>,
     secrets: OnceLock<Arc<dyn SecretStore>>,
@@ -152,6 +156,7 @@ impl fmt::Debug for BrowserBridge {
 impl BrowserBridge {
     pub fn new(config: Arc<ConfigStore>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
+            cdp: Arc::new(CdpSessions::new(me.clone(), Arc::clone(&config))),
             config,
             state: Mutex::new(State::default()),
             events: OnceLock::new(),
@@ -178,6 +183,11 @@ impl BrowserBridge {
         &self.config
     }
 
+    /// The Dispatcher-launched browser sessions.
+    pub fn cdp(&self) -> &Arc<CdpSessions> {
+        &self.cdp
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -200,9 +210,17 @@ impl BrowserBridge {
     }
 
     /// Whether the bridge has work that should keep an idle daemon alive: a
-    /// capture in progress.
+    /// capture in progress, or a running browser session.
     pub fn busy(&self) -> bool {
-        self.lock().capture.active
+        self.lock().capture.active || self.cdp.count() > 0
+    }
+
+    /// Masks and stores captures (from the extension or a CDP session).
+    pub(crate) fn ingest_captures(&self, raws: Vec<RawCapture>) {
+        let kept = self.lock().capture.ingest(raws);
+        if kept > 0 {
+            self.emit_changed(false);
+        }
     }
 
     /// Sync metadata by domain.
@@ -272,7 +290,7 @@ impl BrowserBridge {
 
     /// Emits `BrowserChanged`. Unless `force`, at most once per 500 ms: a
     /// burst of captures is announced once, a little later.
-    fn emit_changed(&self, force: bool) {
+    pub(crate) fn emit_changed(&self, force: bool) {
         let Some(events) = self.events.get() else {
             return;
         };
@@ -299,7 +317,7 @@ impl BrowserBridge {
             }
             state.last_emit = Some(now);
             state.emit_scheduled = false;
-            changed_event(&state)
+            changed_event(&state, self.cdp.count())
         };
         events.emit(event);
     }
@@ -752,11 +770,12 @@ impl BrowserBridge {
                     let _ = pending.tx.send(answer);
                 }
             }
-            ToDaemon::Captured { requests } => {
-                let kept = self.lock().capture.ingest(requests);
-                if kept > 0 {
-                    self.emit_changed(false);
+            ToDaemon::Captured { mut requests } => {
+                // The source is ours to set.
+                for r in &mut requests {
+                    r.source = None;
                 }
+                self.ingest_captures(requests);
             }
             ToDaemon::Cookies { domain, cookies } => {
                 match self.store_cookies(&domain, cookies).await {
@@ -867,12 +886,13 @@ impl Drop for PeerGuard {
     }
 }
 
-fn changed_event(state: &State) -> Event {
+fn changed_event(state: &State, sessions: usize) -> Event {
     Event::BrowserChanged {
         connected: !state.peers.is_empty(),
         peers: state.peers.len(),
         capturing: state.capture.active,
         captured: state.capture.len(),
+        sessions,
     }
 }
 

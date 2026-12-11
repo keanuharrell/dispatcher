@@ -19,7 +19,9 @@
 
 pub mod actions;
 pub mod bridge;
+pub mod browse;
 pub mod capture;
+pub mod cdp;
 pub mod config;
 pub mod framing;
 pub mod install;
@@ -113,11 +115,25 @@ pub fn register(
         .register(RevokeImpersonate)?
         .register(AllowAgents)?
         .register(RevokeAgents)?
+        .register(AllowPageAuth)?
+        .register(RevokePageAuth)?
         .register(StartCapture)?
         .register(StopCapture)?
         .register(Captures)?
         .register(SaveCapture)?
         .register(ClearCaptures)?;
+    use browse::*;
+    builder
+        .register(StartSession)?
+        .register(StopSession)?
+        .register(ListSessions)?
+        .register(Navigate)?
+        .register(TakeSnapshot)?
+        .register(Click)?
+        .register(TypeText)?
+        .register(Screenshot)?
+        .register(WaitFor)?
+        .register(Eval)?;
     Ok(bridge)
 }
 

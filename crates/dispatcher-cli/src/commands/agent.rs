@@ -517,6 +517,8 @@ struct Pending {
     caller: Caller,
     action: String,
     input: Value,
+    grantable: bool,
+    grant_scope: Option<String>,
 }
 
 impl Turns {
@@ -551,7 +553,13 @@ impl Turns {
             {
                 screen.close();
                 self.stdin.discard_pending();
-                print_approval_prompt(&next.caller, &next.action, &next.input);
+                print_approval_prompt(
+                    &next.caller,
+                    &next.action,
+                    &next.input,
+                    next.grantable,
+                    next.grant_scope.as_deref(),
+                );
                 prompting = Some(next);
             }
             let answering = prompting.is_some() && !self.stdin.at_eof();
@@ -575,7 +583,7 @@ impl Turns {
                         continue;
                     };
                     let Some(decision) = parse_answer(&line) else {
-                        print_approval_prompt(&pending.caller, &pending.action, &pending.input);
+                        print_approval_prompt(&pending.caller, &pending.action, &pending.input, pending.grantable, pending.grant_scope.as_deref());
                         continue;
                     };
                     let id = pending.approval_id.clone();
@@ -659,6 +667,8 @@ impl Turns {
                 caller,
                 action,
                 input,
+                grantable,
+                grant_scope,
                 ..
             } if matches!(&caller, Caller::Agent { session } if ours(session)) => {
                 if self.can_prompt && !self.stdin.at_eof() {
@@ -667,6 +677,8 @@ impl Turns {
                         caller,
                         action,
                         input,
+                        grantable,
+                        grant_scope,
                     });
                 } else if hinted.insert(approval_id.clone()) {
                     let y = style(AnsiColor::Yellow);
