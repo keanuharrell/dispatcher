@@ -57,15 +57,16 @@ manual run with `dry_run` off publishes only when started on a tag.
 
 What counts:
 
-- A commit belongs to a crate when it changes files under `crates/<name>/`.
+- A commit belongs to a crate when it changes files packaged with it: under
+  `crates/<name>/`, or the root `README.md`, which every crate includes.
   All crates are one version group: a change in any of them bumps the shared
   version, and the changelog lists commits from all of them.
 - Only `feat`, `fix`, `perf`, `refactor` and `revert` commits (or any `!`
   breaking one of those) open a release PR. `docs`, `chore`, `ci`, `test`,
   `build` and `style` don't, and only `docs` commits that touch a crate
   are listed in the changelog (when a release happens anyway). Changes
-  outside `crates/` (docs, the site, the extension, CI) never release on
-  their own and aren't listed.
+  only to other files (`docs/`, the site, the extension, CI) never release
+  and aren't listed.
 
 ### Version bumps while we're at 0.x
 

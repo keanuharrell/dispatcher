@@ -6,9 +6,9 @@
 # - Every crate shares `[workspace.package] version`, so all of them are one
 #   version group; only dispatcher-cli creates the tag and writes the root
 #   CHANGELOG.md, with every other crate's commits included.
-# - Commits are attributed to a crate by the files they touch under
-#   `crates/<name>/`; a change only to docs, the site, the extension or CI
-#   doesn't release anything on its own.
+# - Commits are attributed to a crate by the files they touch in its package
+#   (`crates/<name>/`, plus the root README.md every crate includes); a
+#   change only to docs/, the site, the extension or CI never releases.
 
 [workspace]
 git_only = true
