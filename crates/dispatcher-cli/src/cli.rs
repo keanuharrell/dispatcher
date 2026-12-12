@@ -30,6 +30,7 @@ use crate::commands::mcp::McpArgs;
 use crate::commands::oneoff::{RequestArgs, SendArgs, after_help};
 use crate::commands::open::OpenArgs;
 use crate::commands::run::RunArgs;
+use crate::commands::secret::{SECRET_ABOUT, SecretArgs};
 use crate::commands::setup::SetupArgs;
 use crate::commands::skill::SkillArgs;
 use crate::commands::status::StatusArgs;
@@ -147,6 +148,15 @@ pub enum Command {
         dispatch export curl users/create-user --resolve --env dev\n  \
         dispatch export http --folder users -o users.http")]
     Export(ExportArgs),
+    /// Store API tokens in the keychain once, use them in requests by name.
+    #[command(
+        long_about = SECRET_ABOUT,
+        after_help = "Examples:\n  \
+        dispatch secret set token\n  \
+        dispatch secret list\n  \
+        dispatch secret rm token --env prod"
+    )]
+    Secret(SecretArgs),
     /// The Chrome extension bridge: cookies, capture, in-page sends.
     #[command(after_help = "Examples:\n  \
         dispatch browser install\n  \
@@ -242,6 +252,7 @@ pub const GROUPS: &[(&str, &[GroupEntry])] = &[
             ("run", None),
             ("ls", None),
             ("init", None),
+            ("secret", None),
             ("import", None),
             ("export", None),
         ],
