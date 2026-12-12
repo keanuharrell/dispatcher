@@ -67,10 +67,10 @@ fn parses_the_basic_shapes() {
             vec![],
         ),
         (
-            "@name wins over the title; JSON body by content type",
+            "the ### title wins over @name; JSON body by content type",
             "### Create a user\n# @name create\nPOST {{base}}/users\nContent-Type: application/json\n\n{\"a\": {{n}}}\n",
             json!([{
-                "name": "create", "method": "POST", "url": "{{base}}/users",
+                "name": "Create a user", "method": "POST", "url": "{{base}}/users",
                 "body": { "type": "json", "content": "{\"a\": {{n}}}" },
             }]),
             vec![],
@@ -270,8 +270,8 @@ fn jetbrains_fixture() {
             (42, Kind::FileBody),
             (47, Kind::OutputRedirect),
             (50, Kind::UnsupportedRequest),
-            (57, Kind::ResponseReference),
             (53, Kind::Variable),
+            (57, Kind::ResponseReference),
         ]
     );
 }
@@ -287,8 +287,8 @@ fn vscode_fixture() {
     assert_eq!(
         names,
         [
-            "login",
-            "me",
+            "Log in",
+            "Who am I",
             "Create a note",
             "Send XML",
             "Upload from disk",
@@ -608,14 +608,17 @@ fn export_http_by_ids_folder_or_everything() {
     );
     let folder = s.ok("export.http", json!({ "folder": "vs" }));
     assert_eq!(folder["ids"].as_array().unwrap().len(), 6);
-    let picked = s.ok("export.http", json!({ "ids": ["vs/me", "vs/login"] }));
+    let picked = s.ok(
+        "export.http",
+        json!({ "ids": ["vs/who-am-i", "vs/log-in"] }),
+    );
     let text = picked["content"].as_str().unwrap();
     assert!(
-        text.starts_with("### me\nGET {{baseUrl}}/users/me\n"),
+        text.starts_with("### Who am I\nGET {{baseUrl}}/users/me\n"),
         "{text}"
     );
     assert!(
-        text.contains("### login\nPOST {{baseUrl}}/auth/login\n"),
+        text.contains("### Log in\nPOST {{baseUrl}}/auth/login\n"),
         "{text}"
     );
 
@@ -638,7 +641,7 @@ fn export_http_by_ids_folder_or_everything() {
     let e = s.err_as(
         cli(),
         "export.http",
-        json!({ "ids": ["vs/me"], "folder": "vs" }),
+        json!({ "ids": ["vs/who-am-i"], "folder": "vs" }),
     );
     assert_eq!(e.code, ErrorCode::InvalidInput);
     let e = s.err_as(cli(), "export.http", json!({ "folder": "nope" }));

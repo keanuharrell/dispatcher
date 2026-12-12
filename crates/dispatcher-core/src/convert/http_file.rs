@@ -5,7 +5,7 @@
 //! # What is read
 //!
 //! - Requests are separated by lines starting with `###`; the text after
-//!   `###` names the next request, and so does `# @name NAME` (which wins).
+//!   `###` names the next request, else `# @name NAME` does.
 //! - The request line is `METHOD URL [HTTP/x]`; without a method it is a
 //!   `GET`. Lines starting with `?` or `&` right after it continue the URL.
 //! - `Name: value` header lines follow until a blank line; a commented-out
@@ -148,6 +148,7 @@ pub fn from_http(text: &str) -> HttpImport {
         }
     }
     parse_block(title, &block, &mut out);
+    out.diagnostics.sort_by_key(|d| d.line);
     out
 }
 
@@ -377,9 +378,8 @@ fn parse_block(title: Option<String>, lines: &[(usize, &str)], out: &mut HttpImp
     };
 
     let (base, query) = split_url(&url);
-    let name = directives
-        .name
-        .or(title)
+    let name = title
+        .or(directives.name)
         .unwrap_or_else(|| default_name(method.as_str(), &base));
     let mut request = Request::new(name, method, base);
     request.query = query;
