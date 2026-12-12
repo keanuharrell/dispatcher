@@ -475,20 +475,32 @@ fn init_example_creates_the_demo_workspace() {
         .stdout(predicate::str::contains("users/list-users"))
         .stdout(predicate::str::contains("auth/log-in"));
 
-    // The requests send: the bearer token comes from the manifest's vars.
+    // No token in the manifest: auth/log-in captures it, auth/me uses it.
+    assert!(!manifest.contains("token ="), "{manifest}");
+    env.mock(
+        Mock::given(method("POST"))
+            .and(path("/auth/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"token":"demo-T0ken-value-123","token_type":"Bearer","user":{"email":"demo@dispatche.rs"}}"#,
+                "application/json",
+            )),
+    );
     env.mock(
         Mock::given(method("GET"))
             .and(path("/me"))
-            .and(header(
-                "authorization",
-                format!("Bearer {}", demo_token(&manifest)).as_str(),
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_string("{}")),
+            .and(header("authorization", "Bearer demo-T0ken-value-123"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(r#"{"email":"demo@dispatche.rs"}"#, "application/json"),
+            ),
     );
-    let mut cmd = env.dispatch(&["run", "auth/me", "--var"]);
+    let mut cmd = env.dispatch(&["run", "auth", "--var"]);
     cmd.arg(format!("base_url={}", env.server.uri()))
         .current_dir(&root);
-    cmd.assert().success();
+    let out = cmd.assert().success();
+    let text = stdout(&out);
+    assert!(text.contains("captured token"), "{text}");
+    assert!(!text.contains("demo-T0ken-value-123"), "{text}");
 
     // Into a named directory, with another name; a second time is exit 2.
     let mut cmd = env.dispatch(&["init", "--example", "other", "--name", "Mine"]);
@@ -501,15 +513,6 @@ fn init_example_creates_the_demo_workspace() {
     cmd.assert()
         .code(2)
         .stderr(predicate::str::contains("already a Dispatcher workspace"));
-}
-
-/// The `token` variable of a manifest.
-fn demo_token(manifest: &str) -> String {
-    let line = manifest
-        .lines()
-        .find(|l| l.starts_with("token = "))
-        .unwrap();
-    line["token = ".len()..].trim_matches('"').to_owned()
 }
 
 #[test]

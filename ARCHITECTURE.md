@@ -1097,7 +1097,9 @@ id = { from = "$.id", secret = false }   # say whether it is a secret
   §5 "Secret masking" (values under 6 characters are masked only in
   sensitive headers). A run's captures are usable by any caller that
   knows its name, like keychain secrets are usable by any send the policy
-  allows.
+  allows. The approval policy resolves a send's target without run vars,
+  so a URL whose host comes from a capture is an unresolved host to it
+  (no host rule matches it, not even `*`).
 - **App.** The request editor's Expect tab shows both tables as
   `check / expected` rows (`status`, `max_ms`, `body_contains`,
   `header.<Name>`, `$.json.path` with a JSON value or plain text,
