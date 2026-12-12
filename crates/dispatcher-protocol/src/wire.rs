@@ -73,6 +73,26 @@ pub mod error_codes {
     pub const MESSAGE_TOO_LARGE: i64 = -32004;
 }
 
+/// `details.daemon` of an [`ActionError`] for a request that never reached a
+/// daemon (`ClientError::into_action_error`).
+pub const DAEMON_UNREACHABLE: &str = "unreachable";
+/// `details.daemon` of the error a draining daemon answers new work with
+/// (`ServerStats::set_draining`).
+pub const DAEMON_RESTARTING: &str = "restarting";
+
+/// Whether `error` says the call never ran because the daemon was gone or
+/// restarting, so a client that [reconnects](crate::ClientInfo::reconnects)
+/// may retry it on a new connection.
+pub fn is_retryable(error: &ActionError) -> bool {
+    error.code == dispatcher_core::action::ErrorCode::Transport
+        && error
+            .details
+            .as_ref()
+            .and_then(|d| d.get("daemon"))
+            .and_then(Value::as_str)
+            .is_some_and(|d| d == DAEMON_UNREACHABLE || d == DAEMON_RESTARTING)
+}
+
 /// The `error` member of a JSON-RPC response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
 #[error("JSON-RPC error {code}: {message}")]
@@ -181,6 +201,13 @@ pub struct ClientInfo {
     pub kind: ClientKind,
     #[serde(default)]
     pub version: String,
+    /// The client reconnects by itself (and resubscribes to events) when
+    /// its connection drops, and retries a call that never reached the
+    /// daemon. Such a connection keeps the daemon from being replaced only
+    /// while it has a request in flight (ARCHITECTURE.md §2b, "Upgrades").
+    /// `dispatch mcp` proxies set it. Daemons from before it ignore it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reconnects: bool,
 }
 
 impl ClientInfo {
@@ -189,7 +216,16 @@ impl ClientInfo {
             name: name.into(),
             kind,
             version: version.into(),
+            reconnects: false,
         }
+    }
+
+    /// Declares that this client reconnects by itself; see
+    /// [`reconnects`](Self::reconnects).
+    #[must_use]
+    pub fn with_reconnects(mut self, reconnects: bool) -> Self {
+        self.reconnects = reconnects;
+        self
     }
 
     /// The caller every invocation on this connection runs as.

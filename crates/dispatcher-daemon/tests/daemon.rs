@@ -698,6 +698,7 @@ async fn slow_shutdown_is_waited_out_by_the_replacement() {
         version: init.server.version.clone(),
         build_id: "newer-build".into(),
         exe: Some(exe.clone()),
+        exe_fingerprint: None,
     };
     let started = tokio::time::Instant::now();
     let checked = replace_if_outdated(

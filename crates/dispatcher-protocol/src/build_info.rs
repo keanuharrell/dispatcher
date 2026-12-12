@@ -47,13 +47,23 @@ pub struct BuildInfo {
     pub build_id: String,
     /// `None` if it couldn't be determined.
     pub exe: Option<PathBuf>,
+    /// [`fingerprint`] of `exe` when this was computed. If the file's
+    /// fingerprint differs now, it was replaced since: this build is itself
+    /// stale and must not replace any daemon ([`freshness`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_fingerprint: Option<String>,
 }
 
 impl BuildInfo {
-    /// This process's build, for the running executable.
+    /// This process's build, for the running executable. Computed once, on
+    /// the first call, so a long-running process (a `dispatch mcp` proxy)
+    /// keeps the identity it started with even after an upgrade replaces
+    /// its binary. Call it early.
     pub fn current() -> Self {
-        let exe = std::env::current_exe().ok();
-        Self::for_exe(exe)
+        static CURRENT: std::sync::OnceLock<BuildInfo> = std::sync::OnceLock::new();
+        CURRENT
+            .get_or_init(|| Self::for_exe(std::env::current_exe().ok()))
+            .clone()
     }
 
     /// The build of this source tree as installed at `exe` (whose
@@ -62,7 +72,16 @@ impl BuildInfo {
         Self {
             version: version(),
             build_id: build_id(exe.as_deref()),
+            exe_fingerprint: exe.as_deref().and_then(fingerprint),
             exe,
+        }
+    }
+
+    /// Whether `exe` was replaced (or removed) since this was computed.
+    pub fn is_stale(&self) -> bool {
+        match (&self.exe, &self.exe_fingerprint) {
+            (Some(exe), Some(then)) => fingerprint(exe).as_ref() != Some(then),
+            _ => false,
         }
     }
 
@@ -152,7 +171,10 @@ pub enum Freshness {
 /// Compares the daemon in `server` with the local build. The rule
 /// (ARCHITECTURE.md §2b, "Upgrades"):
 ///
-/// 1. Same build id: [`Freshness::Current`].
+/// 1. Same build id: [`Freshness::Current`]. Otherwise, if the local build
+///    [is stale](BuildInfo::is_stale) (its binary was replaced since it
+///    started, so it is the old one): [`Freshness::Unordered`], never
+///    replaced.
 /// 2. Different versions: the lower one is older.
 /// 3. Same version, different (or missing) build id: the daemon is
 ///    [`Freshness::Outdated`] if it doesn't report its executable (a daemon
@@ -162,6 +184,9 @@ pub enum Freshness {
 pub fn freshness(local: &BuildInfo, server: &ServerInfo) -> Freshness {
     if server.build_id.as_deref() == Some(local.build_id.as_str()) {
         return Freshness::Current;
+    }
+    if local.is_stale() {
+        return Freshness::Unordered;
     }
     match compare_versions(&server.version, &local.version) {
         Some(Ordering::Less) => return Freshness::Outdated,
@@ -260,6 +285,7 @@ mod tests {
             version: version.into(),
             build_id: build_id.into(),
             exe: exe.map(Path::to_path_buf),
+            exe_fingerprint: exe.and_then(fingerprint),
         }
     }
 
@@ -387,6 +413,28 @@ mod tests {
         let blind = local("0.1.0", "b", None);
         assert_eq!(
             freshness(&blind, &server("0.1.0", Some("a"), Some(&older))),
+            Freshness::Unordered
+        );
+    }
+
+    /// A long-running client whose binary was replaced since it started is
+    /// the old build: it never replaces a daemon, even one from "its" path.
+    #[test]
+    fn a_stale_local_build_never_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("ours");
+        file_with_mtime(&ours, 100);
+        let l = local("0.1.0", "old", Some(&ours));
+        assert!(!l.is_stale());
+        let s = server("0.1.0", Some("new"), Some(&ours));
+        assert_eq!(freshness(&l, &s), Freshness::Outdated);
+        // The upgrade replaces the file under the running client.
+        file_with_mtime(&ours, 10);
+        assert!(l.is_stale());
+        assert_eq!(freshness(&l, &s), Freshness::Unordered);
+        // Even a lower version isn't replaced by a stale client.
+        assert_eq!(
+            freshness(&l, &server("0.0.9", Some("x"), None)),
             Freshness::Unordered
         );
     }

@@ -897,7 +897,10 @@ async fn status_and_shutdown() {
     assert!(h.shutdown.is_cancelled());
     // The connection is closed afterwards.
     let err = client.status().await.unwrap_err();
-    assert!(matches!(err, ClientError::Closed), "{err:?}");
+    assert!(
+        matches!(err, ClientError::Closed | ClientError::Lost),
+        "{err:?}"
+    );
 }
 
 #[tokio::test]
@@ -951,6 +954,7 @@ fn local_build(version: &str, build_id: &str) -> BuildInfo {
         version: version.into(),
         build_id: build_id.into(),
         exe: None,
+        exe_fingerprint: None,
     }
 }
 
@@ -1264,4 +1268,75 @@ async fn draining_rejects_new_work() {
         .invoke("test.echo", json!({"text": "x"}))
         .await
         .unwrap();
+}
+
+/// A client that declares `reconnects` keeps the daemon only while it has a
+/// request in flight; its event subscription doesn't count.
+#[tokio::test]
+async fn reconnecting_clients_pin_only_while_busy() {
+    let stats = dispatcher_protocol::ServerStats::new();
+    let mut config = build_config("1.0.0", Some("b"));
+    config.stats = stats.clone();
+    let h = start_with(config, |b| Arc::new(b)).await;
+
+    let proxy = Client::connect(&h.path).await.unwrap();
+    proxy
+        // The default policy here denies MCP callers; the flag is what counts.
+        .initialize(ClientInfo::new("proxy", ClientKind::Cli, "0").with_reconnects(true))
+        .await
+        .unwrap();
+    proxy.subscribe_events(None).await.unwrap();
+    let plain = h.client("app", ClientKind::Ui).await;
+    assert_eq!(stats.clients(), 2);
+    assert_eq!(stats.pinning_clients(), 1, "only the app pins");
+    drop(plain);
+    within(async {
+        while stats.pinning_clients() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+
+    // A call in flight pins it.
+    let busy = proxy.clone();
+    let call = tokio::spawn(async move { busy.invoke("test.sleep", json!({"ms": 500})).await });
+    within(async {
+        while stats.pinning_clients() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    let cli = h.client("cli", ClientKind::Cli).await;
+    let idle = cli.shutdown_if_idle().await.unwrap();
+    assert_eq!(idle.busy, ["1 other client"]);
+    call.await.unwrap().unwrap();
+
+    // Idle again: the daemon may go, and the proxy's next call says it
+    // never reached a daemon.
+    let idle = cli.shutdown_if_idle().await.unwrap();
+    assert!(idle.shutdown, "{:?}", idle.busy);
+    within(h.server).await.unwrap().unwrap();
+    let err = within(async {
+        loop {
+            match proxy.invoke("test.echo", json!({"text": "x"})).await {
+                Err(ClientError::Closed) => return ClientError::Closed,
+                Err(other) => return other,
+                Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await;
+    let action = err.into_action_error();
+    assert!(dispatcher_protocol::is_retryable(&action), "{action:?}");
+}
+
+#[test]
+fn only_calls_that_never_ran_are_retryable() {
+    use dispatcher_protocol::is_retryable;
+    assert!(is_retryable(&ClientError::Closed.into_action_error()));
+    assert!(!is_retryable(&ClientError::Lost.into_action_error()));
+    assert!(!is_retryable(&ActionError::transport("daemon: boom")));
+    assert!(!is_retryable(
+        &ActionError::failed("x").with_details(json!({"daemon": "unreachable"}))
+    ));
 }

@@ -204,7 +204,8 @@ which builds a multi-threaded runtime and a default `Host` on it with
    - **Executable watch** (replaceable daemons only, see "Upgrades"). Every
      `exe_poll` (2 s) the daemon fingerprints its executable. Once that
      changed (replaced or deleted by an upgrade) and the daemon is idle (no
-     clients, no live jobs, no pending approvals), it exits, so the next
+     pinning clients, see "Reconnecting clients"; no live jobs, no pending
+     approvals), it exits, so the next
      client starts the new binary. This covers `brew upgrade` while nothing
      talks to the daemon.
    - **Signals.** SIGINT and SIGTERM exit cleanly; SIGHUP is ignored so a
@@ -267,8 +268,13 @@ daemon without them as an unknown older build.
 
 **Older or newer** (`build_info::freshness`, client side):
 1. Same build id: current.
-2. Different versions (semver): the lower one is older.
-3. Same version, different or missing build id: the daemon is **outdated**
+2. The client's own binary was replaced since it started
+   (`BuildInfo::is_stale`; `BuildInfo::current` is fixed on first use): the
+   client is the old build, so **unordered**, never replaced. This keeps a
+   long-running `dispatch mcp` proxy from an upgraded install from replacing
+   the new daemon with itself.
+3. Different versions (semver): the lower one is older.
+4. Same version, different or missing build id: the daemon is **outdated**
    if it reports no executable (it predates build ids), if its executable no
    longer exists, if it is the same file as the client's (compared after
    resolving links, so it was replaced since the daemon started; this is the
@@ -282,7 +288,7 @@ with a one-line warning (for a newer one, also the first `dispatch` on
 
 **Idle check.** `daemon.shutdown_if_idle` is answered by the server in one
 step: it exits (after replying `{ shutdown: true }`) only if no other
-connection is open, no job is queued or running, and the owner's
+connection pins it (below), no job is queued or running, and the owner's
 `BusyProbe` reports nothing. The daemon's probe (`busy_reasons`, the same
 definition the executable watch uses) adds pending approvals, a busy browser
 bridge (capture, CDP browsers), an MCP HTTP endpoint, and "started by hand":
@@ -295,6 +301,29 @@ draining flag (`ServerStats::set_draining`) *before* checking, and while it
 is set `actions.invoke` fails at once with a `transport` error ("the daemon
 is shutting down to restart; retry"). It is cleared if the daemon turned out
 busy. The executable watch does the same.
+
+**Reconnecting clients.** A client may declare `client.reconnects: true` in
+`initialize` (optional, default false; older daemons ignore it). It promises
+to reconnect and resubscribe by itself when its connection drops, and to
+retry only calls that never ran. Such a connection **pins** the daemon (counts
+as another client for `shutdown_if_idle` and the executable watch) only while
+it has a request in flight; its event subscription doesn't count. Every other
+connection always pins it (`ServerStats::pinning_clients`; `clients` still
+counts all, and the idle timer still waits for every connection to close).
+
+`dispatch mcp` proxies declare it, so an MCP client such as Claude Code that
+keeps a proxy open no longer blocks an upgrade. `DispatcherMcpServer`
+(`dispatcher-mcp`) retries a call once on a new connection when it failed
+with `dispatcher_protocol::is_retryable`. That holds when the error's
+`details.daemon` is `unreachable` (the protocol client never sent it:
+`ClientError::Closed` or `Connect`) or `restarting` (refused while
+draining; retried after 300 ms). A connection lost after sending
+(`ClientError::Lost`) is not retried, since the call may have run. The
+proxy's list-changed watcher ends with its connection and is not reopened
+eagerly (that would restart a daemon that exited while idle). The next
+request reopens it and sends `notifications/tools/list_changed`, since the
+new daemon may offer other tools. A proxy whose daemon is still winding
+down waits up to the restart budget (15 s) for the new one.
 
 A daemon without the method (`-32601`, i.e. 0.1.0) gets `daemon.status` and
 `jobs.list`, then `daemon.shutdown` if the caller is its only client and no
@@ -384,7 +413,7 @@ path with a `.log` extension (`daemon.log`), truncated once it passes
 
 | method | params | result |
 |---|---|---|
-| `initialize` | `{ protocol_version, client: { name, kind: ui\|cli\|mcp\|agent\|other, version } }` | `{ protocol_version, server: { name, version, pid, build_id?, exe? }, capabilities: { events, detach, cancel_request, max_message_bytes }, caller }` |
+| `initialize` | `{ protocol_version, client: { name, kind: ui\|cli\|mcp\|agent\|other, version, reconnects? } }` | `{ protocol_version, server: { name, version, pid, build_id?, exe? }, capabilities: { events, detach, cancel_request, max_message_bytes }, caller }` |
 | `actions.list` | none | `[ActionSpec]` |
 | `actions.invoke` | `{ action, input?, detach? }` | the output (or a `-32000` error); `{ job_id }` if `detach` |
 | `jobs.list` | none | `[Job]` |

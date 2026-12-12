@@ -92,6 +92,9 @@ pub fn run(global: &GlobalArgs, args: &McpArgs) -> anyhow::Result<Code> {
 }
 
 async fn serve(global: &GlobalArgs) -> anyhow::Result<Code> {
+    // Fix this process's identity now: if an upgrade replaces the binary
+    // while the proxy runs, it must still know it is the old build.
+    let _ = crate::daemon_spawn::local_build();
     let server = if global.no_daemon {
         tracing::info!("MCP over stdio, actions in this process (--no-daemon)");
         DispatcherMcpServer::in_process(Arc::new(embedded_host()?))
@@ -106,7 +109,11 @@ async fn serve(global: &GlobalArgs) -> anyhow::Result<Code> {
             let socket = socket.clone();
             let spawn = spawn.clone();
             async move {
-                let info = ClientInfo::new(name, ClientKind::Mcp, env!("CARGO_PKG_VERSION"));
+                // The MCP server reconnects (and retries calls that never ran)
+                // by itself, so an idle proxy doesn't keep an outdated
+                // daemon alive (ARCHITECTURE.md §2b, "Upgrades").
+                let info = ClientInfo::new(name, ClientKind::Mcp, env!("CARGO_PKG_VERSION"))
+                    .with_reconnects(true);
                 let connected = connect_or_start_as(&socket, &spawn, info)
                     .await
                     .map_err(|e| ActionError::transport(format!("daemon: {e:#}")))?;

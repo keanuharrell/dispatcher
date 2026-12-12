@@ -57,10 +57,11 @@ impl Sandbox {
         format!("{}{route}", self.server.uri())
     }
 
-    /// `dispatch --socket <private> <args>` as build `build` (and version
+    /// `dispatch --socket <private>` as build `build` (and version
     /// `version`, if given).
-    fn dispatch(&self, build: &str, version: Option<&str>, args: &[&str]) -> Command {
-        let mut cmd = Command::cargo_bin("dispatch").unwrap();
+    fn command(&self, build: &str, version: Option<&str>) -> std::process::Command {
+        use assert_cmd::cargo::CommandCargoExt;
+        let mut cmd = std::process::Command::cargo_bin("dispatch").unwrap();
         cmd.current_dir(self.dir.path())
             .env_remove("DISPATCHER_SOCKET")
             .env_remove("RUST_LOG")
@@ -74,12 +75,17 @@ impl Sandbox {
             .env("DISPATCHER_SECRETS", "env")
             .env("DISPATCHER_MCP_CONFIG", self.dir.path().join("mcp.toml"))
             .arg("--socket")
-            .arg(&self.socket)
-            .args(args)
-            .timeout(Duration::from_secs(60));
+            .arg(&self.socket);
         if let Some(version) = version {
             cmd.env("DISPATCHER_TEST_VERSION", version);
         }
+        cmd
+    }
+
+    /// [`command`](Self::command) with `args`, under assert_cmd.
+    fn dispatch(&self, build: &str, version: Option<&str>, args: &[&str]) -> Command {
+        let mut cmd = Command::from_std(self.command(build, version));
+        cmd.args(args).timeout(Duration::from_secs(60));
         cmd
     }
 
@@ -313,4 +319,118 @@ fn build_id_prints_this_build() {
     assert_eq!(build["build_id"], "abc");
     assert_eq!(build["version"], version());
     assert!(build["exe"].as_str().unwrap().ends_with("dispatch"));
+}
+
+/// `dispatch mcp`, driven over stdio one request at a time; killed on drop.
+struct McpProxy {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl McpProxy {
+    fn spawn(mut cmd: std::process::Command) -> Self {
+        use std::process::Stdio;
+        let mut child = cmd
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+        Self {
+            child,
+            stdin,
+            stdout,
+        }
+    }
+
+    fn send(&mut self, message: &Value) {
+        use std::io::Write;
+        writeln!(self.stdin, "{message}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn call(&mut self, id: u64, method: &str, params: Value) -> Value {
+        use std::io::BufRead;
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                self.stdout.read_line(&mut line).unwrap(),
+                0,
+                "stdout closed"
+            );
+            let value: Value = serde_json::from_str(&line).unwrap();
+            if value["id"] == id {
+                return value;
+            }
+        }
+    }
+
+    fn has_tools(list: &Value) -> bool {
+        list["result"]["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|t| t["name"] == "request.send"))
+    }
+}
+
+impl Drop for McpProxy {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// An idle `dispatch mcp` proxy (as Claude Code keeps open) doesn't keep an
+/// outdated daemon alive: the CLI restarts it, and the proxy's next request
+/// reconnects to the new daemon (which, being newer, it leaves alone).
+#[test]
+fn idle_mcp_proxy_does_not_block_a_restart() {
+    let sb = Sandbox::new();
+    // The old install: daemon and proxy of version 0.0.1.
+    sb.dispatch("old", Some("0.0.1"), &["daemon", "start"])
+        .assert()
+        .success();
+    let mut proxy = McpProxy::spawn(sb.command("old", Some("0.0.1")));
+    let init = proxy.call(
+        1,
+        "initialize",
+        json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "claude", "version": "1.0" }
+        }),
+    );
+    assert_eq!(init["result"]["serverInfo"]["name"], "dispatcher");
+    proxy.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    assert!(McpProxy::has_tools(&proxy.call(2, "tools/list", json!({}))));
+    let before = sb.status("old");
+    assert_eq!(before["clients"], 2, "the proxy and this status call");
+
+    // The upgraded CLI: the proxy is connected but idle, so it restarts.
+    let out = sb
+        .dispatch("new", None, &["get", &sb.url("/fast")])
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!(
+            "restarted the daemon (was 0.0.1+old, now {}+new)",
+            version()
+        )),
+        "{err}"
+    );
+
+    // The proxy's next request reconnects transparently.
+    assert!(McpProxy::has_tools(&proxy.call(3, "tools/list", json!({}))));
+    let after = sb.status("new");
+    assert_eq!(
+        after["server"]["build_id"], "new",
+        "the proxy didn't replace it"
+    );
+    assert_ne!(after["server"]["pid"], before["server"]["pid"]);
+    assert_eq!(after["clients"], 2, "the proxy reconnected");
 }
