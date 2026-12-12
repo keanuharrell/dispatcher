@@ -15,6 +15,7 @@ use clap::{Args, ValueEnum};
 use dispatcher_core::action::{ActionError, ErrorCode};
 use dispatcher_core::actions::{OpenWorkspaceOutput, SendRequestOutput};
 use dispatcher_core::events::Event;
+use dispatcher_core::transport::Timing;
 use dispatcher_core::{Method, RequestId, TreeNode};
 use dispatcher_protocol::{Backend, Lagged};
 use futures::StreamExt;
@@ -120,6 +121,11 @@ pub struct RunArgs {
     /// daemon (started if needed); human output only.
     #[arg(long)]
     pub watch: bool,
+    /// Time DNS, TCP connect and TLS on a fresh connection
+    /// (`settings.trace`): a phase line per request on stderr, and the
+    /// phases in `--output json`'s `timing`. Direct mode only.
+    #[arg(long)]
+    pub trace: bool,
 }
 
 /// `--mode`.
@@ -155,8 +161,8 @@ impl ModeArg {
 }
 
 impl RunArgs {
-    /// `request.send`'s `overrides` from --mode, --profile and
-    /// --browser-cookies; `None` when none is given.
+    /// `request.send`'s `overrides` from --mode, --profile,
+    /// --browser-cookies and --trace; `None` when none is given.
     fn overrides(&self) -> Option<Value> {
         let mut overrides = serde_json::Map::new();
         let mode = self
@@ -170,6 +176,9 @@ impl RunArgs {
         }
         if self.browser_cookies {
             overrides.insert("cookies".into(), json!("browser"));
+        }
+        if self.trace {
+            overrides.insert("settings".into(), json!({ "trace": true }));
         }
         (!overrides.is_empty()).then_some(Value::Object(overrides))
     }
@@ -287,6 +296,12 @@ async fn run_once(
     while let Some(outcome) = results.next().await {
         if human {
             print_human(&mut stdout, &outcome, args.fail_on_status, widths)?;
+            if args.trace
+                && let Ok(out) = &outcome.result
+            {
+                stdout.flush()?;
+                print_waterfall(&out.timing);
+            }
         }
         outcomes.push(outcome);
     }
@@ -983,6 +998,46 @@ fn print_summary(w: &mut impl Write, s: &Summary) -> std::io::Result<()> {
     )
 }
 
+/// `--trace`'s phase line on stderr:
+/// `dns 3 ms · connect 12 ms · tls 25 ms · ttfb 40 ms · download 2 ms · total 82 ms`.
+pub(crate) fn print_waterfall(timing: &Timing) {
+    let _ = writeln!(anstream::stderr(), "{DIM}{}{DIM:#}", waterfall(timing));
+}
+
+fn waterfall(t: &Timing) -> String {
+    if !t.has_phases() {
+        return format!(
+            "no connection phases (only direct sends are traced, and not through a proxy) · total {}",
+            format_ms(t.total_ms)
+        );
+    }
+    let phases = [
+        ("redirect", t.redirect_ms),
+        ("dns", t.dns_ms),
+        ("connect", t.connect_ms),
+        ("tls", t.tls_ms),
+        ("ttfb", t.ttfb_ms),
+        ("download", t.download_ms),
+        ("total", Some(t.total_ms)),
+    ];
+    phases
+        .iter()
+        .filter_map(|(name, ms)| ms.map(|ms| format!("{name} {}", format_ms(ms))))
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// A phase: `0.4 ms` under 1 ms, `12 ms`, `1.23 s`.
+fn format_ms(ms: f64) -> String {
+    if ms < 1.0 {
+        format!("{ms:.1} ms")
+    } else if ms < 1000.0 {
+        format!("{ms:.0} ms")
+    } else {
+        format!("{:.2} s", ms / 1000.0)
+    }
+}
+
 /// `123 ms`, `1.23 s`.
 pub(crate) fn format_duration(ms: u64) -> String {
     if ms < 1000 {
@@ -1010,6 +1065,38 @@ pub(crate) fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waterfall_lists_the_measured_phases() {
+        let traced = Timing {
+            total_ms: 82.4,
+            ttfb_ms: Some(40.2),
+            download_ms: Some(2.0),
+            dns_ms: Some(0.3),
+            connect_ms: Some(12.0),
+            tls_ms: Some(25.1),
+            redirect_ms: None,
+        };
+        assert_eq!(
+            waterfall(&traced),
+            "dns 0.3 ms · connect 12 ms · tls 25 ms · ttfb 40 ms · download 2 ms · total 82 ms"
+        );
+        let plain = Timing {
+            tls_ms: None,
+            redirect_ms: Some(1500.0),
+            total_ms: 1582.4,
+            ..traced
+        };
+        assert_eq!(
+            waterfall(&plain),
+            "redirect 1.50 s · dns 0.3 ms · connect 12 ms · ttfb 40 ms · download 2 ms · total 1.58 s"
+        );
+        let untraced = Timing {
+            total_ms: 5.0,
+            ..Timing::default()
+        };
+        assert!(waterfall(&untraced).starts_with("no connection phases"));
+    }
 
     fn index(ids: &[&str]) -> Index {
         let tree: Vec<TreeNode> = ids

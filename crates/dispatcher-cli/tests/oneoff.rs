@@ -171,6 +171,39 @@ fn get_prints_the_body_pretty_and_a_summary() {
 }
 
 #[test]
+fn trace_prints_a_waterfall_and_json_has_the_phases() {
+    let env = Env::new();
+    env.mock(
+        Mock::given(method("GET"))
+            .and(path("/t"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ok")),
+    );
+    let out = env
+        .dispatch(&["get", &env.url("/t"), "--trace"])
+        .assert()
+        .success();
+    let err = stderr(&out);
+    let mut lines = err.lines();
+    assert!(lines.next().unwrap().starts_with("200 OK · "), "{err}");
+    let waterfall = lines.next().unwrap();
+    assert!(waterfall.starts_with("dns "), "{err}");
+    assert!(waterfall.contains(" · connect "), "{err}");
+    assert!(waterfall.contains(" · download "), "{err}");
+    assert!(waterfall.contains(" · total "), "{err}");
+
+    let out = env
+        .dispatch(&["get", &env.url("/t"), "--trace", "--json"])
+        .assert()
+        .success();
+    let doc = json_out(&out);
+    for phase in ["dns_ms", "connect_ms", "ttfb_ms", "download_ms", "total_ms"] {
+        assert!(doc["timing"][phase].is_number(), "{phase}: {doc}");
+    }
+    assert!(doc["timing"]["tls_ms"].is_null(), "plain http");
+    assert!(stderr(&out).is_empty(), "{}", stderr(&out));
+}
+
+#[test]
 fn post_sends_json_from_data_and_items() {
     let env = Env::new();
     env.mock(

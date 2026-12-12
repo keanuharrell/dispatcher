@@ -233,6 +233,13 @@
             "integer",
             "null"
           ]
+        },
+        "trace": {
+          "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "type": "object"
