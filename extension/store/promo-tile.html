@@ -1,0 +1,56 @@
+<!doctype html>
+<!-- Source of promo-tile-440x280.png (Chrome Web Store small promo tile).
+     Rendered by render.sh with headless Chrome; Geist comes from the site's
+     node_modules (cd site && pnpm install). Colours and type: brand/README.md. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      @font-face {
+        font-family: "Geist";
+        src: url("../../site/node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2");
+        font-weight: 100 900;
+      }
+      @font-face {
+        font-family: "Geist Mono";
+        src: url("../../site/node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2");
+        font-weight: 100 900;
+      }
+      html, body { margin: 0; width: 440px; height: 280px; overflow: hidden; }
+      body {
+        background: #0a0b0d;
+        color: #edeef0;
+        font-family: "Geist", sans-serif;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        padding: 0 40px;
+        box-sizing: border-box;
+        position: relative;
+      }
+      body::after {
+        content: "";
+        position: absolute;
+        inset: auto -60px -140px auto;
+        width: 300px;
+        height: 240px;
+        background: radial-gradient(closest-side, rgb(31 58 147 / 0.55), rgb(75 42 140 / 0.25), transparent);
+        filter: blur(20px);
+      }
+      .brand { display: flex; align-items: center; gap: 14px; position: relative; z-index: 1; }
+      .brand svg { width: 56px; height: 56px; }
+      h1 { margin: 0; font-size: 34px; font-weight: 500; letter-spacing: -0.03em; }
+      p { margin: 18px 0 0; font-size: 17px; line-height: 1.35; color: #edeef0; max-width: 340px; position: relative; z-index: 1; letter-spacing: -0.01em; }
+      .meta { margin-top: 20px; font-family: "Geist Mono", monospace; font-size: 11.5px; color: #8b909a; display: flex; align-items: center; gap: 8px; position: relative; z-index: 1; }
+      .dot { width: 6px; height: 6px; border-radius: 50%; background: #f2b705; }
+    </style>
+  </head>
+  <body>
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#1F3A93"/><g transform="translate(32 32) scale(0.74) translate(-32 -32)"><g transform="translate(3.25 -1.75)"><circle cx="22" cy="44" r="13" fill="none" stroke="#F5F6F1" stroke-width="9"/><rect x="30.5" y="6" width="9" height="55.5" fill="#F5F6F1"/><circle cx="47.5" cy="11.5" r="5.5" fill="#F2B705"/></g></g></svg>
+      <h1>Dispatcher</h1>
+    </div>
+    <p>Capture requests, sync cookies and run requests in a tab, for your local HTTP workbench.</p>
+    <div class="meta"><span class="dot"></span>local only · sites you allow</div>
+  </body>
+</html>

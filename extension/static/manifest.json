@@ -6,7 +6,12 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt97odNq60UZY4vqDXxv0iuB3fPSfe6NKgSHFhY4AeAiVfkWhpVLfjgVAVCOUqr2CPUMWbsu0+OwAGhIwAsBZycW+oQa7xosWst4XIakDfzC7hiKj8sZcVZyjtNMHxp/FBf+petqRbk+MRhksBIC47HKZvPGW79qZcgXCY4JkJwMqOedEZCWMQkTlhVQ/BT1HDn6kYefqWXgVDC5DjWH45k5oRpHwRnBONo5J+IIzy3gma/ftjY6QK8SFwNjWPklYB8Kvsi/soDdMg4ehozo+ZrtrfRi0ukRYmnGbKonxJifnoHUY4qx9qB7HH2jZA9FFu1KCYET3Fbv7759NliyMOQIDAQAB",
   "minimum_chrome_version": "116",
   "background": { "service_worker": "background.js", "type": "module" },
-  "action": { "default_popup": "popup.html", "default_title": "Dispatcher" },
-  "permissions": ["nativeMessaging", "cookies", "webRequest", "scripting"],
-  "host_permissions": ["<all_urls>"]
+  "icons": { "16": "icons/icon-16.png", "32": "icons/icon-32.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Dispatcher",
+    "default_icon": { "16": "icons/icon-16.png", "32": "icons/icon-32.png" }
+  },
+  "permissions": ["nativeMessaging", "cookies", "webRequest", "scripting", "activeTab"],
+  "optional_host_permissions": ["<all_urls>"]
 }

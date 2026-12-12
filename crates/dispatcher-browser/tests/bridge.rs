@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dispatcher_browser::native_host::{self, NativeHostOptions};
-use dispatcher_browser::wire::{EXTENSION_ID, MAX_TO_EXTENSION_BYTES, extension_origin};
+use dispatcher_browser::wire::{DEV_EXTENSION_ID, MAX_TO_EXTENSION_BYTES, extension_origin};
 use dispatcher_browser::{BridgeServer, BrowserOptions, BrowserPolicy, cookie_key};
 use dispatcher_core::action::{
     ActionError, AllowAll, ApprovalBroker, AuditRecord, AuditSink, BrokerMode, Caller, ErrorCode,
@@ -167,7 +167,7 @@ impl Peer {
 
     async fn connect(socket: &Path) -> (Self, Value) {
         let mut peer = Self::raw(socket).await;
-        peer.hello(EXTENSION_ID, EXTENSION_ID, 1).await;
+        peer.hello(DEV_EXTENSION_ID, DEV_EXTENSION_ID, 1).await;
         let welcome = peer.recv().await.expect("welcome");
         assert_eq!(welcome["type"], "welcome", "{welcome}");
         (peer, welcome)
@@ -241,7 +241,7 @@ async fn handshake_status_and_events() {
     assert_eq!(welcome["config"]["capture"]["active"], false);
     wait_connected(&fx, true).await;
     let status = fx.call(cli(), "browser.status", json!({})).await.unwrap();
-    assert_eq!(status["peers"][0]["extension_id"], EXTENSION_ID);
+    assert_eq!(status["peers"][0]["extension_id"], DEV_EXTENSION_ID);
     assert!(status.get("hint").is_none());
     let event = loop {
         let event = tokio::time::timeout(WAIT, events.recv())
@@ -274,8 +274,8 @@ async fn untrusted_and_mismatched_peers_are_refused() {
     let other = "abcdefghijklmnopabcdefghijklmnop";
     for (origin, id, protocol, code) in [
         (other, other, 1, "untrusted_extension"),
-        (other, EXTENSION_ID, 1, "untrusted_extension"),
-        (EXTENSION_ID, EXTENSION_ID, 2, "protocol_mismatch"),
+        (other, DEV_EXTENSION_ID, 1, "untrusted_extension"),
+        (DEV_EXTENSION_ID, DEV_EXTENSION_ID, 2, "protocol_mismatch"),
     ] {
         let mut peer = Peer::raw(&fx.socket).await;
         peer.hello(origin, id, protocol).await;
@@ -287,7 +287,7 @@ async fn untrusted_and_mismatched_peers_are_refused() {
     // A message before native_hello is refused too.
     let mut peer = Peer::raw(&fx.socket).await;
     peer.send(
-        json!({"type": "hello", "protocol": 1, "extension": {"id": EXTENSION_ID, "version": "1"}}),
+        json!({"type": "hello", "protocol": 1, "extension": {"id": DEV_EXTENSION_ID, "version": "1"}}),
     )
     .await;
     assert_eq!(peer.recv().await.unwrap()["code"], "bad_request");
@@ -446,7 +446,7 @@ async fn cookies_sync_into_the_secret_store_only() {
         .await;
     // Messages on one connection are handled in order: a second hello's
     // welcome means the push was handled.
-    peer.send(json!({"type": "hello", "protocol": 1, "extension": {"id": EXTENSION_ID, "version": "0.1.0"}}))
+    peer.send(json!({"type": "hello", "protocol": 1, "extension": {"id": DEV_EXTENSION_ID, "version": "0.1.0"}}))
         .await;
     peer.recv_type("welcome").await;
 
@@ -560,7 +560,7 @@ async fn synced_cookies_and_impersonation_consent_serve_request_send() {
     ]);
     peer.send(json!({"type": "cookies", "domain": "example.com", "cookies": cookies}))
         .await;
-    peer.send(json!({"type": "hello", "protocol": 1, "extension": {"id": EXTENSION_ID, "version": "0.1.0"}}))
+    peer.send(json!({"type": "hello", "protocol": 1, "extension": {"id": DEV_EXTENSION_ID, "version": "0.1.0"}}))
         .await;
     peer.recv_type("welcome").await;
 
@@ -850,7 +850,7 @@ async fn popup_runs_allowlisted_actions_as_the_user() {
         r.action == "browser.in_page.allow"
             && r.caller
                 == Caller::Ui {
-                    client: format!("browser-extension:{EXTENSION_ID}"),
+                    client: format!("browser-extension:{DEV_EXTENSION_ID}"),
                 }
     });
     assert!(audited);
@@ -913,7 +913,7 @@ fn start_relay(
     let (host_stdout, from_host) = tokio::io::duplex(1 << 20);
     let options = NativeHostOptions {
         bridge_socket: socket,
-        origin: extension_origin(EXTENSION_ID),
+        origin: extension_origin(DEV_EXTENSION_ID),
         retry: Duration::from_millis(50),
         start_daemon: Some(Box::new(move || {
             *starts.lock().unwrap() += 1;
@@ -941,7 +941,7 @@ async fn relay_connects_an_extension_to_the_daemon() {
     );
     chrome
         .send(json!({"type": "hello", "protocol": 1,
-            "extension": {"id": EXTENSION_ID, "version": "0.1.0", "user_agent": "Chrome"}}))
+            "extension": {"id": DEV_EXTENSION_ID, "version": "0.1.0", "user_agent": "Chrome"}}))
         .await;
     let welcome = chrome.recv_type("welcome").await;
     assert_eq!(welcome["config"]["domains"][0]["domain"], "app.test");
@@ -1013,7 +1013,7 @@ async fn relay_refuses_messages_over_chromes_limit() {
             .unwrap();
         let hello: Value = serde_json::from_slice(&hello).unwrap();
         assert_eq!(hello["type"], "native_hello");
-        assert_eq!(hello["origin"], extension_origin(EXTENSION_ID));
+        assert_eq!(hello["origin"], extension_origin(DEV_EXTENSION_ID));
         let big = json!({"type": "fetch", "id": "9", "url": "x".repeat(MAX_TO_EXTENSION_BYTES)});
         let mut line = serde_json::to_vec(&big).unwrap();
         line.push(b'\n');

@@ -4,7 +4,9 @@
     "types": [
       "chrome"
     ],
-    "noEmit": false
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "dist"
   },
   "include": [
     "src"

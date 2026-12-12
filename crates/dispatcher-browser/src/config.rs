@@ -13,7 +13,9 @@ use std::sync::{PoisonError, RwLock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::wire::{EXTENSION_ID, PeerDomain, is_extension_id};
+#[cfg(test)]
+use crate::wire::DEV_EXTENSION_ID;
+use crate::wire::{PeerDomain, is_builtin_extension_id, is_extension_id};
 
 /// Overrides the config file path.
 pub const CONFIG_PATH_ENV: &str = "DISPATCHER_BROWSER_CONFIG";
@@ -69,7 +71,8 @@ impl DomainSettings {
 /// The parsed file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserConfig {
-    /// Extension ids trusted besides [`EXTENSION_ID`].
+    /// Extension ids trusted besides the built-in ones
+    /// ([`crate::wire::builtin_extension_ids`]).
     #[serde(default)]
     pub extension_ids: Vec<String>,
     /// Settings by normalized domain.
@@ -104,10 +107,11 @@ impl BrowserConfig {
         }
     }
 
-    /// Whether `id` may talk to the daemon: the published id, or one listed
-    /// in `extension_ids`.
+    /// Whether `id` may talk to the daemon: a built-in id (the development
+    /// build, and the store build once its id is known), or one listed in
+    /// `extension_ids`.
     pub fn trusts(&self, id: &str) -> bool {
-        id == EXTENSION_ID || self.extension_ids.iter().any(|t| t == id)
+        is_builtin_extension_id(id) || self.extension_ids.iter().any(|t| t == id)
     }
 
     /// The most specific entry covering `host`: the entry for `host`
@@ -611,9 +615,12 @@ mod tests {
         assert!(add_extension_id(&path, "nope").is_err());
         assert!(add_extension_id(&path, id).unwrap());
         assert!(!add_extension_id(&path, id).unwrap(), "already there");
-        assert!(!add_extension_id(&path, EXTENSION_ID).unwrap(), "built in");
+        assert!(
+            !add_extension_id(&path, DEV_EXTENSION_ID).unwrap(),
+            "built in"
+        );
         let config = BrowserConfig::load(&path).unwrap();
-        assert!(config.trusts(id) && config.trusts(EXTENSION_ID));
+        assert!(config.trusts(id) && config.trusts(DEV_EXTENSION_ID));
         assert!(!config.trusts("ppppppppppppppppppppppppppppppp"));
     }
 

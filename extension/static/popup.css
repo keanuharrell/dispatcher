@@ -31,3 +31,5 @@ button[data-active="true"] { border-color: var(--bad); color: var(--bad); }
 #error:empty { display: none; }
 footer { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 code { font-family: ui-monospace, "Geist Mono", monospace; font-size: 11px; }
+#access { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+#access-note { margin: 0; }

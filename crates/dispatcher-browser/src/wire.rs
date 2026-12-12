@@ -18,9 +18,33 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// `chrome.runtime.connectNative`.
 pub const NATIVE_HOST_NAME: &str = "rs.dispatche.dispatcher";
 
-/// The extension's id, pinned by the public `key` in
-/// `extension/manifest.json` (an unpacked load gets the same id).
-pub const EXTENSION_ID: &str = "iomjdcjlfinnfpgcgbhglkopkcahgiok";
+/// The development build's id, pinned by the public `key` in
+/// `extension/static/manifest.json`: `pnpm build` keeps the key, so an
+/// unpacked load of `extension/dist` always gets this id.
+pub const DEV_EXTENSION_ID: &str = "iomjdcjlfinnfpgcgbhglkopkcahgiok";
+
+/// The Chrome Web Store build's id. The store assigns it at the first
+/// upload (`pnpm build:store` drops the `key`), so it is unknown until
+/// then. Once known, set it here (`Some("<32 letters a-p>")`): it is then
+/// allowed in every host manifest and trusted by the daemon. Until then,
+/// `dispatch browser install --extension-id ID` (or
+/// [`EXTENSION_IDS_ENV`]) allows and trusts it.
+pub const STORE_EXTENSION_ID: Option<&str> = None;
+
+/// Extra extension ids for `dispatch browser install`, comma-separated,
+/// when `--extension-id` isn't given.
+pub const EXTENSION_IDS_ENV: &str = "DISPATCHER_EXTENSION_IDS";
+
+/// The ids that are always allowed and trusted: the development id, then
+/// the store id once known.
+pub fn builtin_extension_ids() -> impl Iterator<Item = &'static str> {
+    std::iter::once(DEV_EXTENSION_ID).chain(STORE_EXTENSION_ID)
+}
+
+/// Whether `id` is one of [`builtin_extension_ids`].
+pub fn is_builtin_extension_id(id: &str) -> bool {
+    builtin_extension_ids().any(|b| b == id)
+}
 
 /// Chrome refuses host → extension messages over 1 MiB (and closes the
 /// port), so neither the daemon nor the native host sends one.
@@ -174,7 +198,8 @@ pub struct PeerCapture {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WireError {
     /// `no_tab`, `fetch_failed`, `timeout`, `script_failed`, `too_large`,
-    /// `not_allowed`, `bad_request`, …
+    /// `not_allowed`, `no_host_access` (the user hasn't granted the extension
+    /// access to the site), `bad_request`, …
     pub code: String,
     pub message: String,
 }
@@ -382,7 +407,7 @@ mod tests {
     fn messages_round_trip() {
         let hello: ToDaemon = serde_json::from_value(json!({
             "type": "hello", "protocol": 1,
-            "extension": {"id": EXTENSION_ID, "version": "0.1.0"}
+            "extension": {"id": DEV_EXTENSION_ID, "version": "0.1.0"}
         }))
         .unwrap();
         let ToDaemon::Hello { extension, .. } = hello else {
@@ -437,11 +462,16 @@ mod tests {
 
     #[test]
     fn extension_ids() {
-        assert!(is_extension_id(EXTENSION_ID));
+        for id in builtin_extension_ids() {
+            assert!(is_extension_id(id), "{id}");
+        }
+        assert!(is_builtin_extension_id(DEV_EXTENSION_ID));
+        assert!(!is_builtin_extension_id("abcdefghijklmnopabcdefghijklmnop"));
+        assert!(is_extension_id(DEV_EXTENSION_ID));
         assert!(!is_extension_id("abc"));
         assert_eq!(
-            extension_id_of(&extension_origin(EXTENSION_ID)),
-            Some(EXTENSION_ID)
+            extension_id_of(&extension_origin(DEV_EXTENSION_ID)),
+            Some(DEV_EXTENSION_ID)
         );
         assert_eq!(extension_id_of("https://example.com/"), None);
     }

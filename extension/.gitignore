@@ -1,2 +1,4 @@
 node_modules/
 dist/
+dist-store/
+dispatcher-extension-*.zip

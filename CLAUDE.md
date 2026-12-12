@@ -69,7 +69,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
   - The CDP client is hand-rolled over `serde_json::Value`; add methods as needed, don't pull in a generated-bindings crate.
   - Tests never start a browser: `CdpSessions::set_launcher` takes a fake (`tests/cdp.rs` has one speaking CDP over an in-memory pipe). The real-Chrome test is `#[ignore]` and gated on `DISPATCHER_TEST_CHROME=1`; tests must leave no Chrome behind (`pgrep -fl "Chrome.*dispatcher"`).
   - Agents never type credentials (`browser.type` refuses password/OTP/card fields for every caller), `browser.eval` is asked every time (`AskScoped { scope: None }`), and agent navigation is approved per host.
-- **`extension/`** is the Chrome MV3 extension (TypeScript, pnpm). `pnpm typecheck` (`tsc --noEmit`) and `pnpm test` must pass before commits that touch it; `pnpm build` writes `extension/dist/`.
+- **`extension/`** is the Chrome MV3 extension (TypeScript, pnpm). `pnpm typecheck` (`tsc --noEmit`) and `pnpm test` must pass before commits that touch it; `pnpm build` writes `extension/dist/` (dev build, keeps the manifest `key`), `pnpm build:store` writes `extension/dist-store/` and the Chrome Web Store zip (no `key`). Store listing material: `extension/store/`.
 - **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
   - They invoke actions through the host and must not reimplement behavior.
   - The app may import core model types for rendering.
