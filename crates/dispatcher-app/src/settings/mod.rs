@@ -62,10 +62,10 @@ const SIGNAL: u32 = 0xF2B705;
 /// The daemon's MCP HTTP endpoint (`dispatch daemon run --mcp-http`).
 const MCP_HTTP_ADDR: &str = "127.0.0.1:7377";
 
-/// The Chrome Web Store listing.
-// TODO: the listing's URL once the extension is published; until then the
-// button is disabled.
-const WEB_STORE_URL: Option<&str> = None;
+/// The Chrome Web Store listing (`STORE_EXTENSION_ID`). It opens once the
+/// store's review passes; `None` disables the button.
+const WEB_STORE_URL: Option<&str> =
+    Some("https://chromewebstore.google.com/detail/cjggagjjhddnbcmflnhbbcfefbmchclf");
 
 /// A part of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

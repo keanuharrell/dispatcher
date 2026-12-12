@@ -145,7 +145,10 @@ pub fn install(global: &GlobalArgs, args: &InstallArgs) -> anyhow::Result<Code> 
     }
     println!("allowed      {}", plan.allowed_origins.join(", "));
     let store = match STORE_EXTENSION_ID {
-        Some(id) => format!("install Dispatcher from the Chrome Web Store (id {id})"),
+        Some(id) => format!(
+            "install Dispatcher from the Chrome Web Store \
+             (https://chromewebstore.google.com/detail/{id}, live once the store's review passes)"
+        ),
         None => "install Dispatcher from the Chrome Web Store, then rerun this with \
                  --extension-id <its id from chrome://extensions>"
             .to_owned(),

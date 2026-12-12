@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::BrowserBridge;
 use crate::install::{self, Browser, InstallOptions, Os, default_wrapper_path};
-use crate::wire::EXTENSION_ID;
+use crate::wire::{
+    DEV_EXTENSION_ID, STORE_EXTENSION_ID, builtin_extension_ids, extension_origin, is_extension_id,
+};
 
 /// Where the native host goes and what it runs. Installed as a service by
 /// [`crate::register`].
@@ -65,6 +67,29 @@ impl NativeHostSetup {
 
 fn setup(cx: &ActionContext) -> Result<NativeHostSetup, ActionError> {
     Ok((*cx.service::<Arc<NativeHostSetup>>()?).as_ref().clone())
+}
+
+/// The extension ids the user trusted in `browser.toml`
+/// (`dispatch browser install --extension-id`); none without a bridge.
+fn trusted_ids(cx: &ActionContext) -> Vec<String> {
+    cx.service::<Arc<BrowserBridge>>()
+        .map(|bridge| bridge.config().get().extension_ids)
+        .unwrap_or_default()
+}
+
+/// Every extension id a manifest must allow: the built-in ones (development
+/// and Chrome Web Store), then `trusted`, each once.
+fn expected_ids(trusted: &[String]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let all = builtin_extension_ids()
+        .map(str::to_owned)
+        .chain(trusted.iter().map(|id| id.trim().to_owned()));
+    for id in all {
+        if is_extension_id(&id) && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 /// Home and OS, or `unsupported`.
@@ -174,8 +199,9 @@ pub struct HostBrowser {
     pub manifest_path: String,
     /// A Dispatcher manifest is there.
     pub installed: bool,
-    /// The manifest is there but broken (unreadable, or pointing at a
-    /// missing wrapper or executable): install again to repair it.
+    /// The manifest is there but broken (unreadable, pointing at a missing
+    /// wrapper or executable, or not allowing every trusted extension id):
+    /// install again to repair it.
     pub needs_repair: bool,
     /// What is wrong, when `needs_repair`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,8 +228,11 @@ pub struct HostStatusOutput {
     /// image or a translocated copy).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_problem: Option<String>,
-    /// The published extension's id (always allowed).
+    /// The Chrome Web Store extension's id (always allowed).
     pub extension_id: String,
+    /// Every id the manifests must allow: the development and store ids,
+    /// then those trusted in `browser.toml`.
+    pub extension_ids: Vec<String>,
     pub browsers: Vec<HostBrowser>,
 }
 
@@ -218,6 +247,7 @@ fn browser_status(
     os: Os,
     wrapper: &Path,
     wrapper_problem: Option<&str>,
+    expected_ids: &[String],
 ) -> HostBrowser {
     let manifest = browser.manifest_path(home, os);
     let installed = manifest.is_file();
@@ -228,7 +258,9 @@ fn browser_status(
         {
             None => Some("the manifest is not valid JSON".to_owned()),
             Some(doc) => match doc["path"].as_str() {
-                Some(path) if Path::new(path) == wrapper => wrapper_problem.map(str::to_owned),
+                Some(path) if Path::new(path) == wrapper => wrapper_problem
+                    .map(str::to_owned)
+                    .or_else(|| missing_origins(&doc, expected_ids)),
                 Some(path) => Some(format!("the manifest points at {path}")),
                 None => Some("the manifest has no path".to_owned()),
             },
@@ -247,9 +279,33 @@ fn browser_status(
     }
 }
 
-/// The status of every browser's manifest and of the wrapper.
-pub fn host_status(setup: &NativeHostSetup) -> HostStatusOutput {
+/// What a manifest's `allowed_origins` lacks of `expected_ids`, if anything
+/// (a host installed before the store id was known lacks the store's).
+fn missing_origins(doc: &serde_json::Value, expected_ids: &[String]) -> Option<String> {
+    let allowed: Vec<&str> = doc["allowed_origins"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|o| o.as_str()).collect())
+        .unwrap_or_default();
+    let missing: Vec<&str> = expected_ids
+        .iter()
+        .filter(|id| !allowed.contains(&extension_origin(id).as_str()))
+        .map(String::as_str)
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "the manifest doesn't allow extension {}",
+            missing.join(", ")
+        )
+    })
+}
+
+/// The status of every browser's manifest and of the wrapper. `trusted`:
+/// the extra extension ids from `browser.toml`, which manifests must allow
+/// too.
+pub fn host_status(setup: &NativeHostSetup, trusted: &[String]) -> HostStatusOutput {
     let dispatch_exe = setup.dispatch_exe.as_ref().map(|p| p.display().to_string());
+    let extension_id = STORE_EXTENSION_ID.unwrap_or(DEV_EXTENSION_ID).to_owned();
+    let extension_ids = expected_ids(trusted);
     let Ok((home, os, wrapper)) = platform(setup) else {
         return HostStatusOutput {
             supported: false,
@@ -260,7 +316,8 @@ pub fn host_status(setup: &NativeHostSetup) -> HostStatusOutput {
             wrapper_socket: None,
             dispatch_exe,
             install_problem: None,
-            extension_id: EXTENSION_ID.to_owned(),
+            extension_id,
+            extension_ids,
             browsers: Vec::new(),
         };
     };
@@ -286,11 +343,21 @@ pub fn host_status(setup: &NativeHostSetup) -> HostStatusOutput {
         wrapper_exe: target.as_ref().map(|(exe, _)| exe.display().to_string()),
         wrapper_socket: target.as_ref().map(|(_, s)| s.display().to_string()),
         dispatch_exe,
-        extension_id: EXTENSION_ID.to_owned(),
         browsers: Browser::ALL
             .into_iter()
-            .map(|b| browser_status(b, &home, os, &wrapper, wrapper_problem.as_deref()))
+            .map(|b| {
+                browser_status(
+                    b,
+                    &home,
+                    os,
+                    &wrapper,
+                    wrapper_problem.as_deref(),
+                    &extension_ids,
+                )
+            })
             .collect(),
+        extension_id,
+        extension_ids,
     }
 }
 
@@ -311,7 +378,7 @@ impl Action for HostStatus {
         cx: ActionContext,
         _: HostStatusInput,
     ) -> BoxFuture<'static, Result<HostStatusOutput, ActionError>> {
-        async move { Ok(host_status(&setup(&cx)?)) }.boxed()
+        async move { Ok(host_status(&setup(&cx)?, &trusted_ids(&cx))) }.boxed()
     }
 }
 
@@ -371,15 +438,12 @@ impl Action for HostInstall {
                     .with_details(serde_json::json!({ "kind": "unstable_executable" })));
             }
             // Keep ids the user trusted (`dispatch browser install --extension-id`).
-            let extension_ids = cx
-                .service::<Arc<BrowserBridge>>()
-                .map(|bridge| bridge.config().get().extension_ids)
-                .unwrap_or_default();
+            let trusted = trusted_ids(&cx);
             let options = InstallOptions {
                 home,
                 os,
                 browsers,
-                extension_ids,
+                extension_ids: trusted.clone(),
                 dispatch_exe,
                 daemon_socket,
                 wrapper,
@@ -403,7 +467,7 @@ impl Action for HostInstall {
                     .map(|(_, p)| p.display().to_string())
                     .collect(),
                 allowed_origins: plan.allowed_origins,
-                status: host_status(&setup),
+                status: host_status(&setup, &trusted),
             })
         }
         .boxed()
@@ -447,7 +511,7 @@ impl Action for HostUninstall {
             .map_err(|e| ActionError::failed(e.to_string()))?;
             Ok(HostUninstallOutput {
                 removed: removed.iter().map(|p| p.display().to_string()).collect(),
-                status: host_status(&setup),
+                status: host_status(&setup, &trusted_ids(&cx)),
             })
         }
         .boxed()
@@ -520,7 +584,7 @@ mod tests {
         let home = setup.home.clone().unwrap();
         fs::create_dir_all(Browser::Brave.profile_dir(&home, Os::MacOs)).unwrap();
 
-        let status = host_status(&setup);
+        let status = host_status(&setup, &[]);
         assert!(status.supported && status.can_install && !status.wrapper_installed);
         let brave = status
             .browsers
@@ -540,7 +604,7 @@ mod tests {
         })
         .unwrap();
         install::install(&plan).unwrap();
-        let status = host_status(&setup);
+        let status = host_status(&setup, &[]);
         let brave = status
             .browsers
             .iter()
@@ -548,10 +612,51 @@ mod tests {
             .unwrap();
         assert!(brave.installed && !brave.needs_repair, "{brave:?}");
         assert_eq!(status.wrapper_exe.as_deref(), exe.to_str());
+        assert_eq!(
+            status.extension_ids,
+            [DEV_EXTENSION_ID, "cjggagjjhddnbcmflnhbbcfefbmchclf"]
+        );
+
+        // A manifest from before the store id was known: repair.
+        let manifest = Browser::Brave.manifest_path(&home, Os::MacOs);
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+        doc["allowed_origins"] = serde_json::json!([extension_origin(DEV_EXTENSION_ID)]);
+        fs::write(&manifest, doc.to_string()).unwrap();
+        let brave = host_status(&setup, &[])
+            .browsers
+            .into_iter()
+            .find(|b| b.browser == "brave")
+            .unwrap();
+        assert!(brave.needs_repair, "{brave:?}");
+        assert!(
+            brave
+                .problem
+                .as_deref()
+                .unwrap()
+                .contains("cjggagjjhddnbcmflnhbbcfefbmchclf")
+        );
+        // An id trusted in browser.toml the manifest lacks: repair too.
+        let extra = "abcdefghijklmnopabcdefghijklmnop".to_owned();
+        install::install(&plan).unwrap();
+        let status = host_status(&setup, std::slice::from_ref(&extra));
+        let brave = status
+            .browsers
+            .iter()
+            .find(|b| b.browser == "brave")
+            .unwrap();
+        assert!(brave.needs_repair && brave.problem.as_deref().unwrap().contains(&extra));
+        assert_eq!(status.extension_ids.last(), Some(&extra));
+        assert!(
+            !host_status(&setup, &[])
+                .browsers
+                .iter()
+                .any(|b| b.needs_repair)
+        );
 
         // The executable went away (an uninstalled build): repair.
         fs::remove_file(&exe).unwrap();
-        let status = host_status(&setup);
+        let status = host_status(&setup, &[]);
         let brave = status
             .browsers
             .iter()
@@ -589,15 +694,15 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let mut s = setup(dir.path(), Some(PathBuf::from("/Volumes/D/dispatch")));
-        let status = host_status(&s);
+        let status = host_status(&s, &[]);
         assert!(!status.can_install && status.install_problem.is_some());
         s.dispatch_exe = None;
-        assert!(host_status(&s).install_problem.is_none());
+        assert!(host_status(&s, &[]).install_problem.is_none());
     }
 
     #[test]
     fn unsupported_platform() {
-        let status = host_status(&NativeHostSetup::default());
+        let status = host_status(&NativeHostSetup::default(), &[]);
         assert!(!status.supported && !status.can_install && status.browsers.is_empty());
     }
 
