@@ -191,7 +191,12 @@ fn answer(fake: &Fake, msg: &Value, out: &mut Vec<Value>) -> Result<Value, Strin
         "Runtime.evaluate" => {
             let expr = p["expression"].as_str().unwrap_or_default();
             if expr.contains("args.max_body_bytes") {
-                let body = BASE64.encode(br#"{"ok":true}"#);
+                // Echo a borrowed page Authorization back, like an echo API.
+                let body = if expr.contains("SAPISIDHASH 123_abc") {
+                    BASE64.encode(br#"{"ok":true,"auth":"SAPISIDHASH 123_abc"}"#)
+                } else {
+                    BASE64.encode(br#"{"ok":true}"#)
+                };
                 json!({"result": {"type": "object", "value": {"ok": true, "result": {
                     "status": 200, "url": "https://api.test/v1/next", "headers": [{"name": "content-type", "value": "application/json"}],
                     "body_base64": body, "duration_ms": 3.0}}}})
@@ -944,6 +949,9 @@ async fn in_page_requests_open_a_background_tab_and_borrow_page_auth() {
         .await
         .unwrap();
     assert!(!response.to_string().contains("123_abc"));
+    // The page echoed the borrowed header: masked like a secret.
+    assert_eq!(response["body"], r#"{"ok":true,"auth":"••••"}"#);
+    assert_eq!(response["secrets_masked"], true);
     let records = fx.audit.0.lock().unwrap().clone();
     let fetched = records
         .iter()

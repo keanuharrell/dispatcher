@@ -525,6 +525,8 @@ pub struct InPageOutcome {
     pub session: String,
     /// Whether a borrowed page `Authorization` header was added.
     pub page_auth: bool,
+    /// The borrowed header's value, so the response can be masked for it.
+    pub borrowed_auth: Option<Secret>,
 }
 
 /// What `browser.navigate` reports.
@@ -1376,6 +1378,7 @@ impl CdpSession {
         let tab = self.tab_on(origin).await?;
         let mut headers = request.headers.clone();
         let mut page_auth = false;
+        let mut borrowed_auth = None;
         let host = host_of(&request.url).unwrap_or_default();
         if self.config.get().settings_for_host(&host).page_auth
             && !headers
@@ -1383,6 +1386,7 @@ impl CdpSession {
                 .any(|h| h.name.eq_ignore_ascii_case("authorization"))
             && let Some(value) = self.borrowed_auth(origin)
         {
+            borrowed_auth = Some(Secret::new(value.as_str()));
             headers.push(NameValue {
                 name: "Authorization".into(),
                 value,
@@ -1428,6 +1432,7 @@ impl CdpSession {
             result,
             session: self.id.clone(),
             page_auth,
+            borrowed_auth,
         })
     }
 
