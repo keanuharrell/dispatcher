@@ -85,10 +85,16 @@ pub fn export() -> anyhow::Result<Vec<(String, Value)>> {
 }
 
 /// Every action spec, sorted by id. Uses in-memory secrets so exporting
-/// never touches the keychain.
+/// never touches the keychain. The parked features (ARCHITECTURE.md §14)
+/// are left out whatever the user's config says: agent browsing isn't
+/// registered and `agent.*` is skipped (the Advanced guide covers both).
 fn actions() -> anyhow::Result<Value> {
-    let host = Host::builder().memory_secrets().build()?;
+    let host = Host::builder()
+        .memory_secrets()
+        .agent_browsing(false)
+        .build()?;
     let mut specs = host.specs();
+    specs.retain(|s| !s.id.as_str().starts_with("agent."));
     specs.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
     Ok(serde_json::to_value(specs)?)
 }
