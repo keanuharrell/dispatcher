@@ -14,6 +14,7 @@ use crate::error::WorkspaceError;
 use crate::events::Event;
 use crate::id::validate_segment;
 use crate::model::Environment;
+use crate::policy::KnownWorkspaces;
 use crate::state::{WorkspaceHandle, Workspaces};
 use crate::store::FsStore;
 use crate::workspace::{Diagnostic, MANIFEST_FILE, NewWorkspace, TreeNode, Workspace};
@@ -141,6 +142,11 @@ The tree lists every request id (e.g. \"users/create-user\"); read one with requ
         async move {
             let workspaces = cx.service::<Workspaces>()?;
             let (handle, opened) = workspaces.open_tracked(&input.path)?;
+            // The user opened it, or the policy let an agent (ARCHITECTURE.md
+            // §5, "Secrets").
+            if let Some(known) = cx.services().get::<KnownWorkspaces>() {
+                known.record(handle.root(), handle.id());
+            }
             let output = {
                 let ws = handle.read();
                 OpenWorkspaceOutput {
@@ -240,6 +246,9 @@ Returns the same summary and tree as workspace.open; add requests with request.c
             }
             let workspaces = cx.service::<Workspaces>()?;
             let (handle, opened) = workspaces.open_tracked(&dir)?;
+            if let Some(known) = cx.services().get::<KnownWorkspaces>() {
+                known.record(handle.root(), handle.id());
+            }
             let output = {
                 let ws = handle.read();
                 OpenWorkspaceOutput {

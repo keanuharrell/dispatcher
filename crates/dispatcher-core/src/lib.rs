@@ -10,6 +10,7 @@ pub mod id;
 pub mod interpolate;
 pub mod mask;
 pub mod model;
+pub mod policy;
 pub mod secrets;
 pub mod session;
 pub mod state;

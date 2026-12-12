@@ -6974,7 +6974,7 @@
               "defaults": [],
               "env": null,
               "global": false,
-              "help": "Also allow this caller to run this action without asking, until the daemon restarts",
+              "help": "Also allow this caller to run this action without asking, until the daemon restarts; for a request, only to the same host and environment with the same kind of method (read or write)",
               "id": "session",
               "long": "session",
               "long_help": null,
@@ -7091,6 +7091,488 @@
           "name": "revoke",
           "path": "dispatch approvals revoke",
           "subcommands": []
+        },
+        {
+          "about": "The rules that decide when agents and MCP clients are asked (`list`, `add`, `rm`, `test`)",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "rules",
+          "path": "dispatch approvals rules",
+          "subcommands": [
+            {
+              "about": "List the rules in the order they are checked (the default)",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Also list this workspace's rules (default: the workspace containing the current directory, if any)",
+                  "id": "workspace",
+                  "long": "workspace",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DIR"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Print JSON",
+                  "id": "json",
+                  "long": "json",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                }
+              ],
+              "long_about": null,
+              "name": "list",
+              "path": "dispatch approvals rules list",
+              "subcommands": []
+            },
+            {
+              "about": "Add a rule to your policy.toml (after your other rules, before the built-in defaults; --first to put it before your other rules)",
+              "after_help": "Examples:\n  dispatch approvals rules add allow --host api.staging.example.com --method read\n  dispatch approvals rules add ask --env 'prod*' --ask-every-time --note 'production'\n  dispatch approvals rules add deny --caller mcp:untrusted --action request.send\n  dispatch approvals rules add allow --host 10.20.0.0/16 --env qa",
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "What the rule decides",
+                  "id": "decision",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [
+                    {
+                      "help": null,
+                      "name": "allow"
+                    },
+                    {
+                      "help": null,
+                      "name": "ask"
+                    },
+                    {
+                      "help": null,
+                      "name": "deny"
+                    }
+                  ],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DECISION"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A name for the rule (default: made from its conditions)",
+                  "id": "id",
+                  "long": "id",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ID"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "agent, agent:<session>, mcp or mcp:<client> (default: any). A label the client declares, not authentication: don't rely on it to trust one client over another",
+                  "id": "caller",
+                  "long": "caller",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "CALLER"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "An action id or prefix ending in `*` (default: any)",
+                  "id": "action",
+                  "long": "action",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ACTION"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The action's side effect",
+                  "id": "effect",
+                  "long": "effect",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [
+                    {
+                      "help": null,
+                      "name": "read"
+                    },
+                    {
+                      "help": null,
+                      "name": "write"
+                    },
+                    {
+                      "help": null,
+                      "name": "external"
+                    }
+                  ],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "EFFECT"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A host: api.example.com, *.example.com, 10.0.0.0/8, loopback, private or *. Repeat for several",
+                  "id": "hosts",
+                  "long": "host",
+                  "long_help": null,
+                  "multiple": true,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "HOST"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "An environment name, `*` wildcards allowed. Repeat for several",
+                  "id": "envs",
+                  "long": "env",
+                  "long_help": null,
+                  "multiple": true,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ENV"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "An HTTP method, or read (GET/HEAD/OPTIONS) or write. Repeat for several",
+                  "id": "methods",
+                  "long": "method",
+                  "long_help": null,
+                  "multiple": true,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "METHOD"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Why the rule exists; shown in approval prompts",
+                  "id": "note",
+                  "long": "note",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "NOTE"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "With `ask`: don't offer \"Allow for session\"; ask every time",
+                  "id": "ask_every_time",
+                  "long": "ask-every-time",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Check it before your other rules",
+                  "id": "first",
+                  "long": "first",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Print JSON",
+                  "id": "json",
+                  "long": "json",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                }
+              ],
+              "long_about": null,
+              "name": "add",
+              "path": "dispatch approvals rules add",
+              "subcommands": []
+            },
+            {
+              "about": "Remove a rule from your policy.toml by id",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The rule's id (`rules list` shows it)",
+                  "id": "id",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ID"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "rm",
+              "path": "dispatch approvals rules rm",
+              "subcommands": []
+            },
+            {
+              "about": "Explain what the policy decides for an action (and URL), rule by rule",
+              "after_help": "Examples:\n  dispatch approvals rules test request.send http://localhost:3000/health\n  dispatch approvals rules test request.send '{{base_url}}/users' --method POST --env prod\n  dispatch approvals rules test request.delete --caller agent:s1",
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The action id, e.g. request.send",
+                  "id": "action",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ACTION"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The request URL; may use the workspace's {{variables}}",
+                  "id": "url",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "URL"
+                  ]
+                },
+                {
+                  "defaults": [
+                    "GET"
+                  ],
+                  "env": null,
+                  "global": false,
+                  "help": "The HTTP method",
+                  "id": "method",
+                  "long": "method",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": "X",
+                  "takes_value": true,
+                  "value_names": [
+                    "METHOD"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The environment (default: the workspace's default)",
+                  "id": "env",
+                  "long": "env",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ENV"
+                  ]
+                },
+                {
+                  "defaults": [
+                    "mcp:test"
+                  ],
+                  "env": null,
+                  "global": false,
+                  "help": "Who asks: agent:<session> or mcp:<client>",
+                  "id": "caller",
+                  "long": "caller",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "CALLER"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The workspace whose variables and policy apply (default: the one containing the current directory, if any)",
+                  "id": "workspace",
+                  "long": "workspace",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DIR"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Treat the URL as an agent's inline request: environment allow rules then don't vouch for its host",
+                  "id": "inline",
+                  "long": "inline",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Print JSON",
+                  "id": "json",
+                  "long": "json",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                }
+              ],
+              "long_about": null,
+              "name": "test",
+              "path": "dispatch approvals rules test",
+              "subcommands": []
+            }
+          ]
         }
       ]
     },

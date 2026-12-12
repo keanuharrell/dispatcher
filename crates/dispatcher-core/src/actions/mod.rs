@@ -15,6 +15,7 @@ mod approval;
 mod convert;
 mod environment;
 mod patch;
+mod policy;
 mod request;
 mod response;
 mod secret;
@@ -41,6 +42,10 @@ pub use environment::{
     UpdateEnvironmentInput,
 };
 pub use patch::{KeyValueOp, RequestPatch, SettingsPatch};
+pub use policy::{
+    AddRule, AddRuleInput, ListRules, ListRulesInput, ListRulesOutput, RemoveRule, RemoveRuleInput,
+    RuleChangeOutput, RuleView, TestPolicy, TestPolicyInput, TestPolicyOutput,
+};
 pub use request::{
     CreateRequest, CreateRequestInput, CreateRequestOutput, DeleteRequest, DeleteRequestInput,
     DeleteRequestOutput, GetRequest, GetRequestInput, RequestOutput, UpdateRequest,
@@ -67,6 +72,7 @@ use crate::action::{ActionContext, ActionError, RegistryBuilder, RegistryError};
 use crate::error::WorkspaceError;
 use crate::events::Event;
 use crate::id::RequestId;
+use crate::policy::{KnownWorkspaces, PolicyService};
 use crate::secrets::{MemorySecretStore, SecretStore};
 use crate::state::{ResponseStore, WorkspaceHandle, WorkspaceRef, Workspaces, WorkspacesError};
 use crate::transport::Transports;
@@ -98,6 +104,24 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
     if builder.get_service::<Arc<dyn SecretStore>>().is_none() {
         builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(MemorySecretStore::new()));
     }
+    if builder.get_service::<KnownWorkspaces>().is_none() {
+        builder.insert_service(KnownWorkspaces::new());
+    }
+    if builder.get_service::<PolicyService>().is_none() {
+        builder.insert_service(PolicyService::new());
+    }
+    if let (Some(policy), Some(workspaces)) = (
+        builder.get_service::<PolicyService>(),
+        builder.get_service::<Workspaces>(),
+    ) {
+        policy.bind_workspaces(workspaces);
+    }
+    if let (Some(policy), Some(known)) = (
+        builder.get_service::<PolicyService>(),
+        builder.get_service::<KnownWorkspaces>(),
+    ) {
+        policy.bind_known(known);
+    }
     builder
         .register(OpenWorkspace)?
         .register(CreateWorkspace)?
@@ -118,6 +142,10 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(ListSecrets)?
         .register(GetEnvironment)?
         .register(UpdateEnvironment)?
+        .register(ListRules)?
+        .register(AddRule)?
+        .register(RemoveRule)?
+        .register(TestPolicy)?
         .register(ImportCurl)?
         .register(FromCurl)?
         .register(FromInline)?

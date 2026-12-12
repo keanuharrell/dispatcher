@@ -9,11 +9,13 @@ use std::time::Duration;
 use dispatcher_browser::BrowserOptions;
 use dispatcher_core::action::{
     Action, ActionError, ActionSpec, ApprovalBroker, ApprovalPolicy, AuditRecord, AuditSink,
-    BrokerMode, Caller, DEFAULT_APPROVAL_TIMEOUT, Decision, InteractivePolicy, Invocation, Job,
-    JobId, Registry, RegistryBuilder, RegistryError, SideEffect, Spawner, Timer,
+    BrokerMode, Caller, DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, Decision,
+    InteractivePolicy, Invocation, Job, JobId, Registry, RegistryBuilder, RegistryError,
+    SideEffect, Spawner, Timer,
 };
 use dispatcher_core::entitlements::{AllFeatures, Entitlements};
 use dispatcher_core::events::{Event, EventBus};
+use dispatcher_core::policy::PolicyService;
 use dispatcher_core::secrets::{MemorySecretStore, SecretStore};
 use dispatcher_core::transport::Transports;
 use dispatcher_mcp::client::McpClientOptions;
@@ -55,30 +57,41 @@ pub enum ApprovalMode {
     Disabled,
 }
 
-/// `<config dir>/dispatcher/policy.toml`, the user's approval rules.
+/// Where the workspace roots the user has opened are remembered:
+/// `<state dir>/dispatcher/known-workspaces.json` (ARCHITECTURE.md §5).
+pub fn known_workspaces_path() -> Option<PathBuf> {
+    crate::audit::state_dir().map(|d| d.join("known-workspaces.json"))
+}
+
+/// The user's approval rules: `$DISPATCHER_POLICY` if set, else
+/// `<config dir>/dispatcher/policy.toml`.
 pub fn policy_file_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("DISPATCHER_POLICY").filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
     dirs::config_dir().map(|d| d.join("dispatcher").join("policy.toml"))
 }
 
-/// [`InteractivePolicy`] with the rules from [`policy_file_path`], if the
-/// file exists. A file that can't be read or parsed is logged and ignored
-/// (the built-in rules apply).
+/// [`InteractivePolicy`] with the rules from [`policy_file_path`], re-read
+/// whenever the file changes. A file that can't be read or parsed is logged
+/// and its last good rules (none at first) apply, with the built-in ones.
 pub fn load_policy() -> InteractivePolicy {
     let Some(path) = policy_file_path() else {
         return InteractivePolicy::new();
     };
-    match InteractivePolicy::load(&path) {
-        Ok(policy) => {
-            if !policy.rules().is_empty() {
-                tracing::debug!(path = %path.display(), rules = policy.rules().len(), "loaded the approval policy");
-            }
-            policy
-        }
-        Err(e) => {
+    let service = PolicyService::with_file(&path);
+    match service.load_error() {
+        Some(e) => {
             tracing::warn!(path = %path.display(), error = %e, "ignoring the approval policy file");
-            InteractivePolicy::new()
+        }
+        None => {
+            let rules = service.user_rules().len();
+            if rules > 0 {
+                tracing::debug!(path = %path.display(), rules, "loaded the approval policy");
+            }
         }
     }
+    InteractivePolicy::from_service(Arc::new(service))
 }
 
 /// Errors from [`HostBuilder::build`].
@@ -108,7 +121,13 @@ pub struct HostBuilder {
     policy: Option<Arc<dyn ApprovalPolicy>>,
     audit: Option<Arc<dyn AuditSink>>,
     approvals: ApprovalMode,
-    approval_timeout: Duration,
+    /// Where known workspace roots persist; `None`: in memory.
+    known_workspaces: Option<PathBuf>,
+    /// `None`: the policy file's `[approvals] timeout`, else 10 minutes.
+    approval_timeout: Option<Duration>,
+    /// `None`: the policy file's `[approvals] no_responder_timeout`, else 5
+    /// seconds.
+    no_responder_timeout: Option<Duration>,
     entitlements: Arc<dyn Entitlements>,
     handle: Option<Handle>,
     worker_threads: Option<usize>,
@@ -128,7 +147,9 @@ impl Default for HostBuilder {
             policy: None,
             audit: None,
             approvals: ApprovalMode::default(),
-            approval_timeout: DEFAULT_APPROVAL_TIMEOUT,
+            known_workspaces: None,
+            approval_timeout: None,
+            no_responder_timeout: None,
             entitlements: Arc::new(AllFeatures),
             handle: None,
             worker_threads: None,
@@ -149,6 +170,7 @@ impl fmt::Debug for HostBuilder {
             .field("custom_audit", &self.audit.is_some())
             .field("approvals", &self.approvals)
             .field("approval_timeout", &self.approval_timeout)
+            .field("no_responder_timeout", &self.no_responder_timeout)
             .field("handle", &self.handle)
             .field("worker_threads", &self.worker_threads)
             .field("http", &self.http)
@@ -208,10 +230,29 @@ impl HostBuilder {
     }
 
     /// How long an interactive approval waits before it is denied as
-    /// expired (default: 10 minutes).
+    /// expired (default: the policy file's `[approvals] timeout`, else 10
+    /// minutes).
     #[must_use]
     pub fn approval_timeout(mut self, timeout: Duration) -> Self {
-        self.approval_timeout = timeout;
+        self.approval_timeout = Some(timeout);
+        self
+    }
+
+    /// Persists the workspace roots the user opens to `path`, so agents may
+    /// open them later without asking (default: in memory; the daemon and
+    /// the CLI use [`known_workspaces_path`]).
+    #[must_use]
+    pub fn known_workspaces_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.known_workspaces = Some(path.into());
+        self
+    }
+
+    /// How long an interactive approval waits when the broker's responder
+    /// probe says nobody can answer (default: the policy file's
+    /// `[approvals] no_responder_timeout`, else 5 seconds).
+    #[must_use]
+    pub fn no_responder_timeout(mut self, timeout: Duration) -> Self {
+        self.no_responder_timeout = Some(timeout);
         self
     }
 
@@ -363,6 +404,16 @@ impl HostBuilder {
             Some(policy) => policy,
             None => Arc::new(load_policy()),
         };
+        // The rules the `policy.*` actions show and edit: the policy's own,
+        // or the built-in ones for a policy without rules.
+        let rules = policy
+            .policy_service()
+            .unwrap_or_else(|| Arc::new(PolicyService::new()));
+        let settings = rules.settings();
+        builder.insert_service_arc(Arc::clone(&rules));
+        if let Some(path) = &self.known_workspaces {
+            builder.insert_service(dispatcher_core::policy::KnownWorkspaces::with_file(path));
+        }
         let broker_mode = match self.approvals {
             ApprovalMode::Interactive => Some(BrokerMode::Interactive),
             ApprovalMode::NoResponder => Some(BrokerMode::NoResponder),
@@ -370,9 +421,18 @@ impl HostBuilder {
         };
         if let Some(mode) = broker_mode {
             let timer: Arc<dyn Timer> = Arc::new(TokioTimer(runtime.handle.clone()));
+            let timeout = self
+                .approval_timeout
+                .or(settings.timeout)
+                .unwrap_or(DEFAULT_APPROVAL_TIMEOUT);
+            let no_responder = self
+                .no_responder_timeout
+                .or(settings.no_responder_timeout)
+                .unwrap_or(DEFAULT_NO_RESPONDER_TIMEOUT);
             builder = builder.approvals(
                 ApprovalBroker::new(mode)
-                    .with_timeout(self.approval_timeout)
+                    .with_timeout(timeout)
+                    .with_no_responder_timeout(no_responder)
                     .with_timer(timer),
             );
         }
@@ -665,6 +725,15 @@ struct SharedPolicy(Arc<dyn ApprovalPolicy>);
 impl ApprovalPolicy for SharedPolicy {
     fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision {
         self.0.check(caller, spec, input)
+    }
+
+    fn check_with_target(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+    ) -> (Decision, dispatcher_core::policy::TargetCheck) {
+        self.0.check_with_target(caller, spec, input)
     }
 }
 

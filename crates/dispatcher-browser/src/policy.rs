@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision};
+use dispatcher_core::policy::{TargetCheck, caller_label};
 use dispatcher_core::state::Workspaces;
 use dispatcher_core::{CookieSource, RequestId, SendMode};
 use serde_json::Value;
@@ -237,10 +238,32 @@ impl BrowserPolicy {
 
 impl ApprovalPolicy for BrowserPolicy {
     fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision {
+        self.check_with_target(caller, spec, input).0
+    }
+
+    fn check_with_target(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+    ) -> (Decision, TargetCheck) {
+        let (inner, target) = self.inner.check_with_target(caller, spec, input);
+        (self.decide(caller, spec, input, inner), target)
+    }
+}
+
+impl BrowserPolicy {
+    /// This policy's decision, given the inner policy's.
+    fn decide(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        inner: Decision,
+    ) -> Decision {
         let who = match caller {
-            Caller::Ui { .. } | Caller::Cli { .. } => return self.inner.check(caller, spec, input),
-            Caller::Agent { session } => format!("Agent session {session:?}"),
-            Caller::Mcp { client } => format!("MCP client {client:?}"),
+            Caller::Ui { .. } | Caller::Cli { .. } => return inner,
+            Caller::Agent { .. } | Caller::Mcp { .. } => caller_label(caller),
         };
         let id = spec.id.as_str();
         if USER_ONLY_ACTIONS.contains(&id) {
@@ -249,7 +272,6 @@ impl ApprovalPolicy for BrowserPolicy {
                  or in the Dispatcher app"
             ));
         }
-        let inner = self.inner.check(caller, spec, input);
         if matches!(inner, Decision::Deny(_)) {
             return inner;
         }

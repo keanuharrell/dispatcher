@@ -395,6 +395,9 @@ fn embedded_conn(backend: Arc<dyn Backend>, client: &str, note: String) -> Conn 
 /// install the browser's native host with the bundled `dispatch`.
 fn embedded_host_conn(client: &str, note: String) -> Result<Conn, String> {
     let mut builder = Host::builder().approvals(ApprovalMode::Interactive);
+    if let Some(path) = dispatcher_host::known_workspaces_path() {
+        builder = builder.known_workspaces_file(path);
+    }
     #[cfg(unix)]
     if let (Some(exe), Ok(socket)) = (find_dispatch(), dispatcher_protocol::default_socket_path()) {
         builder = builder.native_host(exe, socket);

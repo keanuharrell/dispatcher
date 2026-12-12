@@ -254,12 +254,7 @@ fn agents_are_asked_every_time_to_reroute_or_redeclare() {
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic"),
         dir.path(),
     );
-    let policy = InteractivePolicy::with_rules(vec![PolicyRule {
-        caller: "*".into(),
-        action: "*".into(),
-        decision: RuleDecision::Allow,
-    }])
-    .unwrap();
+    let policy = InteractivePolicy::with_rules(vec![PolicyRule::new(RuleDecision::Allow)]).unwrap();
     // No broker: an ask fails at once with `approval_required` and the prompt.
     let mut builder = Registry::builder().policy(policy);
     builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(MemorySecretStore::new()));
