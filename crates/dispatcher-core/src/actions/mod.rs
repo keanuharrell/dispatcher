@@ -47,8 +47,8 @@ pub use secret::{
     DeleteSecret, DeleteSecretInput, DeleteSecretOutput, SetSecret, SetSecretInput, SetSecretOutput,
 };
 pub use send::{
-    ListTransports, ListTransportsInput, ListTransportsOutput, SendRequest, SendRequestInput,
-    SendRequestOutput, TransportInfo,
+    InlineRequest, ListTransports, ListTransportsInput, ListTransportsOutput, SendRequest,
+    SendRequestInput, SendRequestOutput, TransportInfo,
 };
 pub use workspace::{
     EnvironmentSummary, ListWorkspaces, ListWorkspacesInput, ListWorkspacesOutput, OpenWorkspace,

@@ -13,8 +13,18 @@ use crate::cli::GlobalArgs;
 use crate::commands::{block_on, caller, code_for, invoke, open, stdout_is_tty, to_json};
 use crate::exit::{Code, Exit};
 
+const CALL_EXAMPLES: &str = "Examples:
+  dispatch call workspace.open --input '{\"path\": \".\"}'
+  dispatch call request.get --input '{\"id\": \"users/list\"}'
+  echo '{\"request\": {\"url\": \"http://localhost:3000/health\"}}' | dispatch call request.send --input -";
+
 #[derive(Debug, Args)]
-#[command(after_long_help = "\
+#[command(after_help = CALL_EXAMPLES, after_long_help = "\
+Examples:
+  dispatch call workspace.open --input '{\"path\": \".\"}'
+  dispatch call request.get --input '{\"id\": \"users/list\"}'
+  echo '{\"request\": {\"url\": \"http://localhost:3000/health\"}}' | dispatch call request.send --input -
+
 If the action takes a `workspace` and the input has none, the workspace
 containing the current directory (or --workspace) is opened and used.
 

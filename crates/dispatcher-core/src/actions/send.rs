@@ -1,5 +1,5 @@
-//! `request.send`: interpolate a saved request, send it through the
-//! transport for its mode, and store the response.
+//! `request.send`: interpolate a saved request (or an inline one), send it
+//! through the transport for its mode, and store the response.
 //!
 //! Secrets come from the `Arc<dyn SecretStore>` service (see
 //! [`super::register`]). Secret values never reach the output, errors or
@@ -24,27 +24,38 @@ use crate::action::{Action, ActionContext, ActionError, ProgressUpdate, SideEffe
 use crate::events::Event;
 use crate::id::RequestId;
 use crate::interpolate::{PrepareError, Scope, ScopeError, prepare};
-use crate::model::{CookieSource, SendMode};
+use crate::model::{Body, CookieSource, KeyValue, Method, Request, RequestSettings, SendMode};
 use crate::secrets::SecretStore;
 use crate::session::{BrowserSession, DomainUse, SessionCookie, SessionError, cookie_header};
-use crate::state::{ResponseId, ResponseStore};
+use crate::state::{ResponseId, ResponseStore, WorkspaceHandle};
 use crate::transport::{
     Header, PreparedRequest, Timing, TransportError, TransportErrorKind, TransportProfile,
     TransportResponse, Transports,
 };
-use crate::workspace::{ENVIRONMENTS_DIR, LOCAL_FILE, MANIFEST_FILE};
+use crate::workspace::{ENVIRONMENTS_DIR, LOCAL_FILE, MANIFEST_FILE, Workspace};
 
 /// Input of `request.send`.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SendRequestInput {
-    /// Workspace id or root path. Optional when exactly one workspace is open.
+    /// Workspace id or root path. With `id`: optional when exactly one
+    /// workspace is open. With `request`: omit it to send outside any
+    /// workspace (only `vars` are interpolated); give it to use that
+    /// workspace's variables, environments and secrets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
-    /// Request id, e.g. "users/create-user".
-    pub id: RequestId,
+    /// Saved request id, e.g. "users/create-user". Give `id` or `request`,
+    /// not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<RequestId>,
+    /// An inline request, sent without being saved: same shape as a request
+    /// file (method, url, query, headers, body, settings, mode, ...), with
+    /// `name` optional and method defaulting to GET. Give `id` or
+    /// `request`, not both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<InlineRequest>,
     /// Environment key (file stem under environments/, e.g. "dev"). Defaults
-    /// to the workspace's default_environment.
+    /// to the workspace's default_environment. Needs a workspace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
     /// Variables for this send only. They take precedence over local,
@@ -55,6 +66,63 @@ pub struct SendRequestInput {
     /// modified. Same shape as request.update's `patch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<RequestPatch>,
+}
+
+/// An unsaved request for `request.send`: a [`Request`] whose `name` and
+/// `method` may be omitted.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InlineRequest {
+    /// Display name; only used in approval prompts and logs. Optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// HTTP method, such as "GET" or "POST". Defaults to GET.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<Method>,
+    /// Absolute URL, e.g. "http://localhost:3000/users". May contain
+    /// {{variables}}.
+    pub url: String,
+    /// "direct" (default), "impersonated" or "in_page".
+    #[serde(default, skip_serializing_if = "SendMode::is_direct")]
+    pub mode: SendMode,
+    /// The browser to impersonate with mode "impersonated".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// "none" (default) or "browser" (the cookies synced from the user's
+    /// browser, for domains with cookie consent).
+    #[serde(default, skip_serializing_if = "CookieSource::is_none")]
+    pub cookies: CookieSource,
+    /// Query parameters, in order: [{"name": "page", "value": "1"}].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub query: Vec<KeyValue>,
+    /// Headers, in order: [{"name": "Accept", "value": "application/json"}].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    /// Body, tagged by type: {"type": "json", "content": "{...}"},
+    /// {"type": "text", "content": "...", "content_type": "..."} or
+    /// {"type": "form", "fields": [...]}. Defaults to none.
+    #[serde(default, skip_serializing_if = "Body::is_none")]
+    pub body: Body,
+    /// Transport settings (timeout_ms, follow_redirects, ...).
+    #[serde(default, skip_serializing_if = "RequestSettings::is_default")]
+    pub settings: RequestSettings,
+}
+
+impl From<InlineRequest> for Request {
+    fn from(inline: InlineRequest) -> Self {
+        Self {
+            name: inline.name.unwrap_or_default(),
+            method: inline.method.unwrap_or_default(),
+            url: inline.url,
+            mode: inline.mode,
+            profile: inline.profile,
+            cookies: inline.cookies,
+            query: inline.query,
+            headers: inline.headers,
+            body: inline.body,
+            settings: inline.settings,
+        }
+    }
 }
 
 /// Output of `request.send`: a summary of the response. Fetch headers and
@@ -85,7 +153,9 @@ pub struct SendRequest;
 impl Action for SendRequest {
     const ID: &'static str = "request.send";
     const TITLE: &'static str = "Send Request";
-    const DESCRIPTION: &'static str = "Send a saved request over the network and store the response. \
+    const DESCRIPTION: &'static str = "Send a request over the network and store the response. \
+Give either `id` (a saved request) or `request` (an inline one, same shape as a request file, not saved; \
+without `workspace` it is sent outside any workspace and only `vars` are interpolated). \
 {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, \
 the environment's vars, the workspace's vars. `env` picks the environment (default: the workspace's default_environment). \
 `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). \
@@ -108,60 +178,69 @@ Secret values and cookies are masked as •••• in everything returned.";
         input: SendRequestInput,
     ) -> BoxFuture<'static, Result<SendRequestOutput, ActionError>> {
         async move {
-            let handle = resolve(&cx, input.workspace.as_deref())?;
             let secrets = cx.service::<Arc<dyn SecretStore>>()?;
             let transports = cx.service::<Transports>()?;
             let responses = cx.service::<ResponseStore>()?;
 
-            // Read under the lock; the guard is dropped at the end of the
-            // block, before any `.await`. Secrets are looked up lazily by
+            // Read under the lock; the guard is dropped at the end of each
+            // branch, before any `.await`. Secrets are looked up lazily by
             // `prepare`, outside the lock (a keychain may prompt).
-            let (request, scope) = {
-                let mut ws = handle.write();
-                let (mut request, _) = refresh(&cx, &handle, &mut ws, &input.id)?;
-                if let Some(overrides) = &input.overrides {
-                    overrides.apply(&mut request);
+            let (request, scope, workspace_id, request_id) = match (input.id, input.request) {
+                (Some(id), None) => {
+                    let handle = resolve(&cx, input.workspace.as_deref())?;
+                    let mut ws = handle.write();
+                    let (mut request, _) = refresh(&cx, &handle, &mut ws, &id)?;
+                    if let Some(overrides) = &input.overrides {
+                        overrides.apply(&mut request);
+                    }
+                    reload_scope_files(&cx, &handle, &mut ws, input.env.as_deref())?;
+                    let scope =
+                        Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &**secrets)
+                            .map_err(scope_error)?;
+                    (request, scope, handle.id().to_owned(), Some(id))
                 }
-                // Re-read the manifest, the selected environment and the
-                // local config under the same lock, so edits made outside
-                // the app are picked up like the request file just was.
-                let before_manifest = ws.manifest().clone();
-                ws.reload_file(Path::new(MANIFEST_FILE))?;
-                let env_key = input
-                    .env
-                    .as_deref()
-                    .or(ws.manifest().default_environment.as_deref())
-                    .map(str::to_owned);
-                let before_env = env_key.as_deref().and_then(|k| ws.environment(k)).cloned();
-                let before_local = ws.local().cloned();
-                if let Some(key) = &env_key {
-                    ws.reload_file(&Path::new(ENVIRONMENTS_DIR).join(format!("{key}.toml")))?;
+                (None, Some(inline)) => {
+                    let mut request = Request::from(inline);
+                    if let Some(overrides) = &input.overrides {
+                        overrides.apply(&mut request);
+                    }
+                    match input.workspace.as_deref() {
+                        Some(selector) => {
+                            let handle = resolve(&cx, Some(selector))?;
+                            let mut ws = handle.write();
+                            reload_scope_files(&cx, &handle, &mut ws, input.env.as_deref())?;
+                            let scope = Scope::for_workspace(
+                                &ws,
+                                input.env.as_deref(),
+                                input.vars,
+                                &**secrets,
+                            )
+                            .map_err(scope_error)?;
+                            (request, scope, handle.id().to_owned(), None)
+                        }
+                        None => {
+                            if let Some(env) = &input.env {
+                                return Err(ActionError::invalid_input(format!(
+                                    "env {env:?} needs a workspace: pass `workspace` with the inline request"
+                                ))
+                                .with_details(json!([{ "path": "/env", "message": "needs `workspace`" }])));
+                            }
+                            (request, Scope::from_vars(input.vars), String::new(), None)
+                        }
+                    }
                 }
-                ws.reload_file(Path::new(LOCAL_FILE))?;
-                let workspace_id = handle.id().to_owned();
-                if before_manifest != *ws.manifest() {
-                    cx.events().emit(Event::WorkspaceChanged {
-                        workspace_id: workspace_id.clone(),
-                        path: MANIFEST_FILE.to_owned(),
-                    });
+                (Some(_), Some(_)) => {
+                    return Err(ActionError::invalid_input(
+                        "give either `id` (a saved request) or `request` (an inline one), not both",
+                    )
+                    .with_details(json!([{ "path": "/request", "message": "conflicts with `id`" }])));
                 }
-                if let Some(key) = &env_key
-                    && before_env != ws.environment(key).cloned()
-                {
-                    cx.events().emit(Event::WorkspaceChanged {
-                        workspace_id: workspace_id.clone(),
-                        path: format!("{ENVIRONMENTS_DIR}/{key}.toml"),
-                    });
+                (None, None) => {
+                    return Err(ActionError::invalid_input(
+                        "missing request: give `id` (a saved request, see workspace.open) or `request` (an inline one: { method, url, headers?, body? })",
+                    )
+                    .with_details(json!([{ "path": "/id", "message": "required unless `request` is given" }])));
                 }
-                if before_local != ws.local().cloned() {
-                    cx.events().emit(Event::WorkspaceChanged {
-                        workspace_id,
-                        path: LOCAL_FILE.to_owned(),
-                    });
-                }
-                let scope = Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &**secrets)
-                    .map_err(scope_error)?;
-                (request, scope)
             };
             let mut prepared = prepare(&request, &scope).map_err(prepare_error)?;
             drop(scope);
@@ -206,12 +285,16 @@ Secret values and cookies are masked as •••• in everything returned.";
             let timing = response.timing.clone();
             let body_size = response.body.len() as u64;
             let redirects = response.redirects.len();
-            let response_id = responses.insert(handle.id(), Some(input.id.clone()), response);
-            cx.events().emit(Event::ResponseReceived {
-                workspace_id: handle.id().to_owned(),
-                request_id: input.id.to_string(),
-                response_id: response_id.to_string(),
-            });
+            let response_id = responses.insert(&workspace_id, request_id.clone(), response);
+            // Only saved requests have a request id to announce; the UI
+            // shows a response next to the request it belongs to.
+            if let Some(request_id) = request_id {
+                cx.events().emit(Event::ResponseReceived {
+                    workspace_id,
+                    request_id: request_id.to_string(),
+                    response_id: response_id.to_string(),
+                });
+            }
             Ok(SendRequestOutput {
                 response_id,
                 status,
@@ -225,6 +308,51 @@ Secret values and cookies are masked as •••• in everything returned.";
         }
         .boxed()
     }
+}
+
+/// Re-reads the manifest, the selected environment (`env`, else the
+/// default) and the local config under the caller's lock, so edits made
+/// outside the app are picked up before a send, and emits
+/// `WorkspaceChanged` for each file that changed.
+fn reload_scope_files(
+    cx: &ActionContext,
+    handle: &WorkspaceHandle,
+    ws: &mut Workspace,
+    env: Option<&str>,
+) -> Result<(), ActionError> {
+    let before_manifest = ws.manifest().clone();
+    ws.reload_file(Path::new(MANIFEST_FILE))?;
+    let env_key = env
+        .or(ws.manifest().default_environment.as_deref())
+        .map(str::to_owned);
+    let before_env = env_key.as_deref().and_then(|k| ws.environment(k)).cloned();
+    let before_local = ws.local().cloned();
+    if let Some(key) = &env_key {
+        ws.reload_file(&Path::new(ENVIRONMENTS_DIR).join(format!("{key}.toml")))?;
+    }
+    ws.reload_file(Path::new(LOCAL_FILE))?;
+    let workspace_id = handle.id().to_owned();
+    if before_manifest != *ws.manifest() {
+        cx.events().emit(Event::WorkspaceChanged {
+            workspace_id: workspace_id.clone(),
+            path: MANIFEST_FILE.to_owned(),
+        });
+    }
+    if let Some(key) = &env_key
+        && before_env != ws.environment(key).cloned()
+    {
+        cx.events().emit(Event::WorkspaceChanged {
+            workspace_id: workspace_id.clone(),
+            path: format!("{ENVIRONMENTS_DIR}/{key}.toml"),
+        });
+    }
+    if before_local != ws.local().cloned() {
+        cx.events().emit(Event::WorkspaceChanged {
+            workspace_id,
+            path: LOCAL_FILE.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The `BrowserSession` service, or `unsupported` naming `what` needs it.
@@ -398,5 +526,40 @@ fn transport_error(prepared: &PreparedRequest, err: TransportError) -> ActionErr
             .with_details(json!({ "kind": err.kind, "mode": prepared.mode })),
         kind => ActionError::transport(format!("{kind}: {message}"))
             .with_details(json!({ "kind": kind })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every field of a request file is accepted inline (so a new `Request`
+    /// field fails here until `InlineRequest` has it too), and converts back
+    /// unchanged.
+    #[test]
+    fn inline_request_has_the_request_file_shape() {
+        let mut request = Request::new(
+            "Create user",
+            Method::new("POST").unwrap(),
+            "{{base_url}}/users",
+        );
+        request.mode = SendMode::Impersonated;
+        request.profile = Some("chrome".into());
+        request.cookies = CookieSource::Browser;
+        request.query = vec![KeyValue::new("page", "1")];
+        request.headers = vec![KeyValue::new("Accept", "application/json")];
+        request.body = Body::Json {
+            content: "{}".into(),
+        };
+        request.settings.timeout_ms = Some(5000);
+        let value = serde_json::to_value(&request).unwrap();
+        let inline: InlineRequest = serde_json::from_value(value).unwrap();
+        assert_eq!(Request::from(inline), request);
+
+        let minimal: InlineRequest =
+            serde_json::from_value(json!({ "url": "http://localhost:3000" })).unwrap();
+        let minimal = Request::from(minimal);
+        assert_eq!(minimal.method.as_str(), "GET");
+        assert_eq!(minimal.name, "");
     }
 }

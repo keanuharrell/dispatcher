@@ -68,7 +68,21 @@ git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
 cargo install --locked --path crates/dispatcher-cli   # installs the `dispatch` binary
 ```
 
-**Create a workspace and a request:**
+**Send a request.** No workspace or setup needed:
+
+```sh
+dispatch get localhost:3000/users                        # :3000/users works too
+dispatch post :3000/users name=ada age:=36               # JSON body from fields (or -d '{"name":"ada"}')
+dispatch get :3000/users -H 'Authorization: Bearer x' --json   # one JSON object: status, headers, body, timing
+```
+
+The body goes to stdout (JSON pretty-printed) and a summary such as
+`200 OK · 4 ms · 26 B · application/json` to stderr. Exit codes: `0` below
+`--fail-on-status` (default 400), `1` an error status or a connection error,
+`2` a usage error. `dispatch` alone prints where you are and what to try next;
+`dispatch --help` lists every command.
+
+**Create a workspace and save requests:**
 
 ```sh
 dispatch init my-api && cd my-api     # dispatcher.toml, environments/dev.toml, requests/
@@ -84,6 +98,9 @@ method = "GET"
 url = "{{base_url}}/users"
 EOF
 ```
+
+Or save a request while sending it: `dispatch get :3000/users --save users/list-users`.
+`dispatch ls` lists the saved requests.
 
 **Run it:**
 
@@ -293,6 +310,57 @@ Answer text goes to stdout and everything else to stderr; `--json` prints only
 the final result. The agent uses the daemon (and starts it), so the app and
 `dispatch approvals` see its approvals too. Exit codes: 0 done, 1 refused or
 failed, 2 usage or no credentials, 130 Ctrl-C.
+
+## Using dispatch from a coding agent
+
+Coding agents (Claude Code, Codex, Cursor, ...) can test your API by running
+`dispatch` directly: commands follow curl and httpie conventions, never prompt,
+print machine-readable output with `--json` and use stable exit codes. Paste
+this into your project's `CLAUDE.md` or `AGENTS.md` (it is what
+`dispatch help agents` prints):
+
+<!-- agents-guide:start -->
+```markdown
+# dispatch: HTTP requests for coding agents
+
+Use `dispatch` to call and test HTTP APIs. It needs no setup and never prompts.
+
+One-off requests (no workspace needed):
+  dispatch get localhost:3000/users                     # :3000/users works too
+  dispatch get :3000/users page==2 -H 'Authorization: Bearer TOKEN'
+  dispatch post :3000/users -d '{"name":"ada"}'          # JSON body; -d @file.json, -d @- (stdin)
+  dispatch post :3000/users name=ada age:=36             # JSON fields: = string, := raw JSON
+  dispatch put|patch|delete|head URL ...                 # dispatch send METHOD URL for others
+  dispatch get :3000/users --json                        # one JSON object: status, headers, body, json, timing
+
+Flags (curl-like): -d BODY, -H 'Name: value', -q name=value, -X METHOD, -i (headers),
+-s (no summary), -o FILE (body to a file), --timeout SECS, --no-follow, --raw (body as
+received), --fail-on-status N (default 400).
+localhost, :PORT and private hosts default to http://, others to https://.
+
+Output contract:
+  stdout  the response body (JSON pretty-printed), or with --json one object:
+          { ok, status, reason, method, url, headers: [{name, value}], body, json?, body_size,
+            duration_ms, timing, response_id, exit_code }
+  stderr  one summary line: `200 OK · 34 ms · 1.2 KB · application/json`, errors and hints
+  exit    0 status < 400 · 1 status >= 400 or connection error · 2 usage error (bad flag,
+          URL, missing {{variable}}, unknown request id) · 3 daemon not running
+
+Saved requests (a workspace is a folder with dispatcher.toml, TOML files in git):
+  dispatch init                                          # create one in the current directory
+  dispatch get :3000/users --save users/list             # save a request while sending it
+  dispatch ls [FOLDER] [--json]                          # list saved request ids
+  dispatch run users/list [--env dev] [--var k=v]        # send by id, file or folder (`run .` = all)
+  dispatch run . --output json                           # CI-style run with a JSON report
+Inside a workspace, {{variables}} in URLs, headers and bodies come from --var, the
+environment (--env, default from dispatcher.toml) and the OS keychain for secrets.
+
+Discover: `dispatch` (status and next steps), `dispatch --help`, `dispatch <command> --help`,
+`dispatch actions list` and `dispatch call <action> --input JSON` (every capability as JSON).
+MCP: `dispatch mcp config --client claude-code` prints the server config.
+Errors name the fix (did-you-mean for ids and commands); read stderr and retry.
+```
+<!-- agents-guide:end -->
 
 ## Use with Claude Code
 

@@ -6101,7 +6101,7 @@
     "title": "Get Request"
   },
   {
-    "description": "Send a saved request over the network and store the response. {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, the environment's vars, the workspace's vars. `env` picks the environment (default: the workspace's default_environment). `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). Returns a summary (status, final URL, timing, body size, redirect count) and a `response_id`; read headers and body with response.get. HTTP error statuses are not errors. `mode = \"impersonated\"` (with `profile`, see transport.list) needs the user to enable impersonation for the URL's domain; `cookies = \"browser\"` adds the cookies synced from the user's browser, only for domains with cookie consent. Errors: invalid_input with details.missing listing undefined variables, or details.available for an unknown environment; unsupported for a send mode with no transport; transport with details.kind (dns, connect, tls, timeout, invalid_request, …; a domain not enabled for impersonation or browser cookies is invalid_request with details.host); cancelled. Secret values and cookies are masked as •••• in everything returned.",
+    "description": "Send a request over the network and store the response. Give either `id` (a saved request) or `request` (an inline one, same shape as a request file, not saved; without `workspace` it is sent outside any workspace and only `vars` are interpolated). {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, the environment's vars, the workspace's vars. `env` picks the environment (default: the workspace's default_environment). `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). Returns a summary (status, final URL, timing, body size, redirect count) and a `response_id`; read headers and body with response.get. HTTP error statuses are not errors. `mode = \"impersonated\"` (with `profile`, see transport.list) needs the user to enable impersonation for the URL's domain; `cookies = \"browser\"` adds the cookies synced from the user's browser, only for domains with cookie consent. Errors: invalid_input with details.missing listing undefined variables, or details.available for an unknown environment; unsupported for a send mode with no transport; transport with details.kind (dns, connect, tls, timeout, invalid_request, …; a domain not enabled for impersonation or browser cookies is invalid_request with details.host); cancelled. Secret values and cookies are masked as •••• in everything returned.",
     "id": "request.send",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -6109,20 +6109,23 @@
       "description": "Input of `request.send`.",
       "properties": {
         "env": {
-          "description": "Environment key (file stem under environments/, e.g. \"dev\"). Defaults\nto the workspace's default_environment.",
+          "description": "Environment key (file stem under environments/, e.g. \"dev\"). Defaults\nto the workspace's default_environment. Needs a workspace.",
           "type": [
             "string",
             "null"
           ]
         },
         "id": {
-          "description": "Request id, e.g. \"users/create-user\".",
+          "description": "Saved request id, e.g. \"users/create-user\". Give `id` or `request`,\nnot both.",
           "examples": [
             "health",
             "users/create-user"
           ],
           "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "overrides": {
           "additionalProperties": false,
@@ -6562,6 +6565,263 @@
             "null"
           ]
         },
+        "request": {
+          "additionalProperties": false,
+          "description": "An inline request, sent without being saved: same shape as a request\nfile (method, url, query, headers, body, settings, mode, ...), with\n`name` optional and method defaulting to GET. Give `id` or\n`request`, not both.",
+          "properties": {
+            "body": {
+              "description": "Body, tagged by type: {\"type\": \"json\", \"content\": \"{...}\"},\n{\"type\": \"text\", \"content\": \"...\", \"content_type\": \"...\"} or\n{\"type\": \"form\", \"fields\": [...]}. Defaults to none.",
+              "oneOf": [
+                {
+                  "description": "No body.",
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                  "properties": {
+                    "content": {
+                      "description": "The JSON text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A plain text body.",
+                  "properties": {
+                    "content": {
+                      "description": "The text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                  "properties": {
+                    "fields": {
+                      "description": "Form fields, in order.",
+                      "items": {
+                        "description": "A name/value pair: a header, a query parameter or a form field.",
+                        "properties": {
+                          "enabled": {
+                            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "description": "Name. May contain `{{variables}}`.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value. May contain `{{variables}}`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "cookies": {
+              "description": "\"none\" (default) or \"browser\" (the cookies synced from the user's\nbrowser, for domains with cookie consent).",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
+            "headers": {
+              "description": "Headers, in order: [{\"name\": \"Accept\", \"value\": \"application/json\"}].",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as \"GET\" or \"POST\". Defaults to GET.",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "description": "\"direct\" (default), \"impersonated\" or \"in_page\".",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "description": "Display name; only used in approval prompts and logs. Optional.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "profile": {
+              "description": "The browser to impersonate with mode \"impersonated\".",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Query parameters, in order: [{\"name\": \"page\", \"value\": \"1\"}].",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Transport settings (timeout_ms, follow_redirects, ...).",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Absolute URL, e.g. \"http://localhost:3000/users\". May contain\n{{variables}}.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "vars": {
           "additionalProperties": {
             "type": "string"
@@ -6570,16 +6830,13 @@
           "type": "object"
         },
         "workspace": {
-          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "description": "Workspace id or root path. With `id`: optional when exactly one\nworkspace is open. With `request`: omit it to send outside any\nworkspace (only `vars` are interpolated); give it to use that\nworkspace's variables, environments and secrets.",
           "type": [
             "string",
             "null"
           ]
         }
       },
-      "required": [
-        "id"
-      ],
       "title": "SendRequestInput",
       "type": "object"
     },
@@ -7718,7 +7975,7 @@
           ]
         },
         "request_id": {
-          "description": "The saved request that was sent; absent for ad-hoc requests.",
+          "description": "The saved request that was sent; absent for inline requests.",
           "examples": [
             "health",
             "users/create-user"
@@ -7795,7 +8052,7 @@
           "type": "string"
         },
         "workspace_id": {
-          "description": "Workspace id the request was sent from.",
+          "description": "Workspace id the request was sent from; empty for an inline\nrequest sent outside any workspace.",
           "type": "string"
         }
       },

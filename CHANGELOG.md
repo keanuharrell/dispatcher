@@ -13,6 +13,22 @@ agent browsing over CDP.
 
 ### Added
 
+- **One-off requests from the CLI.** `dispatch get|post|put|patch|delete|head
+  URL` and `dispatch send METHOD URL` send a request with no workspace:
+  curl-style `-d/-H/-q`, httpie-style items (`Header:value`, `name==value`,
+  `field=value`, `field:=json`), `http://` by default for localhost and
+  `:PORT`. The body goes to stdout (JSON pretty-printed), a `200 OK · 34 ms ·
+  1.2 KB` summary to stderr; `--json` prints one object; exit 1 on status ≥
+  400. `--save ID` stores the request in the workspace.
+- **`request.send` takes an inline `request`** (the request-file shape) as an
+  alternative to a saved `id`; without `workspace` it is sent outside any
+  workspace. Agents' and MCP clients' sends still ask for approval.
+- **CLI discoverability.** Bare `dispatch` prints a status screen (workspace,
+  daemon, browser extension, agent credential) with suggested next commands;
+  `dispatch ls` lists saved request ids; `dispatch help agents` prints a
+  compact guide for coding agents (also in the README); `dispatch
+  completions <shell>`, `dispatch open` and `dispatch setup`.
+
 - **Impersonated send mode.** `mode = "impersonated"` sends a request with a
   real browser's TLS handshake, HTTP/2 settings and default headers, on
   `wreq` 0.16 and `wreq-util` 0.2 (Apache-2.0). `profile` picks the browser:
@@ -66,6 +82,10 @@ agent browsing over CDP.
 
 ### Changed
 
+- **`dispatch --help` is grouped** (Requests, Browser, Agents & MCP, Start
+  here, Advanced) and ends with examples; the daemon flags are listed once
+  under "Global options" instead of on every command, and every command has
+  examples.
 - Building the CLI and app now needs cmake (BoringSSL); on Linux also
   `clang libclang-dev`. `--no-default-features` builds without the
   impersonated mode. CI installs them and also checks `dispatcher-http`

@@ -34,14 +34,23 @@ minutes the first time.
    cargo install --locked --path crates/dispatcher-cli
    ```
 
-3. **Create a workspace.** `dispatch init` creates `dispatcher.toml`, a `dev` environment and
-   an empty `requests/` folder.
+3. **Send a request.** One-off requests need no setup:
+
+   ```sh
+   dispatch get https://httpbin.org/get
+   dispatch post :3000/users name=ada age:=36   # a local API, JSON body from fields
+   ```
+
+   Run `dispatch` alone to see what to try next.
+
+4. **Create a workspace** to save requests. `dispatch init` creates `dispatcher.toml`, a
+   `dev` environment and an empty `requests/` folder.
 
    ```sh
    dispatch init my-api && cd my-api
    ```
 
-4. **Add a variable and a request.** Variables go in the environment file; each request is
+5. **Add a variable and a request.** Variables go in the environment file; each request is
    its own file under `requests/`.
 
    ```toml title="environments/dev.toml" ins={3-4}
@@ -57,7 +66,7 @@ minutes the first time.
    url = "{{base_url}}/users"
    ```
 
-5. **Send it.** A request id is its path under `requests/` without the extension.
+6. **Send it.** A request id is its path under `requests/` without the extension.
 
    ```sh
    dispatch run users/list-users
