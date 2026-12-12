@@ -122,7 +122,8 @@ impl InPageTransport {
                             })
                         },
                         wait,
-                        &["no_tab"],
+                        // Another Chrome profile may have the tab, or site access.
+                        &["no_tab", "no_host_access"],
                         &cancel,
                     )
                     .await,
@@ -132,7 +133,7 @@ impl InPageTransport {
         };
         let fallback = |e: &BridgeError| {
             matches!(e, BridgeError::NotConnected | BridgeError::Disconnected)
-                || matches!(e, BridgeError::Remote(r) if r.code == "no_tab")
+                || matches!(e, BridgeError::Remote(r) if r.code == "no_tab" || r.code == "no_host_access")
         };
         let (result, via) = match via_extension {
             Some(Ok(value)) => {
@@ -311,7 +312,7 @@ fn bridge_error(error: BridgeError, url: &url::Url) -> TransportError {
                 ),
             ),
             "timeout" => err(TransportErrorKind::Timeout, remote.message),
-            "not_allowed" | "bad_request" | "too_large" => {
+            "not_allowed" | "no_host_access" | "bad_request" | "too_large" => {
                 err(TransportErrorKind::InvalidRequest, remote.message)
             }
             _ => err(TransportErrorKind::Other, remote.to_string()),

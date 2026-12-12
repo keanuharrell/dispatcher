@@ -412,7 +412,8 @@ impl BrowserBridge {
                     domain: domain.clone(),
                 },
                 DEFAULT_COMMAND_TIMEOUT,
-                &[],
+                // Another Chrome profile may have been granted the site.
+                &["no_host_access"],
                 cancel,
             )
             .await

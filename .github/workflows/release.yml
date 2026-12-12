@@ -4,6 +4,9 @@ name: Release
 # - macOS: Dispatcher.app in a signed, notarized universal DMG, plus
 #   `dispatch` tarballs for both architectures (scripts/bundle-mac.sh).
 # - Linux: `dispatch` tarballs for x86_64 and aarch64 (gnu).
+# - The Chrome extension's Chrome Web Store zip (no manifest `key`),
+#   dispatcher-extension-<version>.zip; with the CWS_* secrets, stable
+#   releases are also uploaded to the store and submitted for review.
 # - A GitHub Release with every asset, its .sha256 (site/public/install.sh
 #   fetches it) and SHA256SUMS.
 # - The Homebrew cask and formula in keanuharrell/homebrew-tap.
@@ -234,8 +237,49 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  extension:
+    needs: version
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: extension/package.json
+          version: 12.21.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: extension/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - name: Build the Chrome Web Store zip
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          pnpm build:store --version "$VERSION"
+          zip="dispatcher-extension-$VERSION.zip"
+          # The store assigns the id: the package must not carry the dev key.
+          if unzip -p "$zip" manifest.json | grep -q '"key"'; then
+            echo "::error::$zip has a manifest key"
+            exit 1
+          fi
+          unzip -l "$zip"
+          mkdir -p ../dist
+          mv "$zip" ../dist/
+          (cd ../dist && sha256sum "$zip" >"$zip.sha256" && cat "$zip.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension
+          path: dist/*
+          if-no-files-found: error
+
   release:
-    needs: [version, macos, linux]
+    needs: [version, macos, linux, extension]
     if: needs.version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -251,7 +295,7 @@ jobs:
         run: |
           # One .sha256 per asset (install.sh downloads <asset>.sha256);
           # fail before publishing if one is missing.
-          for asset in ./*.dmg ./*.tar.gz; do
+          for asset in ./*.dmg ./*.tar.gz ./*.zip; do
             [ -f "$asset.sha256" ] || { echo "::error::no $asset.sha256"; exit 1; }
           done
           cat ./*.sha256 | sort -k 2 >SHA256SUMS
@@ -288,6 +332,8 @@ jobs:
             echo '```'
             echo
             echo "Or download \`Dispatcher-$VERSION-universal.dmg\` below. Checksums are in \`SHA256SUMS\`."
+            echo
+            echo "The browser extension's Chrome Web Store package is \`dispatcher-extension-$VERSION.zip\`."
           } >>notes.md
           if [ "$SIGNED" != true ]; then
             printf '> [!WARNING]\n> This build is ad-hoc signed and not notarized: macOS blocks the app after a download.\n\n' \
@@ -304,7 +350,7 @@ jobs:
           flags=()
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
           if [ "$SIGNED" != true ]; then flags+=(--draft); fi
-          gh release create "$TAG" dist/*.dmg dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS \
+          gh release create "$TAG" dist/*.dmg dist/*.tar.gz dist/*.zip dist/*.sha256 dist/SHA256SUMS \
             --verify-tag --title "Dispatcher $VERSION" --notes-file notes.md "${flags[@]}"
 
   tap:
@@ -355,3 +401,89 @@ jobs:
           git add Casks/dispatcher.rb Formula/dispatch.rb
           git commit -m "dispatcher, dispatch $VERSION"
           git push
+
+  chrome-web-store:
+    # Uploads the extension zip and submits it for review (Chrome Web Store
+    # API v2). Stable, signed releases only (like the tap: never for a
+    # draft); skipped with a notice without the secrets. The first version
+    # is uploaded by hand (docs/releasing.md).
+    needs: [version, macos, release]
+    if: >-
+      needs.version.outputs.publish == 'true' &&
+      needs.version.outputs.prerelease == 'false' &&
+      needs.macos.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for the Chrome Web Store secrets
+        id: secrets
+        env:
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+        run: |
+          missing=""
+          for name in CWS_CLIENT_ID CWS_CLIENT_SECRET CWS_REFRESH_TOKEN CWS_EXTENSION_ID CWS_PUBLISHER_ID; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice::Missing secrets:$missing. Skipping the Chrome Web Store upload; upload the release's extension zip by hand."
+            echo "present=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@v4
+        if: steps.secrets.outputs.present == 'true'
+        with:
+          name: extension
+          path: dist
+      - name: Upload and publish
+        if: steps.secrets.outputs.present == 'true'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          CWS_EXTENSION_ID: ${{ secrets.CWS_EXTENSION_ID }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
+        run: |
+          set -euo pipefail
+          zip="dist/dispatcher-extension-$VERSION.zip"
+          (cd dist && sha256sum --check "dispatcher-extension-$VERSION.zip.sha256")
+          token="$(curl -fsS https://oauth2.googleapis.com/token \
+            --data-urlencode "client_id=$CWS_CLIENT_ID" \
+            --data-urlencode "client_secret=$CWS_CLIENT_SECRET" \
+            --data-urlencode "refresh_token=$CWS_REFRESH_TOKEN" \
+            --data-urlencode "grant_type=refresh_token" | jq -r .access_token)"
+          if [ -z "$token" ] || [ "$token" = null ]; then
+            echo "::error::could not get a Chrome Web Store access token (check CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN)"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          item="https://chromewebstore.googleapis.com/v2/publishers/$CWS_PUBLISHER_ID/items/$CWS_EXTENSION_ID"
+          upload="https://chromewebstore.googleapis.com/upload/v2/publishers/$CWS_PUBLISHER_ID/items/$CWS_EXTENSION_ID:upload"
+          result="$(curl -sS -X POST -H "Authorization: Bearer $token" -T "$zip" "$upload")"
+          echo "$result" | jq .
+          state="$(echo "$result" | jq -r '.uploadState // empty')"
+          for _ in $(seq 1 30); do
+            [ "$state" = IN_PROGRESS ] || break
+            sleep 10
+            result="$(curl -sS -H "Authorization: Bearer $token" "$item:fetchStatus")"
+            state="$(echo "$result" | jq -r '.lastAsyncUploadState // .uploadState // empty')"
+          done
+          if [ "$state" != SUCCEEDED ] && [ "$state" != SUCCESS ]; then
+            echo "::error::the Chrome Web Store upload did not succeed (state: ${state:-unknown})"
+            echo "$result" | jq .
+            exit 1
+          fi
+          # The release is out either way: a refused submission (say, the
+          # previous version is still in review) is a warning to act on in
+          # the dashboard, not a failed release.
+          if published="$(curl -sS --fail-with-body -X POST -H "Authorization: Bearer $token" "$item:publish")"; then
+            echo "$published" | jq .
+            echo "Submitted dispatcher-extension-$VERSION.zip to the Chrome Web Store for review." >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "$published"
+            echo "::warning::The zip was uploaded but the Chrome Web Store refused to submit it for review (a version still in review?). Submit it in the dashboard."
+          fi

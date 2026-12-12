@@ -1,8 +1,12 @@
 // The toolbar popup: connection status, and toggles for the current tab's
 // site. Every change is an action the daemon runs (browser.*), so the CLI,
-// the app and agents see the same state.
+// the app and agents see the same state. Turning something on for a site
+// first asks Chrome for access to it (the click is the user gesture
+// chrome.permissions.request needs); sites enabled elsewhere (the CLI, an
+// approved agent) get a "Grant access" button.
 
-import { entryFor, hostOf } from "./domains.ts";
+import { ALL_SITES, missingSites, originsFor, originsForSites, wantedSites } from "./access.ts";
+import { covers, entryFor, hostOf } from "./domains.ts";
 import type { PopupRequest, PopupResponse, PopupState, StateChanged } from "./messages.ts";
 import type { PopupAction } from "./protocol.ts";
 
@@ -23,9 +27,13 @@ const inPage = el<HTMLInputElement>("in-page");
 const capture = el<HTMLButtonElement>("capture");
 const captureNote = el<HTMLParagraphElement>("capture-note");
 const error = el<HTMLParagraphElement>("error");
+const access = el<HTMLElement>("access");
+const accessNote = el<HTMLParagraphElement>("access-note");
+const grant = el<HTMLButtonElement>("grant");
 
 let host: string | undefined;
 let last: PopupState | undefined;
+let missing: string[] = [];
 
 function send(request: PopupRequest): Promise<PopupResponse> {
   return chrome.runtime.sendMessage(request);
@@ -80,6 +88,92 @@ function render(s: PopupState): void {
   captureNote.textContent = active
     ? `Recording ${s.config.capture.domains.length ? s.config.capture.domains.join(", ") : "every site"} · ${s.captureSent} sent`
     : "";
+  void renderAccess(s);
+}
+
+async function renderAccess(s: PopupState): Promise<void> {
+  let found: string[];
+  try {
+    found = await missingSites(s.config, (origins) => chrome.permissions.contains({ origins }));
+  } catch (e) {
+    console.warn("dispatcher: cannot check site access", e);
+    found = [];
+  }
+  if (s !== last) return; // a newer state is being rendered
+  missing = found;
+  access.hidden = found.length === 0;
+  const sites = found.includes(ALL_SITES) ? "every site (capture without a filter)" : found.join(", ");
+  accessNote.textContent = `Chrome hasn't given Dispatcher access to ${sites}. Until you grant it, nothing is read there.`;
+}
+
+/**
+ * Starts Chrome's access prompt for `origins` now: call it straight from a
+ * click, before any await (Chrome requires the user gesture). Resolves to
+ * whether access was granted.
+ */
+function askAccess(origins: string[], why: string): Promise<boolean> {
+  let pending: Promise<boolean>;
+  try {
+    pending = chrome.permissions.request({ origins });
+  } catch (e) {
+    error.textContent = e instanceof Error ? e.message : String(e);
+    return Promise.resolve(false);
+  }
+  return pending.then(
+    (ok) => {
+      if (!ok) error.textContent = `Dispatcher needs access to the site to ${why}.`;
+      return ok;
+    },
+    (e: unknown) => {
+      error.textContent = e instanceof Error ? e.message : String(e);
+      return false;
+    },
+  );
+}
+
+// Domains whose access this popup asked for, so that turning their last
+// setting off gives the access back without touching what the user
+// granted in Chrome's own menus. localStorage: the popup is an extension
+// page, and this needs no extra permission.
+const REQUESTED_KEY = "dispatcher.requested-sites";
+
+function requestedSites(): Set<string> {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(REQUESTED_KEY) ?? "[]");
+    return new Set(Array.isArray(list) ? list.filter((d): d is string => typeof d === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function rememberRequested(domains: readonly string[]): void {
+  const sites = requestedSites();
+  for (const d of domains) if (d !== ALL_SITES) sites.add(d);
+  localStorage.setItem(REQUESTED_KEY, JSON.stringify([...sites].sort()));
+}
+
+/**
+ * Removes the access this popup requested for domains that no setting or
+ * capture filter uses any more. Nothing is removed while all sites are
+ * granted (the user chose that) or a capture of every site runs.
+ */
+async function releaseUnused(): Promise<void> {
+  if (!last) return;
+  const wanted = wantedSites(last.config);
+  if (wanted.includes(ALL_SITES)) return;
+  try {
+    const granted = await chrome.permissions.getAll();
+    if (granted.origins?.includes(ALL_SITES)) return;
+    const sites = requestedSites();
+    for (const domain of [...sites]) {
+      if (wanted.some((w) => covers(domain, w) || covers(w, domain))) continue;
+      await chrome.permissions.remove({ origins: originsFor(domain) });
+      sites.delete(domain);
+    }
+    localStorage.setItem(REQUESTED_KEY, JSON.stringify([...sites].sort()));
+  } catch (e) {
+    console.warn("dispatcher: cannot remove site access", e);
+  }
 }
 
 async function run(action: PopupAction, input: unknown): Promise<void> {
@@ -94,17 +188,59 @@ function settingDomain(): string | undefined {
   return entryFor(last.config.domains, host)?.domain ?? host;
 }
 
-cookies.addEventListener("change", () => {
+async function toggle(box: HTMLInputElement, allow: PopupAction, revoke: PopupAction, why: string): Promise<void> {
   const domain = settingDomain();
-  if (domain) void run(cookies.checked ? "browser.cookies.allow" : "browser.cookies.revoke", { domain });
+  if (!domain) return;
+  error.textContent = "";
+  if (!box.checked) {
+    await run(revoke, { domain });
+    await releaseUnused();
+    return;
+  }
+  // Chrome's prompt and the setting start together: if the popup closes
+  // during the prompt, the setting is on and the grant applies when given
+  // (the worker re-syncs on permissions.onAdded). A refusal turns it off.
+  const granted = askAccess(originsFor(domain), why);
+  rememberRequested([domain]);
+  await run(allow, { domain });
+  if (!(await granted)) {
+    await run(revoke, { domain });
+    error.textContent = `Dispatcher needs access to ${domain} to ${why}.`;
+  }
+}
+
+cookies.addEventListener("change", () => {
+  void toggle(cookies, "browser.cookies.allow", "browser.cookies.revoke", "read its cookies");
 });
 inPage.addEventListener("change", () => {
-  const domain = settingDomain();
-  if (domain) void run(inPage.checked ? "browser.in_page.allow" : "browser.in_page.revoke", { domain });
+  void toggle(inPage, "browser.in_page.allow", "browser.in_page.revoke", "run requests in its tabs");
 });
 capture.addEventListener("click", () => {
-  if (last?.config.capture.active) void run("browser.capture.stop", {});
-  else if (host) void run("browser.capture.start", { domains: [host] });
+  error.textContent = "";
+  if (last?.config.capture.active) {
+    void run("browser.capture.stop", {}).then(releaseUnused);
+    return;
+  }
+  const site = host;
+  if (!site) return;
+  const granted = askAccess(originsFor(site), "see its requests");
+  rememberRequested([site]);
+  void (async () => {
+    await run("browser.capture.start", { domains: [site] });
+    if (!(await granted)) {
+      await run("browser.capture.stop", {});
+      error.textContent = `Dispatcher needs access to ${site} to see its requests.`;
+    }
+  })();
+});
+grant.addEventListener("click", () => {
+  error.textContent = "";
+  const sites = missing;
+  const granted = askAccess(originsForSites(sites), "use what you enabled for it");
+  rememberRequested(sites);
+  void granted.then(() => {
+    if (last) render(last);
+  });
 });
 startDaemon.addEventListener("click", () => {
   void send({ type: "start_daemon" }).then((r) => render(r.state));

@@ -8,7 +8,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "build": "node scripts/build.mjs",
-    "test": "node --test \"src/**/*.test.ts\""
+    "build:store": "node scripts/build.mjs --store",
+    "test": "node --test \"src/**/*.test.ts\" \"scripts/**/*.test.ts\""
   },
   "engines": {
     "node": ">=23.6"

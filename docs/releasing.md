@@ -33,6 +33,10 @@ The tap job then updates `keanuharrell/homebrew-tap` (`Casks/dispatcher.rb`,
 | any | absent | Ad-hoc signed build, **draft** release with a warning; tap not updated (Gatekeeper blocks an unnotarized app after a download) |
 | manual run, `dry_run` on (default) | either | Builds and uploads the artifacts to the workflow run only |
 
+Every release also carries the browser extension's Chrome Web Store zip;
+stable ones are uploaded to the store when the `CWS_*` secrets exist (see
+"Chrome Web Store").
+
 Stable releases are published, not drafted, because the cask and formula point
 at the release's download URLs, which 404 while a release is a draft. A
 manual run with `dry_run` off publishes only when started on a tag.
@@ -153,6 +157,8 @@ skipped with a warning.
 | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | notarization with an Apple ID instead |
 | `RELEASE_PLZ_TOKEN` | release-plz: opening the release PR and pushing the `v*` tag so that release.yml runs |
 | `HOMEBREW_TAP_TOKEN` | pushing to `keanuharrell/homebrew-tap` |
+| `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`, `CWS_REFRESH_TOKEN` | Chrome Web Store API: OAuth client and refresh token (see "Chrome Web Store") |
+| `CWS_EXTENSION_ID`, `CWS_PUBLISHER_ID` | the store item's id and the publisher id, for the upload URL |
 
 ### Developer ID Application certificate
 
@@ -240,6 +246,98 @@ create and approve pull requests" isn't needed either way.
 A fine-grained personal access token limited to `keanuharrell/homebrew-tap`
 with **Contents: Read and write**; see `packaging/homebrew/README.md`, which
 also covers creating the tap repository.
+
+## Chrome Web Store
+
+Every release attaches `dispatcher-extension-<version>.zip` (and its
+`.sha256`): the extension built by `pnpm build:store --version <version>`,
+without the manifest `key`. Chrome versions are numeric, so a prerelease
+`0.2.0-rc.1` is packaged as version `0.2.0` with `version_name`
+`0.2.0-rc.1`; only stable releases are sent to the store. The store
+refuses an upload whose version isn't higher than the published one.
+
+Build it locally with `cd extension && pnpm install && pnpm build:store`.
+
+### First submission (by hand, once)
+
+The API can't create an item, so the first version is uploaded in the
+dashboard:
+
+1. Register a Chrome Web Store developer account at
+   <https://chrome.google.com/webstore/devconsole> (one-time 5 USD fee;
+   the Google account needs 2-step verification). Fill in the publisher
+   name and contact email, and verify the email.
+2. **New item**: upload `dispatcher-extension-<version>.zip` from the
+   latest release (or a local `pnpm build:store`).
+3. Fill in the tabs from `extension/store/listing.md`:
+   - **Store listing**: description, category (Developer Tools), language,
+     the 128 px icon (`extension/store/icon-128.png`), the small promo tile
+     (`extension/store/promo-tile-440x280.png`), at least one 1280×800
+     screenshot (the listing says what to capture), homepage
+     <https://dispatche.rs> and support URL (GitHub issues).
+   - **Privacy**: single purpose, one justification per permission, remote
+     code "No", the data-usage checkboxes and the three certifications, and
+     the privacy policy URL <https://dispatche.rs/privacy/>.
+   - **Distribution**: public (or unlisted for the first round), all
+     regions, free.
+4. **Submit for review.** Reviews take from a day to a few weeks; the
+   optional host permission keeps the extension out of the broad-host
+   in-depth review.
+5. Copy the item id (32 letters a-p, on the item's **Package** tab) and set
+   it as the store id, in one line of
+   `crates/dispatcher-browser/src/wire.rs`:
+
+   ```rust
+   pub const STORE_EXTENSION_ID: Option<&str> = Some("<the id>");
+   ```
+
+   Commit it (`feat(browser): trust the Chrome Web Store extension`) so the
+   next release allows and trusts it without flags. Until then, users of
+   the store build run `dispatch browser install --extension-id <the id>`
+   (or set `DISPATCHER_EXTENSION_IDS`). Check with `dispatch browser
+   status`, which lists the connected extension's id.
+6. Add the `CWS_*` secrets below for automatic uploads.
+
+### API secrets (automatic uploads)
+
+With all five `CWS_*` secrets, the `chrome-web-store` job of
+`release.yml` uploads each stable, signed release's zip (never a draft)
+and submits it for review
+(Chrome Web Store API v2). Without them it is skipped with a notice, and
+the zip is uploaded by hand in the dashboard (**Package**, **Upload new
+package**, then **Submit for review**). A refused submission (for example
+while the previous version is still in review) is a warning on the run,
+not a failure: the zip is uploaded, so submit it in the dashboard.
+
+1. In the Google Cloud console, create a project (any name) and enable the
+   **Chrome Web Store API**.
+2. **OAuth consent screen**: user type External, an app name and the
+   contact emails; no scopes; add your Google account as a test user.
+   Publish the app to "In production" (a refresh token for an app in
+   "Testing" expires after 7 days; an unverified app is fine for your own
+   account).
+3. **Credentials**, **Create credentials**, **OAuth client ID**, type
+   **Web application**, with the authorized redirect URI
+   `https://developers.google.com/oauthplayground`. Keep the client id and
+   secret.
+4. In the [OAuth 2.0 Playground](https://developers.google.com/oauthplayground),
+   settings (gear icon): **Use your own OAuth credentials**, paste the id
+   and secret. Authorize the scope
+   `https://www.googleapis.com/auth/chromewebstore` while signed in as the
+   account that owns the item, then **Exchange authorization code for
+   tokens** and copy the refresh token.
+5. Store them:
+
+   ```sh
+   gh secret set CWS_CLIENT_ID
+   gh secret set CWS_CLIENT_SECRET
+   gh secret set CWS_REFRESH_TOKEN
+   gh secret set CWS_EXTENSION_ID      # the item id from step 5 above
+   gh secret set CWS_PUBLISHER_ID      # dashboard, Publisher, Settings
+   ```
+
+An API publish keeps the item's current visibility. After changing
+visibility in the dashboard, publish once by hand before the API can.
 
 ## Signing and notarizing locally
 

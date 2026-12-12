@@ -2200,10 +2200,17 @@ Unknown `type`s are ignored (additive changes don't bump the version).
   host only for origins in the host manifest's `allowed_origins`, and
   passes the real origin as `argv[1]`. The daemon then checks that the
   extension id in `hello` equals the origin the native host reported, and
-  that it is trusted: the published extension id
-  `iomjdcjlfinnfpgcgbhglkopkcahgiok` (pinned by the `key` in
-  `extension/manifest.json`, so an unpacked load gets it too) or one listed
-  in `browser.toml`'s `extension_ids`. The bridge socket is reachable only by
+  that it is trusted: a built-in id or one listed in `browser.toml`'s
+  `extension_ids`. The built-in ids (`builtin_extension_ids` in
+  `dispatcher-browser/src/wire.rs`) are the development id
+  `iomjdcjlfinnfpgcgbhglkopkcahgiok` (`DEV_EXTENSION_ID`, pinned by the
+  `key` in `extension/static/manifest.json`, so an unpacked load of
+  `extension/dist` gets it) and the Chrome Web Store id
+  (`STORE_EXTENSION_ID`). The store build has no `key` (the store refuses
+  one it didn't issue and assigns its own id at the first upload), so the
+  store id is `None` until then; setting it is a one-line change. Until
+  it is set, `dispatch browser install --extension-id ID` (or
+  `DISPATCHER_EXTENSION_IDS`) allows and trusts it. The bridge socket is reachable only by
   the same OS user, the same boundary as the daemon socket; a same-user
   process could impersonate the extension, but it could already drive the
   daemon as the CLI. There is no extra pairing code: it would add a step and
@@ -2410,7 +2417,11 @@ session starts or stops (M4), and when captures arrive (at most every
   | Brave | `BraveSoftware/Brave-Browser` | `BraveSoftware/Brave-Browser` |
   | Edge | `Microsoft Edge` | `microsoft-edge` |
 
-  with `allowed_origins` = the published id plus every `--extension-id`.
+  with `allowed_origins` = the built-in ids (the development id, then the
+  store id once known) plus every `--extension-id`. Without
+  `--extension-id`, the comma-separated `DISPATCHER_EXTENSION_IDS` is
+  used. Extra ids are also added to `browser.toml`'s `extension_ids`, so
+  the daemon trusts them.
 
 `dispatch browser uninstall` removes both. Windows (registry keys) is
 deferred with the Windows named pipe.
@@ -2424,13 +2435,24 @@ deferred with the Windows named pipe.
 | extension not connected | `browser.status` `connected: false`; in-page sends: `transport`, `kind: connect`; `capture.start`/`cookies.sync`: `failed`, "the browser extension is not connected" |
 | untrusted extension id | the bridge closes the connection and logs the id; `dispatch browser install --extension-id ID` trusts it |
 | protocol mismatch | the popup shows the versions; update the extension or `dispatch` |
+| no site access for a domain | the popup: "Grant access" with the domains; in-page sends and `cookies.sync`: `no_host_access` ("open its popup on that site and click Grant access"), tried on the next Chrome profile first; capture records nothing there |
 | no tab for an in-page origin | `transport`, `kind: connect`, "open a tab on https://… first" |
 | service worker restarts | the extension reconnects with backoff; the daemon drops the old peer when its native host exits |
 
 ### The extension (`extension/`)
 
 TypeScript, built with `tsc` only (no bundler): `pnpm build` compiles
-`src/` to `dist/` as ES modules and copies `static/` (manifest, popup).
+`src/` to `dist/` as ES modules and copies `static/` (manifest, popup,
+icons). `pnpm build:store` builds the Chrome Web Store package the same
+way into `dist-store/`, drops the manifest's `key` (the store assigns its
+own id and refuses a key it didn't issue; the dev build keeps it for a
+stable unpacked id) and writes `dispatcher-extension-<version>.zip`
+(`scripts/store.ts`: a small deterministic zip writer, sorted entries,
+fixed timestamps; source maps and `.ts` files are refused). `--version`
+sets the manifest version from a release tag: Chrome versions are
+numeric, so `0.2.0-rc.1` becomes `version` `0.2.0` with `version_name`
+`0.2.0-rc.1`. The listing text, permission justifications, icons and promo
+tile live in `extension/store/` (`render.sh` renders the PNGs).
 `pnpm typecheck` is `tsc --noEmit`; `pnpm test` runs `node:test` on the
 `.ts` files directly (Node's type stripping, hence `erasableSyntaxOnly`
 and `.ts` import specifiers that `rewriteRelativeImportExtensions` turns
@@ -2450,12 +2472,68 @@ into `.js`).
   while capturing, `off` when not connected).
 - `popup.ts`: status, **Start daemon** / **Retry**, and for the current
   tab's site the cookie and in-page toggles and **Capture this site**.
-- Permissions: `nativeMessaging`, `cookies`, `webRequest`, `scripting`, and
-  `<all_urls>` host access. Capture, cookie reads and in-page fetches all
-  need site access; requesting it per site would need a click in the popup
-  for every domain an agent works on. `browser.toml` is the consent layer:
-  nothing is read or sent for a domain the user didn't allow (capture
-  only runs while the user or an approved agent started it).
+- `access.ts`: which sites the configuration needs and which Chrome
+  hasn't granted (see "Site access").
+- Permissions: `nativeMessaging`, `cookies`, `webRequest`, `scripting`,
+  `activeTab`, and `<all_urls>` as an **optional** host permission only.
+  `extension/store/listing.md` justifies each one for the store review;
+  `scripts/store.test.ts` fails when the manifest and that list differ.
+
+### Site access (optional host permissions)
+
+The extension is installed with no host access. Chrome grants it per
+site, when the user asks:
+
+- **Requested from the popup.** Turning on cookie sync or in-page requests,
+  or clicking **Capture this site**, starts `chrome.permissions.request`
+  for that domain (`*://d/*` and `*://*.d/*`, matching how a
+  `browser.toml` entry covers subdomains; an IP address gets only the
+  first) straight from the click (Chrome requires a user gesture), and
+  runs the `browser.*` action at once, without waiting for the answer.
+  If the popup closes during Chrome's prompt, the setting is already on
+  and a grant takes effect when given (`permissions.onAdded` re-syncs). A
+  refusal runs the matching revoke or `capture.stop`. `activeTab` lets the
+  popup read the current tab's URL before any access is granted.
+- **Given back when unused.** The popup records (in its `localStorage`)
+  the domains it asked access for. After a revoke or `capture.stop` it
+  removes the access of recorded domains that no setting or capture
+  filter covers any more. Access granted through Chrome's own menus is
+  never removed, and nothing is removed while all sites are granted.
+- **Which grant counts.** Cookie reads need both patterns of the domain
+  (cookies are shared across schemes and subdomains). An in-page fetch
+  needs only its URL's own scheme and host (`https://h/*`), so a grant
+  from Chrome's site-access menu is enough there.
+- **Settings made elsewhere.** A domain allowed from the CLI or the app, or a
+  capture an approved agent started, can't prompt (no gesture in the
+  browser). The popup compares the configuration (domains with `cookies` or
+  `in_page`, the capture filter) with `chrome.permissions.contains` and
+  shows **Grant access** for the missing ones. A capture with no filter
+  (every site) asks for `<all_urls>`, which is why that is the optional
+  pattern: a user who wants everything grants it once, explicitly.
+- **Without access, nothing is read and nothing is lost.** Chrome fires
+  `webRequest` events and returns cookies only for granted sites, so
+  capture simply sees nothing there. The bridge checks access before
+  `cookies.get` and `fetch` and answers `no_host_access` (the in-page
+  transport tries the next peer, then reports `invalid_request` with the
+  message). A cookie snapshot isn't sent without access: Chrome would
+  return an empty jar and the daemon would replace the stored cookies with
+  it. `chrome.permissions.onAdded`/`onRemoved` re-sync the allowed domains.
+- **Why not `<all_urls>` at install.** It was the first design (one grant,
+  no click per domain). The store treats broad host access as a reason for
+  in-depth review and shows "read and change all your data on all
+  websites" at install, for an extension that touches only the sites the
+  user enables. Every feature is already per domain and user-initiated in
+  `browser.toml`, so asking Chrome at the same moment costs one prompt per
+  site and makes Chrome's own site-access UI match Dispatcher's consent.
+  `browser.toml` stays the consent layer; host access is Chrome's
+  enforcement of it.
+- **What capture loses.** Chrome's `webRequest` needs access to both a
+  request's URL and its initiator. "Capture this site" grants the tab's
+  site, which covers the site's own and its subdomains' APIs; a request to
+  another site's API (from `app.example.com` to `api.other.io`) is seen
+  only once that site is granted too (capture it as well, or grant all
+  sites). Not yet tried in a real browser: the prompt flow above, on
+  every platform.
 
 ### Deferred
 
@@ -2901,6 +2979,13 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
   Code stylesheet link after a config change. Delete `site/.astro` and
   `site/node_modules/.astro` if code blocks lose their styling locally; CI
   always builds clean.
+- **Privacy policy.** `/privacy/` is a Starlight page
+  (`src/content/docs/privacy.md`, not in the sidebar), linked from the
+  landing and install footers. The Chrome Web Store listing points at it.
+  It states that nothing is sent to the project (no telemetry, analytics,
+  crash reports or update checks: verified in the code when written) and
+  what goes where (requests, the agent's model provider, MCP servers);
+  update it with any change that adds a network call or new stored data.
 - **Status text** (landing page, introduction) lives in
   `site/src/data/status.json`. Update it there when a milestone moves.
 - **Pull request CI.** GitHub runs no `pull_request` workflows while a pull
@@ -3064,6 +3149,13 @@ checklist and every secret are in `docs/releasing.md`.
   nothing. `DISPATCH_DOWNLOAD_BASE` points it at a mirror or a local test
   server. It depends on the asset names above (`docs/releasing.md`). The
   app itself is installed with the cask or the DMG.
+- **Browser extension.** Each release builds the Chrome Web Store zip
+  (`pnpm build:store --version <version>`, no manifest `key`) and attaches
+  it with its `.sha256`. With the `CWS_*` secrets, stable releases are
+  uploaded and submitted for review through the Chrome Web Store API v2
+  (the `chrome-web-store` job; skipped with a notice otherwise). The
+  first version is submitted by hand, because the API can't create an
+  item; its id then goes into `STORE_EXTENSION_ID` (§8c).
 - **Publishing rules.** Stable tags publish the release and update the tap
   (the tap points at download URLs, which 404 while a release is a draft).
   Prerelease tags (`-rc.1`, …) publish a GitHub prerelease and leave the tap

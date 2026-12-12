@@ -5481,9 +5481,9 @@
             },
             {
               "defaults": [],
-              "env": null,
+              "env": "DISPATCHER_EXTENSION_IDS",
               "global": false,
-              "help": "Also allow and trust this extension id (repeatable): a fork or a build packed with another key. The published extension is always allowed",
+              "help": "Also allow and trust this extension id (repeatable, or comma-separated in $DISPATCHER_EXTENSION_IDS): the Chrome Web Store build before its id is built in, a fork, or a build packed with another key. The development build (and the store build, once its id is known) is always allowed",
               "id": "extension_ids",
               "long": "extension-id",
               "long_help": null,
