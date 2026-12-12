@@ -681,9 +681,9 @@ an empty `MemorySecretStore` is used (headless, tests).
   - Why not a separate `request.send_inline` action: one action keeps one
     policy entry and one approval surface. Agents' and MCP clients'
     `request.send` calls are `external`, so inline sends are asked like
-    saved ones, and an `allow_session` grant for `request.send` covers both;
-    this widens nothing, since `overrides.url` could already point a saved
-    request anywhere. Inline headers are masked in approvals and audit by
+    saved ones, and a session grant (scoped to a host, environment and
+    method class, §8b "Policy file") covers both; an inline URL's host is
+    the caller's, so environment `allow` rules don't vouch for it. Inline headers are masked in approvals and audit by
     the usual name rules (`Authorization`, `Cookie`, ...).
   - Saving is separate: `dispatch get URL --save ID` calls `request.create`
     then `request.update` with the headers, query and body.
@@ -1468,7 +1468,9 @@ pub trait Transport: Send + Sync {
   - `ApprovalStack` (M2, `approvals.rs`): non-modal cards at the bottom
     right, one per pending approval from any caller. A card shows the caller
     (`Agent · <session title>`, `MCP client · <name>`), the action's spec
-    title and id, the policy summary, the redacted input as pretty JSON
+    title and id, the policy summary (for a request: method, URL,
+    environment, workspace and the rule that asked; a long session scope is
+    spelled out under it), the redacted input as pretty JSON
     (collapsed by default), a countdown to `expires_ms`, an optional deny
     reason, and **Allow once**, **Allow for session**, **Deny**. They call
     `approval.respond` as the window's `Ui` caller. Cards come from
@@ -1563,8 +1565,11 @@ pub trait Transport: Send + Sync {
       Copy copies the real text and then says "Copy (includes token)". Then whether `127.0.0.1:7377` listens, and `mcp.servers`
       with Reload (`mcp.reload`); embedded hosts have no MCP clients
       (`not_found`), which reads "runs in the daemon".
-    - **Approvals**: `approval.grants`, each with Revoke
-      (`approval.revoke`).
+    - **Approvals**: the rules in evaluation order (`policy.rules`, user
+      rules with Remove via `policy.remove`, the policy file with Show
+      file, its parse error if any), then the session grants
+      (`approval.grants`, each with its scope and Revoke via
+      `approval.revoke`).
     - **Built-in agent**, last and low-key (the app doesn't push it):
       `agent.credential_status` per provider (source only), Set key… (a
       masked dialog straight into `secret.set` at the location the status
@@ -1639,6 +1644,11 @@ dispatch agent login [--provider P] [--stdin] | logout [--provider P] | status
 dispatch agent sessions [--json] | show <ID> [--json]
 dispatch approvals [list [--json] | watch [--rex] | allow <ID> [--session] | deny <ID> [--reason R]
                     | grants [--json] | revoke <GRANT_ID>]
+dispatch approvals rules [list [--workspace DIR] [--json]]
+dispatch approvals rules add allow|ask|deny [--id ID] [--caller C] [--action A] [--effect E]
+                    [--host H]... [--env E]... [--method M]... [--note T] [--ask-every-time] [--first]
+dispatch approvals rules rm <ID>
+dispatch approvals rules test <ACTION> [URL] [-X METHOD] [--env E] [--caller C] [--workspace DIR] [--inline]
 dispatch mcp config [--client claude-code|codex|grok|cursor|vscode|claude-desktop|generic]
                     [--http [--addr A]] [--apply [--project] [--yes]]
 dispatch skill install|uninstall [--harness claude-code|codex|grok]... [--project] [--agents-md] [--force] [--yes]
@@ -1957,6 +1967,16 @@ dispatch browser uninstall [--browser B]...
   inline prompt until Ctrl-C (130), dropping prompts answered elsewhere: a
   terminal approval console for Claude Code using Dispatcher over MCP.
   `not_found` from `approval.respond` means already answered or expired.
+  Prompts for a request print the policy's one-line prompt (method, URL,
+  environment, workspace, rule); others print the caller, action and input
+  plus the rule that asked. `rules` (`commands/approval_rules.rs`) wraps the
+  `policy.*` actions and, unlike the rest, uses the default backend
+  selection (embedded without a daemon: rules are files). `list` and `test`
+  open the workspace around the current directory (or `--workspace`) so its
+  rules and variables apply; `test` passes the action's side effect from
+  its spec and prints the decision, the request as the policy sees it, what
+  "Allow for session" would cover, and every rule checked with why it
+  didn't match.
 
 - **`dispatch browser`** (`commands/browser.rs`, `browser_capture.rs`,
   `browser_host.rs`, M3; §8c). The action subcommands use the default
@@ -1988,13 +2008,16 @@ user didn't allow.
     - `write` and `external` actions are **ask**;
     - `approval.*` actions are **always denied**, so no agent can approve itself;
     - `secret.*` actions are **always denied**, so no agent can plant or replace a stored credential.
-  - Rules can be overridden in a user policy file.
+  - Rules in the user's and the workspace's policy files decide by caller,
+    action, host, environment and method ("Policy file" below); by default
+    requests to local and private hosts and in `local`/`dev`/`test`
+    environments are allowed.
 - **`ApprovalBroker` service in core.** On `Ask`, the registry:
   1. parks the invocation;
   2. emits `Event::ApprovalRequested { approval_id, caller, action, summary, input (redacted) }`;
   3. waits for a decision.
 
-  The decision comes from the `approval.respond` action: `allow_once`, `allow_session` (remembered for that caller and action until the daemon restarts) or `deny`. Pending approvals time out as denied, after 10 minutes by default. `approval.list` shows what is waiting.
+  The decision comes from the `approval.respond` action: `allow_once`, `allow_session` (remembered for that caller and action until the daemon restarts; for a request only for its host, environment and method class, see "Policy file") or `deny`. Pending approvals time out as denied, after 10 minutes by default, or after 5 seconds when nobody can answer. `approval.list` shows what is waiting.
 - **Who can answer.** Any UI window, or `dispatch approvals`, can respond. Embedded mode with no UI denies at once with a message pointing to the app or the daemon. The app's own embedded fallback is `Interactive`, since its cards answer (§7).
 - **Audit.** The daemon installs a JSONL audit sink at `<state dir>/dispatcher/audit.jsonl`. It records every `Agent` and `Mcp` invocation and every approval decision, with secret-redacted inputs.
 
@@ -2080,32 +2103,140 @@ user didn't allow.
 
 #### Policy file
 
+Goal: approvals that only interrupt when it matters. An agent hitting
+localhost or a dev environment just works; touching staging or production
+asks once, with a prompt that says exactly what, and "Allow for session"
+covers only that host and environment.
+
+**Where.** The user's rules: `$DISPATCHER_POLICY`, else
 `<config dir>/dispatcher/policy.toml` (`dirs::config_dir()`, e.g.
 `~/Library/Application Support/dispatcher/policy.toml` on macOS,
-`~/.config/dispatcher/policy.toml` on Linux). Read when the host is built;
-restart the daemon after editing it. A file that doesn't parse is logged and
-ignored, so the built-in rules apply.
+`~/.config/dispatcher/policy.toml` on Linux). A workspace may add
+`.dispatcher/policy.toml` (same format, `[[rule]]` only). Both are re-read
+when they change (an mtime and size check per evaluation), so edits apply
+without restarting the daemon; `[approvals]` timeouts apply when the host is
+built. A user file that doesn't parse is logged and its last good rules
+(none at first) keep applying, with the error shown by `rules list` and
+Settings; a workspace file that doesn't parse becomes one rule asking for
+everything (`workspace:invalid-file`), since it meant to tighten something.
 
 ```toml
-# Rules are checked in order; the first match wins, then the defaults
-# (read → allow, write and external → ask).
+[approvals]
+timeout = "10m"               # how long a prompt waits for an answer (default 10m)
+no_responder_timeout = "5s"   # ... when no app window or `approvals watch` is connected (default 5s)
+
+# Checked top to bottom; the first rule whose conditions all match decides.
+# Every condition is optional; a missing one matches anything.
 
 [[rule]]
-caller = "mcp:claude-code"   # agent | agent:<session> | mcp | mcp:<client> | *
-action = "request.*"         # an exact id, or a prefix ending in `*`; `*` alone matches all
-decision = "allow"           # allow | ask | deny
+id = "prod-writes"            # optional; shown in prompts, used by `rules rm` (default rule-<n>)
+note = "production: always confirm"   # optional; shown in prompts
+env = ["prod", "production"]  # environment names, `*` wildcards, case-insensitive
+method = "write"              # HTTP methods, or read (GET/HEAD/OPTIONS) / write (the rest)
+decision = "ask"              # allow | ask | deny
+allow_session = false         # ask: no "Allow for session" (default true)
 
 [[rule]]
-caller = "*"
-action = "request.send"
-decision = "ask"
+id = "staging-reads"
+host = "*.staging.example.com"   # name, *.suffix, IP, CIDR, loopback, private or *
+method = "read"
+decision = "allow"
+
+[[rule]]
+caller = "mcp:untrusted"      # agent | agent:<session> | mcp | mcp:<client> | * (default)
+action = "request.*"          # action id or prefix ending in `*` (default *)
+effect = "external"           # read | write | external (optional)
+decision = "deny"
 ```
 
-- Rules only apply to `Agent` and `Mcp` callers (`*` means any of them); `Ui`
-  and `Cli` are always allowed.
-- `approval.*` and `secret.*` are denied to agents and MCP clients before
-  the rules are read, so no rule can let an agent approve itself or write a
-  stored secret.
+**Precedence: first match wins**, in this order (chosen over
+most-specific-wins because the order is visible in the file and in
+`rules list`, and `rules test` can show each step):
+
+1. **Fixed** (`fixed:*`): `approval.*`, `secret.*`, `policy.add` and
+   `policy.remove` are denied to agents and MCP clients. No file can change
+   this. `Ui` and `Cli` callers are always allowed (`fixed:your-clients`;
+   agent-driven CLI calls are #55).
+2. **User** (`user:<id>`): `policy.toml`, top to bottom.
+3. **Built-in** (`builtin:*`), the defaults for a developer at a company:
+   `local-hosts` allows `request.send` to `loopback` (`localhost`,
+   `*.localhost`, `127/8`, `::1`), `private` (RFC 1918, link-local, ULA
+   `fc00::/7`), `*.local` and `*.test`; `dev-environments` allows
+   `request.send` in environments named `local`, `dev` or `test`; `reads`
+   allows `read` actions; `ask` asks for everything else.
+4. **Workspace** (`workspace:<id>`): evaluated on its own (first match
+   wins) and the stricter of the two results wins (`deny` > `ask` >
+   `allow`), so a workspace can only tighten; its `allow` rules have no
+   effect (listed as such).
+
+**Matching a request.** `request.send` is resolved before it is decided
+(`policy::resolve_send`, no secret is read and the keychain is never
+asked): the saved or inline request plus `overrides`, the environment
+(`env`, else the default), and the plain variable layers (invocation `vars`,
+`local.toml`, environment and workspace `[vars]`). Declared secrets,
+`{{$dynamic}}` values and undefined variables stay `{{name}}`, so a host
+behind one is unknown and only rules without host conditions match. The host
+is normalized the way the HTTP client will (`url::Host`: IDNA, `0x7f.1` →
+`127.0.0.1`); hostnames are never resolved, so `private` matches IP
+literals only. Each byte of the rendered URL remembers where it came from:
+**an environment `allow` vouches only for hosts the workspace defines**, so
+`env = "dev"` doesn't allow an agent's inline `https://api.example.com` (or
+`vars`/`overrides.url` pointing elsewhere) sent "in dev"; `ask` and `deny`
+rules match regardless (tightening is always safe). Other actions have no
+request: rules with `host`, `env` or `method` don't match them.
+
+**Prompts.** An `ask` becomes `Decision::AskWith(AskRequest { prompt, scope,
+context })`. The prompt is one line, the same in the app, `dispatch
+approvals`, the agent REPL and the error an MCP client gets: `MCP client
+"claude-code" wants to send POST https://api.example.com/v2/users?token={{token}}
+(environment prod, workspace "Shop API"). Asked by builtin:ask: no rule
+allows it.` The URL has plain variables resolved, secrets as `{{name}}`,
+userinfo passwords and credential-like query values (`is_sensitive_key`,
+`key`, `apikey`, `sig`, ...) as `••••`. `context` (`ApprovalContext { rule,
+reason, request: RequestTarget { method, url, host, environment, workspace,
+host_from_caller } }`) rides along in `PendingApproval` and
+`ApprovalRequested`.
+
+**Scoped grants.** For a request, "Allow for session" stores the grant key
+`<read|write> requests to <host> in <env>` (or `(no environment)`): the
+same caller may then send requests of that method class to that host in
+that environment, nothing else. Other actions keep the per-action grant;
+`allow_session = false` makes an ask non-grantable.
+
+**No responder.** The daemon gives the broker a `ResponderProbe`: a UI or
+CLI connection subscribed to `approval_requested` events (an app window,
+`dispatch approvals watch`, `dispatch agent`) counts as a responder
+(`ServerStats::approval_responders`). With none, a prompt waits only
+`no_responder_timeout` (5 s) and is then denied with the prompt, "Open the
+Dispatcher app or run `dispatch approvals watch`", and a suggested rule
+(`details.suggested_rule`, e.g. `dispatch approvals rules add allow --caller
+mcp:claude-code --host api.example.com --method read`); if a responder
+connects during the short wait, the prompt gets the rest of the normal
+timeout. Without a probe (embedded hosts, the app's embedded fallback) the
+broker assumes someone can answer.
+
+**Core API** (for #55, agent-driven CLI calls): `policy::PolicyService`
+(a registry service, shared with `InteractivePolicy` and the `policy.*`
+actions) has `evaluate(&Subject { caller, action, effect, request:
+Option<&RequestTarget> }, workspace_root) -> Evaluation { decision, rule,
+source, reason, allow_session }`, `explain` (the same plus every rule
+checked, with why each didn't match), `check(caller, spec, input)` (resolve
+and evaluate an invocation) and `add_rule`/`remove_rule` (`toml_edit`,
+comments kept, the whole file validated before writing).
+
+**Actions** (core, `actions/policy.rs`):
+- `policy.rules` (read) `{ workspace? }` → `{ path, error?, workspace_path?,
+  workspace_error?, timeout_secs, no_responder_timeout_secs, rules: [{ rule,
+  source, id, decision, when, definition, effective }] }` in evaluation
+  order.
+- `policy.add` (write) `{ rule, first? }` → `{ rule, path }`; without an
+  `id` one is made up (`allow-api-example-com`, then `-2`, ...).
+- `policy.remove` (write) `{ id }` → `{ rule, path }`.
+- `policy.test` (read) `{ action?, effect?, caller?, url?, method?, env?,
+  workspace?, inline? }` → `{ decision, rule, reason, allow_session,
+  request?, grant_scope?, trace: [{ rule, decision, matched, why_not }] }`.
+  Agents may read and test the rules (it explains their denials); only the
+  user may change them.
 
 ### Built-in agent (`dispatcher-agent`)
 

@@ -131,6 +131,9 @@ pub enum Event {
         /// (e.g. a host).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant_scope: Option<String>,
+        /// The deciding rule and the resolved request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<Box<crate::action::ApprovalContext>>,
     },
     /// A pending approval ended: answered, expired or cancelled.
     ApprovalResolved {
@@ -295,6 +298,7 @@ mod tests {
             expires_ms: 2,
             grantable: true,
             grant_scope: None,
+            context: None,
         };
         let value = serde_json::to_value(&requested).unwrap();
         assert_eq!(value["type"], "approval_requested");

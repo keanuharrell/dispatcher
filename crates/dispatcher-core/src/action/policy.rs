@@ -1,12 +1,17 @@
 //! Approval policies: step 3 of the invoke pipeline.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::ActionSpec;
+use super::approval::{ApprovalContext, GrantScope};
 use super::context::Caller;
-use super::{ActionSpec, SideEffect};
+use crate::policy::{
+    Evaluation, PolicyService, RequestTarget, RuleDecision, RuleSource, caller_label, effect_word,
+};
+pub use crate::policy::{PolicyFileError, PolicyRule};
 
 /// What the policy decided for one invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +33,20 @@ pub enum Decision {
         prompt: String,
         scope: Option<String>,
     },
+    /// Ask, with what `allow_session` covers and what the prompt is about
+    /// ([`InteractivePolicy`] for every ask).
+    AskWith(Box<AskRequest>),
+}
+
+/// A [`Decision::AskWith`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskRequest {
+    /// One line for the user.
+    pub prompt: String,
+    /// What an `allow_session` answer remembers.
+    pub scope: GrantScope,
+    /// The rule that asked and the resolved request, shown with the prompt.
+    pub context: Option<ApprovalContext>,
 }
 
 impl Decision {
@@ -35,6 +54,7 @@ impl Decision {
     pub fn prompt(&self) -> Option<&str> {
         match self {
             Self::Ask(prompt) | Self::AskScoped { prompt, .. } => Some(prompt),
+            Self::AskWith(ask) => Some(&ask.prompt),
             Self::Allow | Self::Deny(_) => None,
         }
     }
@@ -49,6 +69,12 @@ impl Decision {
 /// `input`. Runs after input validation, so `input` matches the schema.
 pub trait ApprovalPolicy: Send + Sync {
     fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision;
+
+    /// The rules behind this policy, if it has a [`PolicyService`], so the
+    /// host can share them with the `policy.*` actions.
+    fn policy_service(&self) -> Option<Arc<PolicyService>> {
+        None
+    }
 }
 
 /// The M1 policy: the user's own clients (`Ui`, `Cli`) may run anything;
@@ -82,180 +108,141 @@ impl ApprovalPolicy for AllowAll {
     }
 }
 
-/// The M2 policy (ARCHITECTURE.md §8b, "Approvals"):
+/// The policy the host installs (ARCHITECTURE.md §8b, "Approvals"): the
+/// rules of a [`PolicyService`] (fixed, user, built-in and workspace rules,
+/// first match wins; see [`crate::policy`]).
 ///
 /// - `Ui` and `Cli` callers may run anything;
-/// - `Agent` and `Mcp` callers may never run `approval.*` actions, whatever
-///   the rules say, so no agent can approve itself, nor `secret.*` actions,
-///   so no agent can plant or replace a stored credential;
-/// - otherwise the first matching [`PolicyRule`] decides;
-/// - otherwise `read` actions are allowed, and `write` and `external` ones
-///   are [`Ask`](Decision::Ask)ed.
-///
-/// Rules come from the user's policy file ([`from_toml`](Self::from_toml)).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// - agents and MCP clients may never run `approval.*`, `secret.*`,
+///   `policy.add` or `policy.remove`;
+/// - otherwise the first matching rule decides. `ask` becomes an
+///   [`AskRequest`] whose prompt says what is sent where and which rule
+///   asked, and whose "Allow for session" covers only the request's host,
+///   environment and method class.
+#[derive(Debug, Clone, Default)]
 pub struct InteractivePolicy {
-    rules: Vec<PolicyRule>,
-}
-
-/// A user rule: which callers, which actions, what decision.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct PolicyRule {
-    /// `agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent or
-    /// MCP client).
-    pub caller: String,
-    /// An action id, or a prefix ending in `*` such as `request.*` (`*`
-    /// alone matches every action).
-    pub action: String,
-    pub decision: RuleDecision,
-}
-
-/// What a [`PolicyRule`] decides.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuleDecision {
-    Allow,
-    Ask,
-    Deny,
-}
-
-/// Errors from loading a policy file.
-#[derive(Debug, thiserror::Error)]
-pub enum PolicyFileError {
-    #[error("cannot read the policy file {}: {source}", path.display())]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-    #[error("invalid policy file: {0}")]
-    Parse(#[from] toml::de::Error),
-    #[error(
-        "rule {index}: invalid caller {caller:?}: expected agent, agent:<session>, mcp, mcp:<client> or *"
-    )]
-    InvalidCaller { index: usize, caller: String },
-    #[error("rule {index}: the action pattern is empty")]
-    EmptyAction { index: usize },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PolicyFile {
-    #[serde(default, rename = "rule")]
-    rules: Vec<PolicyRule>,
+    service: Arc<PolicyService>,
 }
 
 impl InteractivePolicy {
-    /// The default rules only.
+    /// The fixed and built-in rules only.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// A policy with `rules`, checked in order. Fails on an invalid caller
-    /// pattern or an empty action pattern.
+    /// The rules of `service` (shared: changes to its file apply).
+    pub fn from_service(service: Arc<PolicyService>) -> Self {
+        Self { service }
+    }
+
+    /// A policy with `rules`, checked in order before the built-in ones.
     pub fn with_rules(rules: Vec<PolicyRule>) -> Result<Self, PolicyFileError> {
-        for (index, rule) in rules.iter().enumerate() {
-            if !valid_caller_pattern(&rule.caller) {
-                return Err(PolicyFileError::InvalidCaller {
-                    index,
-                    caller: rule.caller.clone(),
-                });
-            }
-            if rule.action.is_empty() {
-                return Err(PolicyFileError::EmptyAction { index });
-            }
-        }
-        Ok(Self { rules })
+        Ok(Self::from_service(Arc::new(PolicyService::with_rules(
+            rules,
+        )?)))
     }
 
-    /// Parses a policy file: a list of `[[rule]]` tables with `caller`,
-    /// `action` and `decision` (`allow`, `ask` or `deny`).
+    /// Parses a policy file's text: `[[rule]]` tables and `[approvals]`.
     pub fn from_toml(text: &str) -> Result<Self, PolicyFileError> {
-        let file: PolicyFile = toml::from_str(text)?;
-        Self::with_rules(file.rules)
+        Ok(Self::from_service(Arc::new(PolicyService::from_toml(
+            text,
+        )?)))
     }
 
-    /// Loads `path`; a missing file means the default rules.
+    /// Loads `path`, failing if it can't be read or parsed; a missing file
+    /// means the default rules. The file is re-read when it changes.
     pub fn load(path: &Path) -> Result<Self, PolicyFileError> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::from_toml(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(source) => Err(PolicyFileError::Io {
-                path: path.to_owned(),
-                source,
-            }),
-        }
+        Ok(Self::from_service(Arc::new(PolicyService::load(path)?)))
     }
 
-    pub fn rules(&self) -> &[PolicyRule] {
-        &self.rules
+    /// The user's rules, in order.
+    pub fn rules(&self) -> Vec<PolicyRule> {
+        self.service
+            .user_rules()
+            .into_iter()
+            .map(|r| r.rule().clone())
+            .collect()
+    }
+
+    pub fn service(&self) -> &Arc<PolicyService> {
+        &self.service
     }
 }
 
 impl ApprovalPolicy for InteractivePolicy {
-    fn check(&self, caller: &Caller, spec: &ActionSpec, _input: &Value) -> Decision {
-        let who = match caller {
-            Caller::Ui { .. } | Caller::Cli { .. } => return Decision::Allow,
-            Caller::Agent { session } => format!("Agent session {session:?}"),
-            Caller::Mcp { client } => format!("MCP client {client:?}"),
-        };
+    fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision {
+        let (evaluation, target) = self.service.check(caller, spec, input);
         let id = spec.id.as_str();
-        if id.starts_with("approval.") {
-            return Decision::Deny(format!(
-                "{who} cannot run {id}: only you can answer approvals, in the Dispatcher app or with `dispatch approvals`"
-            ));
+        let who = caller_label(caller);
+        match evaluation.decision {
+            RuleDecision::Allow => Decision::Allow,
+            RuleDecision::Deny => Decision::Deny(match evaluation.source {
+                RuleSource::Fixed => format!("{who} cannot run {id}: {}", evaluation.reason),
+                _ => format!(
+                    "{who} cannot run {id}: denied by rule {} ({})",
+                    evaluation.rule, evaluation.reason
+                ),
+            }),
+            RuleDecision::Ask => {
+                let prompt = prompt(&who, spec, target.as_ref(), &evaluation);
+                let scope = match (&target, evaluation.allow_session) {
+                    (_, false) => GrantScope::Never,
+                    (Some(t), true) => GrantScope::Key(t.grant_scope()),
+                    (None, true) => GrantScope::Action,
+                };
+                Decision::AskWith(Box::new(AskRequest {
+                    prompt,
+                    scope,
+                    context: Some(ApprovalContext {
+                        rule: evaluation.rule,
+                        reason: evaluation.reason,
+                        request: target,
+                    }),
+                }))
+            }
         }
-        if id.starts_with("secret.") {
-            return Decision::Deny(format!(
-                "{who} cannot run {id}: only you can change stored secrets, in the Dispatcher app or with `dispatch agent login`"
-            ));
-        }
-        let prompt = || {
-            let effect = match spec.side_effect {
-                SideEffect::Read => "read",
-                SideEffect::Write => "write",
-                SideEffect::External => "external",
+    }
+
+    fn policy_service(&self) -> Option<Arc<PolicyService>> {
+        Some(Arc::clone(&self.service))
+    }
+}
+
+/// One line: who wants what, where, and which rule asked. The same text is
+/// shown by the app, `dispatch approvals` and in errors MCP clients see.
+fn prompt(
+    who: &str,
+    spec: &ActionSpec,
+    target: Option<&RequestTarget>,
+    evaluation: &Evaluation,
+) -> String {
+    let what = match target {
+        Some(t) => {
+            let mut place = Vec::new();
+            if let Some(env) = &t.environment {
+                place.push(format!("environment {env}"));
+            }
+            if let Some(ws) = &t.workspace {
+                place.push(format!("workspace {ws:?}"));
+            }
+            let place = if place.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", place.join(", "))
             };
-            format!("{who} wants to run {id} ({}, {effect})", spec.title)
-        };
-        let rule = self
-            .rules
-            .iter()
-            .find(|r| caller_matches(&r.caller, caller) && glob_matches(&r.action, id));
-        match rule.map(|r| r.decision) {
-            Some(RuleDecision::Allow) => Decision::Allow,
-            Some(RuleDecision::Ask) => Decision::Ask(prompt()),
-            Some(RuleDecision::Deny) => Decision::Deny(format!(
-                "{who} cannot run {id}: denied by a rule in your policy file"
-            )),
-            None => match spec.side_effect {
-                SideEffect::Read => Decision::Allow,
-                SideEffect::Write | SideEffect::External => Decision::Ask(prompt()),
-            },
+            format!("send {} {}{place}", t.method, t.url)
         }
-    }
-}
-
-fn valid_caller_pattern(pattern: &str) -> bool {
-    match pattern.split_once(':') {
-        None => matches!(pattern, "*" | "agent" | "mcp"),
-        Some((kind, name)) => matches!(kind, "agent" | "mcp") && !name.is_empty(),
-    }
-}
-
-/// Whether caller pattern `pattern` matches `caller` (only agents and MCP
-/// clients are matched; see [`PolicyRule::caller`]).
-fn caller_matches(pattern: &str, caller: &Caller) -> bool {
-    let (kind, name) = match caller {
-        Caller::Agent { session } => ("agent", session),
-        Caller::Mcp { client } => ("mcp", client),
-        Caller::Ui { .. } | Caller::Cli { .. } => return false,
+        None => format!(
+            "run {} ({}, {})",
+            spec.id,
+            spec.title,
+            effect_word(spec.side_effect)
+        ),
     };
-    match pattern.split_once(':') {
-        None => pattern == "*" || pattern == kind,
-        Some((k, n)) => k == kind && n == name,
-    }
+    format!(
+        "{who} wants to {what}. Asked by {}: {}.",
+        evaluation.rule, evaluation.reason
+    )
 }
 
 /// `*` matches everything, `prefix*` matches ids starting with `prefix`,

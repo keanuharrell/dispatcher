@@ -50,7 +50,8 @@ pub enum ApprovalsCommand {
         /// The approval id (from `list`).
         id: String,
         /// Also allow this caller to run this action without asking, until
-        /// the daemon restarts.
+        /// the daemon restarts; for a request, only to the same host and
+        /// environment with the same kind of method (read or write).
         #[arg(long)]
         session: bool,
     },
@@ -411,13 +412,7 @@ async fn watch(client: &Client) -> anyhow::Result<Code> {
         {
             if now_ms() < next.expires_ms {
                 stdin.discard_pending();
-                print_approval_prompt(
-                    &next.caller,
-                    &next.action,
-                    &next.input,
-                    next.grantable,
-                    next.grant_scope.as_deref(),
-                );
+                print_approval_prompt(&next);
                 if stdin.at_eof() {
                     eprintln!();
                 } else {
@@ -444,7 +439,7 @@ async fn watch(client: &Client) -> anyhow::Result<Code> {
                     continue;
                 };
                 let Some(decision) = parse_answer(&line) else {
-                    print_approval_prompt(&pending.caller, &pending.action, &pending.input, pending.grantable, pending.grant_scope.as_deref());
+                    print_approval_prompt(pending);
                     continue;
                 };
                 let id = pending.approval_id.clone();
@@ -463,9 +458,9 @@ async fn watch(client: &Client) -> anyhow::Result<Code> {
                 };
                 let Ok(event) = event else { continue };
                 match event {
-                    Event::ApprovalRequested { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope } => {
+                    Event::ApprovalRequested { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context } => {
                         if !queue.iter().any(|p| p.approval_id == approval_id) {
-                            queue.push_back(PendingApproval { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope });
+                            queue.push_back(PendingApproval { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context });
                         }
                     }
                     Event::ApprovalResolved { approval_id, decision, by, .. } => {

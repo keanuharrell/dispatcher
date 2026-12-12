@@ -90,12 +90,7 @@ fn empty_fields_are_invalid_input() {
 #[test]
 fn agents_and_mcp_are_denied_even_with_an_allow_rule() {
     // A rule allowing everything must not open secret.* up.
-    let policy = InteractivePolicy::with_rules(vec![PolicyRule {
-        caller: "*".into(),
-        action: "*".into(),
-        decision: RuleDecision::Allow,
-    }])
-    .unwrap();
+    let policy = InteractivePolicy::with_rules(vec![PolicyRule::new(RuleDecision::Allow)]).unwrap();
     let (reg, store, audit) = registry(policy);
     let mut events = reg.events().subscribe();
     for caller in [
