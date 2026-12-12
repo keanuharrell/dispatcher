@@ -287,6 +287,12 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     let shutdown = CancellationToken::new();
     let reason: Arc<OnceLock<&'static str>> = Arc::default();
     let stats = ServerStats::new();
+    // Approvals raised while no window or `dispatch approvals watch` is
+    // connected fail after a few seconds instead of waiting for minutes.
+    if let Some(broker) = host.approvals() {
+        let stats = stats.clone();
+        broker.set_responder_probe(Arc::new(move || stats.approval_responders() > 0));
+    }
     let stop_tasks = CancellationToken::new();
     let mut tasks = JoinSet::new();
     if config.watch {
