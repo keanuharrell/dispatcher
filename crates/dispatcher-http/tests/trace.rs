@@ -52,16 +52,34 @@ fn traced(m: &str, url: impl Into<String>) -> PreparedRequest {
     r
 }
 
-/// The phases follow each other, so they add up to the total.
+/// The phases are present, non-negative and back to back, so they add up
+/// to the total. The engine derives them from consecutive instants, so this
+/// holds exactly (up to float rounding) however loaded the machine is.
 fn assert_adds_up(t: &Timing) {
-    let sum = t.redirect_ms.unwrap_or(0.0)
-        + t.dns_ms.unwrap()
-        + t.connect_ms.unwrap()
-        + t.tls_ms.unwrap_or(0.0)
-        + t.ttfb_ms.unwrap()
-        + t.download_ms.unwrap();
-    assert!(sum <= t.total_ms + 0.01, "{t:?}");
-    assert!(t.total_ms - sum < 5.0, "phases leave a gap: {t:?}");
+    assert!(t.has_phases(), "{t:?}");
+    let phases = [
+        t.redirect_ms,
+        t.dns_ms,
+        t.connect_ms,
+        t.tls_ms,
+        t.ttfb_ms,
+        t.download_ms,
+    ];
+    for (name, phase) in ["redirect", "dns", "connect", "tls", "ttfb", "download"]
+        .iter()
+        .zip(phases)
+    {
+        assert!(phase.is_none_or(|ms| ms >= 0.0), "{name} < 0: {t:?}");
+    }
+    for phase in [t.dns_ms, t.connect_ms, t.ttfb_ms, t.download_ms] {
+        assert!(phase.is_some(), "missing phase: {t:?}");
+    }
+    let sum: f64 = phases.iter().flatten().sum();
+    assert!(
+        (t.total_ms - sum).abs() < 1e-6,
+        "phases leave a gap of {} ms: {t:?}",
+        t.total_ms - sum
+    );
 }
 
 #[tokio::test]

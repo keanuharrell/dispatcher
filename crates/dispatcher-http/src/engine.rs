@@ -78,17 +78,18 @@ pub(crate) trait HopResponse: Send + 'static {
     }
 }
 
-/// When a traced hop's connection phases happened.
+/// When a traced hop's connection phases ended. The engine turns them into
+/// back-to-back durations, so the phases cover the whole send.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Phases {
     /// When the hop started (before DNS).
     pub started: Instant,
-    pub dns: Duration,
-    pub connect: Duration,
-    /// `None` for plain HTTP.
-    pub tls: Option<Duration>,
-    /// When the connection was ready and the request was written.
-    pub ready: Instant,
+    /// DNS done.
+    pub resolved: Instant,
+    /// TCP connected.
+    pub connected: Instant,
+    /// TLS handshake done; `None` for plain HTTP.
+    pub secured: Option<Instant>,
 }
 
 /// An HTTP client that sends one hop with redirects off.
@@ -298,18 +299,29 @@ pub(crate) async fn execute<E: Engine>(
         headers: response_headers,
         body,
         timing: match phases {
-            // A trace: the phases follow each other, so they add up to the
-            // total (ARCHITECTURE.md §6).
-            Some(p) => Timing {
-                total_ms: millis(end - start),
-                ttfb_ms: Some(millis(headers_at.saturating_duration_since(p.ready))),
-                download_ms: Some(millis(end - headers_at)),
-                dns_ms: Some(millis(p.dns)),
-                connect_ms: Some(millis(p.connect)),
-                tls_ms: p.tls.map(millis),
-                redirect_ms: (!redirects.is_empty())
-                    .then(|| millis(p.started.saturating_duration_since(start))),
-            },
+            // A trace: each phase starts where the previous one ended, so
+            // they add up to the total (ARCHITECTURE.md §6). `dns` starts at
+            // the send's start when no redirect came first (the sliver of
+            // hop setup before the lookup), `ttfb` where the connection
+            // setup ended (the HTTP handshake and writing the request
+            // included).
+            Some(p) => {
+                let since = |from: Instant, to: Instant| millis(to.saturating_duration_since(from));
+                let connection_done = p.secured.unwrap_or(p.connected);
+                let redirected = !redirects.is_empty();
+                Timing {
+                    total_ms: since(start, end),
+                    ttfb_ms: Some(since(connection_done, headers_at)),
+                    download_ms: Some(since(headers_at, end)),
+                    dns_ms: Some(since(
+                        if redirected { p.started } else { start },
+                        p.resolved,
+                    )),
+                    connect_ms: Some(since(p.resolved, p.connected)),
+                    tls_ms: p.secured.map(|at| since(p.connected, at)),
+                    redirect_ms: redirected.then(|| since(start, p.started)),
+                }
+            }
             None => Timing {
                 total_ms: millis(end - start),
                 ttfb_ms: Some(millis(headers_at - start)),
