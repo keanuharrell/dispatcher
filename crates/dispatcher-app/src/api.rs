@@ -187,6 +187,21 @@ impl Api {
         .boxed()
     }
 
+    /// Creates the demo workspace (`dispatch init --example`) in `dir`
+    /// through this backend's actions.
+    pub fn create_demo_workspace(
+        &self,
+        dir: std::path::PathBuf,
+    ) -> BoxFuture<'static, Result<dispatcher_core::actions::OpenWorkspaceOutput, ActionError>>
+    {
+        let backend = self.backend.clone();
+        let caller = self.caller.clone();
+        async move {
+            dispatcher_host::example::create_demo_workspace(&*backend, caller, &dir, None).await
+        }
+        .boxed()
+    }
+
     /// Starts `action` as a background job: it outlives this call and, on
     /// the daemon, the window.
     pub fn spawn_job(
