@@ -1,15 +1,22 @@
-//! `workspace.open` and `workspace.list`.
+//! `workspace.open`, `workspace.create` and `workspace.list`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use futures::future::{BoxFuture, FutureExt};
+use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::action::{Action, ActionContext, ActionError, SideEffect};
+use crate::error::WorkspaceError;
 use crate::events::Event;
+use crate::id::validate_segment;
+use crate::model::Environment;
 use crate::state::{WorkspaceHandle, Workspaces};
-use crate::workspace::{Diagnostic, TreeNode, Workspace};
+use crate::store::FsStore;
+use crate::workspace::{Diagnostic, MANIFEST_FILE, NewWorkspace, TreeNode, Workspace};
 
 /// Input of `workspace.open`.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -115,6 +122,146 @@ The tree lists every request id (e.g. \"users/create-user\"); read one with requ
         }
         .boxed()
     }
+}
+
+/// Input of `workspace.create`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateWorkspaceInput {
+    /// Absolute path of the directory to create the workspace in. It is
+    /// created if missing; it must not already hold a dispatcher.toml.
+    #[schemars(length(min = 1))]
+    pub path: PathBuf,
+    /// Display name. Defaults to the directory name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1))]
+    pub name: Option<String>,
+    /// Workspace-wide variables (the manifest's `[vars]`).
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub vars: IndexMap<String, String>,
+    /// Environments by key (the file stem, e.g. "dev"), in order. Defaults
+    /// to one `dev` environment named "Development".
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub environments: IndexMap<String, Environment>,
+    /// Key of the environment used when none is given. Defaults to the first
+    /// environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_environment: Option<String>,
+}
+
+/// `workspace.create`: create a workspace and open it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CreateWorkspace;
+
+impl Action for CreateWorkspace {
+    const ID: &'static str = "workspace.create";
+    const TITLE: &'static str = "Create Workspace";
+    const DESCRIPTION: &'static str = "Create a new Dispatcher workspace in a directory (created if missing) and open it: \
+dispatcher.toml with a new id, one file per environment under environments/, an empty requests/ and a .gitignore for .dispatcher/. \
+`path` must be absolute and must not already be a workspace (`conflict`). Without `environments`, one `dev` environment is created. \
+Returns the same summary and tree as workspace.open; add requests with request.create.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    type Input = CreateWorkspaceInput;
+    type Output = OpenWorkspaceOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: CreateWorkspaceInput,
+    ) -> BoxFuture<'static, Result<OpenWorkspaceOutput, ActionError>> {
+        async move {
+            validate_create(&input)?;
+            let dir = &input.path;
+            std::fs::create_dir_all(dir).map_err(|e| {
+                ActionError::failed(format!("cannot create {}: {e}", dir.display()))
+                    .with_details(json!({ "path": dir.to_string_lossy() }))
+            })?;
+            let dir = std::fs::canonicalize(dir).map_err(|e| {
+                ActionError::failed(format!("cannot resolve {}: {e}", dir.display()))
+            })?;
+            let spec = NewWorkspace {
+                name: input.name.clone().unwrap_or_else(|| {
+                    dir.file_name().map_or_else(
+                        || "My API".to_owned(),
+                        |n| n.to_string_lossy().into_owned(),
+                    )
+                }),
+                default_environment: input.default_environment,
+                vars: input.vars,
+                environments: input.environments,
+            };
+            match Workspace::create(Arc::new(FsStore::new(&dir)), &spec) {
+                Ok(_) => {}
+                Err(WorkspaceError::AlreadyInitialized) => {
+                    return Err(ActionError::conflict(format!(
+                        "{} is already a Dispatcher workspace (it has a {MANIFEST_FILE}); open it with workspace.open",
+                        dir.display()
+                    ))
+                    .with_details(json!({ "path": dir.to_string_lossy() })));
+                }
+                Err(e) => return Err(e.into()),
+            }
+            let workspaces = cx.service::<Workspaces>()?;
+            let (handle, opened) = workspaces.open_tracked(&dir)?;
+            let output = {
+                let ws = handle.read();
+                OpenWorkspaceOutput {
+                    workspace: WorkspaceSummary::of(&handle, &ws),
+                    tree: ws.tree(),
+                }
+            };
+            if opened {
+                cx.events().emit(Event::WorkspaceOpened {
+                    workspace_id: handle.id().to_owned(),
+                    root: output.workspace.root.clone(),
+                });
+            }
+            Ok(output)
+        }
+        .boxed()
+    }
+}
+
+/// The checks `workspace.create` makes before touching the disk:
+/// `invalid_input` with `[{ path, message }]` details.
+fn validate_create(input: &CreateWorkspaceInput) -> Result<(), ActionError> {
+    let invalid = |path: &str, message: String| {
+        ActionError::invalid_input(message.clone())
+            .with_details(json!([{ "path": path, "message": message }]))
+    };
+    if !input.path.is_absolute() {
+        return Err(invalid(
+            "/path",
+            format!("path must be absolute, got {:?}", input.path),
+        ));
+    }
+    if let Some(name) = &input.name
+        && name.trim().is_empty()
+    {
+        return Err(invalid("/name", "name must not be empty".to_owned()));
+    }
+    for key in input.environments.keys() {
+        if let Err(reason) = validate_segment(key) {
+            return Err(invalid(
+                &format!("/environments/{key}"),
+                format!("invalid environment key {key:?}: {reason}"),
+            ));
+        }
+    }
+    if let Some(key) = &input.default_environment {
+        let known = if input.environments.is_empty() {
+            key == crate::workspace::DEFAULT_ENVIRONMENT
+        } else {
+            input.environments.contains_key(key)
+        };
+        if !known {
+            return Err(invalid(
+                "/default_environment",
+                format!("default_environment {key:?} is not one of the environments"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Input of `workspace.list` (no parameters).

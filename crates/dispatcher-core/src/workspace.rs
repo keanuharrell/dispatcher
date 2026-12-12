@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 
+use indexmap::IndexMap;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -249,6 +250,20 @@ struct Loaded<T> {
     revision: Revision,
 }
 
+/// What [`Workspace::create`] writes. The manifest id is always new.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewWorkspace {
+    /// Workspace display name.
+    pub name: String,
+    /// The default environment; the first environment when `None`.
+    pub default_environment: Option<String>,
+    /// Workspace-wide variables (the manifest's `[vars]`).
+    pub vars: IndexMap<String, String>,
+    /// Environments by key (file stem), in order. Empty means one `dev`
+    /// environment named "Development".
+    pub environments: IndexMap<String, Environment>,
+}
+
 /// An open workspace: the manifest, environments, requests and local config,
 /// plus diagnostics for files that couldn't be loaded.
 #[derive(Debug)]
@@ -296,29 +311,75 @@ impl Workspace {
     /// `.gitignore` ignoring `.dispatcher/` if there is no `.gitignore` yet.
     /// Then loads it.
     pub fn init(store: Arc<dyn WorkspaceStore>, name: &str) -> Result<Self, WorkspaceError> {
+        Self::create(
+            store,
+            &NewWorkspace {
+                name: name.to_owned(),
+                ..NewWorkspace::default()
+            },
+        )
+    }
+
+    /// Creates a new workspace from `spec`: `dispatcher.toml` (new id,
+    /// format 1), one file per environment (an environment file that already
+    /// exists is kept as is), an empty `requests/`, and a `.gitignore`
+    /// ignoring `.dispatcher/` if there is no `.gitignore` yet. Then loads it.
+    ///
+    /// Without environments, a `dev` environment named "Development" is
+    /// created. The default environment is `spec.default_environment`, else
+    /// the first environment; it must be one of them.
+    pub fn create(
+        store: Arc<dyn WorkspaceStore>,
+        spec: &NewWorkspace,
+    ) -> Result<Self, WorkspaceError> {
         if store.exists(Path::new(MANIFEST_FILE))? {
             return Err(WorkspaceError::AlreadyInitialized);
         }
+        let mut environments = spec.environments.clone();
+        if environments.is_empty() {
+            environments.insert(
+                DEFAULT_ENVIRONMENT.to_owned(),
+                Environment {
+                    name: Some("Development".to_owned()),
+                    ..Default::default()
+                },
+            );
+        }
+        for key in environments.keys() {
+            validate_segment(key).map_err(|reason| WorkspaceError::Serialize {
+                what: format!("environment {key:?}"),
+                message: reason.to_string(),
+            })?;
+        }
+        let default_environment = match &spec.default_environment {
+            Some(key) if !environments.contains_key(key) => {
+                return Err(WorkspaceError::Serialize {
+                    what: "manifest".to_owned(),
+                    message: format!("default environment {key:?} is not one of the environments"),
+                });
+            }
+            Some(key) => key.clone(),
+            // Not empty: a default `dev` was added above.
+            None => environments.keys().next().cloned().unwrap_or_default(),
+        };
         let manifest = Manifest {
             format: FORMAT_VERSION,
-            name: name.to_owned(),
+            name: spec.name.clone(),
             id: uuid::Uuid::new_v4().to_string(),
-            default_environment: Some(DEFAULT_ENVIRONMENT.to_owned()),
-            vars: Default::default(),
+            default_environment: Some(default_environment),
+            vars: spec.vars.clone(),
         };
-        let dev_path = Path::new(ENVIRONMENTS_DIR).join(format!("{DEFAULT_ENVIRONMENT}.toml"));
-        if !store.exists(&dev_path)? {
-            let dev = Environment {
-                name: Some("Development".to_owned()),
-                ..Default::default()
-            };
-            store.write_atomic(&dev_path, &render(None, &dev, "environment")?)?;
+        for (key, environment) in &environments {
+            let path = Path::new(ENVIRONMENTS_DIR).join(format!("{key}.toml"));
+            if !store.exists(&path)? {
+                store.write_atomic(&path, &render(None, environment, "environment")?)?;
+            }
         }
         store.create_dir_all(Path::new(REQUESTS_DIR))?;
         if !store.exists(Path::new(".gitignore"))? {
             store.write_atomic(Path::new(".gitignore"), &format!("{LOCAL_DIR}/\n"))?;
         }
-        // The manifest goes last: if anything above failed, `init` can be retried.
+        // The manifest goes last: if anything above failed, `create` can be retried.
         store.write_atomic(
             Path::new(MANIFEST_FILE),
             &render(None, &manifest, "manifest")?,

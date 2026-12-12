@@ -29,4 +29,4 @@ pub use secrets::{
     SecretStore,
 };
 pub use store::{FsStore, WorkspaceStore};
-pub use workspace::{Diagnostic, Revision, Severity, TreeNode, Workspace, find_root};
+pub use workspace::{Diagnostic, NewWorkspace, Revision, Severity, TreeNode, Workspace, find_root};

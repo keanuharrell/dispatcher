@@ -470,6 +470,7 @@ an empty `MemorySecretStore` is used (headless, tests).
 |-------------------|----------|-----------------------------------------------|-----------------------------|
 | `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name}], diagnostics }, tree }` |
 | `workspace.list`  | read     | `{}`                                          | `{ workspaces: [{ id, name, root, request_count }] }` |
+| `workspace.create` | write  | `{ path, name?, vars?, environments?: {key: Environment}, default_environment? }` | same as `workspace.open` |
 | `request.get`     | read     | `{ workspace?, id }`                          | `{ request, revision }`     |
 | `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
 | `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
@@ -484,6 +485,14 @@ an empty `MemorySecretStore` is used (headless, tests).
   take `workspace: Option<String>`, an id (the manifest `id`) or a path. When
   it's omitted and exactly one workspace is open, that one is used; otherwise
   the error is `invalid_input` and lists the open workspaces.
+- **`workspace.create`** (added with the demo workspace, issue #32) writes
+  `Workspace::create`: a manifest with a new id, the environments (a `dev`
+  one when none are given), `requests/` and a `.gitignore`, then opens it.
+  `path` must be absolute; an existing `dispatcher.toml` is `conflict`. Bad
+  environment keys or a `default_environment` that isn't one of them are
+  `invalid_input` before anything is written. `dispatch init` uses it, so
+  creating a workspace goes through the registry like every other write
+  (agents and MCP clients get an approval prompt: it is `write`).
 - **Request handlers re-read the file first,** under the workspace lock, so
   outside edits (by hand, `git pull`, an agent editing files) are seen before
   a file watcher exists, and announced with `RequestChanged`.

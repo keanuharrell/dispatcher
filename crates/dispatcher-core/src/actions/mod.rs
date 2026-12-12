@@ -51,8 +51,9 @@ pub use send::{
     SendRequestInput, SendRequestOutput, TransportInfo,
 };
 pub use workspace::{
-    EnvironmentSummary, ListWorkspaces, ListWorkspacesInput, ListWorkspacesOutput, OpenWorkspace,
-    OpenWorkspaceInput, OpenWorkspaceOutput, WorkspaceListItem, WorkspaceSummary,
+    CreateWorkspace, CreateWorkspaceInput, EnvironmentSummary, ListWorkspaces, ListWorkspacesInput,
+    ListWorkspacesOutput, OpenWorkspace, OpenWorkspaceInput, OpenWorkspaceOutput,
+    WorkspaceListItem, WorkspaceSummary,
 };
 
 use crate::action::{ActionContext, ActionError, RegistryBuilder, RegistryError};
@@ -92,6 +93,7 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
     }
     builder
         .register(OpenWorkspace)?
+        .register(CreateWorkspace)?
         .register(ListWorkspaces)?
         .register(GetRequest)?
         .register(CreateRequest)?
