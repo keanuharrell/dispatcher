@@ -100,6 +100,9 @@ fn agents_and_mcp_are_denied_even_with_an_allow_rule() {
         Caller::Mcp {
             client: "claude-code".into(),
         },
+        Caller::AgentCli {
+            harness: "claude-code".into(),
+        },
     ] {
         for (action, input) in [
             ("secret.set", set_input()),
@@ -125,7 +128,7 @@ fn agents_and_mcp_are_denied_even_with_an_allow_rule() {
     assert!(!seen.iter().any(|e| e.contains("approval_requested")));
     assert!(!seen.iter().any(|e| e.contains(VALUE)), "{seen:?}");
     let records = audit.0.lock().unwrap();
-    assert_eq!(records.len(), 4);
+    assert_eq!(records.len(), 6);
     for record in records.iter() {
         let mut masked = record.clone();
         masked.input = redact_action_input(&record.action, &record.input);

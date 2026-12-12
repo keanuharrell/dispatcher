@@ -3324,6 +3324,10 @@
           "items": {
             "description": "One connected extension (a browser profile).",
             "properties": {
+              "agent_relay": {
+                "description": "Its native host ran in what looked like a coding agent's shell\n(`native_hello`'s `agent_env`): popup actions through it are\nrefused.",
+                "type": "boolean"
+              },
               "connected_ms": {
                 "description": "When it connected, in Unix milliseconds.",
                 "format": "uint64",
@@ -4650,7 +4654,7 @@
               "type": "boolean"
             },
             "caller": {
-              "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`,\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`) or `*` (any of them, the default). Names\nare labels the client declares (an MCP client picks its own name),\nnot authentication.",
+              "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
               "type": "string"
             },
             "decision": {
@@ -4802,7 +4806,7 @@
                   "type": "boolean"
                 },
                 "caller": {
-                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`,\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`) or `*` (any of them, the default). Names\nare labels the client declares (an MCP client picks its own name),\nnot authentication.",
+                  "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
                   "type": "string"
                 },
                 "decision": {
@@ -4930,7 +4934,7 @@
               "oneOf": [
                 {
                   "const": "fixed",
-                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*` writes, `policy.add` / `policy.remove` are denied to agents).",
                   "type": "string"
                 },
                 {
@@ -5030,7 +5034,7 @@
                   "type": "boolean"
                 },
                 "caller": {
-                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`,\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`) or `*` (any of them, the default). Names\nare labels the client declares (an MCP client picks its own name),\nnot authentication.",
+                  "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
                   "type": "string"
                 },
                 "decision": {
@@ -5158,7 +5162,7 @@
               "oneOf": [
                 {
                   "const": "fixed",
-                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*` writes, `policy.add` / `policy.remove` are denied to agents).",
                   "type": "string"
                 },
                 {
@@ -5276,7 +5280,7 @@
                     "type": "boolean"
                   },
                   "caller": {
-                    "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`,\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`) or `*` (any of them, the default). Names\nare labels the client declares (an MCP client picks its own name),\nnot authentication.",
+                    "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
                     "type": "string"
                   },
                   "decision": {
@@ -5404,7 +5408,7 @@
                 "oneOf": [
                   {
                     "const": "fixed",
-                    "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                    "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*` writes, `policy.add` / `policy.remove` are denied to agents).",
                     "type": "string"
                   },
                   {
@@ -9643,7 +9647,7 @@
     "title": "Delete Secret"
   },
   {
-    "description": "List the secrets a workspace's environments declare, and for each where its value comes from (keychain, environment variable) or that none is set. Values are never returned. Only the user's own clients (app, CLI) may call this.",
+    "description": "List the secrets a workspace's environments declare, and for each where its value comes from (keychain, environment variable) or that none is set. Values are never returned.",
     "id": "secret.list",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

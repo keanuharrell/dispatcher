@@ -6071,7 +6071,7 @@
                   "defaults": [],
                   "env": null,
                   "global": false,
-                  "help": "agent, agent:<session>, mcp, mcp:<client>, agent-cli or agent-cli:<harness> (a coding agent running dispatch, e.g. agent-cli:claude-code) (default: any). A label the client declares, not authentication: don't rely on it to trust one client over another",
+                  "help": "any-agent (the default), agent, agent:<session>, mcp, mcp:<client>, agent-cli or agent-cli:<harness> (a coding agent running dispatch, e.g. agent-cli:claude-code). Prefer any-agent: an agent with a shell can connect as any kind and name (`mcp:<name>` is self-chosen). A label the client declares, not authentication: don't rely on it to trust one client over another",
                   "id": "caller",
                   "long": "caller",
                   "long_help": null,
