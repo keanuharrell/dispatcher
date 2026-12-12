@@ -845,3 +845,169 @@ async fn impersonated_sends_need_per_domain_enablement() {
         .await;
     assert_eq!(err.details.unwrap()["kind"], "invalid_request");
 }
+
+/// Echoes the request back: its `Authorization` and `Cookie` headers in a
+/// response header and in a JSON body, raw, percent-encoded and base64.
+struct Echo;
+
+impl wiremock::Respond for Echo {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        use base64::Engine as _;
+        let header = |name: &str| {
+            request
+                .headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let auth = header("authorization");
+        let token = auth.strip_prefix("Bearer ").unwrap_or_default();
+        let encoded: String = url::form_urlencoded::byte_serialize(token.as_bytes()).collect();
+        let body = json!({
+            "headers": { "authorization": auth, "cookie": header("cookie") },
+            "url_encoded": format!("q=%22{encoded}%22"),
+            "base64": base64::engine::general_purpose::STANDARD.encode(token),
+        });
+        ResponseTemplate::new(200)
+            .insert_header("x-echo-authorization", auth.as_str())
+            .set_body_json(body)
+    }
+}
+
+/// The issue #51 repro: a secret the server echoes back is masked in the
+/// stored response (headers and body, in every common encoding), so
+/// `response.get` never returns it; the user's app may reveal it, agents
+/// and MCP clients may not.
+#[tokio::test]
+async fn echoed_secrets_are_masked_in_stored_responses() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/echo"))
+        .respond_with(Echo)
+        .mount(&server)
+        .await;
+    let session = FakeSession {
+        cookies: vec!["127.0.0.1"],
+        ..FakeSession::default()
+    };
+    let mut h = Harness::with_session(true, Some(session)).await;
+    let root = h.root.display().to_string();
+    let out = h
+        .send_ok(json!({
+            "workspace": root,
+            "env": "dev",
+            "request": {
+                "url": "{{base_url}}/echo",
+                "headers": [{ "name": "Authorization", "value": "Bearer {{token}}" }],
+                "cookies": "browser"
+            },
+            "vars": vars(&server)
+        }))
+        .await;
+    let id = out["response_id"].clone();
+    let view = h.ok("response.get", json!({ "response_id": id })).await;
+    assert_eq!(view["secrets_masked"], true, "{view}");
+    let body: Value = serde_json::from_str(view["body"].as_str().unwrap()).unwrap();
+    assert_eq!(body["headers"]["authorization"], "Bearer ••••");
+    assert_eq!(body["headers"]["cookie"], "sid=••••; theme=dark");
+    assert_eq!(body["url_encoded"], "q=%22••••%22");
+    assert_eq!(body["base64"], "••••");
+    let echo = view["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "x-echo-authorization")
+        .unwrap();
+    assert_eq!(echo["value"], "Bearer ••••");
+    // `body_size` is the stored (masked) body's, in both outputs.
+    assert_eq!(out["body_size"], view["body_size"]);
+    h.ok(
+        "response.get",
+        json!({ "response_id": id, "body": "base64" }),
+    )
+    .await;
+
+    // Only the user's app can reveal it.
+    for caller in [
+        Caller::Mcp { client: "c".into() },
+        Caller::Agent {
+            session: "s".into(),
+        },
+        cli(),
+    ] {
+        let err = h
+            .registry
+            .invoke(Invocation::new(
+                "response.get",
+                json!({ "response_id": id, "reveal_secrets": true }),
+                caller,
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Denied);
+    }
+    h.assert_no_leak();
+    let revealed = h
+        .registry
+        .invoke(Invocation::new(
+            "response.get",
+            json!({ "response_id": id, "reveal_secrets": true }),
+            Caller::Ui {
+                client: "app".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(revealed["body"].as_str().unwrap().contains(TOKEN));
+    assert!(revealed.get("secrets_masked").is_none(), "{revealed}");
+}
+
+/// Binary bodies are stored byte for byte (masking would corrupt them);
+/// only their text rendering is masked.
+#[tokio::test]
+async fn binary_bodies_are_not_rewritten() {
+    use base64::Engine as _;
+    let mut bytes = vec![0xff, 0x00, 0x89];
+    bytes.extend_from_slice(TOKEN.as_bytes());
+    bytes.push(0xfe);
+    let server = MockServer::start().await;
+    mock(
+        &server,
+        "GET",
+        "/health",
+        ResponseTemplate::new(200).set_body_raw(bytes.clone(), "application/octet-stream"),
+    )
+    .await;
+    let mut h = Harness::new(true).await;
+    let root = h.root.display().to_string();
+    let out = h
+        .send_ok(json!({
+            "workspace": root,
+            "env": "dev",
+            "request": {
+                "url": "{{base_url}}/health",
+                "headers": [{ "name": "Authorization", "value": "Bearer {{token}}" }]
+            },
+            "vars": vars(&server)
+        }))
+        .await;
+    let id = out["response_id"].clone();
+    let raw = h
+        .ok(
+            "response.get",
+            json!({ "response_id": id, "body": "base64" }),
+        )
+        .await;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(raw["body"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(decoded, bytes, "binary body corrupted");
+    assert_eq!(out["body_size"], bytes.len());
+    // Don't count the exact base64 bytes as a leak: check the text view.
+    h.seen.clear();
+    let text = h.ok("response.get", json!({ "response_id": id })).await;
+    assert!(text["body"].as_str().unwrap().contains("••••"), "{text}");
+    assert_eq!(text["secrets_masked"], true);
+    h.assert_no_leak();
+}

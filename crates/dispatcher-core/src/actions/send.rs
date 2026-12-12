@@ -4,8 +4,9 @@
 //! Secrets come from the `Arc<dyn SecretStore>` service (see
 //! [`super::register`]). Secret values never reach the output, errors or
 //! events: URLs and transport messages pass through
-//! [`PreparedRequest::redact`], and the stored response's URLs are redacted
-//! too, so `response.get` can't leak them either.
+//! [`PreparedRequest::redact`], and the stored response is masked (URLs,
+//! headers and text body, [`SecretMasker`]), so `response.get` can't leak
+//! them either, even when the server echoes a secret back.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use crate::action::{Action, ActionContext, ActionError, ProgressUpdate, SideEffe
 use crate::events::Event;
 use crate::id::RequestId;
 use crate::interpolate::{PrepareError, Scope, ScopeError, prepare};
+use crate::mask::SecretMasker;
 use crate::model::{Body, CookieSource, KeyValue, Method, Request, RequestSettings, SendMode};
 use crate::secrets::SecretStore;
 use crate::session::{BrowserSession, DomainUse, SessionCookie, SessionError, cookie_header};
@@ -278,14 +280,23 @@ Secret values and cookies are masked as •••• in everything returned.";
             let response = result.map_err(|e| transport_error(&prepared, e))?;
             cx.progress(ProgressUpdate::message("receiving"));
 
+            // Secrets the server echoes back are masked before the response
+            // is stored, so every reader of the store gets the masked form.
             let response = redact_response(&prepared, response);
-            let status = response.status;
-            let http_version = response.http_version.clone();
-            let url = response.url.clone();
-            let timing = response.timing.clone();
-            let body_size = response.body.len() as u64;
-            let redirects = response.redirects.len();
-            let response_id = responses.insert(&workspace_id, request_id.clone(), response);
+            let stored = responses.insert_masked(
+                &workspace_id,
+                request_id.clone(),
+                response,
+                SecretMasker::for_request(&prepared),
+            );
+            let response_id = stored.id.clone();
+            let http = &stored.http;
+            let status = http.status;
+            let http_version = http.http_version.clone();
+            let url = http.url.clone();
+            let timing = http.timing.clone();
+            let body_size = http.body.len() as u64;
+            let redirects = http.redirects.len();
             // Only saved requests have a request id to announce; the UI
             // shows a response next to the request it belongs to.
             if let Some(request_id) = request_id {
@@ -478,8 +489,8 @@ for impersonated, the browser profiles a request's `profile` may name: family al
     }
 }
 
-/// Masks secret values in the URLs of a response before it is stored.
-/// Headers and body come from the server and are kept as they are.
+/// Masks secret values in the URLs of a response, whatever their length
+/// (the store then masks headers and text body, see [`SecretMasker`]).
 fn redact_response(
     prepared: &PreparedRequest,
     mut response: TransportResponse,

@@ -849,3 +849,62 @@ fn setup_without_a_terminal_prints_the_steps() {
     let text = stdout(&env.dispatch_in(&env.ws(), &["setup"]).assert().success());
     assert!(text.contains("already in"), "{text}");
 }
+
+/// Issue #51: a workspace secret the API echoes back is masked in the
+/// CLI's `--json` and human output (both read the stored response).
+#[test]
+fn secrets_echoed_by_the_server_are_masked() {
+    const SECRET: &str = "t0ken-echoed-by-the-api";
+    let env = Env::new();
+    env.mock(Mock::given(method("GET")).and(path("/echo")).respond_with(
+        |req: &wiremock::Request| {
+            let auth = req
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .to_owned();
+            ResponseTemplate::new(200)
+                .insert_header("x-echo", auth.as_str())
+                .set_body_json(json!({ "authorization": auth }))
+        },
+    ));
+    let base = format!("base_url={}", env.server.uri());
+    let args = [
+        "get",
+        "{{base_url}}/echo",
+        "-H",
+        "Authorization: Bearer {{token}}",
+        "--var",
+        &base,
+    ];
+    let mut json_args = args.to_vec();
+    json_args.push("--json");
+    let out = env
+        .dispatch_in(&env.ws(), &json_args)
+        .env("DISPATCHER_SECRET_TOKEN", SECRET)
+        .assert()
+        .success();
+    let doc = json_out(&out);
+    assert_eq!(doc["json"], json!({ "authorization": "Bearer ••••" }));
+    assert!(
+        doc["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["name"] == "x-echo" && h["value"] == "Bearer ••••"),
+        "{doc}"
+    );
+    assert!(!stdout(&out).contains(SECRET), "{}", stdout(&out));
+
+    let mut verbose = args.to_vec();
+    verbose.push("-i");
+    let out = env
+        .dispatch_in(&env.ws(), &verbose)
+        .env("DISPATCHER_SECRET_TOKEN", SECRET)
+        .assert()
+        .success();
+    let text = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(text.contains("Bearer ••••"), "{text}");
+    assert!(!text.contains(SECRET), "{text}");
+}

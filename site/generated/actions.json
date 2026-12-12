@@ -8871,7 +8871,7 @@
     "title": "Update Request"
   },
   {
-    "description": "Read a received HTTP response: status, headers, timing, redirects and body. Pick it by `response_id` (returned by request.send), or by `request_id` for that request's latest response, or with neither for the latest response in the workspace. Only recent responses are kept (the last 20 per request, in memory). `body` is \"text\" by default (UTF-8, invalid bytes replaced and body_encoding \"utf8_lossy\"), \"base64\" for exact bytes, or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) are cut and `body_truncated` is true; `body_size` is always the full size.",
+    "description": "Read a received HTTP response: status, headers, timing, redirects and body. Pick it by `response_id` (returned by request.send), or by `request_id` for that request's latest response, or with neither for the latest response in the workspace. Only recent responses are kept (the last 20 per request, in memory). `body` is \"text\" by default (UTF-8, invalid bytes replaced and body_encoding \"utf8_lossy\"), \"base64\" for exact bytes, or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) are cut and `body_truncated` is true; `body_size` is always the full size. Secret values of the send that the server echoed back are masked as •••• in the URL, headers and text body (`secrets_masked` is true when that happened).",
     "id": "response.get",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8927,6 +8927,10 @@
             "string",
             "null"
           ]
+        },
+        "reveal_secrets": {
+          "description": "Show secret values the server echoed back instead of \"••••\". Only\nthe user's app may ask (the UI's reveal toggle); every other caller\ngets `denied`.",
+          "type": "boolean"
         },
         "workspace": {
           "description": "Workspace id or root path, used with `request_id`. Optional when\nexactly one workspace is open.",
@@ -9074,6 +9078,10 @@
             "string",
             "null"
           ]
+        },
+        "secrets_masked": {
+          "description": "Whether secret values of the send were replaced with \"••••\" in the\nURL, headers or body (the server echoed one back).",
+          "type": "boolean"
         },
         "status": {
           "description": "HTTP status code. Error statuses (4xx, 5xx) are normal responses.",
