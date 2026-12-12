@@ -11,6 +11,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use assert_cmd::Command;
+use dispatcher_browser::wire::{builtin_extension_ids, extension_origin};
 use predicates::prelude::*;
 use serde_json::Value;
 
@@ -22,6 +23,7 @@ fn env(cmd: &mut std::process::Command, dir: &Path) {
         .env_remove("RUST_LOG")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
+        .env_remove("DISPATCHER_EXTENSION_IDS")
         .env("HOME", dir.join("home"))
         .env("NO_COLOR", "1")
         .env("DISPATCHER_SECRETS", "memory")
@@ -75,12 +77,12 @@ fn install_writes_the_host_manifest_and_uninstall_removes_it() {
         serde_json::from_str(&std::fs::read_to_string(chrome_manifest(&home)).unwrap()).unwrap();
     assert_eq!(manifest["name"], "rs.dispatche.dispatcher");
     assert_eq!(manifest["type"], "stdio");
+    let mut expected: Vec<String> = builtin_extension_ids().map(extension_origin).collect();
+    expected.push(format!("chrome-extension://{extra}/"));
+    assert_eq!(manifest["allowed_origins"], serde_json::json!(expected));
     assert_eq!(
-        manifest["allowed_origins"],
-        serde_json::json!([
-            format!("chrome-extension://{EXTENSION_ID}/"),
-            format!("chrome-extension://{extra}/")
-        ])
+        manifest["allowed_origins"][0],
+        format!("chrome-extension://{EXTENSION_ID}/")
     );
     let wrapper = Path::new(manifest["path"].as_str().unwrap());
     let script = std::fs::read_to_string(wrapper).unwrap();
@@ -111,6 +113,32 @@ fn install_writes_the_host_manifest_and_uninstall_removes_it() {
     )
     .assert()
     .code(2);
+}
+
+#[test]
+fn install_reads_extra_extension_ids_from_the_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let (a, b) = (
+        "abcdefghijklmnopabcdefghijklmnop",
+        "ponmlkjihgfedcbaponmlkjihgfedcba",
+    );
+    dispatch(dir.path(), &["browser", "install", "--browser", "chrome"])
+        .env("DISPATCHER_EXTENSION_IDS", format!("{a}, {b}"))
+        .assert()
+        .success();
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(chrome_manifest(&home)).unwrap()).unwrap();
+    let origins = manifest["allowed_origins"].as_array().unwrap();
+    assert_eq!(origins[0], format!("chrome-extension://{EXTENSION_ID}/"));
+    for id in [a, b] {
+        assert!(
+            origins.contains(&Value::from(format!("chrome-extension://{id}/"))),
+            "{origins:?}"
+        );
+    }
+    let config = std::fs::read_to_string(dir.path().join("browser.toml")).unwrap();
+    assert!(config.contains(a) && config.contains(b), "{config}");
 }
 
 #[test]

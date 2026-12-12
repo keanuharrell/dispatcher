@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::wire::{EXTENSION_ID, NATIVE_HOST_NAME, extension_origin, is_extension_id};
+use crate::wire::{NATIVE_HOST_NAME, builtin_extension_ids, extension_origin, is_extension_id};
 
 /// A Chromium-based browser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -102,7 +102,9 @@ pub struct InstallOptions {
     /// Browsers to install for; empty: every one whose profile directory
     /// exists, else Chrome.
     pub browsers: Vec<Browser>,
-    /// Extension ids allowed besides [`EXTENSION_ID`].
+    /// Extension ids allowed besides the built-in ones
+    /// ([`builtin_extension_ids`]: the development id, and the store id once
+    /// known).
     pub extension_ids: Vec<String>,
     /// The `dispatch` executable.
     pub dispatch_exe: PathBuf,
@@ -147,18 +149,33 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Computes the files without writing them.
-pub fn plan(options: &InstallOptions) -> Result<InstallPlan, InstallError> {
-    let mut ids = vec![EXTENSION_ID.to_owned()];
-    for id in &options.extension_ids {
-        if !is_extension_id(id) {
-            return Err(InstallError::ExtensionId(id.clone()));
-        }
-        if !ids.contains(id) {
-            ids.push(id.clone());
+/// The host manifest's `allowed_origins`: the built-in ids first, then the
+/// extra ones (validated), without duplicates.
+pub fn allowed_origins<'a>(
+    builtin: impl IntoIterator<Item = &'a str>,
+    extra: &[String],
+) -> Result<Vec<String>, InstallError> {
+    let mut ids: Vec<String> = Vec::new();
+    for id in builtin {
+        if !ids.iter().any(|i| i == id) {
+            ids.push(id.to_owned());
         }
     }
-    let allowed_origins: Vec<String> = ids.iter().map(|id| extension_origin(id)).collect();
+    for id in extra {
+        let id = id.trim();
+        if !is_extension_id(id) {
+            return Err(InstallError::ExtensionId(id.to_owned()));
+        }
+        if !ids.iter().any(|i| i == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    Ok(ids.iter().map(|id| extension_origin(id)).collect())
+}
+
+/// Computes the files without writing them.
+pub fn plan(options: &InstallOptions) -> Result<InstallPlan, InstallError> {
+    let allowed_origins = allowed_origins(builtin_extension_ids(), &options.extension_ids)?;
     let utf8 = |p: &Path| {
         p.to_str()
             .map(str::to_owned)
@@ -267,6 +284,7 @@ fn write(path: &Path, contents: &str, executable: bool) -> Result<(), InstallErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire::{DEV_EXTENSION_ID, STORE_EXTENSION_ID};
 
     fn options(home: &Path) -> InstallOptions {
         InstallOptions {
@@ -301,13 +319,60 @@ mod tests {
         let manifest: serde_json::Value = serde_json::from_str(&plan.manifest).unwrap();
         assert_eq!(manifest["name"], NATIVE_HOST_NAME);
         assert_eq!(manifest["type"], "stdio");
+        let mut expected: Vec<String> = builtin_extension_ids().map(extension_origin).collect();
+        expected.push("chrome-extension://abcdefghijklmnopabcdefghijklmnop/".into());
+        assert_eq!(manifest["allowed_origins"], json!(expected));
         assert_eq!(
-            manifest["allowed_origins"],
-            json!([
-                "chrome-extension://iomjdcjlfinnfpgcgbhglkopkcahgiok/",
-                "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
-            ])
+            manifest["allowed_origins"][0], "chrome-extension://iomjdcjlfinnfpgcgbhglkopkcahgiok/",
+            "the development id comes first"
         );
+    }
+
+    #[test]
+    fn allowed_origins_list_dev_store_and_extra_ids_once() {
+        let dev = "iomjdcjlfinnfpgcgbhglkopkcahgiok";
+        let store = "ponmlkjihgfedcbaponmlkjihgfedcba";
+        let extra = "abcdefghijklmnopabcdefghijklmnop";
+        let origins = allowed_origins(
+            [dev, store],
+            &[extra.into(), store.into(), format!(" {extra} ")],
+        )
+        .unwrap();
+        assert_eq!(
+            origins,
+            [
+                format!("chrome-extension://{dev}/"),
+                format!("chrome-extension://{store}/"),
+                format!("chrome-extension://{extra}/"),
+            ]
+        );
+        assert!(matches!(
+            allowed_origins([dev], &["not-an-id".into()]),
+            Err(InstallError::ExtensionId(id)) if id == "not-an-id"
+        ));
+    }
+
+    #[test]
+    fn manifest_allows_the_store_id_once_known() {
+        let home = tempfile::tempdir().unwrap();
+        let mut opts = options(home.path());
+        opts.extension_ids.clear();
+        let plan = plan(&opts).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&plan.manifest).unwrap();
+        let origins: Vec<&str> = manifest["allowed_origins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o.as_str().unwrap())
+            .collect();
+        assert_eq!(origins[0], extension_origin(DEV_EXTENSION_ID));
+        match STORE_EXTENSION_ID {
+            Some(store) => assert_eq!(
+                origins,
+                [extension_origin(DEV_EXTENSION_ID), extension_origin(store)]
+            ),
+            None => assert_eq!(origins, [extension_origin(DEV_EXTENSION_ID)]),
+        }
     }
 
     #[test]
@@ -342,6 +407,6 @@ mod tests {
         opts.extension_ids.clear();
         let plan = plan(&opts).unwrap();
         assert_eq!(plan.manifests[0].0, Browser::Chrome);
-        assert_eq!(plan.allowed_origins.len(), 1);
+        assert_eq!(plan.allowed_origins.len(), builtin_extension_ids().count());
     }
 }

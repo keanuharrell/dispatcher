@@ -9,7 +9,9 @@ use clap::{Args, ValueEnum};
 use dispatcher_browser::config::{add_extension_id, default_config_path};
 use dispatcher_browser::install::{self, Browser, InstallOptions, Os, default_wrapper_path};
 use dispatcher_browser::native_host::{self, NativeHostOptions};
-use dispatcher_browser::wire::{EXTENSION_ID, extension_id_of};
+use dispatcher_browser::wire::{
+    DEV_EXTENSION_ID, EXTENSION_IDS_ENV, STORE_EXTENSION_ID, extension_id_of,
+};
 use dispatcher_daemon::{LogTarget, init_logging};
 use tracing::level_filters::LevelFilter;
 
@@ -42,10 +44,17 @@ pub struct InstallArgs {
     /// (Chrome if none is found).
     #[arg(long = "browser", value_enum, value_name = "BROWSER")]
     pub browsers: Vec<BrowserArg>,
-    /// Also allow and trust this extension id (repeatable): a fork or a
-    /// build packed with another key. The published extension is always
-    /// allowed.
-    #[arg(long = "extension-id", value_name = "ID")]
+    /// Also allow and trust this extension id (repeatable, or
+    /// comma-separated in $DISPATCHER_EXTENSION_IDS): the Chrome Web Store
+    /// build before its id is built in, a fork, or a build packed with
+    /// another key. The development build (and the store build, once its id
+    /// is known) is always allowed.
+    #[arg(
+        long = "extension-id",
+        value_name = "ID",
+        env = EXTENSION_IDS_ENV,
+        value_delimiter = ','
+    )]
     pub extension_ids: Vec<String>,
     /// Print what would be written instead of writing it.
     #[arg(long)]
@@ -83,6 +92,16 @@ fn wrapper() -> anyhow::Result<PathBuf> {
         .ok_or_else(|| Exit::usage("no data directory for the native host").into())
 }
 
+/// `--extension-id` values (or `$DISPATCHER_EXTENSION_IDS`), trimmed, empty
+/// ones dropped.
+fn extension_ids(args: &InstallArgs) -> Vec<String> {
+    args.extension_ids
+        .iter()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
 pub fn install(global: &GlobalArgs, args: &InstallArgs) -> anyhow::Result<Code> {
     let exe = std::env::current_exe().context("cannot find the dispatch executable")?;
     let exe = crate::stable_exe::stabilize(&exe.canonicalize().unwrap_or(exe));
@@ -90,7 +109,7 @@ pub fn install(global: &GlobalArgs, args: &InstallArgs) -> anyhow::Result<Code> 
         home: home()?,
         os: os()?,
         browsers: args.browsers.iter().map(|b| Browser::from(*b)).collect(),
-        extension_ids: args.extension_ids.clone(),
+        extension_ids: extension_ids(args),
         dispatch_exe: exe,
         daemon_socket: global.socket_path()?,
         wrapper: wrapper()?,
@@ -107,10 +126,11 @@ pub fn install(global: &GlobalArgs, args: &InstallArgs) -> anyhow::Result<Code> 
     }
     install::install(&plan).map_err(|e| Exit::new(Code::FAILED, e.to_string()))?;
     // The daemon only trusts extension ids it knows.
-    if !args.extension_ids.is_empty() {
+    let extra = extension_ids(args);
+    if !extra.is_empty() {
         let config = default_config_path()
             .ok_or_else(|| Exit::usage("no config directory for browser.toml"))?;
-        for id in &args.extension_ids {
+        for id in &extra {
             add_extension_id(&config, id).map_err(|e| Exit::usage(e.to_string()))?;
         }
     }
@@ -119,11 +139,18 @@ pub fn install(global: &GlobalArgs, args: &InstallArgs) -> anyhow::Result<Code> 
         println!("{:<12} {}", browser.name(), path.display());
     }
     println!("allowed      {}", plan.allowed_origins.join(", "));
+    let store = match STORE_EXTENSION_ID {
+        Some(id) => format!("install Dispatcher from the Chrome Web Store (id {id})"),
+        None => "install Dispatcher from the Chrome Web Store, then rerun this with \
+                 --extension-id <its id from chrome://extensions>"
+            .to_owned(),
+    };
     eprintln!(
-        "\nnext:\n  1. build the extension: cd extension && pnpm install && pnpm build\n  \
-         2. load extension/dist in chrome://extensions (Developer mode, Load unpacked); its id is {EXTENSION_ID}\n  \
-         3. keep the daemon running: dispatch daemon start\n  \
-         4. dispatch browser status"
+        "\nnext:\n  1. {store};\n     \
+         or build it (cd extension && pnpm install && pnpm build) and load extension/dist in \
+         chrome://extensions (Developer mode, Load unpacked); its id is {DEV_EXTENSION_ID}\n  \
+         2. keep the daemon running: dispatch daemon start\n  \
+         3. dispatch browser status"
     );
     Ok(Code::OK)
 }

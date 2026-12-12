@@ -1907,10 +1907,17 @@ Unknown `type`s are ignored (additive changes don't bump the version).
   host only for origins in the host manifest's `allowed_origins`, and
   passes the real origin as `argv[1]`. The daemon then checks that the
   extension id in `hello` equals the origin the native host reported, and
-  that it is trusted: the published extension id
-  `iomjdcjlfinnfpgcgbhglkopkcahgiok` (pinned by the `key` in
-  `extension/manifest.json`, so an unpacked load gets it too) or one listed
-  in `browser.toml`'s `extension_ids`. The bridge socket is reachable only by
+  that it is trusted: a built-in id or one listed in `browser.toml`'s
+  `extension_ids`. The built-in ids (`builtin_extension_ids` in
+  `dispatcher-browser/src/wire.rs`) are the development id
+  `iomjdcjlfinnfpgcgbhglkopkcahgiok` (`DEV_EXTENSION_ID`, pinned by the
+  `key` in `extension/static/manifest.json`, so an unpacked load of
+  `extension/dist` gets it) and the Chrome Web Store id
+  (`STORE_EXTENSION_ID`). The store build has no `key` (the store refuses
+  one it didn't issue and assigns its own id at the first upload), so the
+  store id is `None` until then; setting it is a one-line change. Until
+  it is set, `dispatch browser install --extension-id ID` (or
+  `DISPATCHER_EXTENSION_IDS`) allows and trusts it. The bridge socket is reachable only by
   the same OS user, the same boundary as the daemon socket; a same-user
   process could impersonate the extension, but it could already drive the
   daemon as the CLI. There is no extra pairing code: it would add a step and
@@ -2117,7 +2124,11 @@ session starts or stops (M4), and when captures arrive (at most every
   | Brave | `BraveSoftware/Brave-Browser` | `BraveSoftware/Brave-Browser` |
   | Edge | `Microsoft Edge` | `microsoft-edge` |
 
-  with `allowed_origins` = the published id plus every `--extension-id`.
+  with `allowed_origins` = the built-in ids (the development id, then the
+  store id once known) plus every `--extension-id`. Without
+  `--extension-id`, the comma-separated `DISPATCHER_EXTENSION_IDS` is
+  used. Extra ids are also added to `browser.toml`'s `extension_ids`, so
+  the daemon trusts them.
 
 `dispatch browser uninstall` removes both. Windows (registry keys) is
 deferred with the Windows named pipe.
