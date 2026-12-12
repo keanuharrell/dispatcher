@@ -16,6 +16,8 @@ use assert_cmd::Command;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+const SOCKET: &str = "sock dir/d.sock";
+
 struct Sandbox {
     dir: TempDir,
 }
@@ -23,7 +25,8 @@ struct Sandbox {
 impl Sandbox {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        for sub in ["home", "bin", "project/.git"] {
+        // The socket's directory has a space: argv must survive it (Rex).
+        for sub in ["home", "bin", "project/.git", "sock dir"] {
             std::fs::create_dir_all(dir.path().join(sub)).unwrap();
         }
         Self { dir }
@@ -53,6 +56,22 @@ impl Sandbox {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// A fake program that writes each argument on its own line to
+    /// `<name>.argv`.
+    fn fake_argv(&self, name: &str) {
+        let path = self.path("bin").join(name);
+        let log = self.path(&format!("{name}.argv"));
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> '{}'; done\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     fn calls(&self) -> String {
         std::fs::read_to_string(self.path("calls.log")).unwrap_or_default()
     }
@@ -77,7 +96,7 @@ impl Sandbox {
             .env("DISPATCHER_SECRETS", "env")
             .env("DISPATCHER_MCP_CONFIG", self.path("mcp.toml"))
             .arg("--socket")
-            .arg(self.path("d.sock"))
+            .arg(self.path(SOCKET))
             .args(args)
             .timeout(Duration::from_secs(60));
         cmd
@@ -279,6 +298,62 @@ fn claude_code_uses_the_claude_cli_when_present() {
 }
 
 #[test]
+fn claude_code_http_writes_the_file_not_the_cli_argv() {
+    let sb = Sandbox::new();
+    sb.fake("claude");
+    // The token the daemon would have created.
+    sb.write("sock dir/mcp-token", "s3cret\n");
+    sb.dispatch(&[
+        "mcp",
+        "config",
+        "--client",
+        "claude-code",
+        "--http",
+        "--apply",
+        "--yes",
+    ])
+    .assert()
+    .success();
+    assert_eq!(
+        sb.calls(),
+        "",
+        "the token must not go on claude's command line"
+    );
+    let v: Value = serde_json::from_str(&sb.read("home/.claude.json")).unwrap();
+    assert_eq!(
+        v["mcpServers"]["dispatcher"]["headers"]["Authorization"],
+        "Bearer s3cret"
+    );
+    let mode = std::fs::metadata(sb.home().join(".claude.json"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn configs_are_written_through_symlinks() {
+    let sb = Sandbox::new();
+    sb.write("dotfiles/cursor-mcp.json", "{}\n");
+    std::fs::create_dir_all(sb.home().join(".cursor")).unwrap();
+    std::os::unix::fs::symlink(
+        sb.path("dotfiles/cursor-mcp.json"),
+        sb.home().join(".cursor/mcp.json"),
+    )
+    .unwrap();
+    sb.dispatch(&["mcp", "config", "--client", "cursor", "--apply", "--yes"])
+        .assert()
+        .success();
+    let link = std::fs::symlink_metadata(sb.home().join(".cursor/mcp.json")).unwrap();
+    assert!(link.file_type().is_symlink());
+    assert!(
+        sb.read("dotfiles/cursor-mcp.json")
+            .contains("\"dispatcher\"")
+    );
+}
+
+#[test]
 fn claude_code_without_its_cli_edits_the_json() {
     let sb = Sandbox::new();
     sb.write(
@@ -390,6 +465,34 @@ fn skills_are_installed_for_each_harness() {
         sb.project()
             .join(".claude/skills/dispatch/SKILL.md")
             .exists()
+    );
+
+    // A skill file dispatch didn't write is neither replaced nor removed.
+    sb.write(
+        "home/.agents/skills/dispatch/SKILL.md",
+        "---\nname: dispatch\ndescription: my own notes\n---\n\nMine.\n",
+    );
+    let out = sb
+        .dispatch(&["skill", "install", "--harness", "codex", "--yes"])
+        .assert()
+        .code(1);
+    assert!(stderr(&out).contains("--force"), "{}", stderr(&out));
+    sb.dispatch(&["skill", "uninstall", "--harness", "codex", "--yes"])
+        .assert()
+        .code(1);
+    // setup --yes doesn't force either.
+    sb.fake("codex");
+    sb.dispatch(&["setup", "--yes"]).assert().code(1);
+    assert!(
+        sb.read("home/.agents/skills/dispatch/SKILL.md")
+            .contains("Mine.")
+    );
+    sb.dispatch(&["skill", "install", "--harness", "codex", "--force", "--yes"])
+        .assert()
+        .success();
+    assert_eq!(
+        skill_body(&sb.read("home/.agents/skills/dispatch/SKILL.md")),
+        guide
     );
 
     // Uninstall removes the file and the emptied directory.
@@ -547,13 +650,13 @@ impl<'a> Daemon<'a> {
             .env("DISPATCHER_SECRETS", "env")
             .env("DISPATCHER_MCP_CONFIG", sb.path("mcp.toml"))
             .args(["--socket"])
-            .arg(sb.path("d.sock"))
+            .arg(sb.path(SOCKET))
             .args(["daemon", "run", "--idle-timeout", "never"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         let child = cmd.spawn().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while !sb.path("d.sock").exists() {
+        while !sb.path(SOCKET).exists() {
             assert!(std::time::Instant::now() < deadline, "daemon did not start");
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -572,7 +675,7 @@ impl Drop for Daemon<'_> {
 #[test]
 fn approvals_watch_rex_opens_a_split_beside_the_pane() {
     let sb = Sandbox::new();
-    sb.fake("rex");
+    sb.fake_argv("rex");
     let _daemon = Daemon::start(&sb);
     let out = sb
         .dispatch(&["approvals", "watch", "--rex"])
@@ -581,13 +684,29 @@ fn approvals_watch_rex_opens_a_split_beside_the_pane() {
         .assert()
         .success();
     assert!(stderr(&out).contains("Rex split"), "{}", stderr(&out));
-    let sock = sb.path("d.sock");
+    let argv = std::fs::read_to_string(sb.path("rex.argv")).unwrap();
+    let argv: Vec<&str> = argv.lines().collect();
+    let socket = sb.path(SOCKET).display().to_string();
+    let exe = exe();
     assert_eq!(
-        sb.calls(),
-        format!(
-            "rex split -s session:1 -b block:7 --split=right --label approvals --focus=false -- {} --socket {} approvals watch\n",
-            exe(),
-            sock.display()
-        )
+        argv,
+        [
+            "split",
+            "-s",
+            "session:1",
+            "-b",
+            "block:7",
+            "--split=right",
+            "--label",
+            "approvals",
+            "--focus=false",
+            "--shell=none",
+            "--",
+            exe.as_str(),
+            "--socket",
+            socket.as_str(),
+            "approvals",
+            "watch",
+        ]
     );
 }

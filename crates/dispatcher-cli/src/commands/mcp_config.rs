@@ -20,8 +20,8 @@ use serde_json::{Value, json};
 
 use crate::cli::GlobalArgs;
 use crate::commands::edit::{
-    Change, Confirm, JsonEdit, Plan, execute, json_get, json_upsert, read_optional, shell_quote,
-    toml_upsert,
+    Change, Confirm, JsonEdit, Plan, Transform, execute, json_get, json_upsert, read_optional,
+    shell_quote, toml_upsert,
 };
 use crate::commands::harness::HarnessEnv;
 use crate::exit::{Code, Exit};
@@ -407,40 +407,51 @@ pub fn plan_apply(
         }
     }
 
+    // The claude CLI takes headers on its command line, where other users
+    // can see them (`ps`): with --http (a token) the file is written instead.
     if client == McpClient::ClaudeCode
+        && let Transport::Stdio { .. } = transport
         && let Some(claude) = env.find_program("claude")
     {
         plan_claude_cli(&mut plan, &claude, transport, project, env, &path)?;
         return Ok(plan);
     }
 
-    let before = read_optional(&path)?;
-    let text = before.as_deref().unwrap_or("");
-    let after = match format {
+    let private = matches!(transport, Transport::Http { .. });
+    let shown = path.display().to_string();
+    let transform: Transform = match format {
         Format::Json(outer) => {
             let (entry, drop) = json_entry(client, transport);
-            match json_upsert(text, outer, SERVER_NAME, &entry, drop)
-                .map_err(|e| Exit::usage(format!("cannot edit {}: {e}", path.display())))?
-            {
-                JsonEdit::Unchanged => text.to_owned(),
-                JsonEdit::Changed(after) => after,
-            }
+            Box::new(move |before: Option<&str>| {
+                let text = before.unwrap_or("");
+                match json_upsert(text, outer, SERVER_NAME, &entry, drop)
+                    .map_err(|e| Exit::usage(format!("cannot edit {shown}: {e}")))?
+                {
+                    JsonEdit::Unchanged => Ok(text.to_owned()),
+                    JsonEdit::Changed(after) => Ok(after),
+                }
+            })
         }
         Format::Toml => {
             let (keys, drop) = toml_entry(client, transport);
-            toml_upsert(text, "mcp_servers", SERVER_NAME, &keys, &drop)
-                .map_err(|e| Exit::usage(format!("cannot edit {}: {e:#}", path.display())))?
+            Box::new(move |before: Option<&str>| {
+                Ok(toml_upsert(
+                    before.unwrap_or(""),
+                    "mcp_servers",
+                    SERVER_NAME,
+                    &keys,
+                    &drop,
+                )
+                .map_err(|e| Exit::usage(format!("cannot edit {shown}: {e:#}")))?)
+            })
         }
     };
-    if before.is_some() && after == text {
-        plan.up_to_date.push(format!(
-            "{} already has the {SERVER_NAME} server ({})",
-            label(client),
-            path.display()
-        ));
-    } else {
-        plan.write(path, before, after);
-    }
+    let up_to_date = format!(
+        "{} already has the {SERVER_NAME} server ({})",
+        label(client),
+        path.display()
+    );
+    plan.write(path, private, up_to_date, transform)?;
     Ok(plan)
 }
 
@@ -469,7 +480,8 @@ fn plan_claude_cli(
     // `claude mcp add --scope project` writes .mcp.json in its working
     // directory.
     let cwd = project.then(|| env.project.clone());
-    if existing.is_some() {
+    let mut failure_hint = None;
+    if let Some(old) = &existing {
         plan.changes.push(Change::Run {
             program: claude.to_path_buf(),
             args: ["mcp", "remove", "--scope", scope, SERVER_NAME]
@@ -477,12 +489,19 @@ fn plan_claude_cli(
                 .map(str::to_owned)
                 .collect(),
             cwd: cwd.clone(),
+            failure_hint: None,
         });
+        failure_hint = Some(format!(
+            "the previous {SERVER_NAME} entry was already removed; restore it with: \
+             claude mcp add-json --scope {scope} {SERVER_NAME} {}",
+            shell_quote(&old.to_string())
+        ));
     }
     plan.changes.push(Change::Run {
         program: claude.to_path_buf(),
         args: claude_add_args(transport, scope),
         cwd,
+        failure_hint,
     });
     plan.after
         .push("Claude Code picks it up in new sessions (`/mcp` shows it).".to_owned());

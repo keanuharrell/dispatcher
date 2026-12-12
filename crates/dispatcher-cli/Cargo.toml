@@ -47,6 +47,8 @@ serde_json = { workspace = true, features = ["raw_value"] }
 rpassword.workspace = true
 similar.workspace = true
 strsim.workspace = true
+# Exclusive, 0600 temp files for config writes (`commands/edit.rs`).
+tempfile.workspace = true
 toml_edit.workspace = true
 terminal_size.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }

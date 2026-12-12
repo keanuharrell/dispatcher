@@ -183,10 +183,58 @@ pub enum JsonEdit {
     Changed(String),
 }
 
+/// `text` without a leading byte-order mark, and the mark.
+fn split_bom(text: &str) -> (&'static str, &str) {
+    match text.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", text),
+    }
+}
+
+/// Edits `text` with `edit` on LF line endings and without a BOM, then puts
+/// back the BOM and CRLF endings if `text` had them.
+pub(crate) fn with_original_endings<E>(
+    text: &str,
+    edit: impl FnOnce(&str) -> Result<Option<String>, E>,
+) -> Result<Option<String>, E> {
+    let (bom, body) = split_bom(text);
+    let crlf = body.contains("\r\n");
+    let lf = if crlf {
+        body.replace("\r\n", "\n")
+    } else {
+        body.to_owned()
+    };
+    Ok(edit(&lf)?.map(|out| {
+        let out = if crlf {
+            out.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            out
+        };
+        format!("{bom}{out}")
+    }))
+}
+
 /// Sets `doc[outer][name] = value` in JSON or JSONC `text`, changing
 /// nothing else. An existing object value is merged: keys of `value`
-/// replace its keys, keys in `drop` are removed, other keys stay.
+/// replace its keys, keys in `drop` are removed, other keys stay. A BOM and
+/// CRLF line endings are kept.
 pub fn json_upsert(
+    text: &str,
+    outer: &str,
+    name: &str,
+    value: &Value,
+    drop: &[&str],
+) -> Result<JsonEdit, String> {
+    let out = with_original_endings(text, |lf| {
+        Ok::<_, String>(match json_upsert_lf(lf, outer, name, value, drop)? {
+            JsonEdit::Unchanged => None,
+            JsonEdit::Changed(out) => Some(out),
+        })
+    })?;
+    Ok(out.map_or(JsonEdit::Unchanged, JsonEdit::Changed))
+}
+
+fn json_upsert_lf(
     text: &str,
     outer: &str,
     name: &str,
@@ -228,7 +276,13 @@ pub fn json_upsert(
     match inner.iter().rev().find(|m| m.key == name) {
         Some(existing) => {
             let (start, end) = existing.value;
-            let current: Option<Value> = serde_json::from_str(&text[start..end]).ok();
+            // The entry may hold comments or trailing commas (JSONC); its
+            // keys must survive, so an entry we can't read is an error.
+            let current: Value =
+                serde_json::from_str(&strip_jsonc(&text[start..end])).map_err(|e| {
+                    format!("cannot read the existing `{name}` entry ({e}); fix or remove it")
+                })?;
+            let current = Some(current);
             let merged = match (&current, value) {
                 (Some(Value::Object(old)), Value::Object(new)) => {
                     let mut merged = old.clone();
@@ -292,19 +346,54 @@ fn insert_member(
             let at = last.value.1;
             out.insert_str(at, &format!(",\n{member_indent}{key}: {rendered}"));
         }
-        None => {
+        // Empty but for whitespace: lay it out. With comments inside,
+        // insert right after `{` so they stay.
+        None if text[open + 1..close].trim().is_empty() => {
             out.replace_range(
                 open + 1..close,
                 &format!("\n{member_indent}{key}: {rendered}\n{indent}"),
             );
         }
+        None => {
+            out.insert_str(open + 1, &format!("\n{member_indent}{key}: {rendered}"));
+        }
     }
     out
 }
 
-/// `doc[outer][name]`, if the text parses as plain JSON.
+/// `text` with JSONC comments and trailing commas removed (strings are
+/// kept as they are).
+fn strip_jsonc(text: &str) -> String {
+    let sc = Scanner { s: text.as_bytes() };
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        match sc.s[i] {
+            b'"' => {
+                let end = sc.string_end(i).unwrap_or(text.len());
+                out.push_str(&text[i..end]);
+                i = end;
+            }
+            b'/' if matches!(sc.s.get(i + 1), Some(b'/' | b'*')) => {
+                out.push(' ');
+                i = sc.ws(i);
+            }
+            b',' if matches!(sc.s.get(sc.ws(i + 1)), Some(b'}' | b']')) => i += 1,
+            _ => {
+                // Copy one UTF-8 character.
+                let len = text[i..].chars().next().map_or(1, char::len_utf8);
+                out.push_str(&text[i..i + len]);
+                i += len;
+            }
+        }
+    }
+    out
+}
+
+/// `doc[outer][name]`, if the text parses as JSON (a BOM, comments and
+/// trailing commas are allowed).
 pub fn json_get(text: &str, outer: &str, name: &str) -> Option<Value> {
-    let doc: Value = serde_json::from_str(text).ok()?;
+    let doc: Value = serde_json::from_str(&strip_jsonc(split_bom(text).1)).ok()?;
     doc.get(outer)?.get(name).cloned()
 }
 
@@ -317,6 +406,19 @@ pub fn json_get(text: &str, outer: &str, name: &str) -> Option<Value> {
 /// stay as they are. Returns the new text (equal to `text` if nothing
 /// changed).
 pub fn toml_upsert(
+    text: &str,
+    outer: &str,
+    name: &str,
+    entry: &[(&str, toml_edit::Value)],
+    drop: &[&str],
+) -> anyhow::Result<String> {
+    let out = with_original_endings(text, |lf| {
+        toml_upsert_lf(lf, outer, name, entry, drop).map(Some)
+    })?;
+    Ok(out.unwrap_or_default())
+}
+
+fn toml_upsert_lf(
     text: &str,
     outer: &str,
     name: &str,
@@ -344,13 +446,16 @@ pub fn toml_upsert(
         table.remove(key);
     }
     for (key, value) in entry {
-        let same = table
-            .get(key)
-            .and_then(Item::as_value)
-            .is_some_and(|old| old.to_string().trim() == value.to_string().trim());
-        if !same {
-            table.insert(key, Item::Value(value.clone()));
+        let old = table.get(key).and_then(Item::as_value);
+        if old.is_some_and(|old| toml_values_equal(old, value)) {
+            continue;
         }
+        let mut value = value.clone();
+        // Keep the old value's surroundings (a trailing `# comment`).
+        if let Some(old) = old {
+            *value.decor_mut() = old.decor().clone();
+        }
+        table.insert(key, Item::Value(value));
     }
     let out = doc.to_string();
     // A no-op keeps the text exactly (toml_edit may normalize whitespace).
@@ -360,27 +465,77 @@ pub fn toml_upsert(
     Ok(if unchanged { text.to_owned() } else { out })
 }
 
+/// Whether two TOML values are equal, ignoring formatting and comments.
+fn toml_values_equal(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
+    use toml_edit::Value as V;
+    match (a, b) {
+        (V::String(x), V::String(y)) => x.value() == y.value(),
+        (V::Integer(x), V::Integer(y)) => x.value() == y.value(),
+        (V::Float(x), V::Float(y)) => x.value() == y.value(),
+        (V::Boolean(x), V::Boolean(y)) => x.value() == y.value(),
+        (V::Datetime(x), V::Datetime(y)) => x.value() == y.value(),
+        (V::Array(x), V::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(a, b)| toml_values_equal(a, b))
+        }
+        (V::InlineTable(x), V::InlineTable(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| toml_values_equal(v, w)))
+        }
+        _ => false,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Plans: show, confirm, apply
 // ---------------------------------------------------------------------------
 
+/// A file's new content from its current content (`None`: no file). Run
+/// once to plan and again just before writing if the file changed since,
+/// so a concurrent edit (Claude Code rewrites `~/.claude.json` often) is
+/// kept, not reverted.
+pub type Transform = Box<dyn Fn(Option<&str>) -> anyhow::Result<String>>;
+
 /// One step of a plan.
-#[derive(Debug)]
 pub enum Change {
-    /// Write `after` to `path` (`before`: its current content, if any).
+    /// Write `after` (from `transform(before)`) to `path`.
     Write {
         path: PathBuf,
         before: Option<String>,
         after: String,
+        transform: Transform,
+        /// A new file gets mode 0600 (it holds a token).
+        private: bool,
     },
-    /// Delete `path` (and its directory, if that leaves it empty).
+    /// Delete `path` (and its directory, if that leaves it empty), if it
+    /// still holds `before`.
     Delete { path: PathBuf, before: String },
     /// Run a program (`claude mcp add ...`), in `cwd` if given.
     Run {
         program: PathBuf,
         args: Vec<String>,
         cwd: Option<PathBuf>,
+        /// Added to the error if the program fails.
+        failure_hint: Option<String>,
     },
+}
+
+impl std::fmt::Debug for Change {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Write { path, private, .. } => f
+                .debug_struct("Write")
+                .field("path", path)
+                .field("private", private)
+                .finish_non_exhaustive(),
+            Self::Delete { path, .. } => f.debug_struct("Delete").field("path", path).finish(),
+            Self::Run { program, args, .. } => f
+                .debug_struct("Run")
+                .field("program", program)
+                .field("args", args)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// What a command would do. Empty `changes` means up to date.
@@ -396,18 +551,29 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Adds writing `after` to `path`, unless the file already holds it.
-    pub fn write(&mut self, path: PathBuf, before: Option<String>, after: String) {
+    /// Adds writing `transform(current content)` to `path`, unless that is
+    /// what the file already holds (then `up_to_date` is printed).
+    pub fn write(
+        &mut self,
+        path: PathBuf,
+        private: bool,
+        up_to_date: impl Into<String>,
+        transform: Transform,
+    ) -> anyhow::Result<()> {
+        let before = read_optional(&path)?;
+        let after = transform(before.as_deref())?;
         if before.as_deref() == Some(after.as_str()) {
-            self.up_to_date
-                .push(format!("{} is up to date", path.display()));
+            self.up_to_date.push(up_to_date.into());
         } else {
             self.changes.push(Change::Write {
                 path,
                 before,
                 after,
+                transform,
+                private,
             });
         }
+        Ok(())
     }
 }
 
@@ -469,6 +635,31 @@ pub enum Confirm {
     Ask,
 }
 
+fn print_write(path: &Path, before: Option<&str>, after: &str) {
+    match before {
+        // A long new file (a skill) is named, not dumped.
+        None if after.lines().count() > NEW_FILE_LINES => println!(
+            "new file {} ({} lines)",
+            path.display(),
+            after.lines().count()
+        ),
+        _ => print!("{}", diff(path, before, after)),
+    }
+}
+
+/// Asks `question [y/N]` on stderr, reading one line (the stdin lock is
+/// held only for that line).
+fn ask(question: &str) -> anyhow::Result<bool> {
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    Ok(matches!(
+        line.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
 /// Prints the plan (diffs and commands on stdout, notes on stderr), asks
 /// unless `--yes`, and applies it. Without `--yes` and without a terminal
 /// it prints only and says how to apply (exit 0).
@@ -491,15 +682,8 @@ pub fn execute(plan: &Plan, confirm: Confirm) -> anyhow::Result<Code> {
                 path,
                 before,
                 after,
-            } => match before {
-                // A long new file (a skill) is named, not dumped.
-                None if after.lines().count() > NEW_FILE_LINES => println!(
-                    "new file {} ({} lines)",
-                    path.display(),
-                    after.lines().count()
-                ),
-                _ => print!("{}", diff(path, before.as_deref(), after)),
-            },
+                ..
+            } => print_write(path, before.as_deref(), after),
             Change::Delete { path, before } => print!("{}", diff_delete(path, before)),
             Change::Run { program, args, .. } => {
                 let line: Vec<String> = std::iter::once(program.display().to_string())
@@ -517,17 +701,13 @@ pub fn execute(plan: &Plan, confirm: Confirm) -> anyhow::Result<Code> {
             eprintln!("not applied (no terminal to confirm): re-run with --yes to apply");
             return Ok(Code::OK);
         }
-        eprint!("Apply? [y/N] ");
-        std::io::stderr().flush()?;
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line)?;
-        if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        if !ask("Apply?")? {
             eprintln!("not applied");
             return Ok(Code::OK);
         }
     }
     for change in &plan.changes {
-        apply(change)?;
+        apply(change, confirm)?;
     }
     for line in &plan.after {
         eprintln!("{line}");
@@ -535,13 +715,51 @@ pub fn execute(plan: &Plan, confirm: Confirm) -> anyhow::Result<Code> {
     Ok(Code::OK)
 }
 
-fn apply(change: &Change) -> anyhow::Result<()> {
+fn apply(change: &Change, confirm: Confirm) -> anyhow::Result<()> {
     match change {
-        Change::Write { path, after, .. } => {
-            write_atomic(path, after)?;
+        Change::Write {
+            path,
+            before,
+            after,
+            transform,
+            private,
+        } => {
+            // Re-read right before writing: the file may have changed while
+            // we waited for an answer.
+            let fresh = read_optional(path)?;
+            let content = if fresh == *before {
+                after.clone()
+            } else {
+                let replanned = transform(fresh.as_deref())?;
+                eprintln!("{} changed since it was read", path.display());
+                if fresh.as_deref() == Some(replanned.as_str()) {
+                    eprintln!("{} is now up to date", path.display());
+                    return Ok(());
+                }
+                if confirm == Confirm::Ask {
+                    print_write(path, fresh.as_deref(), &replanned);
+                    std::io::stdout().flush()?;
+                    if !ask("Apply this instead?")? {
+                        eprintln!("not applied: {}", path.display());
+                        return Ok(());
+                    }
+                }
+                replanned
+            };
+            write_file(path, &content, *private)?;
             eprintln!("wrote {}", path.display());
         }
-        Change::Delete { path, .. } => {
+        Change::Delete { path, before } => {
+            if read_optional(path)?.as_deref() != Some(before.as_str()) {
+                return Err(Exit::new(
+                    Code::FAILED,
+                    format!(
+                        "{} changed since it was read; not removed (re-run to see it)",
+                        path.display()
+                    ),
+                )
+                .into());
+            }
             std::fs::remove_file(path)
                 .with_context(|| format!("cannot remove {}", path.display()))?;
             if let Some(dir) = path.parent() {
@@ -550,7 +768,12 @@ fn apply(change: &Change) -> anyhow::Result<()> {
             }
             eprintln!("removed {}", path.display());
         }
-        Change::Run { program, args, cwd } => {
+        Change::Run {
+            program,
+            args,
+            cwd,
+            failure_hint,
+        } => {
             let mut command = Command::new(program);
             command.args(args);
             if let Some(cwd) = cwd {
@@ -560,42 +783,108 @@ fn apply(change: &Change) -> anyhow::Result<()> {
                 .status()
                 .with_context(|| format!("cannot run {}", program.display()))?;
             if !status.success() {
-                return Err(Exit::new(
-                    Code::FAILED,
-                    format!(
-                        "`{} {}` failed ({status})",
-                        program.display(),
-                        args.join(" ")
-                    ),
-                )
-                .into());
+                let mut message = format!(
+                    "`{} {}` failed ({status})",
+                    program.display(),
+                    args.join(" ")
+                );
+                if let Some(hint) = failure_hint {
+                    message.push_str("\n  ");
+                    message.push_str(hint);
+                }
+                return Err(Exit::new(Code::FAILED, message).into());
             }
         }
     }
     Ok(())
 }
 
-/// Writes through a temp file in the same directory and renames it over
-/// `path`, keeping an existing file's permissions.
-pub fn write_atomic(path: &Path, content: &str) -> anyhow::Result<()> {
-    let dir = path
+/// Writes `content` to `path` without breaking links:
+///
+/// - a symbolic link (stow, chezmoi, home-manager) is written through: the
+///   temp file goes next to the resolved target and is renamed onto it, so
+///   the link stays. A target we can't write (a read-only store) is an
+///   error, and the link is left as it is;
+/// - a file with several hard links is rewritten in place (not atomic, but
+///   the links keep sharing it);
+/// - otherwise a temp file (created exclusively, mode 0600) in the same
+///   directory gets the final mode (the old file's, 0600 for a new `private`
+///   file, else 0644), the content and an fsync, then replaces `path`.
+pub fn write_file(path: &Path, content: &str, private: bool) -> anyhow::Result<()> {
+    let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let target = if is_link {
+        std::fs::canonicalize(path).with_context(|| {
+            format!(
+                "{} is a symbolic link to a missing file; not replacing the link",
+                path.display()
+            )
+        })?
+    } else {
+        path.to_path_buf()
+    };
+    let link_note = || {
+        if is_link {
+            format!(
+                " (the target of the link {}; the link was left as is)",
+                path.display()
+            )
+        } else {
+            String::new()
+        }
+    };
+    let existing = std::fs::metadata(&target).ok();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if existing.as_ref().is_some_and(|m| m.nlink() > 1) {
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&target)
+                .with_context(|| format!("cannot write {}{}", target.display(), link_note()))?;
+            file.write_all(content.as_bytes())?;
+            file.sync_all()?;
+            return Ok(());
+        }
+    }
+
+    let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let tmp = dir.join(format!(".{file_name}.dispatch-{}", std::process::id()));
-    std::fs::write(&tmp, content).with_context(|| format!("cannot write {}", tmp.display()))?;
-    if let Ok(meta) = std::fs::metadata(path) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    if !is_link {
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
-    std::fs::rename(&tmp, path).with_context(|| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("cannot write {}", path.display())
-    })
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)
+        .with_context(|| format!("cannot write {}{}", target.display(), link_note()))?;
+    match &existing {
+        Some(meta) => std::fs::set_permissions(tmp.path(), meta.permissions())?,
+        None => set_new_file_mode(tmp.path(), private)?,
+    }
+    tmp.write_all(content.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&target).map_err(|e| {
+        anyhow::anyhow!(
+            "cannot write {}{}: {}",
+            target.display(),
+            link_note(),
+            e.error
+        )
+    })?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_new_file_mode(path: &Path, private: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if private { 0o600 } else { 0o644 };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_new_file_mode(_path: &Path, _private: bool) -> std::io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
@@ -754,10 +1043,280 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deep/conf.json");
-        write_atomic(&path, "1").unwrap();
+        write_file(&path, "1", false).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        write_atomic(&path, "2").unwrap();
+        write_file(&path, "2", false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn json_only_the_top_level_servers_change() {
+        // Claude Code keeps per-project servers under projects.<path>.
+        let text = r#"{
+  "projects": {
+    "/Users/me/app": {
+      "mcpServers": {
+        "dispatcher": { "command": "/project/one", "args": ["mcp"] }
+      }
+    }
+  },
+  "mcpServers": {}
+}
+"#;
+        let entry = json!({ "command": "/new", "args": ["mcp"] });
+        let out = changed(json_upsert(text, "mcpServers", "dispatcher", &entry, &[]).unwrap());
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["mcpServers"]["dispatcher"], entry);
+        assert_eq!(
+            v["projects"]["/Users/me/app"]["mcpServers"]["dispatcher"]["command"],
+            "/project/one"
+        );
+        assert!(out.starts_with(&text[..text.find("\n  \"mcpServers\": {}").unwrap()]));
+    }
+
+    #[test]
+    fn json_strings_with_brackets_quotes_and_slashes() {
+        let text = r#"{"a": "{ } [ ] \" // /* not a comment */", "mcpServers": {"x": {"url": "http://h/p?q={x}"}}, "z": "\\"}"#;
+        let entry = json!({ "command": "d" });
+        let out = changed(json_upsert(text, "mcpServers", "dispatcher", &entry, &[]).unwrap());
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["a"], "{ } [ ] \" // /* not a comment */");
+        assert_eq!(v["z"], "\\");
+        assert_eq!(v["mcpServers"]["x"]["url"], "http://h/p?q={x}");
+        assert_eq!(v["mcpServers"]["dispatcher"], entry);
+    }
+
+    #[test]
+    fn json_keeps_a_bom_and_crlf() {
+        let text = "\u{feff}{\r\n  \"a\": 1\r\n}\r\n";
+        let out = changed(
+            json_upsert(
+                text,
+                "mcpServers",
+                "dispatcher",
+                &json!({"command": "d"}),
+                &[],
+            )
+            .unwrap(),
+        );
+        assert!(
+            out.starts_with("\u{feff}{\r\n  \"a\": 1,\r\n  \"mcpServers\": {\r\n"),
+            "{out:?}"
+        );
+        assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
+        assert_eq!(
+            json_get(&out, "mcpServers", "dispatcher"),
+            Some(json!({"command": "d"}))
+        );
+        assert_eq!(
+            json_upsert(
+                &out,
+                "mcpServers",
+                "dispatcher",
+                &json!({"command": "d"}),
+                &[]
+            )
+            .unwrap(),
+            JsonEdit::Unchanged
+        );
+    }
+
+    #[test]
+    fn json_empty_object_with_a_comment_keeps_it() {
+        let text = "{\n  \"servers\": { // add servers here\n  }\n}\n";
+        let out = changed(
+            json_upsert(
+                text,
+                "servers",
+                "dispatcher",
+                &json!({"type": "stdio"}),
+                &[],
+            )
+            .unwrap(),
+        );
+        assert!(out.contains("// add servers here"), "{out}");
+        assert!(out.contains("\"dispatcher\""), "{out}");
+        assert_eq!(
+            json_get(&out, "servers", "dispatcher"),
+            Some(json!({"type": "stdio"}))
+        );
+    }
+
+    #[test]
+    fn jsonc_entries_keep_their_keys() {
+        let text = "{\n  \"servers\": {\n    \"dispatcher\": {\n      // my key\n      \"env\": { \"API_KEY\": \"k\", },\n      \"command\": \"/old\",\n    }\n  }\n}\n";
+        let out = changed(
+            json_upsert(
+                text,
+                "servers",
+                "dispatcher",
+                &json!({"command": "/new"}),
+                &[],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            json_get(&out, "servers", "dispatcher"),
+            Some(json!({"command": "/new", "env": {"API_KEY": "k"}}))
+        );
+        // An entry we can't read is refused, not replaced.
+        let broken = "{\"servers\": {\"dispatcher\": {\"command\": nope}}}";
+        let err = json_upsert(
+            broken,
+            "servers",
+            "dispatcher",
+            &json!({"command": "/new"}),
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.contains("existing `dispatcher` entry"), "{err}");
+    }
+
+    #[test]
+    fn toml_keeps_trailing_comments_and_crlf() {
+        let text = "[mcp_servers.dispatcher]\r\ncommand = \"/old\" # pinned\r\nargs = [ \"mcp\" ] # spaced\r\n";
+        let entry = [
+            ("command", toml_edit::Value::from("/new")),
+            (
+                "args",
+                toml_edit::Value::Array(["mcp"].into_iter().collect()),
+            ),
+        ];
+        let out = toml_upsert(text, "mcp_servers", "dispatcher", &entry, &[]).unwrap();
+        assert!(out.contains("command = \"/new\" # pinned\r\n"), "{out:?}");
+        // Same value, other spacing: untouched.
+        assert!(out.contains("args = [ \"mcp\" ] # spaced\r\n"), "{out:?}");
+        assert!(!out.replace("\r\n", "").contains('\n'), "{out:?}");
+    }
+
+    fn json_plan(path: &Path) -> Plan {
+        let mut plan = Plan::default();
+        plan.write(
+            path.to_path_buf(),
+            false,
+            "up to date",
+            Box::new(|before: Option<&str>| {
+                let text = before.unwrap_or("");
+                Ok(
+                    match json_upsert(
+                        text,
+                        "mcpServers",
+                        "dispatcher",
+                        &json!({"command": "d"}),
+                        &[],
+                    )
+                    .map_err(|e| anyhow::anyhow!(e))?
+                    {
+                        JsonEdit::Unchanged => text.to_owned(),
+                        JsonEdit::Changed(out) => out,
+                    },
+                )
+            }),
+        )
+        .unwrap();
+        plan
+    }
+
+    #[test]
+    fn a_file_changed_after_planning_is_replanned_not_reverted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude.json");
+        std::fs::write(&path, "{\n  \"numStartups\": 1\n}\n").unwrap();
+        let plan = json_plan(&path);
+        // Claude Code writes the file while we wait for an answer.
+        std::fs::write(&path, "{\n  \"numStartups\": 2,\n  \"tips\": true\n}\n").unwrap();
+        execute(&plan, Confirm::Yes).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["numStartups"], 2);
+        assert_eq!(v["tips"], true);
+        assert_eq!(v["mcpServers"]["dispatcher"]["command"], "d");
+    }
+
+    #[test]
+    fn a_deleted_file_that_changed_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        std::fs::write(&path, "ours").unwrap();
+        let plan = Plan {
+            changes: vec![Change::Delete {
+                path: path.clone(),
+                before: "ours".into(),
+            }],
+            ..Plan::default()
+        };
+        std::fs::write(&path, "edited").unwrap();
+        assert!(execute(&plan, Confirm::Yes).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "edited");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_go_through_symlinks_and_keep_hard_links() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let dotfiles = dir.path().join("dotfiles");
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        let real = dotfiles.join("mcp.json");
+        std::fs::write(&real, "{}").unwrap();
+        let link = dir.path().join("mcp.json");
+        symlink(&real, &link).unwrap();
+        write_file(&link, "{\"a\": 1}", false).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"a\": 1}");
+        // No temp files left next to either.
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
+
+        // A target we can't write: an error, and the link stays.
+        std::fs::set_permissions(&dotfiles, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = write_file(&link, "x", false).unwrap_err();
+        std::fs::set_permissions(&dotfiles, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            format!("{err:#}").contains("the link was left as is"),
+            "{err:#}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        // A dangling link is not replaced.
+        let dangling = dir.path().join("dangling.json");
+        symlink(dir.path().join("nowhere.json"), &dangling).unwrap();
+        assert!(write_file(&dangling, "x", false).is_err());
+        assert!(
+            std::fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        // Hard links keep sharing the file.
+        let a = dir.path().join("a.toml");
+        let b = dir.path().join("b.toml");
+        std::fs::write(&a, "1").unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        write_file(&a, "2", false).unwrap();
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "2");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_private_files_are_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token.json");
+        write_file(&path, "{}", true).unwrap();
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }

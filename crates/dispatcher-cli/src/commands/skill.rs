@@ -23,7 +23,9 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use crate::commands::edit::{Change, Confirm, Plan, execute, read_optional};
+use crate::commands::edit::{
+    Change, Confirm, Plan, Transform, execute, read_optional, with_original_endings,
+};
 use crate::commands::harness::{self, Harness, HarnessEnv};
 use crate::commands::help::AGENTS_GUIDE;
 use crate::exit::{Code, Exit};
@@ -76,6 +78,10 @@ pub struct InstallArgs {
     /// Don't ask. Without a terminal, nothing is written unless --yes.
     #[arg(short, long)]
     pub yes: bool,
+    /// Replace or remove a skill file dispatch didn't write (one without
+    /// the generated-by line).
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -104,9 +110,37 @@ impl SkillHarness {
     }
 }
 
-/// The skill file: frontmatter, then the agents guide.
+/// The frontmatter line that marks a skill file as ours: only files with it
+/// are replaced or removed (without `--force`). A YAML comment, so every
+/// harness's frontmatter parser ignores it.
+pub const GENERATED_MARK: &str = "# generated-by: dispatch skill install";
+
+/// The skill file: frontmatter (with [`GENERATED_MARK`]), then the agents
+/// guide.
 pub fn skill_md() -> String {
+    format!(
+        "---\nname: {SKILL_NAME}\ndescription: \"{SKILL_DESCRIPTION}\"\n{GENERATED_MARK} \
+         (edits are replaced; delete this line to keep yours)\n---\n\n{AGENTS_GUIDE}"
+    )
+}
+
+/// The first version, written before the mark existed.
+fn unmarked_skill_md() -> String {
     format!("---\nname: {SKILL_NAME}\ndescription: \"{SKILL_DESCRIPTION}\"\n---\n\n{AGENTS_GUIDE}")
+}
+
+/// Whether `text` is a skill file `dispatch skill install` wrote: the mark
+/// in its frontmatter, or exactly a version we generated.
+pub fn is_generated(text: &str) -> bool {
+    let text = text.replace("\r\n", "\n");
+    let frontmatter = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .map(|(fm, _)| fm);
+    frontmatter.is_some_and(|fm| {
+        fm.lines()
+            .any(|l| l.trim_start().starts_with(GENERATED_MARK))
+    }) || text == unmarked_skill_md()
 }
 
 /// The `AGENTS.md` section, between markers so it can be replaced.
@@ -123,29 +157,25 @@ pub fn agents_md_section() -> String {
 }
 
 /// `text` with the marked section replaced by `section` (or removed when
-/// `None`), or appended if there is none.
-pub fn splice_agents_md(text: &str, section: Option<&str>) -> String {
-    let start = text.find(AGENTS_MD_START);
-    let end = start.and_then(|s| text[s..].find(AGENTS_MD_END).map(|e| s + e));
-    match (start, end) {
-        (Some(s), Some(e)) => {
-            let mut after = e + AGENTS_MD_END.len();
-            if text[after..].starts_with('\n') {
-                after += 1;
-            }
-            let mut out = text[..s].to_owned();
-            match section {
-                Some(section) => out.push_str(section),
-                // Drop the blank line we put before the section.
-                None if out.ends_with("\n\n") => {
-                    out.pop();
-                }
-                None => {}
-            }
-            out.push_str(&text[after..]);
-            out
+/// `None`), or appended if there is none. Markers count only as whole
+/// lines; a start without an end (or several sections) is an error rather
+/// than a guess that could delete the user's text.
+pub fn splice_agents_md(text: &str, section: Option<&str>) -> Result<String, String> {
+    let mut starts = Vec::new();
+    let mut ends = Vec::new();
+    let mut offset = 0;
+    for (n, line) in text.split_inclusive('\n').enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with(AGENTS_MD_START) && trimmed.ends_with("-->") {
+            starts.push((n + 1, offset));
+        } else if trimmed == AGENTS_MD_END {
+            ends.push((n + 1, offset + line.len()));
         }
-        _ => match section {
+        offset += line.len();
+    }
+    let fix = "fix AGENTS.md by hand (or delete the dispatch section) and re-run";
+    match (starts.as_slice(), ends.as_slice()) {
+        ([], []) => Ok(match section {
             None => text.to_owned(),
             Some(section) if text.trim().is_empty() => section.to_owned(),
             Some(section) => {
@@ -154,7 +184,34 @@ pub fn splice_agents_md(text: &str, section: Option<&str>) -> String {
                 out.push_str(section);
                 out
             }
-        },
+        }),
+        ([(_, s)], [(_, e)]) if s < e => {
+            let mut out = text[..*s].to_owned();
+            match section {
+                Some(section) => out.push_str(section),
+                // Drop the blank line we put before the section.
+                None if out.ends_with("\n\n") => {
+                    out.pop();
+                }
+                None => {}
+            }
+            out.push_str(&text[*e..]);
+            Ok(out)
+        }
+        ([(line, _)], []) => Err(format!(
+            "the dispatch section starting on line {line} has no `{AGENTS_MD_END}` line: {fix}"
+        )),
+        ([], [(line, _)]) => Err(format!(
+            "line {line} ends a dispatch section that never starts: {fix}"
+        )),
+        ([_], [_]) => Err(format!(
+            "the dispatch section's end comes before its start: {fix}"
+        )),
+        _ => Err(format!(
+            "AGENTS.md has {} dispatch start and {} end markers: {fix}",
+            starts.len(),
+            ends.len()
+        )),
     }
 }
 
@@ -243,24 +300,57 @@ pub fn plan(args: &InstallArgs, env: &HarnessEnv, install: bool) -> anyhow::Resu
             continue;
         }
         seen.push(path.clone());
-        let before = read_optional(&path)?;
         let label = harness.harness().label();
+        let shown = path.display().to_string();
+        let nothing = format!("{label}: nothing to remove ({shown})");
         if args.agents_md {
-            let text = before.as_deref().unwrap_or("");
-            let after = splice_agents_md(text, install.then(agents_md_section).as_deref());
-            if before.is_none() && !install {
-                plan.up_to_date
-                    .push(format!("{label}: nothing to remove ({})", path.display()));
-            } else {
-                plan.write(path, before, after);
+            let section = install.then(agents_md_section);
+            if !install && read_optional(&path)?.is_none() {
+                plan.up_to_date.push(nothing);
+                continue;
             }
+            let transform: Transform = Box::new(move |before: Option<&str>| {
+                let out = with_original_endings(before.unwrap_or(""), |text| {
+                    splice_agents_md(text, section.as_deref()).map(Some)
+                })
+                .map_err(|e| Exit::new(Code::FAILED, format!("{shown}: {e}")))?;
+                Ok(out.unwrap_or_default())
+            });
+            let up_to_date = if install {
+                format!("{label}: {} is up to date", path.display())
+            } else {
+                nothing
+            };
+            plan.write(path, false, up_to_date, transform)?;
         } else if install {
-            plan.write(path, before, skill_md());
-        } else if let Some(before) = before {
+            let force = args.force;
+            let transform: Transform = Box::new(move |before: Option<&str>| match before {
+                Some(text) if !force && !is_generated(text) => Err(Exit::new(
+                    Code::FAILED,
+                    format!(
+                        "{shown} exists and wasn't written by dispatch (no `{GENERATED_MARK}` \
+                         line): not replacing it; --force replaces it"
+                    ),
+                )
+                .into()),
+                _ => Ok(skill_md()),
+            });
+            let up_to_date = format!("{label}: {} is up to date", path.display());
+            plan.write(path, false, up_to_date, transform)?;
+        } else if let Some(before) = read_optional(&path)? {
+            if !args.force && !is_generated(&before) {
+                return Err(Exit::new(
+                    Code::FAILED,
+                    format!(
+                        "{shown} wasn't written by dispatch (no `{GENERATED_MARK}` line): not \
+                         removing it; --force removes it"
+                    ),
+                )
+                .into());
+            }
             plan.changes.push(Change::Delete { path, before });
         } else {
-            plan.up_to_date
-                .push(format!("{label}: nothing to remove ({})", path.display()));
+            plan.up_to_date.push(nothing);
         }
     }
     if install && !plan.changes.is_empty() {
@@ -280,27 +370,48 @@ mod tests {
     #[test]
     fn the_skill_is_the_agents_guide_with_frontmatter() {
         let skill = skill_md();
-        let body = skill
-            .strip_prefix("---\nname: dispatch\ndescription: \"")
-            .and_then(|rest| rest.split_once("\"\n---\n\n"))
-            .map(|(desc, body)| {
-                assert!(!desc.contains('"'), "{desc}");
-                body
-            })
+        let (frontmatter, body) = skill
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.split_once("\n---\n\n"))
             .expect("frontmatter");
         assert_eq!(body, AGENTS_GUIDE);
-        assert!(SKILL_DESCRIPTION.len() < 1024);
+        let lines: Vec<&str> = frontmatter.lines().collect();
+        assert_eq!(lines[0], "name: dispatch");
+        let desc = lines[1]
+            .strip_prefix("description: \"")
+            .and_then(|d| d.strip_suffix('"'))
+            .unwrap();
+        assert!(!desc.contains('"') && desc.len() < 1024, "{desc}");
+        assert!(lines[2].starts_with(GENERATED_MARK), "{frontmatter}");
+    }
+
+    #[test]
+    fn only_generated_skills_count_as_ours() {
+        assert!(is_generated(&skill_md()));
+        assert!(is_generated(&skill_md().replace('\n', "\r\n")));
+        assert!(is_generated(&unmarked_skill_md()));
+        // An older generated file someone edited keeps the mark.
+        assert!(is_generated(
+            &skill_md().replace("Use `dispatch`", "Use it")
+        ));
+        assert!(!is_generated(
+            "---\nname: dispatch\ndescription: mine\n---\n\nMy notes\n"
+        ));
+        // The mark only counts inside the frontmatter.
+        assert!(!is_generated(&format!(
+            "---\nname: dispatch\n---\n\n{GENERATED_MARK}\n"
+        )));
     }
 
     #[test]
     fn agents_md_sections_are_appended_replaced_and_removed() {
         let section = agents_md_section();
         assert!(section.contains("## dispatch: HTTP requests for coding agents"));
-        let fresh = splice_agents_md("", Some(&section));
+        let fresh = splice_agents_md("", Some(&section)).unwrap();
         assert_eq!(fresh, section);
 
         let mine = "# My project\n\nRun tests with make.\n";
-        let added = splice_agents_md(mine, Some(&section));
+        let added = splice_agents_md(mine, Some(&section)).unwrap();
         assert_eq!(
             added,
             format!("# My project\n\nRun tests with make.\n\n{section}")
@@ -308,9 +419,33 @@ mod tests {
         // Re-installing replaces in place.
         let edited = added.replace("Use `dispatch`", "OLD TEXT");
         let tail = format!("{edited}\n## More\n");
-        let replaced = splice_agents_md(&tail, Some(&section));
+        let replaced = splice_agents_md(&tail, Some(&section)).unwrap();
         assert_eq!(replaced, format!("{added}\n## More\n"));
         // Removing leaves the user's text.
-        assert_eq!(splice_agents_md(&added, None), mine);
+        assert_eq!(splice_agents_md(&added, None).unwrap(), mine);
+    }
+
+    #[test]
+    fn broken_agents_md_markers_are_refused() {
+        let section = agents_md_section();
+        let start = section.lines().next().unwrap();
+        // A start marker without an end: installing or removing would
+        // otherwise take everything after it.
+        let orphan = format!("# Mine\n{start}\nkeep me\n## Also mine\n");
+        let err = splice_agents_md(&orphan, Some(&section)).unwrap_err();
+        assert!(err.contains("line 2") && err.contains("by hand"), "{err}");
+        assert!(splice_agents_md(&orphan, None).is_err());
+        // Two sections.
+        let twice = format!("{section}\n{section}");
+        assert!(splice_agents_md(&twice, Some(&section)).is_err());
+        // An end before the start.
+        let reversed = format!("{AGENTS_MD_END}\nx\n{start}\n");
+        assert!(splice_agents_md(&reversed, None).is_err());
+        // Markers inside a line are text, not markers.
+        let quoted = format!("Docs mention `{AGENTS_MD_END}` inline.\n");
+        assert_eq!(
+            splice_agents_md(&quoted, Some(&section)).unwrap(),
+            format!("{quoted}\n{section}")
+        );
     }
 }
