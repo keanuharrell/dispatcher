@@ -3183,7 +3183,7 @@
                     "type": "string"
                   },
                   "needs_repair": {
-                    "description": "The manifest is there but broken (unreadable, or pointing at a\nmissing wrapper or executable): install again to repair it.",
+                    "description": "The manifest is there but broken (unreadable, pointing at a missing\nwrapper or executable, or not allowing every trusted extension id):\ninstall again to repair it.",
                     "type": "boolean"
                   },
                   "problem": {
@@ -3218,8 +3218,15 @@
               ]
             },
             "extension_id": {
-              "description": "The published extension's id (always allowed).",
+              "description": "The Chrome Web Store extension's id (always allowed).",
               "type": "string"
+            },
+            "extension_ids": {
+              "description": "Every id the manifests must allow: the development and store ids,\nthen those trusted in `browser.toml`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "install_problem": {
               "description": "Why installing from here is refused (the app runs from its disk\nimage or a translocated copy).",
@@ -3266,6 +3273,7 @@
             "wrapper_socket",
             "dispatch_exe",
             "extension_id",
+            "extension_ids",
             "browsers"
           ],
           "type": "object"
@@ -3327,7 +3335,7 @@
                 "type": "string"
               },
               "needs_repair": {
-                "description": "The manifest is there but broken (unreadable, or pointing at a\nmissing wrapper or executable): install again to repair it.",
+                "description": "The manifest is there but broken (unreadable, pointing at a missing\nwrapper or executable, or not allowing every trusted extension id):\ninstall again to repair it.",
                 "type": "boolean"
               },
               "problem": {
@@ -3362,8 +3370,15 @@
           ]
         },
         "extension_id": {
-          "description": "The published extension's id (always allowed).",
+          "description": "The Chrome Web Store extension's id (always allowed).",
           "type": "string"
+        },
+        "extension_ids": {
+          "description": "Every id the manifests must allow: the development and store ids,\nthen those trusted in `browser.toml`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "install_problem": {
           "description": "Why installing from here is refused (the app runs from its disk\nimage or a translocated copy).",
@@ -3410,6 +3425,7 @@
         "wrapper_socket",
         "dispatch_exe",
         "extension_id",
+        "extension_ids",
         "browsers"
       ],
       "title": "HostStatusOutput",
@@ -3478,7 +3494,7 @@
                     "type": "string"
                   },
                   "needs_repair": {
-                    "description": "The manifest is there but broken (unreadable, or pointing at a\nmissing wrapper or executable): install again to repair it.",
+                    "description": "The manifest is there but broken (unreadable, pointing at a missing\nwrapper or executable, or not allowing every trusted extension id):\ninstall again to repair it.",
                     "type": "boolean"
                   },
                   "problem": {
@@ -3513,8 +3529,15 @@
               ]
             },
             "extension_id": {
-              "description": "The published extension's id (always allowed).",
+              "description": "The Chrome Web Store extension's id (always allowed).",
               "type": "string"
+            },
+            "extension_ids": {
+              "description": "Every id the manifests must allow: the development and store ids,\nthen those trusted in `browser.toml`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             },
             "install_problem": {
               "description": "Why installing from here is refused (the app runs from its disk\nimage or a translocated copy).",
@@ -3561,6 +3584,7 @@
             "wrapper_socket",
             "dispatch_exe",
             "extension_id",
+            "extension_ids",
             "browsers"
           ],
           "type": "object"

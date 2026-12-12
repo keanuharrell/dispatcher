@@ -103,8 +103,7 @@ pub struct InstallOptions {
     /// exists, else Chrome.
     pub browsers: Vec<Browser>,
     /// Extension ids allowed besides the built-in ones
-    /// ([`builtin_extension_ids`]: the development id, and the store id once
-    /// known).
+    /// ([`builtin_extension_ids`]: the development id and the store id).
     pub extension_ids: Vec<String>,
     /// The `dispatch` executable.
     pub dispatch_exe: PathBuf,
@@ -284,7 +283,6 @@ fn write(path: &Path, contents: &str, executable: bool) -> Result<(), InstallErr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{DEV_EXTENSION_ID, STORE_EXTENSION_ID};
 
     fn options(home: &Path) -> InstallOptions {
         InstallOptions {
@@ -353,26 +351,19 @@ mod tests {
     }
 
     #[test]
-    fn manifest_allows_the_store_id_once_known() {
+    fn manifest_allows_the_dev_and_store_ids() {
         let home = tempfile::tempdir().unwrap();
         let mut opts = options(home.path());
         opts.extension_ids.clear();
         let plan = plan(&opts).unwrap();
         let manifest: serde_json::Value = serde_json::from_str(&plan.manifest).unwrap();
-        let origins: Vec<&str> = manifest["allowed_origins"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|o| o.as_str().unwrap())
-            .collect();
-        assert_eq!(origins[0], extension_origin(DEV_EXTENSION_ID));
-        match STORE_EXTENSION_ID {
-            Some(store) => assert_eq!(
-                origins,
-                [extension_origin(DEV_EXTENSION_ID), extension_origin(store)]
-            ),
-            None => assert_eq!(origins, [extension_origin(DEV_EXTENSION_ID)]),
-        }
+        assert_eq!(
+            manifest["allowed_origins"],
+            json!([
+                "chrome-extension://iomjdcjlfinnfpgcgbhglkopkcahgiok/",
+                "chrome-extension://cjggagjjhddnbcmflnhbbcfefbmchclf/",
+            ])
+        );
     }
 
     #[test]
