@@ -7321,6 +7321,5 @@
       "path": "dispatch completions",
       "subcommands": []
     }
-  ],
-  "version": "0.1.0"
+  ]
 }

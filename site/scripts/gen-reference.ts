@@ -16,6 +16,9 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const GENERATED = join(ROOT, 'generated');
+// The released version. The export leaves it out so a version bump doesn't
+// change generated/; status.json is updated when a release ships.
+const STATUS = join(ROOT, 'src/data/status.json');
 const OUT = join(ROOT, 'src/content/docs/reference');
 const PUBLIC_SCHEMA = join(ROOT, 'public/schema');
 const SCHEMA_URL = 'https://dispatche.rs/schema';
@@ -81,7 +84,6 @@ interface CliCommand {
   after_help: string | null;
   args: CliArg[];
   subcommands: CliCommand[];
-  version?: string;
 }
 
 function readJson<T>(path: string): T {
@@ -550,7 +552,7 @@ function cliCommandPage(cmd: CliCommand, order: number): string {
   ].join('\n');
 }
 
-function cliRootPage(root: CliCommand): string {
+function cliRootPage(root: CliCommand, version: string): string {
   return [
     frontmatter({
       title: 'dispatch',
@@ -560,7 +562,7 @@ function cliRootPage(root: CliCommand): string {
     }),
     GENERATED_NOTE,
     '',
-    `${prose(root.about)}. This reference is for version ${root.version ?? 'unknown'}.`,
+    `${prose(root.about)}. This reference is for version ${version}.`,
     '',
     '```sh',
     usage(root),
@@ -631,6 +633,7 @@ function filePage(file: FileSchema, order: number): string {
 function main(): void {
   const actions = readJson<ActionSpec[]>(join(GENERATED, 'actions.json'));
   const cli = readJson<CliCommand>(join(GENERATED, 'cli.json'));
+  const { version } = readJson<{ version: string }>(STATUS);
   const schemaFiles = readdirSync(join(GENERATED, 'schemas'))
     .filter((f) => f.endsWith('.json'))
     .sort();
@@ -647,7 +650,7 @@ function main(): void {
     write(join(OUT, 'actions', namespace ?? 'misc', `${rest.join('-') || 'index'}.md`), actionPage(spec, i));
   });
 
-  write(join(OUT, 'cli', 'dispatch.md'), cliRootPage(cli));
+  write(join(OUT, 'cli', 'dispatch.md'), cliRootPage(cli, version));
   cli.subcommands.forEach((cmd, i) => {
     write(join(OUT, 'cli', `${cmd.name}.md`), cliCommandPage(cmd, i + 1));
   });

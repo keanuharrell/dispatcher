@@ -146,14 +146,11 @@ fn schemas() -> Vec<(&'static str, Value)> {
 }
 
 /// The clap command tree. Not built, so global flags appear once, on the
-/// root, and clap's own `--help`/`--version` are left out.
+/// root, and clap's own `--help`/`--version` are left out. The crate version
+/// is left out too, so a release bump doesn't change the committed export
+/// (the site takes the version from site/src/data/status.json).
 fn cli() -> Value {
-    let root = Cli::command();
-    let mut value = command(&root, &[]);
-    if let Value::Object(object) = &mut value {
-        object.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
-    }
-    value
+    command(&Cli::command(), &[])
 }
 
 fn command(cmd: &clap::Command, parents: &[&str]) -> Value {
