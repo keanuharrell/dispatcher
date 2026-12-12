@@ -206,6 +206,21 @@ pub(crate) async fn execute<E: Engine>(
             }
         }
 
+        // A 307/308 re-sends the body; one carrying a secret doesn't go to
+        // another origin: stop here and return the redirect.
+        let keeps_body = !matches!(
+            status,
+            StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER
+        );
+        if keeps_body
+            && !same_origin(&url, &next)
+            && body
+                .as_ref()
+                .is_some_and(|b| carries_secret(&secrets, b.as_ref()))
+        {
+            break response;
+        }
+
         if redirects.len() >= MAX_REDIRECTS {
             return Err(TransportError::new(
                 TransportErrorKind::TooManyRedirects,
@@ -248,10 +263,7 @@ pub(crate) async fn execute<E: Engine>(
             // Any other header carrying a secret stays with its origin too.
             let leaking: Vec<_> = headers
                 .iter()
-                .filter(|(_, value)| {
-                    let text = String::from_utf8_lossy(value.as_bytes());
-                    dispatcher_core::mask::redact_message(&secrets, &text) != text
-                })
+                .filter(|(_, value)| carries_secret(&secrets, value.as_bytes()))
                 .map(|(name, _)| name.clone())
                 .collect();
             for name in leaking {
@@ -378,6 +390,12 @@ fn is_followed_redirect(status: StatusCode) -> bool {
             | StatusCode::TEMPORARY_REDIRECT
             | StatusCode::PERMANENT_REDIRECT
     )
+}
+
+/// Whether `bytes` contain one of `secrets`, raw or encoded.
+fn carries_secret(secrets: &[String], bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    dispatcher_core::mask::redact_message(secrets, &text) != text
 }
 
 fn same_origin(a: &Url, b: &Url) -> bool {

@@ -311,6 +311,37 @@ macro_rules! transport_suite {
         }
 
         #[tokio::test]
+        async fn bodies_with_secrets_dont_follow_307_cross_origin() {
+            let a = MockServer::start().await;
+            let b = MockServer::start().await;
+            redirect(&a, 307, "/cross", &format!("{}/land", b.uri())).await;
+            redirect(&a, 307, "/same", "/same-land").await;
+            ok(&b, 200, "/land").await;
+            ok(&a, 200, "/same-land").await;
+            let secret_body = |p: &str| {
+                let mut r = with_body(
+                    req("POST", format!("{}{p}", a.uri())),
+                    "application/json",
+                    b"{\"token\":\"secret-value-123\"}",
+                );
+                r.secret_values = vec!["secret-value-123".into()];
+                r
+            };
+            let res = send(secret_body("/cross")).await.unwrap();
+            assert_eq!(res.status, 307);
+            assert!(requests_to(&b, "/land").await.is_empty());
+            // Same origin: followed.
+            assert_eq!(send(secret_body("/same")).await.unwrap().status, 200);
+            // No secret in the body: followed cross-origin.
+            let r = with_body(
+                req("POST", format!("{}/cross", a.uri())),
+                "text/plain",
+                b"hello",
+            );
+            assert_eq!(send(r).await.unwrap().status, 200);
+        }
+
+        #[tokio::test]
         async fn redirect_guard_stops_at_another_host() {
             let a = MockServer::start().await;
             let b = MockServer::start().await;
