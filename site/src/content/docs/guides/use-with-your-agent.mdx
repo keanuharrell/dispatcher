@@ -166,16 +166,23 @@ consent with `*.allow`, installing the native host) are never listed.
 
 ## Approvals from a terminal
 
-An agent can read freely, but every write and network send waits for you. If the desktop app
-isn't open, answer from a terminal:
+An agent can read freely and send any request to your machine (`localhost`). It can also
+read (GET, HEAD, OPTIONS) from private networks (`10.x`, `192.168.x`, ...), `*.local` and
+`*.test` hosts, and from environments named `local`, `dev` or `test`. Everything else waits
+for you, with a prompt that leads with the host it will contact and says what: the method, the
+path (secrets shown as `{{token}}`), the environment, and the rule that asked.
+"Allow for session" covers only that host and environment, for reads or for writes. If the
+desktop app isn't open, answer from a terminal:
 
 ```sh
 dispatch approvals watch    # prompts for each request: [y]es once / [s]ession / [n]o
 dispatch approvals          # list pending; allow <id> [--session] | deny <id>
 ```
 
-Approvals live in the daemon, which `dispatch mcp` starts. A request nobody answers is denied
-after 10 minutes, and the agent's tool result says to run `dispatch approvals watch`.
+Approvals live in the daemon, which `dispatch mcp` starts. When no app window or
+`dispatch approvals watch` is connected, a request is denied after 5 seconds, and the agent's
+tool result says to open the app or run `dispatch approvals watch`. With
+someone watching, an unanswered request is denied after 10 minutes.
 
 <Tabs>
   <TabItem label="Rex">
@@ -195,7 +202,49 @@ after 10 minutes, and the agent's tool result says to run `dispatch approvals wa
   </TabItem>
 </Tabs>
 
+## Approval rules
+
+Rules decide what is allowed, asked or denied, by caller, action, host, environment and HTTP
+method. The first matching rule wins; your rules come before the defaults.
+
+```sh
+dispatch approvals rules                                    # every rule, in order
+dispatch approvals rules add allow --host '*.staging.example.com' --method read
+dispatch approvals rules add ask --env 'prod*' --ask-every-time --note production
+dispatch approvals rules test request.send '{{base_url}}/users' -X POST --env prod
+dispatch approvals rules rm allow-staging-example-com
+```
+
+`rules test` shows the decision, the request as the policy sees it, and why each rule did or
+didn't match. Rules live in `policy.toml` in your config directory and apply as soon as the
+file changes:
+
+```toml
+[[rule]]
+id = "prod-writes"
+env = ["prod", "production"]
+method = "write"              # or read, or a list of methods
+decision = "ask"              # allow | ask | deny
+allow_session = false         # ask every time
+
+[[rule]]
+host = ["*.staging.example.com", "10.20.0.0/16"]
+decision = "allow"
+```
+
+A workspace can commit a `dispatcher.policy.toml` next to its `dispatcher.toml`, shared with
+your team. Its rules can only make decisions stricter (the first match within that file
+counts, then the stricter of it and your rules wins). It applies to the workspace's requests
+and to inline requests that name the workspace.
+
+An environment rule that allows only vouches for hosts defined in that environment's own
+`[vars]` (like its `base_url`): an agent can't send to another host by claiming
+`env = "dev"`, and a URL typed into a request file doesn't count. Redirects to another host are
+followed only if the rules would allow a request there.
+
 <Aside>
-Rules in `policy.toml` can allow trusted actions up front. Agents and MCP clients can never
-answer approvals or write stored secrets.
+Agents and MCP clients can never answer approvals, change approval rules or write stored
+secrets through Dispatcher. An agent that can run shell commands as you can still run
+`dispatch` or edit `policy.toml` itself. A rule's `caller` is a name the client declares,
+not proof of who it is.
 </Aside>

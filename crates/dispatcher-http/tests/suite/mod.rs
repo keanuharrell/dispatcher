@@ -29,6 +29,7 @@ pub fn req_in(mode: SendMode, m: &str, url: impl Into<String>) -> PreparedReques
         mode,
         profile: None,
         secret_values: Vec::new(),
+        redirect_guard: None,
     }
 }
 
@@ -292,6 +293,81 @@ macro_rules! transport_suite {
             let cross = &requests_to(&b, "/land").await[0];
             assert!(cross.headers.get("authorization").is_none());
             assert_eq!(cross.headers.get("x-keep").unwrap(), "yes");
+        }
+
+        #[tokio::test]
+        async fn secret_headers_stay_with_their_origin() {
+            let a = MockServer::start().await;
+            let b = MockServer::start().await;
+            redirect(&a, 307, "/cross", &format!("{}/land", b.uri())).await;
+            ok(&b, 200, "/land").await;
+            let mut r = req("GET", format!("{}/cross", a.uri()));
+            r.headers = vec![h("X-Api-Key", "k-secret-value-123"), h("X-Keep", "yes")];
+            r.secret_values = vec!["secret-value-123".into()];
+            assert_eq!(send(r).await.unwrap().status, 200);
+            let cross = &requests_to(&b, "/land").await[0];
+            assert!(cross.headers.get("x-api-key").is_none());
+            assert_eq!(cross.headers.get("x-keep").unwrap(), "yes");
+        }
+
+        #[tokio::test]
+        async fn bodies_with_secrets_dont_follow_307_cross_origin() {
+            let a = MockServer::start().await;
+            let b = MockServer::start().await;
+            redirect(&a, 307, "/cross", &format!("{}/land", b.uri())).await;
+            redirect(&a, 307, "/same", "/same-land").await;
+            ok(&b, 200, "/land").await;
+            ok(&a, 200, "/same-land").await;
+            let secret_body = |p: &str| {
+                let mut r = with_body(
+                    req("POST", format!("{}{p}", a.uri())),
+                    "application/json",
+                    b"{\"token\":\"secret-value-123\"}",
+                );
+                r.secret_values = vec!["secret-value-123".into()];
+                r
+            };
+            let res = send(secret_body("/cross")).await.unwrap();
+            assert_eq!(res.status, 307);
+            assert!(requests_to(&b, "/land").await.is_empty());
+            // Same origin: followed.
+            assert_eq!(send(secret_body("/same")).await.unwrap().status, 200);
+            // No secret in the body: followed cross-origin.
+            let r = with_body(
+                req("POST", format!("{}/cross", a.uri())),
+                "text/plain",
+                b"hello",
+            );
+            assert_eq!(send(r).await.unwrap().status, 200);
+        }
+
+        #[tokio::test]
+        async fn redirect_guard_stops_at_another_host() {
+            let a = MockServer::start().await;
+            let b = MockServer::start().await;
+            // Another host name for b (both listen on 127.0.0.1).
+            let other = format!("http://localhost:{}/land", b.address().port());
+            redirect(&a, 302, "/go", &other).await;
+            ok(&b, 200, "/land").await;
+
+            let mut r = req("GET", format!("{}/go", a.uri()));
+            r.redirect_guard = Some(dispatcher_core::transport::RedirectGuard::new(|_, url| {
+                if url.starts_with("http://localhost:") {
+                    Err("needs approval".into())
+                } else {
+                    Ok(())
+                }
+            }));
+            let res = send(r).await.unwrap();
+            assert_eq!(res.status, 302);
+            assert!(res.redirects.is_empty());
+            assert!(requests_to(&b, "/land").await.is_empty());
+
+            let mut r = req("GET", format!("{}/go", a.uri()));
+            r.redirect_guard = Some(dispatcher_core::transport::RedirectGuard::new(
+                |_, _| Ok(()),
+            ));
+            assert_eq!(send(r).await.unwrap().status, 200);
         }
 
         #[tokio::test]

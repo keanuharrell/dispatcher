@@ -674,3 +674,51 @@ fn interactive_approvals_expire_on_the_host_timer() {
     assert!(started.elapsed() < TIMEOUT);
     assert!(host.approvals().unwrap().pending().is_empty());
 }
+
+/// An agent's redirect to a host the policy doesn't allow is not followed:
+/// the 3xx comes back instead. The user's own sends follow it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_dont_follow_redirects_the_policy_would_ask_about() {
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let a = MockServer::start().await;
+    let b = MockServer::start().await;
+    let other = format!("http://localhost:{}/land", b.address().port());
+    Mock::given(path("/go"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", other.as_str()))
+        .mount(&a)
+        .await;
+    Mock::given(path("/land"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&b)
+        .await;
+    // 127.0.0.1 is allowed (loopback); `localhost` asks.
+    let policy = InteractivePolicy::from_toml(
+        "[[rule]]\nid = \"named\"\nhost = \"localhost\"\ndecision = \"ask\"\n",
+    )
+    .unwrap();
+    let host = Host::builder()
+        .memory_secrets()
+        .with_handle(tokio::runtime::Handle::current())
+        .policy(policy)
+        .build()
+        .unwrap();
+    let send = |caller: Caller| {
+        host.invoke(Invocation::new(
+            "request.send",
+            json!({ "request": { "url": format!("{}/go", a.uri()) } }),
+            caller,
+        ))
+    };
+    let out = send(Caller::Mcp {
+        client: "claude".into(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(out["status"], 302);
+    assert_eq!(out["redirects"], 0);
+    assert!(b.received_requests().await.unwrap().is_empty());
+    let out = send(caller()).await.unwrap();
+    assert_eq!(out["status"], 200);
+}

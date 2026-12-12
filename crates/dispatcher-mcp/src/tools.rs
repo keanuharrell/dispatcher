@@ -42,9 +42,15 @@ use serde_json::Value;
 pub const EXCLUDED_PREFIXES: &[&str] = &["approval.", "agent.", "secret."];
 
 /// Actions denied to every agent and MCP client by the policy (the browser
-/// module's user-only consent actions), so never listed. Besides these,
-/// every `*.allow` action is a consent only the user may give.
-pub const USER_ONLY_ACTIONS: &[&str] = &["browser.host.install", "browser.host.uninstall"];
+/// module's user-only consent actions, and changing the approval rules), so
+/// never listed. Besides these, every `*.allow` action is a consent only the
+/// user may give. `policy.rules` and `policy.test` are reads, in `extra`.
+pub const USER_ONLY_ACTIONS: &[&str] = &[
+    "browser.host.install",
+    "browser.host.uninstall",
+    "policy.add",
+    "policy.remove",
+];
 
 /// Whether an action can never succeed for an MCP client, so is never
 /// offered: [`EXCLUDED_PREFIXES`], [`USER_ONLY_ACTIONS`] and `*.allow`.
@@ -484,6 +490,14 @@ mod tests {
         assert!(never_offered("agent.run"));
         assert!(never_offered("secret.set"));
         assert!(never_offered("secret.delete"));
+        // Changing the approval rules is the user's; reading and testing
+        // them is an extra.
+        assert!(never_offered("policy.add"));
+        assert!(never_offered("policy.remove"));
+        assert!(!never_offered("policy.rules"));
+        assert!(!never_offered("policy.test"));
+        assert_eq!(ToolGroup::of("policy.rules"), ToolGroup::Extra);
+        assert_eq!(ToolGroup::of("policy.test"), ToolGroup::Extra);
         assert!(never_offered("browser.cookies.allow"));
         assert!(never_offered("browser.agents.allow"));
         assert!(never_offered("browser.host.install"));

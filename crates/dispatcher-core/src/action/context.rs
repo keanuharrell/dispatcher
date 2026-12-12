@@ -14,6 +14,7 @@ use super::error::ActionError;
 use super::id::ActionId;
 use super::jobs::{JobId, LogLevel, ProgressUpdate};
 use crate::events::{Event, EventBus};
+use crate::policy::{RequestTarget, TargetCheck};
 use crate::secrets::{CallerSecretEnv, SecretStore};
 
 /// Who is invoking an action. Recorded in events and the audit log, and the
@@ -156,6 +157,8 @@ pub struct ActionContext {
     events: EventBus,
     cancel: CancellationToken,
     job: Option<JobId>,
+    /// The request the approval policy decided on (`request.send`).
+    policy_check: Arc<TargetCheck>,
     secret_env: Option<CallerSecretEnv>,
 }
 
@@ -175,8 +178,27 @@ impl ActionContext {
             events,
             cancel,
             job,
+            policy_check: Arc::new(TargetCheck::NotApplicable),
             secret_env: None,
         }
+    }
+
+    pub(crate) fn with_policy_check(mut self, check: TargetCheck) -> Self {
+        self.policy_check = Arc::new(check);
+        self
+    }
+
+    /// What the approval policy found out about the request this
+    /// invocation sends.
+    pub fn policy_check(&self) -> &TargetCheck {
+        &self.policy_check
+    }
+
+    /// The resolved request the approval policy evaluated (and a human may
+    /// have approved) for this invocation, if it sends one. `request.send`
+    /// compares it with what it is about to send.
+    pub fn policy_target(&self) -> Option<&RequestTarget> {
+        self.policy_check.target()
     }
 
     pub(crate) fn with_secret_env(mut self, env: Option<CallerSecretEnv>) -> Self {

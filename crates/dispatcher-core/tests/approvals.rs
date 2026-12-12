@@ -511,7 +511,7 @@ fn spec(id: &str, side_effect: SideEffect) -> ActionSpec {
 fn decide(policy: &InteractivePolicy, caller: &Caller, id: &str, effect: SideEffect) -> char {
     match policy.check(caller, &spec(id, effect), &json!({})) {
         Decision::Allow => 'a',
-        Decision::Ask(_) | Decision::AskScoped { .. } => '?',
+        Decision::Ask(_) | Decision::AskScoped { .. } | Decision::AskWith(_) => '?',
         Decision::Deny(_) => 'd',
     }
 }
@@ -604,7 +604,7 @@ fn policy_file_errors() {
     let bad_caller = "[[rule]]\ncaller = \"ui\"\naction = \"*\"\ndecision = \"allow\"\n";
     assert!(matches!(
         InteractivePolicy::from_toml(bad_caller),
-        Err(PolicyFileError::InvalidCaller { index: 0, .. })
+        Err(PolicyFileError::Rule { position: 1, .. })
     ));
     let bad_decision = "[[rule]]\ncaller = \"*\"\naction = \"*\"\ndecision = \"maybe\"\n";
     assert!(matches!(
@@ -615,19 +615,13 @@ fn policy_file_errors() {
         InteractivePolicy::from_toml(
             "[[rule]]\ncaller = \"mcp:\"\naction = \"*\"\ndecision = \"ask\"\n"
         ),
-        Err(PolicyFileError::InvalidCaller { .. })
+        Err(PolicyFileError::Rule { .. })
     ));
-    assert_eq!(
-        InteractivePolicy::from_toml("").unwrap(),
-        InteractivePolicy::new()
-    );
+    assert!(InteractivePolicy::from_toml("").unwrap().rules().is_empty());
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("policy.toml");
-    assert_eq!(
-        InteractivePolicy::load(&path).unwrap(),
-        InteractivePolicy::new()
-    );
+    assert!(InteractivePolicy::load(&path).unwrap().rules().is_empty());
     std::fs::write(
         &path,
         "[[rule]]\ncaller = \"agent\"\naction = \"request.send\"\ndecision = \"allow\"\n",

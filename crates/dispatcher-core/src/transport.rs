@@ -50,6 +50,44 @@ pub struct PreparedRequest {
     /// Secret values that went into this request. Anything shown to a user,
     /// log or agent must mask them; see [`PreparedRequest::redact`].
     pub secret_values: Vec<String>,
+    /// Asked before following a redirect to another host; `Err` stops
+    /// there and returns the redirect response. `request.send` sets it for
+    /// agents and MCP clients, so a redirect can't take a request somewhere
+    /// the approval policy wouldn't let it go.
+    pub redirect_guard: Option<RedirectGuard>,
+}
+
+/// Decides whether a redirect may be followed: called with the next hop's
+/// method and URL, `Err(reason)` to stop.
+#[derive(Clone)]
+pub struct RedirectGuard(Arc<RedirectCheck>);
+
+/// `(method, url) -> Ok(()) | Err(reason)`.
+type RedirectCheck = dyn Fn(&str, &str) -> Result<(), String> + Send + Sync;
+
+impl RedirectGuard {
+    pub fn new(check: impl Fn(&str, &str) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(check))
+    }
+
+    /// Whether a hop to `url` with `method` may be followed.
+    pub fn check(&self, method: &str, url: &str) -> Result<(), String> {
+        (self.0)(method, url)
+    }
+}
+
+impl PartialEq for RedirectGuard {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for RedirectGuard {}
+
+impl fmt::Debug for RedirectGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RedirectGuard")
+    }
 }
 
 impl PreparedRequest {
@@ -355,6 +393,7 @@ mod tests {
             mode: SendMode::Direct,
             profile: None,
             secret_values: vec!["s3cret".into()],
+            redirect_guard: None,
         };
         let dbg = format!("{req:?}");
         assert!(!dbg.contains("s3cret"), "{dbg}");

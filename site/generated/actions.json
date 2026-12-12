@@ -309,6 +309,89 @@
                   }
                 ]
               },
+              "context": {
+                "description": "The deciding rule and the resolved request.",
+                "properties": {
+                  "reason": {
+                    "description": "Why, in words.",
+                    "type": "string"
+                  },
+                  "request": {
+                    "description": "What would be sent, for `request.send`.",
+                    "properties": {
+                      "environment": {
+                        "description": "The environment key the request is sent in.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "host": {
+                        "description": "The host the HTTP client will contact, lowercase; `None` when it\nisn't known before sending (it comes from a secret or an undefined\nvariable, or the URL is malformed or ambiguous).",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "host_from_caller": {
+                        "description": "Some part of the scheme or authority came from the caller (an inline\nURL, `vars` or `overrides.url`), even when the host is unknown.",
+                        "type": "boolean"
+                      },
+                      "host_from_environment": {
+                        "description": "The host is known and every byte of it came from the environment's\nown `[vars]` (e.g. its `base_url`), nothing from the caller: the only\ncase where an environment `allow` rule vouches for it.",
+                        "type": "boolean"
+                      },
+                      "method": {
+                        "description": "The HTTP method, uppercase.",
+                        "type": "string"
+                      },
+                      "path": {
+                        "description": "Path and query of [`url`](Self::url), for prompts that lead with the\nhost (`to api.example.com: POST /users`).",
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "The URL for display: scheme, host and port (no user info), path and\nquery. Plain variables resolved, secrets and unresolved variables as\n`{{name}}`, credential-like query values as `••••`, control and\nbidirectional characters escaped, at most 300 characters.",
+                        "type": "string"
+                      },
+                      "workspace": {
+                        "description": "The workspace's display name.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "workspace_id": {
+                        "description": "The workspace's id (session grants are per workspace).",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "method",
+                      "url",
+                      "path"
+                    ],
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "rule": {
+                    "description": "The rule that asked, `<source>:<id>` (e.g. `builtin:ask`).",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "rule",
+                  "reason"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
               "created_ms": {
                 "description": "Unix milliseconds.",
                 "format": "uint64",
@@ -4438,6 +4521,1070 @@
     },
     "side_effect": "write",
     "title": "Import .http File"
+  },
+  {
+    "description": "Add a rule to the user's policy.toml (keeping its comments). Only the user can run this; agents and MCP clients are always denied.",
+    "id": "policy.add",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `policy.add`.",
+      "properties": {
+        "first": {
+          "default": false,
+          "description": "Put it before the user's other rules (default: after them; either\nway before the built-in defaults).",
+          "type": "boolean"
+        },
+        "rule": {
+          "additionalProperties": false,
+          "description": "The rule, as in policy.toml. Without an `id` one is made up from\nits conditions (e.g. `allow-api-example-com`).",
+          "properties": {
+            "action": {
+              "description": "An action id, or a prefix ending in `*` such as `request.*`; `*`\n(the default) matches every action.",
+              "type": "string"
+            },
+            "allow_session": {
+              "description": "For `ask`: whether \"Allow for session\" is offered (default `true`).\n`false` asks every time.",
+              "type": "boolean"
+            },
+            "caller": {
+              "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+              "type": "string"
+            },
+            "decision": {
+              "description": "`allow`, `ask` or `deny`.",
+              "enum": [
+                "allow",
+                "ask",
+                "deny"
+              ],
+              "type": "string"
+            },
+            "effect": {
+              "description": "The action's side effect: `read`, `write` or `external`.",
+              "enum": [
+                "read",
+                "write",
+                "external",
+                null
+              ],
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "env": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ],
+                  "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Environment names, with `*` wildcards (`prod*`), case-insensitive.\nIn an `allow` rule it only matches when the request's host is known\nand comes entirely from that environment's own `[vars]` (e.g. its\n`base_url`): not from a request's literal URL, `local.toml` or\nworkspace vars, and nothing from the caller (an inline URL, `vars`\nor `overrides`). An environment vouches for the hosts it defines."
+            },
+            "host": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ],
+                  "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Hosts of the request URL: `api.example.com`, `*.example.com`,\n`10.0.0.0/8`, `loopback`, `private` or `*`. Only actions that send a\nrequest (`request.send`) have a host."
+            },
+            "id": {
+              "description": "A name for the rule, shown in prompts and used by\n`dispatch approvals rules rm`: lowercase letters, digits, `-` and\n`_`. Default: `rule-<position>` (1-based).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "method": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ],
+                  "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "HTTP methods (`POST`), or `read` (GET, HEAD, OPTIONS) and `write`\n(every other method)."
+            },
+            "note": {
+              "description": "Why the rule exists; shown in approval prompts.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "decision"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "rule"
+      ],
+      "title": "AddRuleInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `policy.add` and `policy.remove`.",
+      "properties": {
+        "path": {
+          "description": "The file that was changed.",
+          "type": "string"
+        },
+        "rule": {
+          "description": "A rule as listed.",
+          "properties": {
+            "decision": {
+              "description": "What a rule decides. Ordered from loosest to strictest, so the stricter\nof two decisions is their `max`.",
+              "enum": [
+                "allow",
+                "ask",
+                "deny"
+              ],
+              "type": "string"
+            },
+            "definition": {
+              "additionalProperties": false,
+              "description": "The rule as written.",
+              "properties": {
+                "action": {
+                  "description": "An action id, or a prefix ending in `*` such as `request.*`; `*`\n(the default) matches every action.",
+                  "type": "string"
+                },
+                "allow_session": {
+                  "description": "For `ask`: whether \"Allow for session\" is offered (default `true`).\n`false` asks every time.",
+                  "type": "boolean"
+                },
+                "caller": {
+                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                  "type": "string"
+                },
+                "decision": {
+                  "description": "`allow`, `ask` or `deny`.",
+                  "enum": [
+                    "allow",
+                    "ask",
+                    "deny"
+                  ],
+                  "type": "string"
+                },
+                "effect": {
+                  "description": "The action's side effect: `read`, `write` or `external`.",
+                  "enum": [
+                    "read",
+                    "write",
+                    "external",
+                    null
+                  ],
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "env": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Environment names, with `*` wildcards (`prod*`), case-insensitive.\nIn an `allow` rule it only matches when the request's host is known\nand comes entirely from that environment's own `[vars]` (e.g. its\n`base_url`): not from a request's literal URL, `local.toml` or\nworkspace vars, and nothing from the caller (an inline URL, `vars`\nor `overrides`). An environment vouches for the hosts it defines."
+                },
+                "host": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Hosts of the request URL: `api.example.com`, `*.example.com`,\n`10.0.0.0/8`, `loopback`, `private` or `*`. Only actions that send a\nrequest (`request.send`) have a host."
+                },
+                "id": {
+                  "description": "A name for the rule, shown in prompts and used by\n`dispatch approvals rules rm`: lowercase letters, digits, `-` and\n`_`. Default: `rule-<position>` (1-based).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "method": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "HTTP methods (`POST`), or `read` (GET, HEAD, OPTIONS) and `write`\n(every other method)."
+                },
+                "note": {
+                  "description": "Why the rule exists; shown in approval prompts.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "decision"
+              ],
+              "type": "object"
+            },
+            "effective": {
+              "description": "`false` for a workspace rule that can't change anything (a workspace\ncan only make decisions stricter, so its `allow` rules never apply).",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Pass this to `policy.remove` (user rules).",
+              "type": "string"
+            },
+            "rule": {
+              "description": "`<source>:<id>`, as prompts and `policy.test` name it.",
+              "type": "string"
+            },
+            "source": {
+              "description": "Where a rule comes from, in evaluation order.",
+              "oneOf": [
+                {
+                  "const": "fixed",
+                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                  "type": "string"
+                },
+                {
+                  "const": "workspace",
+                  "description": "The workspace's policy file; can only make a decision stricter.",
+                  "type": "string"
+                },
+                {
+                  "const": "user",
+                  "description": "The user's `policy.toml`.",
+                  "type": "string"
+                },
+                {
+                  "const": "builtin",
+                  "description": "The defaults, checked after the user's rules.",
+                  "type": "string"
+                }
+              ]
+            },
+            "when": {
+              "description": "The conditions in words.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "rule",
+            "source",
+            "id",
+            "decision",
+            "when",
+            "definition",
+            "effective"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "rule",
+        "path"
+      ],
+      "title": "RuleChangeOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Add Approval Rule"
+  },
+  {
+    "description": "Remove a rule from the user's policy.toml by id. Only the user can run this; agents and MCP clients are always denied.",
+    "id": "policy.remove",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `policy.remove`.",
+      "properties": {
+        "id": {
+          "description": "The rule's id in the user's file (`rule-<n>` for a rule without one).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "RemoveRuleInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `policy.add` and `policy.remove`.",
+      "properties": {
+        "path": {
+          "description": "The file that was changed.",
+          "type": "string"
+        },
+        "rule": {
+          "description": "A rule as listed.",
+          "properties": {
+            "decision": {
+              "description": "What a rule decides. Ordered from loosest to strictest, so the stricter\nof two decisions is their `max`.",
+              "enum": [
+                "allow",
+                "ask",
+                "deny"
+              ],
+              "type": "string"
+            },
+            "definition": {
+              "additionalProperties": false,
+              "description": "The rule as written.",
+              "properties": {
+                "action": {
+                  "description": "An action id, or a prefix ending in `*` such as `request.*`; `*`\n(the default) matches every action.",
+                  "type": "string"
+                },
+                "allow_session": {
+                  "description": "For `ask`: whether \"Allow for session\" is offered (default `true`).\n`false` asks every time.",
+                  "type": "boolean"
+                },
+                "caller": {
+                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                  "type": "string"
+                },
+                "decision": {
+                  "description": "`allow`, `ask` or `deny`.",
+                  "enum": [
+                    "allow",
+                    "ask",
+                    "deny"
+                  ],
+                  "type": "string"
+                },
+                "effect": {
+                  "description": "The action's side effect: `read`, `write` or `external`.",
+                  "enum": [
+                    "read",
+                    "write",
+                    "external",
+                    null
+                  ],
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "env": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Environment names, with `*` wildcards (`prod*`), case-insensitive.\nIn an `allow` rule it only matches when the request's host is known\nand comes entirely from that environment's own `[vars]` (e.g. its\n`base_url`): not from a request's literal URL, `local.toml` or\nworkspace vars, and nothing from the caller (an inline URL, `vars`\nor `overrides`). An environment vouches for the hosts it defines."
+                },
+                "host": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Hosts of the request URL: `api.example.com`, `*.example.com`,\n`10.0.0.0/8`, `loopback`, `private` or `*`. Only actions that send a\nrequest (`request.send`) have a host."
+                },
+                "id": {
+                  "description": "A name for the rule, shown in prompts and used by\n`dispatch approvals rules rm`: lowercase letters, digits, `-` and\n`_`. Default: `rule-<position>` (1-based).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "method": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "HTTP methods (`POST`), or `read` (GET, HEAD, OPTIONS) and `write`\n(every other method)."
+                },
+                "note": {
+                  "description": "Why the rule exists; shown in approval prompts.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "decision"
+              ],
+              "type": "object"
+            },
+            "effective": {
+              "description": "`false` for a workspace rule that can't change anything (a workspace\ncan only make decisions stricter, so its `allow` rules never apply).",
+              "type": "boolean"
+            },
+            "id": {
+              "description": "Pass this to `policy.remove` (user rules).",
+              "type": "string"
+            },
+            "rule": {
+              "description": "`<source>:<id>`, as prompts and `policy.test` name it.",
+              "type": "string"
+            },
+            "source": {
+              "description": "Where a rule comes from, in evaluation order.",
+              "oneOf": [
+                {
+                  "const": "fixed",
+                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                  "type": "string"
+                },
+                {
+                  "const": "workspace",
+                  "description": "The workspace's policy file; can only make a decision stricter.",
+                  "type": "string"
+                },
+                {
+                  "const": "user",
+                  "description": "The user's `policy.toml`.",
+                  "type": "string"
+                },
+                {
+                  "const": "builtin",
+                  "description": "The defaults, checked after the user's rules.",
+                  "type": "string"
+                }
+              ]
+            },
+            "when": {
+              "description": "The conditions in words.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "rule",
+            "source",
+            "id",
+            "decision",
+            "when",
+            "definition",
+            "effective"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "rule",
+        "path"
+      ],
+      "title": "RuleChangeOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Remove Approval Rule"
+  },
+  {
+    "description": "List the approval rules in the order they are checked: fixed rules, the user's policy.toml, the built-in defaults, then the workspace's committed dispatcher.policy.toml (which can only make a decision stricter). The first matching rule decides allow, ask or deny for agents and MCP clients.",
+    "id": "policy.rules",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `policy.rules`.",
+      "properties": {
+        "workspace": {
+          "description": "Also list this workspace's rules (id or root path). Default: the\nonly open workspace, if exactly one is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ListRulesInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `policy.rules`.",
+      "properties": {
+        "error": {
+          "description": "Why the user's file is refused (its last good rules still apply).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_responder_timeout_secs": {
+          "description": "How long a prompt waits when nobody can answer, in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "The user's policy file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rules": {
+          "description": "In evaluation order: fixed, user, built-in, then workspace rules.",
+          "items": {
+            "description": "A rule as listed.",
+            "properties": {
+              "decision": {
+                "description": "What a rule decides. Ordered from loosest to strictest, so the stricter\nof two decisions is their `max`.",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny"
+                ],
+                "type": "string"
+              },
+              "definition": {
+                "additionalProperties": false,
+                "description": "The rule as written.",
+                "properties": {
+                  "action": {
+                    "description": "An action id, or a prefix ending in `*` such as `request.*`; `*`\n(the default) matches every action.",
+                    "type": "string"
+                  },
+                  "allow_session": {
+                    "description": "For `ask`: whether \"Allow for session\" is offered (default `true`).\n`false` asks every time.",
+                    "type": "boolean"
+                  },
+                  "caller": {
+                    "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                    "type": "string"
+                  },
+                  "decision": {
+                    "description": "`allow`, `ask` or `deny`.",
+                    "enum": [
+                      "allow",
+                      "ask",
+                      "deny"
+                    ],
+                    "type": "string"
+                  },
+                  "effect": {
+                    "description": "The action's side effect: `read`, `write` or `external`.",
+                    "enum": [
+                      "read",
+                      "write",
+                      "external",
+                      null
+                    ],
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "env": {
+                    "anyOf": [
+                      {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        ],
+                        "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Environment names, with `*` wildcards (`prod*`), case-insensitive.\nIn an `allow` rule it only matches when the request's host is known\nand comes entirely from that environment's own `[vars]` (e.g. its\n`base_url`): not from a request's literal URL, `local.toml` or\nworkspace vars, and nothing from the caller (an inline URL, `vars`\nor `overrides`). An environment vouches for the hosts it defines."
+                  },
+                  "host": {
+                    "anyOf": [
+                      {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        ],
+                        "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Hosts of the request URL: `api.example.com`, `*.example.com`,\n`10.0.0.0/8`, `loopback`, `private` or `*`. Only actions that send a\nrequest (`request.send`) have a host."
+                  },
+                  "id": {
+                    "description": "A name for the rule, shown in prompts and used by\n`dispatch approvals rules rm`: lowercase letters, digits, `-` and\n`_`. Default: `rule-<position>` (1-based).",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "method": {
+                    "anyOf": [
+                      {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        ],
+                        "description": "A string or a list of strings (`host = \"*.example.com\"` or\n`host = [\"loopback\", \"private\"]`)."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "HTTP methods (`POST`), or `read` (GET, HEAD, OPTIONS) and `write`\n(every other method)."
+                  },
+                  "note": {
+                    "description": "Why the rule exists; shown in approval prompts.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "decision"
+                ],
+                "type": "object"
+              },
+              "effective": {
+                "description": "`false` for a workspace rule that can't change anything (a workspace\ncan only make decisions stricter, so its `allow` rules never apply).",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "Pass this to `policy.remove` (user rules).",
+                "type": "string"
+              },
+              "rule": {
+                "description": "`<source>:<id>`, as prompts and `policy.test` name it.",
+                "type": "string"
+              },
+              "source": {
+                "description": "Where a rule comes from, in evaluation order.",
+                "oneOf": [
+                  {
+                    "const": "fixed",
+                    "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "workspace",
+                    "description": "The workspace's policy file; can only make a decision stricter.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "user",
+                    "description": "The user's `policy.toml`.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "builtin",
+                    "description": "The defaults, checked after the user's rules.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "when": {
+                "description": "The conditions in words.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "rule",
+              "source",
+              "id",
+              "decision",
+              "when",
+              "definition",
+              "effective"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "timeout_secs": {
+          "description": "How long a prompt waits for an answer, in seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workspace_error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace_path": {
+          "description": "The workspace policy file whose rules are listed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "timeout_secs",
+        "no_responder_timeout_secs",
+        "rules"
+      ],
+      "title": "ListRulesOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "List Approval Rules"
+  },
+  {
+    "description": "Explain what the approval policy would decide for an action (default request.send) by a caller, for a URL, method and environment: the decision, the deciding rule, why, and every rule checked on the way. Changes nothing.",
+    "id": "policy.test",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `policy.test`.",
+      "properties": {
+        "action": {
+          "description": "The action id (default `request.send`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "caller": {
+          "description": "`agent:<session>` or `mcp:<client>` (default `mcp:test`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effect": {
+          "description": "Its side effect (default: `external` for request.send, else\n`write`).",
+          "enum": [
+            "read",
+            "write",
+            "external",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "description": "The environment (default: the workspace's default environment).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inline": {
+          "default": false,
+          "description": "Treat the URL as the caller's (an inline request), not a saved\nrequest's: environment allow rules then don't vouch for its host.",
+          "type": "boolean"
+        },
+        "method": {
+          "description": "The HTTP method (default GET).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The request URL; may use the workspace's `{{variables}}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "The workspace (id or root path) whose variables and policy file\napply. Default: the only open workspace.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "TestPolicyInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `policy.test`.",
+      "properties": {
+        "allow_session": {
+          "description": "For `ask`: whether \"Allow for session\" would be offered.",
+          "type": "boolean"
+        },
+        "decision": {
+          "description": "What a rule decides. Ordered from loosest to strictest, so the stricter\nof two decisions is their `max`.",
+          "enum": [
+            "allow",
+            "ask",
+            "deny"
+          ],
+          "type": "string"
+        },
+        "grant_scope": {
+          "description": "What \"Allow for session\" would cover.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "request": {
+          "description": "The request as the policy sees it.",
+          "properties": {
+            "environment": {
+              "description": "The environment key the request is sent in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "host": {
+              "description": "The host the HTTP client will contact, lowercase; `None` when it\nisn't known before sending (it comes from a secret or an undefined\nvariable, or the URL is malformed or ambiguous).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "host_from_caller": {
+              "description": "Some part of the scheme or authority came from the caller (an inline\nURL, `vars` or `overrides.url`), even when the host is unknown.",
+              "type": "boolean"
+            },
+            "host_from_environment": {
+              "description": "The host is known and every byte of it came from the environment's\nown `[vars]` (e.g. its `base_url`), nothing from the caller: the only\ncase where an environment `allow` rule vouches for it.",
+              "type": "boolean"
+            },
+            "method": {
+              "description": "The HTTP method, uppercase.",
+              "type": "string"
+            },
+            "path": {
+              "description": "Path and query of [`url`](Self::url), for prompts that lead with the\nhost (`to api.example.com: POST /users`).",
+              "type": "string"
+            },
+            "url": {
+              "description": "The URL for display: scheme, host and port (no user info), path and\nquery. Plain variables resolved, secrets and unresolved variables as\n`{{name}}`, credential-like query values as `••••`, control and\nbidirectional characters escaped, at most 300 characters.",
+              "type": "string"
+            },
+            "workspace": {
+              "description": "The workspace's display name.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace_id": {
+              "description": "The workspace's id (session grants are per workspace).",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "method",
+            "url",
+            "path"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "rule": {
+          "description": "The deciding rule, `<source>:<id>`.",
+          "type": "string"
+        },
+        "trace": {
+          "description": "Every rule checked, in order, and why each didn't match.",
+          "items": {
+            "description": "One rule considered by [`PolicyService::explain`].",
+            "properties": {
+              "decision": {
+                "description": "What a rule decides. Ordered from loosest to strictest, so the stricter\nof two decisions is their `max`.",
+                "enum": [
+                  "allow",
+                  "ask",
+                  "deny"
+                ],
+                "type": "string"
+              },
+              "matched": {
+                "type": "boolean"
+              },
+              "rule": {
+                "description": "`<source>:<id>`.",
+                "type": "string"
+              },
+              "why_not": {
+                "description": "Why it didn't match; empty when it did.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "rule",
+              "decision",
+              "matched"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "decision",
+        "rule",
+        "reason",
+        "allow_session",
+        "trace"
+      ],
+      "title": "TestPolicyOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Test Approval Rules"
   },
   {
     "description": "Create a new saved request file. The id is `folder/slug-of-name` (\"Create user\" in folder \"users\" becomes \"users/create-user\"); if that id is taken, `-2`, `-3`, … is appended, so always use the returned `id`. Only name, method and URL are set here; add headers, query params, a body or settings afterwards with request.update.",

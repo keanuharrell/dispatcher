@@ -78,16 +78,26 @@ struct Proxy {
     connects: Arc<AtomicUsize>,
 }
 
+/// Runs before the proxy opens a daemon connection, with the number of
+/// connections it opened so far.
+type BeforeConnect = Arc<dyn Fn(usize) + Send + Sync>;
+
 /// An MCP client talking to a [`DispatcherMcpServer`] whose backend is a
 /// reconnecting daemon connection per MCP client, as `dispatch mcp` does.
 async fn proxy(socket: &Path) -> Proxy {
+    proxy_with(socket, Arc::new(|_| {})).await
+}
+
+async fn proxy_with(socket: &Path, before_connect: BeforeConnect) -> Proxy {
     let connects = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&connects);
     let socket: PathBuf = socket.to_path_buf();
     let connect: Connect = Arc::new(move |name: String| {
         let socket = socket.clone();
         let count = Arc::clone(&count);
+        let before_connect = Arc::clone(&before_connect);
         async move {
+            before_connect(count.load(Ordering::SeqCst));
             let client = Client::connect(&socket)
                 .await
                 .map_err(|e| e.into_action_error())?;
@@ -197,16 +207,24 @@ async fn a_call_refused_while_draining_is_retried() {
     let socket = dir.path().join("d.sock");
     let stats = ServerStats::new();
     let daemon = serve_daemon_with(&socket, stats.clone());
-    let p = proxy(&socket).await;
+    // The daemon stays draining until the proxy reconnects, which it only
+    // does once the call was refused: the "restarted" daemon then takes the
+    // retry. (A timer instead raced the refusal on a loaded runner, #70.)
+    let undrain = stats.clone();
+    let p = proxy_with(
+        &socket,
+        Arc::new(move |opened| {
+            if opened == 1 {
+                undrain.set_draining(false);
+            }
+        }),
+    )
+    .await;
     let list = CallToolRequestParams::new("workspace.list");
     p.client.peer().call_tool(list.clone()).await.unwrap();
+    assert_eq!(p.connects.load(Ordering::SeqCst), 1);
 
     stats.set_draining(true);
-    let undrain = stats.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        undrain.set_draining(false);
-    });
     let result = p.client.peer().call_tool(list).await.unwrap();
     assert_ne!(result.is_error, Some(true), "{result:?}");
     assert_eq!(p.connects.load(Ordering::SeqCst), 2, "reconnected once");

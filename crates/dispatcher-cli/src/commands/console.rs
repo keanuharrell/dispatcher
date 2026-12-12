@@ -5,7 +5,7 @@
 use std::io::{BufRead, Write};
 
 use anstyle::{AnsiColor, Style};
-use dispatcher_core::action::{ApprovalDecision, Caller};
+use dispatcher_core::action::{ApprovalDecision, Caller, PendingApproval};
 use dispatcher_protocol::Backend;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -111,26 +111,36 @@ pub fn dim() -> Style {
 }
 
 /// Prints the description of a pending approval and the question, on
-/// stderr: `? agent:3f2a… wants request.create {...}` then
-/// `Allow request.create? [y]es once / [s]ession / [n]o: `. Without
-/// `grantable` the session choice isn't offered (it would count as once);
-/// with a `scope` it names what the session grant covers.
-pub fn print_approval_prompt(
-    caller: &Caller,
-    action: &str,
-    input: &Value,
-    grantable: bool,
-    scope: Option<&str>,
-) {
+/// stderr. A request shows the policy's prompt (method, URL, environment,
+/// workspace and the rule that asked); other actions show the caller, the
+/// action and its input:
+/// `? MCP client "c" wants to send POST https://… Asked by builtin:ask: …`
+/// then `Allow request.send? [y]es once / [s]ession for write requests to
+/// api.example.com in prod / [n]o: `. Without `grantable` the session choice
+/// isn't offered (it would count as once).
+pub fn print_approval_prompt(p: &PendingApproval) {
     let mut err = anstream::stderr();
     let q = style(AnsiColor::Yellow).bold();
-    let _ = writeln!(
-        err,
-        "{q}?{q:#} {} wants {action} {}",
-        caller_label(caller),
-        short_json(input, 160)
-    );
-    let session = match (grantable, scope) {
+    let action = &p.action;
+    if p.context.as_ref().is_some_and(|c| c.request.is_some()) {
+        let _ = writeln!(err, "{q}?{q:#} {}", p.summary);
+    } else {
+        let _ = writeln!(
+            err,
+            "{q}?{q:#} {} wants {action} {}",
+            caller_label(&p.caller),
+            short_json(&p.input, 160)
+        );
+        if let Some(context) = &p.context {
+            let d = dim();
+            let _ = writeln!(
+                err,
+                "  {d}asked by {}: {}{d:#}",
+                context.rule, context.reason
+            );
+        }
+    }
+    let session = match (p.grantable, p.grant_scope.as_deref()) {
         (false, _) => String::new(),
         (true, None) => "[s]ession / ".to_owned(),
         (true, Some(scope)) => format!("[s]ession for {scope} / "),
