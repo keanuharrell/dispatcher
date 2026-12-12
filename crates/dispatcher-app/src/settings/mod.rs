@@ -28,8 +28,9 @@ use dispatcher_agent::{
 };
 use dispatcher_core::{
     action::{ActionError, ErrorCode, SessionGrant},
-    actions::{ListGrantsOutput, ResponseView, SendRequestOutput},
+    actions::{ListGrantsOutput, ListRulesOutput, ResponseView, SendRequestOutput},
     events::Event,
+    policy::RuleSource,
 };
 use futures::{StreamExt as _, future::Either};
 use gpui::{
@@ -289,6 +290,7 @@ pub struct Settings {
     pub(crate) servers: Load<McpServers>,
     endpoint_listening: Option<bool>,
     pub(crate) grants: Load<Vec<SessionGrant>>,
+    pub(crate) rules: Load<ListRulesOutput>,
     pub(crate) credentials: Load<CredentialStatusOutput>,
     agent_config: Option<AgentConfigOutput>,
     model: Entity<InputState>,
@@ -365,6 +367,7 @@ impl Settings {
             servers: Load::Loading,
             endpoint_listening: None,
             grants: Load::Loading,
+            rules: Load::Loading,
             credentials: Load::Loading,
             agent_config: None,
             model,
@@ -423,6 +426,7 @@ impl Settings {
         self.load_servers(window, cx);
         self.probe_endpoint(window, cx);
         self.load_grants(window, cx);
+        self.load_rules(window, cx);
         // Keychain lookups only when the user looks at the agent.
         if self.section == Section::Agent {
             self.load_agent(window, cx);
@@ -444,7 +448,10 @@ impl Settings {
                 self.load_servers(window, cx);
                 self.probe_endpoint(window, cx);
             }
-            Section::Approvals => self.load_grants(window, cx),
+            Section::Approvals => {
+                self.load_rules(window, cx);
+                self.load_grants(window, cx);
+            }
             Section::Agent => self.load_agent(window, cx),
             Section::General => {}
         }
@@ -855,6 +862,27 @@ impl Settings {
                     Load::Failed(e) => Load::Failed(e),
                 }
             },
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn load_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(
+            "policy.rules",
+            json!({}),
+            |this, v| this.rules = v,
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn remove_rule(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.mutate(
+            "policy.remove",
+            json!({ "id": id }),
+            Some("Rule removed".into()),
+            |this, window, cx| this.load_rules(window, cx),
             window,
             cx,
         );
@@ -1918,11 +1946,82 @@ impl Settings {
 
     fn render_approvals(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![muted(
-            "When you answer \"Allow for session\", that agent or MCP client may run the action \
-             again without asking, until the daemon restarts.",
+            "Agents and MCP clients are asked before they act, unless a rule allows it. The first \
+             matching rule decides; the workspace's .dispatcher/policy.toml can only make a \
+             decision stricter. Add rules with `dispatch approvals rules add`, try them with \
+             `dispatch approvals rules test`.",
             cx,
         )
         .into_any_element()];
+        out.push(heading("Rules", cx).into_any_element());
+        if let Some(note) = load_note(&self.rules, "This backend has no approval rules.", cx) {
+            out.push(note);
+        }
+        if let Some(rules) = self.rules.ready().cloned() {
+            if let Some(path) = rules.path.clone() {
+                let file = PathBuf::from(&path);
+                out.push(
+                    ui::h_flex()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().child(mono(path, cx)))
+                        .child(
+                            Button::new("reveal-policy")
+                                .xsmall()
+                                .label("Show file")
+                                .on_click(move |_, _, cx| reveal(&file, cx)),
+                        )
+                        .into_any_element(),
+                );
+            }
+            if let Some(e) = rules.error.clone() {
+                out.push(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().danger)
+                        .child(format!(
+                            "policy.toml is refused (its previous rules apply): {e}"
+                        ))
+                        .into_any_element(),
+                );
+            }
+            let mut rows = group(cx);
+            for rule in rules.rules {
+                let removable = rule.source == RuleSource::User;
+                let id = rule.id.clone();
+                let mut what = format!("{}  {}", rule.decision, rule.when);
+                if !rule.definition.allow_session {
+                    what.push_str(", ask every time");
+                }
+                if !rule.effective {
+                    what.push_str("  (no effect: a workspace can't allow)");
+                }
+                let mut value = ui::h_flex()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(mono(what, cx)));
+                if removable {
+                    value = value.child(
+                        Button::new(SharedString::from(format!("remove-rule-{id}")))
+                            .xsmall()
+                            .label("Remove")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_rule(id.clone(), window, cx)
+                            })),
+                    );
+                }
+                rows = rows.child(row(rule.rule, value, cx));
+            }
+            out.push(rows.into_any_element());
+        }
+        out.push(heading("Allowed for this session", cx).into_any_element());
+        out.push(
+            muted(
+                "\"Allow for session\" lets that agent or MCP client do it again without asking, \
+                 until the daemon restarts. For requests it covers one host and environment, and \
+                 reads or writes only.",
+                cx,
+            )
+            .into_any_element(),
+        );
         if let Some(note) = load_note(&self.grants, "This backend has no approvals.", cx) {
             out.push(note);
         }
@@ -1934,8 +2033,8 @@ impl Settings {
                 for grant in grants {
                     let id = grant.grant_id.clone();
                     let what = match &grant.scope {
-                        Some(scope) => format!("{} on {scope}", grant.action),
-                        None => grant.action.clone(),
+                        Some(scope) => format!("{}: {scope}", grant.action),
+                        None => format!("{} (any input)", grant.action),
                     };
                     rows = rows.child(row(
                         model::caller_label(&grant.caller),
