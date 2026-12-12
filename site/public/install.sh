@@ -206,6 +206,27 @@ sha256_of() {
   fi
 }
 
+# expected_sha256 RELEASE_URL FILE
+# Prints FILE's SHA-256 from FILE.sha256 in the release or, when that isn't
+# there (older releases), from the release's SHA256SUMS.
+expected_sha256() {
+  if download "$1/$2.sha256" "$TMP_DIR/$2.sha256" 2>/dev/null; then
+    sum=$(cut -d ' ' -f 1 <"$TMP_DIR/$2.sha256" | tr -d '\r\n')
+    [ -n "$sum" ] || die "The checksum file $1/$2.sha256 is empty."
+  elif download "$1/SHA256SUMS" "$TMP_DIR/SHA256SUMS" 2>/dev/null; then
+    # Lines are "<sha256>  <file>" (or "<sha256> *<file>", binary mode).
+    sum=$(awk -v f="$2" '{ sub(/\r$/, "") }
+      $2 == f || $2 == "*" f { print $1; exit }' "$TMP_DIR/SHA256SUMS")
+    [ -n "$sum" ] ||
+      die "$1/SHA256SUMS has no checksum for $2; nothing was installed."
+  else
+    die "Could not download a checksum for $2; nothing was installed." \
+      "Tried $1/$2.sha256" \
+      "and   $1/SHA256SUMS"
+  fi
+  printf '%s\n' "$sum"
+}
+
 # Install ------------------------------------------------------------------
 
 cleanup() {
@@ -331,11 +352,9 @@ main() {
     die "Could not download $url." \
       "Is version $version published, with a build for $TARGET?" \
       "Releases: https://github.com/$REPO/releases"
-  download "$url.sha256" "$TMP_DIR/$name.tar.gz.sha256" ||
-    die "Could not download the checksum, $url.sha256."
 
   step "Verifying the SHA-256 checksum"
-  expected=$(cut -d ' ' -f 1 <"$TMP_DIR/$name.tar.gz.sha256" | tr -d '\r\n')
+  expected=$(expected_sha256 "$base/v$version" "$name.tar.gz")
   actual=$(sha256_of "$TMP_DIR/$name.tar.gz")
   if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
     die "Checksum mismatch for $name.tar.gz; nothing was installed." \

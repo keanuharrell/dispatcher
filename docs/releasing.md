@@ -10,12 +10,13 @@ notarizes and publishes everything:
 | `Dispatcher-<version>-universal.dmg` | `scripts/bundle-mac.sh` (macOS job): `Dispatcher.app` with `dispatcher-app` and `dispatch`, universal (arm64 + x86_64), Developer ID signed, notarized and stapled |
 | `dispatch-<version>-{aarch64,x86_64}-apple-darwin.tar.gz` | `scripts/bundle-mac.sh` (signed, notarized) |
 | `dispatch-<version>-{aarch64,x86_64}-unknown-linux-gnu.tar.gz` | the Linux job (built on Ubuntu 22.04, glibc 2.35+) |
-| `SHA256SUMS` | the release job |
+| `<asset>.sha256` | next to each asset above (`shasum -c` format) |
+| `SHA256SUMS` | the release job, from the `.sha256` files |
 
 The install script, `site/public/install.sh` (served at
 `https://dispatche.rs/install`), builds the download URL
 `releases/download/v<version>/dispatch-<version>-<target>.tar.gz` and its
-`.sha256` itself, and finds the latest version through the
+`.sha256` itself (falling back to the release's `SHA256SUMS`), and finds the latest version through the
 `releases/latest` redirect. Renaming an asset, a target or the `v` tag
 prefix breaks it: change the script in the same commit. It skips
 prereleases unless run with `--version`.
