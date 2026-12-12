@@ -5,15 +5,25 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "dispatche-rs",
   "compatibility_date": "2026-12-01",
-  // Runs only for /install (the HTML page for browsers, install.sh for curl);
-  // every other path is served from the assets without invoking it.
+  // Runs only for /install (the HTML page for browsers, install.sh for curl)
+  // and the demo API under /demo/api; every other path is served from the
+  // assets without invoking it.
   "main": "./worker/index.ts",
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/install", "/install/"],
+    "run_worker_first": ["/install", "/install/", "/demo/api", "/demo/api/*"],
     // Unknown paths get dist/404.html with a 404 status.
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash"
-  }
+  },
+  // Per-client cap on demo API requests (worker/demo.ts). Not storage: the
+  // counters live in Cloudflare's rate limiter, keyed by client address.
+  "ratelimits": [
+    {
+      "name": "DEMO_RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 120, "period": 60 }
+    }
+  ]
 }
