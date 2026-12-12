@@ -990,6 +990,13 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "scope": {
+                "description": "Only calls with this key (e.g. a host) are covered; `None`: every\ncall of the action.",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -1126,6 +1133,17 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "grant_scope": {
+                "description": "What an `allow_session` grant covers besides the caller and the\naction, e.g. a host; `None`: every call of the action.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "grantable": {
+                "description": "Whether `allow_session` is remembered; when `false` it counts as\n`allow_once` (the action asks every time).",
+                "type": "boolean"
+              },
               "input": {
                 "description": "The invocation input, with credentials masked\n([`redact_action_input`](super::redact_action_input))."
               },
@@ -1158,7 +1176,7 @@
     "title": "List Pending Approvals"
   },
   {
-    "description": "Answer a pending approval: allow_once, allow_session (remember for this caller and action until the daemon restarts) or deny, with an optional reason. Fails with not_found if it was already answered, expired or cancelled.",
+    "description": "Answer a pending approval: allow_once, allow_session (remember for this caller and action, or for the approval's grant_scope, until the daemon restarts; allow_once when the approval is not grantable) or deny, with an optional reason. Fails with not_found if it was already answered, expired or cancelled.",
     "id": "approval.respond",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1509,6 +1527,13 @@
               "format": "uint64",
               "minimum": 0,
               "type": "integer"
+            },
+            "scope": {
+              "description": "Only calls with this key (e.g. a host) are covered; `None`: every\ncall of the action.",
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1529,6 +1554,3448 @@
     },
     "side_effect": "write",
     "title": "Revoke Session Grant"
+  },
+  {
+    "description": "Let agents and MCP clients capture, sync cookies, send in-page requests and send requests with browser cookies on this domain without asking each time. Only the user can grant this.",
+    "id": "browser.agents.allow",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Let Agents Use the Browser on a Domain"
+  },
+  {
+    "description": "Make agents and MCP clients ask again before using the browser session on this domain (the default).",
+    "id": "browser.agents.revoke",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Ask Before Agents Use the Browser on a Domain"
+  },
+  {
+    "description": "Forget every captured browser request.",
+    "id": "browser.capture.clear",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "No input.",
+      "title": "Empty",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.capture.clear`.",
+      "properties": {
+        "cleared": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cleared"
+      ],
+      "title": "ClearOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Clear Captures"
+  },
+  {
+    "description": "Create a workspace request from a captured browser request: method, URL, useful headers and the body (decoded when the page compressed it). Masked credentials and browser-controlled headers (Cookie, Authorization, Host, Sec-*, Content-Encoding, …) are left out; add them as {{variables}}. Output: request.create's, plus `warnings` saying what the saved request lacks (e.g. a body that was not captured).",
+    "id": "browser.capture.save",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.capture.save`.",
+      "properties": {
+        "capture_id": {
+          "description": "The capture id from browser.captures, e.g. \"c12\".",
+          "minLength": 1,
+          "type": "string"
+        },
+        "folder": {
+          "description": "Folder under requests/. Omit for the top level.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name; defaults to \"<METHOD> <path>\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "capture_id"
+      ],
+      "title": "SaveCaptureInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.capture.save`: request.create's, plus what the saved\nrequest lacks.",
+      "properties": {
+        "body_decoded_from": {
+          "description": "The `Content-Encoding` the captured body was decoded from, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The new request's id.",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": "string"
+        },
+        "request": {
+          "description": "One HTTP request, stored as `requests/<id>.toml`.",
+          "properties": {
+            "body": {
+              "description": "Request body. Defaults to no body.",
+              "oneOf": [
+                {
+                  "description": "No body.",
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                  "properties": {
+                    "content": {
+                      "description": "The JSON text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A plain text body.",
+                  "properties": {
+                    "content": {
+                      "description": "The text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                  "properties": {
+                    "fields": {
+                      "description": "Form fields, in order.",
+                      "items": {
+                        "description": "A name/value pair: a header, a query parameter or a form field.",
+                        "properties": {
+                          "enabled": {
+                            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "description": "Name. May contain `{{variables}}`.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value. May contain `{{variables}}`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "cookies": {
+              "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
+            "headers": {
+              "description": "Request headers, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as `GET` or `POST`. Any valid token is allowed.",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": "string"
+            },
+            "mode": {
+              "description": "How the request is sent. Defaults to `direct`.",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "description": "Display name shown in the sidebar and palette.",
+              "type": "string"
+            },
+            "profile": {
+              "description": "The browser to impersonate with `mode = \"impersonated\"`: a family\nsuch as \"chrome\", \"firefox\", \"safari\" or \"edge\" (its newest version),\nor a versioned profile such as \"chrome_149\" (`transport.list` lists\nthem). Defaults to \"chrome\". Ignored by other modes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Query parameters, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Per-request transport settings.",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Request URL. May contain `{{variables}}`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "method",
+            "url"
+          ],
+          "type": "object"
+        },
+        "revision": {
+          "description": "Content hash of a file on disk (16 hex digits). Pass it back when saving to detect concurrent edits.",
+          "pattern": "^[0-9a-f]{1,16}$",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "What the saved request lacks and why (e.g. a body that was not\ncaptured).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "request",
+        "revision"
+      ],
+      "title": "SaveCaptureOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Save Capture as Request"
+  },
+  {
+    "description": "Record the XHR/fetch requests the browser makes (for the given domains, or every site) so they can be listed with browser.captures and saved as workspace requests with browser.capture.save. Captures come from the Dispatcher extension and from Dispatcher browser sessions (browser.session.start; these also record response bodies). Cookie, Authorization and other credential values are masked as ••••.",
+    "id": "browser.capture.start",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.capture.start`.",
+      "properties": {
+        "domains": {
+          "description": "Capture only these domains (and their subdomains); omit for every site.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max": {
+          "description": "How many captures to keep (default 500, at most 5000); older ones are dropped.",
+          "format": "uint",
+          "maximum": 5000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "StartCaptureInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.capture.start` and `browser.capture.stop`.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "count": {
+          "description": "Captures held now.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "domains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "peers": {
+          "description": "Extensions told.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "active",
+        "domains",
+        "count",
+        "peers"
+      ],
+      "title": "CaptureStateOutput",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Browser: Start Capture"
+  },
+  {
+    "description": "Stop recording browser requests. Captures already recorded are kept until browser.capture.clear or the daemon exits.",
+    "id": "browser.capture.stop",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "No input.",
+      "title": "Empty",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.capture.start` and `browser.capture.stop`.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "count": {
+          "description": "Captures held now.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "domains": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "peers": {
+          "description": "Extensions told.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "active",
+        "domains",
+        "count",
+        "peers"
+      ],
+      "title": "CaptureStateOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Stop Capture"
+  },
+  {
+    "description": "Requests captured from the browser (oldest first): method, URL, headers, body, status. Credential values are masked as ••••. Save one as a workspace request with browser.capture.save.",
+    "id": "browser.captures",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.captures`.",
+      "properties": {
+        "after": {
+          "description": "Only captures after this capture id (for polling).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "Only this domain and its subdomains.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "description": "At most this many (the newest), default 50, at most 500.",
+          "format": "uint",
+          "maximum": 500,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "title": "CapturesInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.captures`.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "captures": {
+          "description": "Oldest first.",
+          "items": {
+            "description": "A captured request, with credentials masked as `••••`.",
+            "properties": {
+              "body_decoded_from": {
+                "description": "The `Content-Encoding` (`gzip`, `deflate`, `br`) the page sent the\nbody with; `request_body` is the decoded body.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "body_encoding": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "body_omitted": {
+                "description": "Why the request body is missing although the request had one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "duration_ms": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "error": {
+                "description": "The network error, if the request failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "host": {
+                "description": "The URL's host.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Pass to browser.capture.save.",
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "request_body": {
+                "description": "The request body (text, or base64 when `body_encoding` is `base64`);\nsensitive JSON and form fields are masked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "request_headers": {
+                "description": "Request headers; credential values (Cookie, Authorization, …) are masked.",
+                "items": {
+                  "description": "A header or form field.",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "resource_type": {
+                "description": "`xmlhttprequest` (includes fetch), `other`, …",
+                "type": "string"
+              },
+              "response_body": {
+                "description": "The response body as text, sensitive JSON and form fields masked\n(captures from a CDP session only).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "response_body_omitted": {
+                "description": "Why the response body is missing (too large, binary).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "response_headers": {
+                "description": "Response headers; credential values (Set-Cookie, …) are masked.",
+                "items": {
+                  "description": "A header or form field.",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "description": "`extension`, or `cdp:<session>` for a Dispatcher browser session.",
+                "type": "string"
+              },
+              "status": {
+                "description": "The response status, if a response arrived.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "tab_url": {
+                "description": "The page that made the request.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ts_ms": {
+                "description": "When the request started, in Unix milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "url": {
+                "description": "The URL; values of sensitive query parameters are masked.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "ts_ms",
+              "method",
+              "url",
+              "host",
+              "resource_type",
+              "request_headers",
+              "response_headers",
+              "source"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "total": {
+          "description": "Captures held in total.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "captures",
+        "total",
+        "active"
+      ],
+      "title": "CapturesOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Captured Requests"
+  },
+  {
+    "description": "Click an element of the page by its ref from browser.snapshot (a real mouse click at its centre). Waits for a navigation it starts. Returns the URL and title afterwards and whether the page navigated.",
+    "id": "browser.click",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.click`.",
+      "properties": {
+        "ref": {
+          "description": "An element ref from browser.snapshot, e.g. \"e42\".",
+          "minLength": 2,
+          "type": "string"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "title": "ClickInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.click` and `browser.type`.",
+      "properties": {
+        "navigated": {
+          "description": "Whether the page navigated (take a new snapshot: old refs are gone).",
+          "type": "boolean"
+        },
+        "session": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The page's URL now (after redirects).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "title",
+        "navigated"
+      ],
+      "title": "InteractOutput",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Browser: Click"
+  },
+  {
+    "description": "Let the extension sync this domain's cookies (and its subdomains') into the OS keychain. Only the user can grant this; agents and MCP clients are denied.",
+    "id": "browser.cookies.allow",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Allow Cookie Sync for a Domain"
+  },
+  {
+    "description": "Domains whose cookies are synced into the keychain, with the last sync's count and time. Never returns cookie names or values.",
+    "id": "browser.cookies.list",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "No input.",
+      "title": "Empty",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.cookies.list`.",
+      "properties": {
+        "domains": {
+          "items": {
+            "description": "A domain with cookie sync allowed.",
+            "properties": {
+              "domain": {
+                "type": "string"
+              },
+              "synced": {
+                "description": "The last sync since the daemon started (count and time; never names\nor values). `null`: not synced since.",
+                "properties": {
+                  "count": {
+                    "description": "Cookies stored by the last sync.",
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "synced_ms": {
+                    "description": "When the last sync was stored, in Unix milliseconds.",
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "count",
+                  "synced_ms"
+                ],
+                "type": [
+                  "object",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "domain",
+              "synced"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "domains"
+      ],
+      "title": "CookieListOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Cookie Sync Domains"
+  },
+  {
+    "description": "Stop syncing this domain's cookies and delete the ones stored in the keychain.",
+    "id": "browser.cookies.revoke",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Revoke Cookie Sync for a Domain"
+  },
+  {
+    "description": "Read the current cookies of an allowed domain (or every allowed domain) from the browser and store them in the OS keychain. Returns counts only, never cookies.",
+    "id": "browser.cookies.sync",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.cookies.sync`.",
+      "properties": {
+        "domain": {
+          "description": "One allowed domain; omit to sync every allowed domain.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "SyncInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.cookies.sync`.",
+      "properties": {
+        "domains": {
+          "items": {
+            "description": "One synced domain.",
+            "properties": {
+              "count": {
+                "description": "Cookies stored.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "domain": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "domain",
+              "count"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "domains"
+      ],
+      "title": "SyncOutput",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Browser: Sync Cookies Now"
+  },
+  {
+    "description": "The per-domain browser settings from browser.toml: cookie sync, in-page requests, impersonated requests and whether agents need approval.",
+    "id": "browser.domains",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "No input.",
+      "title": "Empty",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.domains`.",
+      "properties": {
+        "config_path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "domains": {
+          "items": {
+            "description": "One configured domain.",
+            "properties": {
+              "agents": {
+                "description": "\"allow\": agents and MCP clients may use the browser here without approval.",
+                "oneOf": [
+                  {
+                    "const": "ask",
+                    "description": "Every browser action an agent runs on this domain is asked (default).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "allow",
+                    "description": "Agents may run browser actions on this domain without approval.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "cookies": {
+                "description": "Cookie sync into the keychain is allowed.",
+                "type": "boolean"
+              },
+              "domain": {
+                "description": "Covers this host and its subdomains.",
+                "type": "string"
+              },
+              "impersonate": {
+                "description": "request.send with mode \"impersonated\" is allowed.",
+                "type": "boolean"
+              },
+              "in_page": {
+                "description": "request.send with mode \"in_page\" is allowed.",
+                "type": "boolean"
+              },
+              "page_auth": {
+                "description": "In-page sends over CDP may borrow the page's own Authorization header.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "domain",
+              "cookies",
+              "in_page",
+              "impersonate",
+              "agents",
+              "page_auth"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "config_path",
+        "domains"
+      ],
+      "title": "DomainsOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Domain Settings"
+  },
+  {
+    "description": "Evaluate a JavaScript expression in the page of a Dispatcher browser session and return its value. For agents the user approves every call (it can never be allowed for the whole session): prefer browser.snapshot, browser.click and browser.type.",
+    "id": "browser.eval",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.eval`.",
+      "properties": {
+        "expression": {
+          "description": "A JavaScript expression, evaluated in the page (promises are\nawaited). Its value is returned as JSON.",
+          "maxLength": 100000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "expression"
+      ],
+      "title": "EvalInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.eval`.",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "type": {
+          "description": "The JavaScript type: \"object\", \"string\", \"number\", \"undefined\", …",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value, as JSON (cut to a string when over 64 KiB)."
+        }
+      },
+      "required": [
+        "session",
+        "value",
+        "type",
+        "truncated"
+      ],
+      "title": "EvalOutput",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Browser: Run JavaScript in the Page"
+  },
+  {
+    "description": "Allow request.send with mode \"impersonated\" to this domain: Dispatcher sends it with a real browser's TLS and HTTP/2 fingerprint and headers. For your own apps and authorized testing. Only the user can grant this; agents and MCP clients are denied.",
+    "id": "browser.impersonate.allow",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Allow Impersonated Requests for a Domain"
+  },
+  {
+    "description": "Stop allowing impersonated requests to this domain.",
+    "id": "browser.impersonate.revoke",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Revoke Impersonated Requests for a Domain"
+  },
+  {
+    "description": "Allow request.send with mode \"in_page\" to this domain: the request runs as fetch inside an open tab of the site, with its cookies. Only the user can grant this; agents and MCP clients are denied.",
+    "id": "browser.in_page.allow",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Allow In-Page Requests for a Domain"
+  },
+  {
+    "description": "Stop allowing in-page requests to this domain.",
+    "id": "browser.in_page.revoke",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Revoke In-Page Requests for a Domain"
+  },
+  {
+    "description": "Open an http(s) URL in a Dispatcher browser session's page and wait for it to load. For agents, each new host needs the user's approval once per session (unless the user allowed agents on that domain); after that, browser.snapshot/click/type work on pages of that host. Returns the final URL (after redirects), title and HTTP status. Next: browser.snapshot.",
+    "id": "browser.navigate",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.navigate`.",
+      "properties": {
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "description": "How long to wait, default 30000, at most 120000.",
+          "format": "uint64",
+          "maximum": 120000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "An http(s) URL (or about:blank).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "wait": {
+          "default": "load",
+          "description": "When to return: \"load\" (default), \"domcontentloaded\" or \"none\".",
+          "oneOf": [
+            {
+              "const": "load",
+              "description": "The load event (default).",
+              "type": "string"
+            },
+            {
+              "const": "domcontentloaded",
+              "description": "DOMContentLoaded.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Return once the navigation started.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "NavigateInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.navigate`.",
+      "properties": {
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loaded": {
+          "description": "Whether the page finished loading before the timeout.",
+          "type": "boolean"
+        },
+        "session": {
+          "type": "string"
+        },
+        "status": {
+          "description": "The document's HTTP status, when seen.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The page's URL now (after redirects).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "title",
+        "loaded"
+      ],
+      "title": "NavigateOutput",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Browser: Open a URL"
+  },
+  {
+    "description": "Let in-page requests sent through a Dispatcher browser session (CDP) borrow the Authorization header the page's own scripts computed for the same API origin (e.g. Google's SAPISIDHASH), held in memory for 5 minutes and never stored or shown. Only the user can grant this; agents and MCP clients are denied.",
+    "id": "browser.page_auth.allow",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Let In-Page Requests Borrow the Page's Auth Header"
+  },
+  {
+    "description": "Stop letting in-page requests borrow the page's Authorization header on this domain, and forget any borrowed value.",
+    "id": "browser.page_auth.revoke",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is\naccepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "title": "DomainInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of the `browser.*.allow` / `browser.*.revoke` actions.",
+      "properties": {
+        "deleted": {
+          "description": "For browser.cookies.revoke: whether stored cookies were deleted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "domain": {
+          "description": "The normalized domain.",
+          "type": "string"
+        },
+        "settings": {
+          "description": "Its settings now.",
+          "properties": {
+            "agents": {
+              "default": "ask",
+              "description": "Whether agents and MCP clients need approval here.",
+              "oneOf": [
+                {
+                  "const": "ask",
+                  "description": "Every browser action an agent runs on this domain is asked (default).",
+                  "type": "string"
+                },
+                {
+                  "const": "allow",
+                  "description": "Agents may run browser actions on this domain without approval.",
+                  "type": "string"
+                }
+              ]
+            },
+            "cookies": {
+              "default": false,
+              "description": "Sync this domain's cookies into the keychain.",
+              "type": "boolean"
+            },
+            "impersonate": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"impersonated\"` to this domain.",
+              "type": "boolean"
+            },
+            "in_page": {
+              "default": false,
+              "description": "Allow `request.send` with `mode = \"in_page\"` to this domain.",
+              "type": "boolean"
+            },
+            "page_auth": {
+              "default": false,
+              "description": "Let in-page sends over CDP borrow the `Authorization` header the\npage's own scripts computed (ARCHITECTURE.md §8d, \"Page-computed\nauth headers\").",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "cookies",
+            "in_page",
+            "impersonate",
+            "agents",
+            "page_auth"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "domain",
+        "settings"
+      ],
+      "title": "DomainOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Stop Borrowing the Page's Auth Header"
+  },
+  {
+    "description": "Capture the page of a Dispatcher browser session as an image file (PNG or JPEG; the visible part or the full page). Returns the file path; `inline: true` also returns base64 when the image is at most 1 MiB. Prefer browser.snapshot for reading text.",
+    "id": "browser.screenshot",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.screenshot`.",
+      "properties": {
+        "format": {
+          "default": "png",
+          "description": "\"png\" (default) or \"jpeg\" (smaller).",
+          "enum": [
+            "png",
+            "jpeg"
+          ],
+          "type": "string"
+        },
+        "full_page": {
+          "default": false,
+          "description": "The whole page instead of the visible part.",
+          "type": "boolean"
+        },
+        "inline": {
+          "default": false,
+          "description": "Also return the image as base64 (only when at most 1 MiB).",
+          "type": "boolean"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ScreenshotInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.screenshot`.",
+      "properties": {
+        "base64": {
+          "description": "The image, when `inline` and small enough.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bytes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mime_type": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The image file (readable by tools on this machine).",
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The page's URL now (after redirects).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "title",
+        "path",
+        "mime_type",
+        "bytes"
+      ],
+      "title": "ScreenshotOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Screenshot"
+  },
+  {
+    "description": "The running Dispatcher-controlled browsers: session id, profile, current URL and title, and the hosts agents were approved for.",
+    "id": "browser.session.list",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "No input.",
+      "title": "Empty",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.session.list`.",
+      "properties": {
+        "data_dir": {
+          "description": "Where profiles and screenshots live.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessions": {
+          "description": "Oldest first.",
+          "items": {
+            "description": "What `browser.session.list` shows for a session.",
+            "properties": {
+              "approved_hosts": {
+                "description": "Hosts agents were approved for in this session.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "background_tabs": {
+                "description": "Background tabs opened for in-page requests (origins).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "browser_version": {
+                "description": "e.g. \"Chrome/131.0.6778.85\".",
+                "type": "string"
+              },
+              "headless": {
+                "type": "boolean"
+              },
+              "profile": {
+                "type": "string"
+              },
+              "profile_dir": {
+                "type": "string"
+              },
+              "session": {
+                "description": "Pass as `session` to the browser actions, e.g. \"s1\".",
+                "type": "string"
+              },
+              "started_ms": {
+                "description": "Unix milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "description": "The page's URL (\"about:blank\" before any navigation).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session",
+              "profile",
+              "profile_dir",
+              "headless",
+              "browser_version",
+              "url",
+              "title",
+              "started_ms",
+              "approved_hosts",
+              "background_tabs"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessions",
+        "data_dir"
+      ],
+      "title": "ListSessionsOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Browser Sessions"
+  },
+  {
+    "description": "Launch a Dispatcher-controlled Chrome with its own profile (not the user's everyday browser; it starts logged out unless the user logged in to that profile before). Returns the session id for browser.navigate, browser.snapshot, browser.click, browser.type, browser.screenshot, browser.wait_for. One session per profile.",
+    "id": "browser.session.start",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.session.start`.",
+      "properties": {
+        "headless": {
+          "default": false,
+          "description": "Run without a window. Default false: the user sees what happens and\ncan log in themselves.",
+          "type": "boolean"
+        },
+        "profile": {
+          "description": "The browser profile (its own cookies and logins, kept between\nsessions): 1-32 of a-z, 0-9, '-', '_'. Default \"default\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "StartSessionInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.session.start`.",
+      "properties": {
+        "approved_hosts": {
+          "description": "Hosts agents were approved for in this session.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "background_tabs": {
+          "description": "Background tabs opened for in-page requests (origins).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "browser_version": {
+          "description": "e.g. \"Chrome/131.0.6778.85\".",
+          "type": "string"
+        },
+        "headless": {
+          "type": "boolean"
+        },
+        "hint": {
+          "description": "What to do next.",
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "profile_dir": {
+          "type": "string"
+        },
+        "session": {
+          "description": "Pass as `session` to the browser actions, e.g. \"s1\".",
+          "type": "string"
+        },
+        "started_ms": {
+          "description": "Unix milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The page's URL (\"about:blank\" before any navigation).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "profile",
+        "profile_dir",
+        "headless",
+        "browser_version",
+        "url",
+        "title",
+        "started_ms",
+        "approved_hosts",
+        "background_tabs",
+        "hint"
+      ],
+      "title": "StartSessionOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Start a Browser Session"
+  },
+  {
+    "description": "Close a Dispatcher-controlled browser. Its profile (cookies, logins) is kept for the next session.",
+    "id": "browser.session.stop",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Only a session selector.",
+      "properties": {
+        "session": {
+          "description": "The browser session, e.g. \"s1\"; optional when exactly one runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "SessionInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.session.stop`.",
+      "properties": {
+        "session": {
+          "type": "string"
+        },
+        "stopped": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session",
+        "stopped"
+      ],
+      "title": "StopSessionOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Stop a Browser Session"
+  },
+  {
+    "description": "Read the page of a Dispatcher browser session as an accessibility outline, sized for an LLM: headings, text, links, buttons and form fields, one per line, e.g. `- link \"Sign in\" [ref=e42]`. Pass a ref to browser.click or browser.type. Refs stay valid until the page changes; take a new snapshot after navigating. Password fields never show their value.",
+    "id": "browser.snapshot",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.snapshot`.",
+      "properties": {
+        "max_chars": {
+          "description": "Longest snapshot in characters, default 12000, at most 100000.",
+          "format": "uint",
+          "maximum": 100000,
+          "minimum": 100,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "SnapshotInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.snapshot`.",
+      "properties": {
+        "refs": {
+          "description": "How many elements have a ref (for browser.click / browser.type).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "type": "string"
+        },
+        "snapshot": {
+          "description": "The page as an outline: `- role \"name\" [ref=e42]`, one line per\nelement, indented by nesting.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "truncated": {
+          "description": "Whether the outline was cut at max_chars.",
+          "type": "boolean"
+        },
+        "url": {
+          "description": "The page's URL now (after redirects).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "title",
+        "snapshot",
+        "refs",
+        "truncated"
+      ],
+      "title": "SnapshotOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Page Snapshot"
+  },
+  {
+    "description": "Whether the Dispatcher browser extension is connected, the capture state and the per-domain browser settings. Never shows cookies.",
+    "id": "browser.status",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "No input.",
+      "title": "Empty",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.status`.",
+      "properties": {
+        "bridge_socket": {
+          "description": "The bridge socket, when this process serves one (the daemon).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "capture": {
+          "description": "The capture state.",
+          "properties": {
+            "active": {
+              "type": "boolean"
+            },
+            "count": {
+              "description": "Captures held now.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "domains": {
+              "description": "The capture filter; empty means every site.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "active",
+            "domains",
+            "count"
+          ],
+          "type": "object"
+        },
+        "config_path": {
+          "description": "browser.toml.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "connected": {
+          "description": "Whether any extension is connected.",
+          "type": "boolean"
+        },
+        "domains": {
+          "items": {
+            "description": "One configured domain.",
+            "properties": {
+              "agents": {
+                "description": "\"allow\": agents and MCP clients may use the browser here without approval.",
+                "oneOf": [
+                  {
+                    "const": "ask",
+                    "description": "Every browser action an agent runs on this domain is asked (default).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "allow",
+                    "description": "Agents may run browser actions on this domain without approval.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "cookies": {
+                "description": "Cookie sync into the keychain is allowed.",
+                "type": "boolean"
+              },
+              "domain": {
+                "description": "Covers this host and its subdomains.",
+                "type": "string"
+              },
+              "impersonate": {
+                "description": "request.send with mode \"impersonated\" is allowed.",
+                "type": "boolean"
+              },
+              "in_page": {
+                "description": "request.send with mode \"in_page\" is allowed.",
+                "type": "boolean"
+              },
+              "page_auth": {
+                "description": "In-page sends over CDP may borrow the page's own Authorization header.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "domain",
+              "cookies",
+              "in_page",
+              "impersonate",
+              "agents",
+              "page_auth"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "hint": {
+          "description": "What to do next when nothing is connected.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "peers": {
+          "description": "Connected extensions (one per browser profile).",
+          "items": {
+            "description": "One connected extension (a browser profile).",
+            "properties": {
+              "connected_ms": {
+                "description": "When it connected, in Unix milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "extension_id": {
+                "type": "string"
+              },
+              "native_host_version": {
+                "description": "The `dispatch` version of the native host relaying it.",
+                "type": "string"
+              },
+              "user_agent": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "extension_id",
+              "version",
+              "user_agent",
+              "native_host_version",
+              "connected_ms"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "sessions": {
+          "default": 0,
+          "description": "Running Dispatcher browser sessions (browser.session.list has details).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "connected",
+        "peers",
+        "bridge_socket",
+        "capture",
+        "domains",
+        "config_path",
+        "sessions"
+      ],
+      "title": "StatusOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Status"
+  },
+  {
+    "description": "Type text into a text field by its ref from browser.snapshot; `clear` empties it first, `submit` presses Enter. Refused for password, one-time-code and payment-card fields: credentials are never typed through Dispatcher, the user types them in the browser window.",
+    "id": "browser.type",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.type`.",
+      "properties": {
+        "clear": {
+          "default": false,
+          "description": "Empty the field first. Default false.",
+          "type": "boolean"
+        },
+        "ref": {
+          "description": "A text field's ref from browser.snapshot, e.g. \"e57\".",
+          "minLength": 2,
+          "type": "string"
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "submit": {
+          "default": false,
+          "description": "Press Enter afterwards (submits most forms). Default false.",
+          "type": "boolean"
+        },
+        "text": {
+          "description": "The text to type (at most 10000 characters).",
+          "maxLength": 10000,
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "text"
+      ],
+      "title": "TypeInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.click` and `browser.type`.",
+      "properties": {
+        "navigated": {
+          "description": "Whether the page navigated (take a new snapshot: old refs are gone).",
+          "type": "boolean"
+        },
+        "session": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The page's URL now (after redirects).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "title",
+        "navigated"
+      ],
+      "title": "InteractOutput",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Browser: Type Text"
+  },
+  {
+    "description": "Wait until the page shows some text, has an element matching a CSS selector, and/or its URL contains a substring (all given conditions must hold). Fails after timeout_ms (default 10000).",
+    "id": "browser.wait_for",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.wait_for`.",
+      "properties": {
+        "selector": {
+          "description": "A CSS selector that must match an element.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "description": "Text that must appear on the page.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "description": "Default 10000, at most 60000.",
+          "format": "uint64",
+          "maximum": 60000,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url_contains": {
+          "description": "A substring the page URL must contain.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "WaitForInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.wait_for`.",
+      "properties": {
+        "elapsed_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "The page's URL now (after redirects).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "url",
+        "title",
+        "elapsed_ms"
+      ],
+      "title": "WaitForOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Wait For"
+  },
+  {
+    "description": "Parse a cURL command (bash syntax, e.g. a browser's \"Copy as cURL\") into a request without saving it; use request.from_curl to save one. Understands -X, -H, -d/--data/--data-raw/--data-binary, --data-urlencode, --json, -G, -I, -u, -b, -A, -e, --url, -m, -L, --compressed, quoting, $'...' strings and line continuations. Unsupported options (-F multipart, -k, @file data, proxies) become `warnings`, not errors. Credentials (Authorization, Cookie, API-key headers and parameters) become {{variables}} by default (`credentials`: \"variable\" | \"drop\" | \"keep\"); `credentials` in the output lists them, never their values. Shell variables ($TOKEN) become {{TOKEN}}.",
+    "id": "import.curl",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `import.curl`.",
+      "properties": {
+        "command": {
+          "description": "The cURL command, e.g. from a browser's \"Copy as cURL (bash)\".",
+          "minLength": 1,
+          "type": "string"
+        },
+        "credentials": {
+          "default": "variable",
+          "description": "What to do with credentials (Authorization, Cookie, API-key headers\nand parameters): \"variable\" (default) replaces each value with a\n{{variable}}, \"drop\" removes it, \"keep\" leaves it as is.",
+          "oneOf": [
+            {
+              "const": "variable",
+              "description": "Replace each value with a `{{variable}}` (the default). The values are\nnot written to workspace files.",
+              "type": "string"
+            },
+            {
+              "const": "drop",
+              "description": "Remove the header, query parameter or form field.",
+              "type": "string"
+            },
+            {
+              "const": "keep",
+              "description": "Keep the values verbatim in the request.",
+              "type": "string"
+            }
+          ]
+        },
+        "name": {
+          "description": "Display name. Default: the method and path, e.g. \"POST /users\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "title": "ImportCurlInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `import.curl`.",
+      "properties": {
+        "credentials": {
+          "description": "Credentials found, and what happened to them. Values are never shown.",
+          "items": {
+            "description": "One credential found in an import. Never holds the value.",
+            "properties": {
+              "action": {
+                "description": "`variable`, `dropped` or `kept`.",
+                "type": "string"
+              },
+              "count": {
+                "description": "How many requests had it (HAR imports repeat headers).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "location": {
+                "description": "`header`, `query` or `form`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The header, parameter or field name, as written.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "The variable now standing for the value (`variable` mode).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "location",
+              "name",
+              "action",
+              "count"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "request": {
+          "description": "The parsed request (not saved).",
+          "properties": {
+            "body": {
+              "description": "Request body. Defaults to no body.",
+              "oneOf": [
+                {
+                  "description": "No body.",
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                  "properties": {
+                    "content": {
+                      "description": "The JSON text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A plain text body.",
+                  "properties": {
+                    "content": {
+                      "description": "The text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                  "properties": {
+                    "fields": {
+                      "description": "Form fields, in order.",
+                      "items": {
+                        "description": "A name/value pair: a header, a query parameter or a form field.",
+                        "properties": {
+                          "enabled": {
+                            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "description": "Name. May contain `{{variables}}`.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value. May contain `{{variables}}`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "cookies": {
+              "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
+            "headers": {
+              "description": "Request headers, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as `GET` or `POST`. Any valid token is allowed.",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": "string"
+            },
+            "mode": {
+              "description": "How the request is sent. Defaults to `direct`.",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "description": "Display name shown in the sidebar and palette.",
+              "type": "string"
+            },
+            "profile": {
+              "description": "The browser to impersonate with `mode = \"impersonated\"`: a family\nsuch as \"chrome\", \"firefox\", \"safari\" or \"edge\" (its newest version),\nor a versioned profile such as \"chrome_149\" (`transport.list` lists\nthem). Defaults to \"chrome\". Ignored by other modes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Query parameters, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Per-request transport settings.",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Request URL. May contain `{{variables}}`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "method",
+            "url"
+          ],
+          "type": "object"
+        },
+        "warnings": {
+          "description": "What was ignored or approximated.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "request",
+        "warnings",
+        "credentials"
+      ],
+      "title": "ImportCurlOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Parse cURL Command"
+  },
+  {
+    "description": "Create one request per entry of a HAR file (browser devtools \"Save all as HAR\") under `folder` (default \"imported\"). Give `path` (absolute) or `content`. By default static assets, non-HTTP URLs, WebSockets and exact duplicates are skipped; filter further with `hosts`, `methods` and `content_types` (response type substrings such as \"json\"). Credentials (Cookie, Authorization, API keys) become {{variables}} shared across entries with the same value, never written to files (`credentials`, `secret_env` as in request.from_curl). `dry_run: true` reports what would be created without writing.",
+    "id": "import.har",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `import.har`.",
+      "properties": {
+        "content": {
+          "description": "The HAR JSON itself. Give this or `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_types": {
+          "description": "Only entries whose response content type contains one of these,\ne.g. [\"json\"].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "credentials": {
+          "default": "variable",
+          "description": "\"variable\" (default), \"drop\" or \"keep\"; see import.curl.",
+          "oneOf": [
+            {
+              "const": "variable",
+              "description": "Replace each value with a `{{variable}}` (the default). The values are\nnot written to workspace files.",
+              "type": "string"
+            },
+            {
+              "const": "drop",
+              "description": "Remove the header, query parameter or form field.",
+              "type": "string"
+            },
+            {
+              "const": "keep",
+              "description": "Keep the values verbatim in the request.",
+              "type": "string"
+            }
+          ]
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Report what would be imported without writing anything.",
+          "type": "boolean"
+        },
+        "folder": {
+          "description": "Folder under requests/ for the new requests. Default \"imported\".",
+          "pattern": "^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hosts": {
+          "description": "Only these hosts (\"example.com\" also matches subdomains).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_static": {
+          "default": false,
+          "description": "Also import scripts, styles, images, fonts and media (skipped by default).",
+          "type": "boolean"
+        },
+        "keep_duplicates": {
+          "default": false,
+          "description": "Also import exact repeats (same method, URL and body; skipped by default).",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "Create at most this many requests (default 200).",
+          "format": "uint",
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "methods": {
+          "description": "Only these methods, e.g. [\"GET\", \"POST\"].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "Absolute path of the .har file. Give this or `content`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret_env": {
+          "description": "Store credential values as secrets of this environment; see\nrequest.from_curl. Not available to agents.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ImportHarInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `import.har`.",
+      "properties": {
+        "credentials": {
+          "description": "Credentials found, and what happened to them. Values are never shown.",
+          "items": {
+            "description": "One credential found in an import. Never holds the value.",
+            "properties": {
+              "action": {
+                "description": "`variable`, `dropped` or `kept`.",
+                "type": "string"
+              },
+              "count": {
+                "description": "How many requests had it (HAR imports repeat headers).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "location": {
+                "description": "`header`, `query` or `form`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The header, parameter or field name, as written.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "The variable now standing for the value (`variable` mode).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "location",
+              "name",
+              "action",
+              "count"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "imported": {
+          "items": {
+            "description": "One request created (or, with `dry_run`, that would be).",
+            "properties": {
+              "entry": {
+                "description": "The entry's index in the HAR log.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The new request's id (absent with `dry_run`).",
+                "examples": [
+                  "health",
+                  "users/create-user"
+                ],
+                "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "method": {
+                "description": "HTTP method token, normalized to uppercase. Custom methods are allowed.",
+                "examples": [
+                  "GET",
+                  "POST",
+                  "PUT",
+                  "PATCH",
+                  "DELETE",
+                  "HEAD",
+                  "OPTIONS"
+                ],
+                "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "method",
+              "url",
+              "entry"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "skipped": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Skipped entries by reason (static, scheme, websocket, host, method,\ncontent_type, duplicate, invalid, limit).",
+          "type": "object"
+        },
+        "total": {
+          "description": "Entries in the HAR log.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "imported",
+        "total",
+        "skipped",
+        "warnings",
+        "credentials",
+        "dry_run"
+      ],
+      "title": "ImportHarOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Import HAR File"
   },
   {
     "description": "Create a new saved request file. The id is `folder/slug-of-name` (\"Create user\" in folder \"users\" becomes \"users/create-user\"); if that id is taken, `-2`, `-3`, … is appended, so always use the returned `id`. Only name, method and URL are set here; add headers, query params, a body or settings afterwards with request.update.",
@@ -1706,6 +5173,21 @@
                 }
               ]
             },
+            "cookies": {
+              "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
               "items": {
@@ -1769,6 +5251,13 @@
             "name": {
               "description": "Display name shown in the sidebar and palette.",
               "type": "string"
+            },
+            "profile": {
+              "description": "The browser to impersonate with `mode = \"impersonated\"`: a family\nsuch as \"chrome\", \"firefox\", \"safari\" or \"edge\" (its newest version),\nor a versioned profile such as \"chrome_149\" (`transport.list` lists\nthem). Defaults to \"chrome\". Ignored by other modes.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "query": {
               "description": "Query parameters, in order. Duplicates are allowed.",
@@ -1911,6 +5400,406 @@
     "title": "Delete Request"
   },
   {
+    "description": "Save a cURL command (bash syntax, e.g. a browser's \"Copy as cURL\") as a new request. Parsing is import.curl's; the id is derived from `name` (default: method and path) like request.create's, so use the returned `id`. Credentials (Authorization, Cookie, API keys) are not written to the file: they become {{variables}} (listed in `credentials`, without values) unless `credentials` is \"drop\" or \"keep\". `secret_env` also stores the values as that environment's secrets (not available to agents). Unsupported cURL options are `warnings`.",
+    "id": "request.from_curl",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `request.from_curl`.",
+      "properties": {
+        "command": {
+          "description": "The cURL command.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "credentials": {
+          "default": "variable",
+          "description": "\"variable\" (default), \"drop\" or \"keep\"; see import.curl.",
+          "oneOf": [
+            {
+              "const": "variable",
+              "description": "Replace each value with a `{{variable}}` (the default). The values are\nnot written to workspace files.",
+              "type": "string"
+            },
+            {
+              "const": "drop",
+              "description": "Remove the header, query parameter or form field.",
+              "type": "string"
+            },
+            {
+              "const": "keep",
+              "description": "Keep the values verbatim in the request.",
+              "type": "string"
+            }
+          ]
+        },
+        "folder": {
+          "description": "Folder under requests/, e.g. \"users\". Created if missing. Omit for the\ntop level.",
+          "pattern": "^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name (the id is derived from it). Default: the method and\npath, e.g. \"POST /users\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret_env": {
+          "description": "Store the credential values as secrets of this environment (OS\nkeychain) and declare them in its file, so the request works as\nimported. Not available to agents.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "title": "FromCurlInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `request.from_curl`.",
+      "properties": {
+        "credentials": {
+          "description": "Credentials found, and what happened to them. Values are never shown.",
+          "items": {
+            "description": "One credential found in an import. Never holds the value.",
+            "properties": {
+              "action": {
+                "description": "`variable`, `dropped` or `kept`.",
+                "type": "string"
+              },
+              "count": {
+                "description": "How many requests had it (HAR imports repeat headers).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "location": {
+                "description": "`header`, `query` or `form`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The header, parameter or field name, as written.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "The variable now standing for the value (`variable` mode).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "location",
+              "name",
+              "action",
+              "count"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "The new request's id.",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": "string"
+        },
+        "request": {
+          "description": "One HTTP request, stored as `requests/<id>.toml`.",
+          "properties": {
+            "body": {
+              "description": "Request body. Defaults to no body.",
+              "oneOf": [
+                {
+                  "description": "No body.",
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                  "properties": {
+                    "content": {
+                      "description": "The JSON text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A plain text body.",
+                  "properties": {
+                    "content": {
+                      "description": "The text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                  "properties": {
+                    "fields": {
+                      "description": "Form fields, in order.",
+                      "items": {
+                        "description": "A name/value pair: a header, a query parameter or a form field.",
+                        "properties": {
+                          "enabled": {
+                            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "description": "Name. May contain `{{variables}}`.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value. May contain `{{variables}}`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "cookies": {
+              "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
+            "headers": {
+              "description": "Request headers, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as `GET` or `POST`. Any valid token is allowed.",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": "string"
+            },
+            "mode": {
+              "description": "How the request is sent. Defaults to `direct`.",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "description": "Display name shown in the sidebar and palette.",
+              "type": "string"
+            },
+            "profile": {
+              "description": "The browser to impersonate with `mode = \"impersonated\"`: a family\nsuch as \"chrome\", \"firefox\", \"safari\" or \"edge\" (its newest version),\nor a versioned profile such as \"chrome_149\" (`transport.list` lists\nthem). Defaults to \"chrome\". Ignored by other modes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Query parameters, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Per-request transport settings.",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Request URL. May contain `{{variables}}`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "method",
+            "url"
+          ],
+          "type": "object"
+        },
+        "revision": {
+          "description": "Content hash of a file on disk (16 hex digits). Pass it back when saving to detect concurrent edits.",
+          "pattern": "^[0-9a-f]{1,16}$",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "What was ignored or approximated.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "request",
+        "revision",
+        "warnings",
+        "credentials"
+      ],
+      "title": "FromCurlOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Import cURL Command"
+  },
+  {
     "description": "Read a saved request: name, method, URL, query params, headers, body and settings, exactly as stored ({{variables}} are not resolved), plus its `revision`. Ids are paths under requests/ without .toml, e.g. \"users/create-user\"; workspace.open returns the full tree.",
     "id": "request.get",
     "input_schema": {
@@ -2049,6 +5938,21 @@
                 }
               ]
             },
+            "cookies": {
+              "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
               "items": {
@@ -2112,6 +6016,13 @@
             "name": {
               "description": "Display name shown in the sidebar and palette.",
               "type": "string"
+            },
+            "profile": {
+              "description": "The browser to impersonate with `mode = \"impersonated\"`: a family\nsuch as \"chrome\", \"firefox\", \"safari\" or \"edge\" (its newest version),\nor a versioned profile such as \"chrome_149\" (`transport.list` lists\nthem). Defaults to \"chrome\". Ignored by other modes.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "query": {
               "description": "Query parameters, in order. Duplicates are allowed.",
@@ -2190,7 +6101,7 @@
     "title": "Get Request"
   },
   {
-    "description": "Send a saved request over the network and store the response. {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, the environment's vars, the workspace's vars. `env` picks the environment (default: the workspace's default_environment). `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). Returns a summary (status, final URL, timing, body size, redirect count) and a `response_id`; read headers and body with response.get. HTTP error statuses are not errors. Errors: invalid_input with details.missing listing undefined variables, or details.available for an unknown environment; unsupported for a send mode with no transport; transport with details.kind (dns, connect, tls, timeout, …); cancelled. Secret values are masked as •••• in everything returned.",
+    "description": "Send a saved request over the network and store the response. {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, the environment's vars, the workspace's vars. `env` picks the environment (default: the workspace's default_environment). `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). Returns a summary (status, final URL, timing, body size, redirect count) and a `response_id`; read headers and body with response.get. HTTP error statuses are not errors. `mode = \"impersonated\"` (with `profile`, see transport.list) needs the user to enable impersonation for the URL's domain; `cookies = \"browser\"` adds the cookies synced from the user's browser, only for domains with cookie consent. Errors: invalid_input with details.missing listing undefined variables, or details.available for an unknown environment; unsupported for a send mode with no transport; transport with details.kind (dns, connect, tls, timeout, invalid_request, …; a domain not enabled for impersonation or browser cookies is invalid_request with details.host); cancelled. Secret values and cookies are masked as •••• in everything returned.",
     "id": "request.send",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2324,6 +6235,29 @@
                 }
               ],
               "description": "Replaces the whole body. Use {\"type\": \"none\"} to remove it."
+            },
+            "cookies": {
+              "anyOf": [
+                {
+                  "description": "Where a request's cookies come from.",
+                  "oneOf": [
+                    {
+                      "const": "none",
+                      "description": "Only `Cookie` headers written in the request.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "browser",
+                      "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where cookies come from: \"browser\" adds the cookies synced from your\nbrowser for the URL's domain (needs cookie consent for it), \"none\"\nturns that off."
             },
             "headers": {
               "description": "Operations on the headers, applied in order. Header names match\ncase-insensitively.",
@@ -2475,6 +6409,13 @@
             "name": {
               "description": "New display name.",
               "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "profile": {
+              "description": "New impersonation profile for `mode = \"impersonated\"` (\"chrome\",\n\"firefox\", \"safari\", \"edge\", or a versioned name such as\n\"chrome_149\"; transport.list lists them); `null` resets it to the\ndefault (chrome).",
               "type": [
                 "string",
                 "null"
@@ -2757,6 +6698,88 @@
     "title": "Send Request"
   },
   {
+    "description": "Render a saved request as a cURL command (bash quoting). By default {{variables}} stay as written; `resolve: true` interpolates them with `env` and `vars` like request.send (missing variables are an invalid_input error with details.missing) and masks secret values as ••••. Only enabled headers, query params and form fields are included.",
+    "id": "request.to_curl",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `request.to_curl`.",
+      "properties": {
+        "env": {
+          "description": "Environment for `resolve`. Default: the workspace's default_environment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Request id, e.g. \"users/create-user\".",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": "string"
+        },
+        "resolve": {
+          "default": false,
+          "description": "Resolve {{variables}} (default false: they are kept as written).\nSecret values are masked as \"••••\".",
+          "type": "boolean"
+        },
+        "reveal_secrets": {
+          "default": false,
+          "description": "With `resolve`, show secret values instead of \"••••\". Only the user's\nown clients (app, CLI) may ask; agents and MCP clients are refused.",
+          "type": "boolean"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables for `resolve`, highest precedence (as in request.send).",
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ToCurlInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `request.to_curl`.",
+      "properties": {
+        "command": {
+          "description": "The cURL command (bash quoting, one option per line).",
+          "type": "string"
+        },
+        "warnings": {
+          "description": "What cURL can't express (a send mode), or that secrets are masked.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "warnings"
+      ],
+      "title": "ToCurlOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Copy as cURL"
+  },
+  {
     "description": "Change some fields of a saved request and save it, keeping the file's comments and formatting. `patch` fields are all optional: name, method, url and mode replace the value; `body` replaces the whole body (e.g. {\"type\":\"json\",\"content\":\"{...}\"}, or {\"type\":\"none\"}); `settings` merges field by field (null resets a setting). `headers` and `query` are lists of operations applied in order: {\"op\":\"set\",\"name\":\"Accept\",\"value\":\"application/json\"} replaces every entry with that name (headers match case-insensitively) or appends one; {\"op\":\"remove\",\"name\":\"X-Debug\"} removes every entry with that name; {\"op\":\"replace_all\",\"items\":[{\"name\":\"page\",\"value\":\"1\"}]} replaces the list. Pass `expected_revision` to get a `conflict` error (with details.current_revision) instead of overwriting a concurrent change. Returns the saved request and its new revision.",
     "id": "request.update",
     "input_schema": {
@@ -2892,6 +6915,29 @@
                 }
               ],
               "description": "Replaces the whole body. Use {\"type\": \"none\"} to remove it."
+            },
+            "cookies": {
+              "anyOf": [
+                {
+                  "description": "Where a request's cookies come from.",
+                  "oneOf": [
+                    {
+                      "const": "none",
+                      "description": "Only `Cookie` headers written in the request.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "browser",
+                      "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                      "type": "string"
+                    }
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where cookies come from: \"browser\" adds the cookies synced from your\nbrowser for the URL's domain (needs cookie consent for it), \"none\"\nturns that off."
             },
             "headers": {
               "description": "Operations on the headers, applied in order. Header names match\ncase-insensitively.",
@@ -3043,6 +7089,13 @@
             "name": {
               "description": "New display name.",
               "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "profile": {
+              "description": "New impersonation profile for `mode = \"impersonated\"` (\"chrome\",\n\"firefox\", \"safari\", \"edge\", or a versioned name such as\n\"chrome_149\"; transport.list lists them); `null` resets it to the\ndefault (chrome).",
               "type": [
                 "string",
                 "null"
@@ -3309,6 +7362,21 @@
                 }
               ]
             },
+            "cookies": {
+              "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
               "items": {
@@ -3372,6 +7440,13 @@
             "name": {
               "description": "Display name shown in the sidebar and palette.",
               "type": "string"
+            },
+            "profile": {
+              "description": "The browser to impersonate with `mode = \"impersonated\"`: a family\nsuch as \"chrome\", \"firefox\", \"safari\" or \"edge\" (its newest version),\nor a versioned profile such as \"chrome_149\" (`transport.list` lists\nthem). Defaults to \"chrome\". Ignored by other modes.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "query": {
               "description": "Query parameters, in order. Duplicates are allowed.",
@@ -3840,6 +7915,95 @@
     },
     "side_effect": "write",
     "title": "Store Secret"
+  },
+  {
+    "description": "List the send modes available for request.send's `mode` (direct, impersonated, in_page; impersonated only in builds with the `impersonate` feature) and, for impersonated, the browser profiles a request's `profile` may name: family aliases such as \"chrome\" or \"firefox\" (with the version they stand for), then every versioned profile.",
+    "id": "transport.list",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `transport.list`.",
+      "title": "ListTransportsInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `transport.list`.",
+      "properties": {
+        "transports": {
+          "description": "The send modes this build and host can use.",
+          "items": {
+            "description": "One installed transport.",
+            "properties": {
+              "default_profile": {
+                "description": "The profile used when a request names none.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mode": {
+                "description": "The request `mode` it sends.",
+                "oneOf": [
+                  {
+                    "const": "direct",
+                    "description": "A plain HTTP client request from Dispatcher.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "impersonated",
+                    "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "in_page",
+                    "description": "A request sent from inside a browser page, with its cookies.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "profiles": {
+                "description": "What a request's `profile` may say (aliases first).",
+                "items": {
+                  "description": "A named variant of a transport: one of the impersonated transport's\nbrowser profiles.",
+                  "properties": {
+                    "alias_of": {
+                      "description": "For an alias such as \"chrome\", the profile it currently stands for.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "name": {
+                      "description": "What a request's `profile` may say, e.g. \"chrome\" or \"chrome_149\".",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "mode"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "transports"
+      ],
+      "title": "ListTransportsOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "List Send Modes"
   },
   {
     "description": "List the workspaces currently open in Dispatcher (by any client), with their id, name, root and request count. Use it to find the `workspace` value other actions need when several workspaces are open. Cheap; takes no input.",

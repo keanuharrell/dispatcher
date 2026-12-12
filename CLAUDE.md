@@ -1,6 +1,6 @@
 # Dispatcher: notes for Claude sessions
 
-Dispatcher is an AI-native, local-first developer workbench (HTTP client + LLM playground + containers), written in Rust with GPUI. Read `ARCHITECTURE.md` before changing anything structural; update it in the same commit when a decision changes.
+Dispatcher is an AI-native, local-first developer workbench (HTTP client + browser bridge, usable by AI agents through actions and MCP), written in Rust with GPUI. Read `ARCHITECTURE.md` before changing anything structural; update it in the same commit when a decision changes.
 
 ## Commands
 
@@ -9,6 +9,7 @@ cargo fmt --all                                            # format
 cargo clippy --workspace --all-targets -- -D warnings      # lint (also our "typecheck")
 cargo test --workspace                                     # tests
 cargo run -p dispatcher-cli -- run <id|file|folder>... --env dev  # CLI (binary name: dispatch)
+cargo run -p dispatcher-cli -- run <id> --profile chrome [--browser-cookies]  # impersonated send (also --mode direct|impersonated|in-page); profiles: `call transport.list`
 cargo run -p dispatcher-cli -- init my-api                 # new workspace
 cargo run -p dispatcher-cli -- actions list                # every action; `call <id> --input JSON` invokes one
 cargo run -p dispatcher-cli -- daemon start|status|stop    # background daemon (--socket PATH for a private one)
@@ -21,7 +22,10 @@ cargo run -p dispatcher-cli -- mcp servers | reload       # external servers' st
 cargo run -p dispatcher-cli -- agent "PROMPT"              # built-in agent, one turn (no prompt: REPL; `-`: stdin; --json)
 cargo run -p dispatcher-cli -- agent login|logout|status   # provider key in the keychain (secret.set); which credential is used
 cargo run -p dispatcher-cli -- agent sessions | show <id>  # transcripts
+cargo run -p dispatcher-cli -- browser session start|stop|list [--headless]  # CDP sessions; then navigate URL / snapshot / click REF / type REF TEXT / screenshot / wait / eval (daemon)
 cargo run -p dispatcher-cli -- approvals [watch|allow <id>|deny <id>|grants|revoke <id>]  # answer approvals (needs the daemon)
+cargo run -p dispatcher-cli -- import curl|har ...        # import.curl / request.from_curl / import.har; `export curl <id>`: request.to_curl
+cargo run -p dispatcher-cli -- browser status|install     # browser bridge (also domains, cookies, in-page, impersonate, agents, page-auth, capture)
 cargo run -p dispatcher-app                                # desktop app (uses or starts the daemon)
 DISPATCHER_NO_DAEMON=1 cargo run -p dispatcher-app         # ... embedded host, interactive approvals
 ./scripts/docs-export.sh                                   # regenerate site/generated/ (CI fails if stale)
@@ -38,7 +42,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 - **`dispatcher-core`** is the workspace model, TOML I/O, interpolation, action registry, events, and the `SecretStore`, `Transport` and `Entitlements` traits.
   - No UI dependencies, no HTTP client, no tokio runtime (only `tokio::sync`).
   - It depends on no other workspace crate.
-- **`dispatcher-http`** holds the transports and installs them into core's `Transports` service. It depends only on core. `request.send` itself is a core action (ARCHITECTURE.md §4).
+- **`dispatcher-http`** holds the transports and installs them into core's `Transports` service: direct (reqwest) and impersonated (wreq, feature `impersonate`) share one engine (`engine.rs`) and one test suite (`tests/suite`). It depends only on core. `request.send` itself is a core action (ARCHITECTURE.md §4).
 - **`dispatcher-host`** is the composition root: it builds the registry with every first-party module and owns the tokio runtime.
   - The CLI and the app create a `Host`. Neither assembles modules itself.
 - **`dispatcher-protocol`** is the daemon wire protocol, `Backend` trait, server loop and client. It depends only on core.
@@ -47,6 +51,13 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 - **`dispatcher-mcp`** is the MCP server (rmcp 3.x): `DispatcherMcpServer` turns any `Backend`'s specs into tools (`approval.*` and `agent.*` excluded; tool name = action id) and calls into it as `Caller::Mcp { client }`. It also holds the streamable HTTP router (token + origin guard). It depends on core and protocol only; the daemon serves its HTTP endpoint, the CLI its stdio transport (`dispatch mcp`). stdout of `dispatch mcp` is the MCP channel: log to stderr only.
   - It is also the MCP **client** (`dispatcher_mcp::client`): servers from `<config dir>/dispatcher/mcp.toml` (`$DISPATCHER_MCP_CONFIG`) connect in the background and their tools become runtime actions `mcp.<server>.<tool>` (`Registry::register_runtime`/`replace_runtime`, which emit `ActionsChanged`). The host installs it only with `HostBuilder::mcp_clients(true)`; the daemon does, embedded hosts don't. Our MCP server hides `mcp.<server>.<tool>` unless `expose_mcp_client_tools(true)`.
   - Client tests use the `test-server` feature (a small rmcp server and the `dispatcher-mcp-test-server` binary), turned on for tests by the crate's dev-dependency on itself. Tests must not leave child processes behind (`pgrep -fl dispatcher-mcp-test-server`).
+- **`dispatcher-browser`** is the browser bridge (ARCHITECTURE.md §8c): the `BrowserBridge` service (a private Unix socket next to the daemon's, served only by the daemon), the native-messaging relay (`dispatch browser native-host`), host-manifest install, the `browser.*` actions, `BrowserPolicy`, the in-page transport and `SyncedSession` (core's `BrowserSession`: per-domain consent and synced cookies for `request.send`). It also does agent browsing over CDP (`cdp/`: a Dispatcher-launched Chrome on `--remote-debugging-pipe`, never a debugging port; §8d). It depends on core only, never on host or protocol (the CLI finds the daemon socket).
+  - Cookies live only in the `SecretStore` (`dispatcher:browser` / `cookies/<domain>`); never in config, outputs, events, logs or `Debug`. Captured sensitive headers are masked on arrival.
+  - Tests use a fake extension peer on a temp socket and in-memory pipes for native-messaging framing; never a real browser or keychain.
+  - The CDP client is hand-rolled over `serde_json::Value`; add methods as needed, don't pull in a generated-bindings crate.
+  - Tests never start a browser: `CdpSessions::set_launcher` takes a fake (`tests/cdp.rs` has one speaking CDP over an in-memory pipe). The real-Chrome test is `#[ignore]` and gated on `DISPATCHER_TEST_CHROME=1`; tests must leave no Chrome behind (`pgrep -fl "Chrome.*dispatcher"`).
+  - Agents never type credentials (`browser.type` refuses password/OTP/card fields for every caller), `browser.eval` is asked every time (`AskScoped { scope: None }`), and agent navigation is approved per host.
+- **`extension/`** is the Chrome MV3 extension (TypeScript, pnpm). `pnpm typecheck` (`tsc --noEmit`) and `pnpm test` must pass before commits that touch it; `pnpm build` writes `extension/dist/`.
 - **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
   - They invoke actions through the host and must not reimplement behavior.
   - The app may import core model types for rendering.
@@ -82,7 +93,8 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 ## Layout
 
 ```
-crates/dispatcher-{core,http,host,protocol,daemon,mcp,cli,app}/
+crates/dispatcher-{core,http,host,protocol,daemon,mcp,agent,browser,cli,app}/
+extension/                 Chrome MV3 extension (TypeScript)
 tests/fixtures/            shared fixture workspaces
 site/                      dispatche.rs (Astro + Starlight); reference pages generated from site/generated/
 scripts/docs-export.sh     dispatch docs export into site/generated/
@@ -92,5 +104,6 @@ ARCHITECTURE.md            decisions and reasons
 ## Local setup notes
 
 - On macOS, gpui uses the `runtime_shaders` feature, so the Xcode Metal Toolchain isn't required to build.
-- On Linux, CI installs these packages: `libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1`.
-- The Chrome extension (M3, `extension/`) will be TypeScript. It needs a `typecheck` script (`tsc --noEmit`), and that script must run before commits.
+- On Linux, CI installs these packages: `libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1`, plus `cmake clang libclang-dev` for BoringSSL.
+- The impersonated transport (`dispatcher-http` feature `impersonate`, wreq + BoringSSL) needs cmake; the CLI and app enable it by default (`--no-default-features` to skip). Never use wreq-util 0.1 or the (L)GPL 2.x/3.0 RCs.
+- The Chrome extension (`extension/`) uses pnpm and Node ≥ 23.6 (tests run the `.ts` files directly): `pnpm install`, then `pnpm typecheck`, `pnpm test`, `pnpm build`. Typecheck and tests must pass before commits.

@@ -203,8 +203,13 @@ async fn grants(backend: &dyn Backend, json: bool) -> anyhow::Result<Code> {
     let id_w = grants.iter().map(|g| g.grant_id.len()).max().unwrap_or(2);
     println!("{:<id_w$}  CALLER  ACTION", "ID");
     for g in &grants {
+        let scope = g
+            .scope
+            .as_deref()
+            .map(|s| format!(" ({s})"))
+            .unwrap_or_default();
         println!(
-            "{:<id_w$}  {}  {}",
+            "{:<id_w$}  {}  {}{scope}",
             g.grant_id,
             caller_label(&g.caller),
             g.action
@@ -272,7 +277,13 @@ async fn watch(client: &Client) -> anyhow::Result<Code> {
         {
             if now_ms() < next.expires_ms {
                 stdin.discard_pending();
-                print_approval_prompt(&next.caller, &next.action, &next.input);
+                print_approval_prompt(
+                    &next.caller,
+                    &next.action,
+                    &next.input,
+                    next.grantable,
+                    next.grant_scope.as_deref(),
+                );
                 if stdin.at_eof() {
                     eprintln!();
                 } else {
@@ -299,7 +310,7 @@ async fn watch(client: &Client) -> anyhow::Result<Code> {
                     continue;
                 };
                 let Some(decision) = parse_answer(&line) else {
-                    print_approval_prompt(&pending.caller, &pending.action, &pending.input);
+                    print_approval_prompt(&pending.caller, &pending.action, &pending.input, pending.grantable, pending.grant_scope.as_deref());
                     continue;
                 };
                 let id = pending.approval_id.clone();
@@ -318,9 +329,9 @@ async fn watch(client: &Client) -> anyhow::Result<Code> {
                 };
                 let Ok(event) = event else { continue };
                 match event {
-                    Event::ApprovalRequested { approval_id, caller, action, summary, input, created_ms, expires_ms } => {
+                    Event::ApprovalRequested { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope } => {
                         if !queue.iter().any(|p| p.approval_id == approval_id) {
-                            queue.push_back(PendingApproval { approval_id, caller, action, summary, input, created_ms, expires_ms });
+                            queue.push_back(PendingApproval { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope });
                         }
                     }
                     Event::ApprovalResolved { approval_id, decision, by, .. } => {

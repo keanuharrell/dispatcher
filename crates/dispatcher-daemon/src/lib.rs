@@ -21,7 +21,12 @@
 //!    timeout (no clients and no running jobs for [`DaemonConfig::idle_timeout`]).
 //! 5. Stop accepting, cancel in-flight requests (the protocol server does
 //!    this), cancel running jobs, close the external MCP servers (stdio
-//!    servers are stopped, then killed), remove the socket file.
+//!    servers are stopped, then killed), close the browser bridge and the
+//!    browser sessions (ARCHITECTURE.md §8d), remove the socket file.
+//!
+//! Next to its socket the daemon serves the browser bridge
+//! (`<socket stem>.browser.sock`, ARCHITECTURE.md §8c), which the Chrome
+//! extension reaches through `dispatch browser native-host`.
 //!
 //! [`run_blocking`] enables the host's MCP clients: the servers in
 //! `mcp.toml` connect in the background after the start, and their tools
@@ -194,6 +199,18 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
         None => None,
     };
 
+    // The browser bridge, in the same private directory, before the daemon
+    // socket: once the daemon answers, the bridge is ready. Failing to
+    // serve it (a socket path too long) only disables the browser features.
+    let bridge = match dispatcher_browser::serve(host.registry(), &socket) {
+        Some(Ok(server)) => Some(server),
+        Some(Err(e)) => {
+            tracing::warn!(error = %e, "cannot serve the browser bridge; the extension can't connect");
+            None
+        }
+        None => None,
+    };
+
     // We hold the lock, so a socket file here belongs to a daemon that died.
     if fs::symlink_metadata(&socket).is_ok() {
         tracing::info!(socket = %socket.display(), "removing stale socket");
@@ -275,6 +292,13 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     while tasks.join_next().await.is_some() {}
     cancel_jobs(&host).await;
     dispatcher_mcp::client::shutdown(host.registry()).await;
+    if let Some(bridge) = bridge {
+        bridge.shutdown().await;
+    }
+    // Dispatcher-launched browsers (CDP sessions): closed, then killed.
+    if let Some(browser) = dispatcher_browser::bridge(host.registry()) {
+        browser.cdp().shutdown().await;
+    }
     if let Err(e) = fs::remove_file(&socket)
         && e.kind() != io::ErrorKind::NotFound
     {
@@ -382,6 +406,9 @@ fn has_live_jobs(host: &Host) -> bool {
     host.jobs()
         .iter()
         .any(|j| matches!(j.state, JobState::Queued | JobState::Running))
+        // A browser capture in progress, or a running browser session, is
+        // work too.
+        || dispatcher_browser::bridge(host.registry()).is_some_and(|b| b.busy())
 }
 
 /// Stops the daemon once nobody is connected and no job runs for `timeout`.

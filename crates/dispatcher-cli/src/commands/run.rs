@@ -72,6 +72,64 @@ pub struct RunArgs {
     /// Print each response body (text, first 64 KiB).
     #[arg(long)]
     pub show_body: bool,
+    /// Send every request in this mode instead of its own `mode`.
+    /// `impersonated` and `in-page` need per-domain enablement
+    /// (`dispatch browser impersonate|in-page allow DOMAIN`).
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub mode: Option<ModeArg>,
+    /// The browser to impersonate: chrome, edge, firefox, opera, safari,
+    /// okhttp, or a versioned profile such as chrome_149
+    /// (`dispatch call transport.list`). Implies
+    /// `--mode impersonated` unless --mode is given.
+    #[arg(long, value_name = "NAME")]
+    pub profile: Option<String>,
+    /// Add the cookies synced from your browser for each URL's domain
+    /// (`cookies = "browser"`; needs `dispatch browser cookies allow DOMAIN`).
+    #[arg(long)]
+    pub browser_cookies: bool,
+}
+
+/// `--mode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModeArg {
+    /// A plain HTTP client request.
+    Direct,
+    /// With a browser's TLS and HTTP/2 fingerprint (--profile picks it).
+    Impersonated,
+    /// From inside an open tab of the site, through the browser extension.
+    #[value(alias = "in_page")]
+    InPage,
+}
+
+impl ModeArg {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Impersonated => "impersonated",
+            Self::InPage => "in_page",
+        }
+    }
+}
+
+impl RunArgs {
+    /// `request.send`'s `overrides` from --mode, --profile and
+    /// --browser-cookies; `None` when none is given.
+    fn overrides(&self) -> Option<Value> {
+        let mut overrides = serde_json::Map::new();
+        let mode = self
+            .mode
+            .or(self.profile.is_some().then_some(ModeArg::Impersonated));
+        if let Some(mode) = mode {
+            overrides.insert("mode".into(), json!(mode.as_str()));
+        }
+        if let Some(profile) = &self.profile {
+            overrides.insert("profile".into(), json!(profile));
+        }
+        if self.browser_cookies {
+            overrides.insert("cookies".into(), json!("browser"));
+        }
+        (!overrides.is_empty()).then_some(Value::Object(overrides))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -82,7 +140,7 @@ pub enum OutputFormat {
     Json,
 }
 
-fn parse_var(s: &str) -> Result<(String, String), String> {
+pub(crate) fn parse_var(s: &str) -> Result<(String, String), String> {
     match s.split_once('=') {
         Some((name, value)) if !name.trim().is_empty() => {
             Ok((name.trim().to_owned(), value.to_owned()))
@@ -148,6 +206,7 @@ async fn run_async(global: &GlobalArgs, args: &RunArgs) -> anyhow::Result<Code> 
             .map(|(k, v)| (k.clone(), json!(v)))
             .collect(),
         show_body: args.show_body,
+        overrides: args.overrides(),
     });
     let started = Instant::now();
     let mut results = futures::stream::iter(plan.into_iter().map(|planned| {
@@ -426,6 +485,7 @@ struct SendContext {
     env: Option<String>,
     vars: serde_json::Map<String, Value>,
     show_body: bool,
+    overrides: Option<Value>,
 }
 
 impl SendContext {
@@ -437,6 +497,9 @@ impl SendContext {
         });
         if let Some(env) = &self.env {
             input["env"] = json!(env);
+        }
+        if let Some(overrides) = &self.overrides {
+            input["overrides"] = overrides.clone();
         }
         let result = invoke(&*self.backend, "request.send", input)
             .await

@@ -2,6 +2,7 @@
 
 pub mod action;
 pub mod actions;
+pub mod convert;
 pub mod entitlements;
 pub mod error;
 pub mod events;
@@ -9,6 +10,7 @@ pub mod id;
 pub mod interpolate;
 pub mod model;
 pub mod secrets;
+pub mod session;
 pub mod state;
 pub mod store;
 pub mod toml_merge;
@@ -19,8 +21,8 @@ pub use error::{MethodError, RequestIdError, StoreError, WorkspaceError};
 pub use id::{FOLDER_FILE, RequestId};
 pub use interpolate::{Layer, PrepareError, Scope, ScopeError, Segment, TemplateError, prepare};
 pub use model::{
-    Body, Environment, FORMAT_VERSION, KeyValue, LocalConfig, Manifest, Method, Request,
-    RequestSettings, SecretSpec, SendMode,
+    Body, CookieSource, Environment, FORMAT_VERSION, KeyValue, LocalConfig, Manifest, Method,
+    Request, RequestSettings, SecretSpec, SendMode,
 };
 pub use secrets::{
     ChainSecretStore, EnvSecretStore, MemorySecretStore, Secret, SecretError, SecretKey,

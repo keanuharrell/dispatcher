@@ -12,15 +12,18 @@ changes, update it in the same pull request.
 1. Install [rustup](https://rustup.rs). The toolchain is pinned in
    `rust-toolchain.toml` (Rust 1.100.0), and rustup installs it the first time
    you run `cargo` in the repository.
-2. On Linux, install the GPUI system packages:
+2. On Linux, install the GPUI system packages, plus cmake and libclang for
+   BoringSSL (the impersonated send mode, on by default in the CLI and app):
 
    ```sh
    sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
-     libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+     libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 \
+     cmake clang libclang-dev
    ```
 
-   On macOS nothing else is needed: gpui uses runtime shaders, so the Xcode
-   Metal Toolchain isn't required.
+   On macOS, install cmake (`brew install cmake`); nothing else is needed:
+   gpui uses runtime shaders, so the Xcode Metal Toolchain isn't required.
+   Without cmake, build with `--no-default-features` (no impersonated mode).
 3. Build and run:
 
    ```sh

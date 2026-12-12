@@ -14,7 +14,7 @@ use futures::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::action::CancellationToken;
+use crate::action::{Caller, CancellationToken};
 use crate::model::{Method, SendMode};
 
 /// One header or form field after interpolation. Order and duplicates are kept.
@@ -39,6 +39,9 @@ pub struct PreparedRequest {
     pub timeout_ms: Option<u64>,
     pub follow_redirects: bool,
     pub mode: SendMode,
+    /// The impersonation profile (`mode = "impersonated"`); `None` is the
+    /// transport's default. Other transports ignore it.
+    pub profile: Option<String>,
     /// Secret values that went into this request. Anything shown to a user,
     /// log or agent must mask them; see [`PreparedRequest::redact`].
     pub secret_values: Vec<String>,
@@ -67,6 +70,7 @@ impl fmt::Debug for PreparedRequest {
             )
             .field("body_len", &self.body.len())
             .field("mode", &self.mode)
+            .field("profile", &self.profile)
             .finish_non_exhaustive()
     }
 }
@@ -184,9 +188,31 @@ impl fmt::Display for TransportErrorKind {
     }
 }
 
+/// A named variant of a transport: one of the impersonated transport's
+/// browser profiles.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TransportProfile {
+    /// What a request's `profile` may say, e.g. "chrome" or "chrome_149".
+    pub name: String,
+    /// For an alias such as "chrome", the profile it currently stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias_of: Option<String>,
+}
+
 /// Sends prepared requests in one [`SendMode`].
 pub trait Transport: Send + Sync + 'static {
     fn mode(&self) -> SendMode;
+
+    /// The profiles a request's `profile` may name; empty when the transport
+    /// has none.
+    fn profiles(&self) -> Vec<TransportProfile> {
+        Vec::new()
+    }
+
+    /// The profile used when a request names none.
+    fn default_profile(&self) -> Option<String> {
+        None
+    }
 
     /// Send `request`. Implementations must stop promptly and return
     /// [`TransportErrorKind::Cancelled`] when `cancel` fires.
@@ -195,6 +221,20 @@ pub trait Transport: Send + Sync + 'static {
         request: PreparedRequest,
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<TransportResponse, TransportError>>;
+
+    /// [`send`](Self::send) on behalf of `caller`. `request.send` calls this.
+    /// Transports that act inside the user's own session (the in-page
+    /// transport, ARCHITECTURE.md §8c) override it to audit the caller and
+    /// apply per-caller rules; the default ignores the caller.
+    fn send_as(
+        &self,
+        request: PreparedRequest,
+        caller: Caller,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<TransportResponse, TransportError>> {
+        let _ = caller;
+        self.send(request, cancel)
+    }
 }
 
 /// Registry service: the installed transports, by mode.
@@ -224,6 +264,17 @@ impl Transports {
         if let Ok(mut map) = self.by_mode.write() {
             map.insert(transport.mode(), transport);
         }
+    }
+
+    /// The installed transports, in mode order.
+    pub fn list(&self) -> Vec<Arc<dyn Transport>> {
+        let mut list: Vec<(SendMode, Arc<dyn Transport>)> = self
+            .by_mode
+            .read()
+            .map(|m| m.iter().map(|(k, v)| (*k, Arc::clone(v))).collect())
+            .unwrap_or_default();
+        list.sort_by_key(|(mode, _)| *mode as u8);
+        list.into_iter().map(|(_, t)| t).collect()
     }
 
     pub fn get(&self, mode: SendMode) -> Result<Arc<dyn Transport>, TransportError> {
@@ -257,6 +308,7 @@ mod tests {
             timeout_ms: None,
             follow_redirects: true,
             mode: SendMode::Direct,
+            profile: None,
             secret_values: vec!["s3cret".into()],
         };
         let dbg = format!("{req:?}");

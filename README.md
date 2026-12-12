@@ -2,14 +2,15 @@
 
 **An AI-native, local-first developer workbench**, written in Rust with [GPUI](https://gpui.rs).
 
-Dispatcher is an HTTP client today and grows into Postman, an LLM playground and
-Docker Desktop in one fast native app. Workspaces are plain TOML files you
+Dispatcher is an HTTP client with a bridge to your browser, in one fast native
+app that your coding agent can drive safely. Workspaces are plain TOML files you
 commit next to your code, secrets stay in your OS keychain, and **everything
 you can do, an AI agent can do too**: every capability is a typed action that
 the app, the `dispatch` CLI and (soon) agents over MCP all call the same way.
 
-> **Status:** Milestone 1 is done: workspace format, action registry, direct
-> HTTP sending, the `dispatch` CLI, a background daemon and the desktop app.
+> **Status:** Milestones 1–3 are done: workspace format, action registry, direct
+> HTTP sending, the `dispatch` CLI, a background daemon, the desktop app, the
+> built-in agent and MCP, cURL/HAR import and the browser extension.
 > It's early and nothing is stable yet. There are no binary releases; build
 > from source.
 
@@ -18,12 +19,15 @@ the app, the `dispatch` CLI and (soon) agents over MCP all call the same way.
 ## Quickstart
 
 **Install from source.** You need [rustup](https://rustup.rs); the toolchain is
-pinned in `rust-toolchain.toml` (Rust 1.100.0) and installed automatically. On
-Linux, also install the GPUI system packages:
+pinned in `rust-toolchain.toml` (Rust 1.100.0) and installed automatically.
+You also need cmake, which builds BoringSSL for the impersonated send mode
+(`brew install cmake` on macOS; build with `--no-default-features` to leave
+that mode out). On Linux, also install the GPUI system packages:
 
 ```sh
 sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
-  libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+  libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 \
+  cmake clang libclang-dev
 ```
 
 ```sh
@@ -123,6 +127,33 @@ and names every missing variable; Dispatcher never sends `{{token}}` literally.
 Saves keep your comments and key order. Full details:
 [ARCHITECTURE.md §5](ARCHITECTURE.md#5-workspace-file-format).
 
+## Send modes
+
+A request's `mode` picks how it goes out (`dispatch run --mode` overrides it):
+
+| mode | what it does | needs |
+|---|---|---|
+| `direct` (default) | a plain HTTP client request from Dispatcher (reqwest, rustls) | nothing |
+| `impersonated` | the TLS handshake, HTTP/2 settings and default headers of a real browser (`profile = "chrome"`, `"firefox"`, `"safari"`, `"edge"`, or a version such as `"chrome_149"`; `dispatch call transport.list` lists them) | `dispatch browser impersonate allow <domain>` |
+| `in_page` | `fetch` from inside an open tab of the site, with its session (see [Browser extension](#browser-extension)); without one, a tab of a Dispatcher browser session ([Agent browsing](#agent-browsing)) | the extension or a browser session, `dispatch browser in-page allow <domain>` |
+
+```toml
+mode = "impersonated"
+profile = "firefox"
+cookies = "browser"     # also send the cookies synced from your browser for this domain
+```
+
+`cookies = "browser"` (or `dispatch run --browser-cookies`) works with
+`direct` and `impersonated` for domains whose cookie sync you allowed
+(`dispatch browser cookies allow <domain>`). The cookies are read from the
+keychain at send time and masked like secrets in every output, and agents
+must ask first. Same redirect, timeout and error behavior in every mode:
+[ARCHITECTURE.md §6](ARCHITECTURE.md#6-http-engine-and-send-modes).
+
+Impersonated and in-page modes are **for your own apps and authorized
+testing**, which is why each domain has to be enabled by you, never by an
+agent.
+
 ## One daemon, many clients
 
 Dispatcher can run as a per-user background daemon that owns the open
@@ -178,6 +209,23 @@ dispatch call request.get --input '{"id":"users/list-users"}'
 dispatch call request.create --input '{"folder":"users","name":"Get user","url":"{{base_url}}/users/1"}'
 dispatch call request.send --input '{"id":"users/list-users","env":"dev"}'
 ```
+
+### Import and export cURL and HAR
+
+```sh
+pbpaste | dispatch import curl --folder users     # a browser's "Copy as cURL (bash)"
+dispatch import curl -- curl -X POST https://api.example.com/users -d '{"name":"Ada"}'
+dispatch import har session.har --host api.example.com --content-type json
+dispatch export curl users/create-user            # {{variables}} kept as written
+dispatch export curl users/create-user --resolve --env dev   # filled in, secrets shown as ••••
+```
+
+Credentials in imports (`Authorization`, `Cookie`, API keys) are never written
+to request files: they become `{{variables}}` such as `Bearer {{token}}`, and
+the command lists them. Add `--secret-env dev` to store the values in the
+keychain as the `dev` environment's secrets. HAR imports skip static assets
+and repeated requests by default. Unsupported cURL options are reported as
+warnings.
 
 In M2 the same registry is exposed over MCP, so any MCP-capable agent gets
 these actions as tools, with an approval policy and an audit log for every
@@ -244,20 +292,84 @@ Rules in `policy.toml` can allow trusted actions up front
 ([ARCHITECTURE.md §8b](ARCHITECTURE.md#8b-agents-approvals-and-mcp-m2)).
 Agents and MCP clients can never answer approvals or write stored secrets.
 
+## Browser extension
+
+The Chrome extension connects your browser to Dispatcher (Chrome, Chromium,
+Brave and Edge on macOS and Linux):
+
+- **Capture** the XHR/fetch requests a page makes and save them as workspace
+  requests. Cookies, tokens and other credentials are masked before they are
+  stored.
+- **Cookie sync** for sites you allow: their cookies go into your OS keychain,
+  never into workspace files or logs.
+- **In-page requests**: `mode = "in_page"` sends a request with `fetch` from
+  inside an open tab of the site, with that tab's session.
+
+```sh
+cd extension && pnpm install && pnpm build   # then chrome://extensions → Developer mode → Load unpacked → extension/dist
+dispatch browser install                     # register the native-messaging host
+dispatch daemon start                        # the extension talks to the daemon
+dispatch browser status
+
+dispatch browser in-page allow app.example.com     # or use the extension's popup
+dispatch browser cookies allow example.com
+dispatch browser capture start --domain api.example.com
+dispatch browser capture list
+dispatch browser capture save c3 --folder captured
+```
+
+Only you can allow a site; agents and MCP clients ask for approval before they
+capture, sync cookies or send in-page requests, unless you allow them on a site
+with `dispatch browser agents allow <domain>`. Everything they do in the browser
+is audited. See [ARCHITECTURE.md §8c](ARCHITECTURE.md#8c-browser-bridge-m3).
+
+## Agent browsing
+
+Agents can drive a browser of their own: Dispatcher launches Chrome with a
+separate profile (not your everyday browser) and talks to it over a private
+pipe, never a debugging port. Claude Code gets the tools through
+`dispatch mcp` (`browser.session.start`, `browser.navigate`,
+`browser.snapshot`, `browser.click`, `browser.type`, `browser.screenshot`,
+`browser.wait_for`, `browser.eval`); the same works by hand:
+
+```sh
+dispatch browser session start            # a visible window; --headless for none
+dispatch browser navigate https://docs.rs/serde
+dispatch browser snapshot                 # the page as an outline: - link "Serialize" [ref=e42]
+dispatch browser click e42
+dispatch browser type e57 "serde json" --submit
+dispatch browser screenshot -o page.png
+dispatch browser session stop
+```
+
+- **Approved per site.** An agent asks before it opens each new host in a
+  session ("allow for session" covers that host only), and can't read or act
+  on a page that moved to a host you didn't approve.
+  `dispatch browser agents allow <domain>` skips the question for a domain.
+- **No credentials.** Typing into password, one-time-code and card fields is
+  refused; log in yourself in the window (logins stay in that profile).
+- **`browser.eval`** runs JavaScript in the page and is asked every time.
+- The session's traffic feeds `browser.capture.*` with full headers and
+  response bodies (masked), and in-page requests use it when no extension
+  tab is open. `dispatch browser page-auth allow <domain>` lets those
+  requests reuse the `Authorization` header the page computed itself (such
+  as Google's `SAPISIDHASH`), held in memory for minutes and never stored.
+
+See [ARCHITECTURE.md §8d](ARCHITECTURE.md#8d-agent-browsing-over-cdp-m4).
+
 ## Roadmap
 
 | Milestone | Scope |
 |-----------|-------|
 | **M1** ✅ | Workspace format, action registry, HTTP direct mode, `dispatch` CLI and daemon, desktop app with editor, response viewer and command palette |
-| M2 | Agent panel; MCP server (expose actions) and client (consume tools) |
-| M3 | cURL/HAR import, Chrome extension: capture, cookie sync, in-page requests |
-| M4 | Impersonated mode (browser TLS/HTTP2 fingerprints), CDP agent-driven browsing |
-| M5 | AI module: prompt playground, model comparison, tool-call inspection, evals, MCP inspector |
-| M6 | Containers module (Docker/Podman) |
-| M7 | Stable WASM component plugin API |
+| **M2** ✅ | Agent panel; MCP server (expose actions) and client (consume tools) |
+| **M3** ✅ | cURL/HAR import, Chrome extension: capture, cookie sync, in-page requests |
+| **M4** ✅ | Impersonated mode (browser TLS/HTTP2 fingerprints), sending with browser cookies, CDP agent-driven browsing |
+| M5 | Stable WASM component plugin API |
 
 Impersonated and in-page modes are meant for your own applications and for
-authorized testing. See [CHANGELOG.md](CHANGELOG.md) for what shipped and
+authorized testing; each needs you to enable it per domain. See
+[CHANGELOG.md](CHANGELOG.md) for what shipped and
 [ARCHITECTURE.md](ARCHITECTURE.md) for the design.
 
 ## Contributing

@@ -4,10 +4,17 @@
 pub mod actions;
 pub mod agent;
 pub mod approvals;
+pub mod browser;
+pub mod browser_capture;
+pub mod browser_host;
+pub mod browser_page;
+pub mod browser_session;
 pub mod call;
 pub mod console;
 pub mod daemon;
 pub mod docs;
+pub mod export;
+pub mod import;
 pub mod init;
 pub mod jobs;
 pub mod mcp;

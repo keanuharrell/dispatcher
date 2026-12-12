@@ -103,6 +103,21 @@
         }
       ]
     },
+    "cookies": {
+      "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Only `Cookie` headers written in the request.",
+          "type": "string"
+        },
+        {
+          "const": "browser",
+          "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+          "type": "string"
+        }
+      ]
+    },
     "headers": {
       "description": "Request headers, in order. Duplicates are allowed.",
       "items": {
@@ -166,6 +181,13 @@
     "name": {
       "description": "Display name shown in the sidebar and palette.",
       "type": "string"
+    },
+    "profile": {
+      "description": "The browser to impersonate with `mode = \"impersonated\"`: a family\nsuch as \"chrome\", \"firefox\", \"safari\" or \"edge\" (its newest version),\nor a versioned profile such as \"chrome_149\" (`transport.list` lists\nthem). Defaults to \"chrome\". Ignored by other modes.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "query": {
       "description": "Query parameters, in order. Duplicates are allowed.",

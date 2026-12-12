@@ -20,11 +20,19 @@ path = "src/lib.rs"
 name = "dispatch"
 path = "src/main.rs"
 
+[features]
+# `mode = "impersonated"` (ARCHITECTURE.md §6). On in the shipped binaries;
+# build with `--no-default-features` where cmake is unavailable.
+default = ["impersonate"]
+impersonate = ["dispatcher-host/impersonate"]
+
 [dependencies]
 anstream.workspace = true
 anstyle.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+dirs.workspace = true
+dispatcher-browser = { path = "../dispatcher-browser" }
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-agent = { path = "../dispatcher-agent" }
 dispatcher-daemon = { path = "../dispatcher-daemon" }
@@ -36,6 +44,7 @@ serde.workspace = true
 serde_json.workspace = true
 rpassword.workspace = true
 strsim.workspace = true
+terminal_size.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 uuid.workspace = true
 tracing.workspace = true

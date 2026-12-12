@@ -330,6 +330,11 @@ async fn socket_is_private() {
     let daemon = Daemon::start().await;
     let mode = fs::metadata(&daemon.socket).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
+    // The browser bridge sits next to it, just as private.
+    let bridge = dispatcher_browser::bridge_socket_path(&daemon.socket);
+    assert_eq!(bridge.file_name().unwrap(), "daemon.browser.sock");
+    let mode = fs::metadata(&bridge).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
     let dir_mode = fs::metadata(daemon.socket.parent().unwrap())
         .unwrap()
         .permissions()
@@ -362,6 +367,7 @@ async fn shutdown_removes_the_socket() {
     daemon.stopped().await.unwrap();
     assert!(!socket.exists());
     assert!(Client::connect(&socket).await.is_err());
+    assert!(!dispatcher_browser::bridge_socket_path(&socket).exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

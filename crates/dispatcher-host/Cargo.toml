@@ -12,8 +12,14 @@ readme.workspace = true
 keywords = ["http-client", "api", "keychain"]
 categories = ["development-tools"]
 
+[features]
+# The impersonated transport (`mode = "impersonated"`; BoringSSL, needs cmake
+# to build). The `dispatch` CLI and the app turn it on by default.
+impersonate = ["dispatcher-http/impersonate"]
+
 [dependencies]
 dispatcher-agent = { path = "../dispatcher-agent" }
+dispatcher-browser = { path = "../dispatcher-browser" }
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-http = { path = "../dispatcher-http" }
 dispatcher-mcp = { path = "../dispatcher-mcp" }

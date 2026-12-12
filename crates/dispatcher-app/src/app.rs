@@ -15,17 +15,18 @@ use dispatcher_core::{
     action::{ActionError, ActionSpec, CancellationToken, PendingApproval},
     actions::ListApprovalsOutput,
     actions::{
-        CreateRequestOutput, OpenWorkspaceOutput, RequestOutput, ResponseView, SendRequestOutput,
-        WorkspaceSummary,
+        CreateRequestOutput, FromCurlOutput, OpenWorkspaceOutput, RequestOutput, ResponseView,
+        SendRequestOutput, ToCurlOutput, WorkspaceSummary,
     },
     events::Event,
 };
 use futures::StreamExt as _;
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, QuitMode, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, TaskExt as _, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px, size,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, QuitMode, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TaskExt as _,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px,
+    size,
 };
 use serde_json::{Value, json};
 
@@ -37,6 +38,7 @@ use crate::{
     agent_panel::{AgentPanel, AgentPanelEvent},
     api::{Api, decode},
     approvals::{ApprovalEvent, ApprovalStack},
+    browser_status::BrowserIndicator,
     config,
     palette::{self, InputContext, Palette, PaletteChosen, PaletteCommand, UiCommand},
     present,
@@ -201,6 +203,9 @@ pub struct DispatcherApp {
     agent_session: Option<String>,
     sending: Option<Sending>,
     specs: Option<Vec<ActionSpec>>,
+    /// The browser extension's state; `None` until known, or when the
+    /// backend has no browser module.
+    browser: Option<BrowserIndicator>,
     /// A tree refresh is in flight; `refresh_again` asks for one more.
     refreshing: bool,
     refresh_again: bool,
@@ -279,6 +284,7 @@ impl DispatcherApp {
         approvals.update(cx, |a, cx| a.resync(window, cx));
 
         let events = Self::listen(api.clone(), window, cx);
+        let api_for_browser = api.clone();
         let specs = api.specs();
         let load_specs = cx.spawn(async move |this, cx| {
             if let Ok(specs) = specs.await {
@@ -310,12 +316,27 @@ impl DispatcherApp {
             agent_session: None,
             sending: None,
             specs: None,
+            browser: None,
             refreshing: false,
             refresh_again: false,
             notices: Vec::new(),
-            tasks: vec![load_specs],
+            tasks: vec![load_specs, Self::load_browser(&api_for_browser, cx)],
             _events: events,
         }
+    }
+
+    /// Fetches `browser.status` for the status bar indicator.
+    fn load_browser(api: &Api, cx: &mut Context<Self>) -> Task<()> {
+        let status = api.call::<Value>("browser.status", json!({}));
+        cx.spawn(async move |this, cx| {
+            // `not_found`: a daemon without the browser module; no indicator.
+            let browser = status.await.ok().map(|s| BrowserIndicator::from_status(&s));
+            this.update(cx, |this, cx| {
+                this.browser = browser;
+                cx.notify();
+            })
+            .ok();
+        })
     }
 
     /// Forwards backend events into the app until the window closes.
@@ -340,6 +361,8 @@ impl DispatcherApp {
                         this.approvals.update(cx, |a, cx| a.resync(window, cx));
                         this.agent_panel
                             .update(cx, |p, cx| p.refresh_sessions(window, cx));
+                        let task = Self::load_browser(&this.api, cx);
+                        this.tasks.push(task);
                     }
                 });
                 if alive.is_err() {
@@ -350,6 +373,11 @@ impl DispatcherApp {
     }
 
     fn on_backend_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(browser) = BrowserIndicator::from_event(&event) {
+            self.browser = Some(browser);
+            cx.notify();
+            return;
+        }
         match &event {
             Event::ApprovalRequested {
                 approval_id,
@@ -359,6 +387,8 @@ impl DispatcherApp {
                 input,
                 created_ms,
                 expires_ms,
+                grantable,
+                grant_scope,
             } => {
                 let approval = PendingApproval {
                     approval_id: approval_id.clone(),
@@ -368,6 +398,8 @@ impl DispatcherApp {
                     input: input.clone(),
                     created_ms: *created_ms,
                     expires_ms: *expires_ms,
+                    grantable: *grantable,
+                    grant_scope: grant_scope.clone(),
                 };
                 self.approvals
                     .update(cx, |a, cx| a.requested(approval, window, cx));
@@ -448,6 +480,11 @@ impl DispatcherApp {
             workspace_root: self.workspace.as_ref().map(|w| w.root.clone()),
             request_id: self.selected_request(cx),
             env: self.selected_env(cx),
+            domain: self
+                .request_editor
+                .read(cx)
+                .draft(cx)
+                .and_then(|r| palette::literal_host(&r.url)),
         }
     }
 
@@ -598,10 +635,7 @@ impl DispatcherApp {
         let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
             return;
         };
-        let folder = self
-            .selected_request(cx)
-            .and_then(|id| RequestId::new(id).ok())
-            .and_then(|id| id.folder().map(str::to_owned));
+        let folder = self.selected_folder(cx);
         let create = self.api.call::<CreateRequestOutput>(
             "request.create",
             json!({ "workspace": workspace, "folder": folder, "name": "New request" }),
@@ -617,6 +651,108 @@ impl DispatcherApp {
             })
             .ok();
         });
+        self.tasks.push(task);
+    }
+
+    /// The folder of the open request, where new requests go.
+    fn selected_folder(&self, cx: &App) -> Option<String> {
+        self.selected_request(cx)
+            .and_then(|id| RequestId::new(id).ok())
+            .and_then(|id| id.folder().map(str::to_owned))
+    }
+
+    /// `request.to_curl` on the open request ({{variables}} kept), copied to
+    /// the clipboard.
+    fn copy_as_curl(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(id)) = (
+            self.workspace.as_ref().map(|w| w.id.clone()),
+            self.selected_request(cx),
+        ) else {
+            self.notify(
+                NoticeKind::Info,
+                "Open a request to copy it as cURL".into(),
+                window,
+                cx,
+            );
+            return;
+        };
+        let call = self.api.call::<ToCurlOutput>(
+            "request.to_curl",
+            json!({ "workspace": workspace, "id": id }),
+        );
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(out) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(out.command));
+                    let mut message = format!("Copied {id} as cURL");
+                    if let Some(warning) = out.warnings.first() {
+                        message.push_str(&format!(" ({warning})"));
+                    }
+                    this.notify(NoticeKind::Success, message, window, cx);
+                }
+                Err(e) => {
+                    let message = format!("Copy as cURL: {}", present::error_summary(&e));
+                    this.notify(NoticeKind::Error, message, window, cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.retain(|t| !t.is_ready());
+        self.tasks.push(task);
+    }
+
+    /// `request.from_curl` with the clipboard's text, into the open
+    /// request's folder; then opens the new request.
+    fn import_curl_from_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.as_ref().map(|w| w.id.clone()) else {
+            self.notify(
+                NoticeKind::Info,
+                "Open a workspace first".into(),
+                window,
+                cx,
+            );
+            return;
+        };
+        let Some(command) = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .filter(|text| !text.trim().is_empty())
+        else {
+            self.notify(
+                NoticeKind::Warning,
+                "The clipboard has no text; copy a cURL command first".into(),
+                window,
+                cx,
+            );
+            return;
+        };
+        let call = self.api.call::<FromCurlOutput>(
+            "request.from_curl",
+            json!({ "workspace": workspace, "folder": self.selected_folder(cx), "command": command }),
+        );
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = call.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(out) => {
+                    let id = out.id.to_string();
+                    let message = present::import_summary(&id, &out.warnings, &out.credentials);
+                    let kind = if out.warnings.is_empty() {
+                        NoticeKind::Success
+                    } else {
+                        NoticeKind::Warning
+                    };
+                    this.notify(kind, message, window, cx);
+                    this.refresh_tree_then_select(id, window, cx);
+                }
+                Err(e) => {
+                    let message = format!("Import cURL: {}", present::error_summary(&e));
+                    this.notify(NoticeKind::Error, message, window, cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.retain(|t| !t.is_ready());
         self.tasks.push(task);
     }
 
@@ -748,6 +884,7 @@ impl DispatcherApp {
     fn on_invoke(&mut self, action: &Invoke, window: &mut Window, cx: &mut Context<Self>) {
         match &action.input {
             None if action.id == "request.send" => self.send(window, cx),
+            None if action.id == "request.to_curl" => self.copy_as_curl(window, cx),
             None => self.invoke_from_context(&action.id, window, cx),
             Some(input) => self.run_action(action.id.clone(), input.clone(), window, cx),
         }
@@ -837,6 +974,9 @@ impl DispatcherApp {
                 ui::close_dialog(window, cx);
                 match &entry.command {
                     PaletteCommand::Registry(id) if id == "request.send" => this.send(window, cx),
+                    PaletteCommand::Registry(id) if id == "request.to_curl" => {
+                        this.copy_as_curl(window, cx)
+                    }
                     PaletteCommand::Registry(id) => this.invoke_from_context(id, window, cx),
                     PaletteCommand::Ui(UiCommand::ToggleSidebar) => {
                         this.toggle_sidebar(&ToggleSidebar, window, cx)
@@ -852,6 +992,9 @@ impl DispatcherApp {
                     }
                     PaletteCommand::Ui(UiCommand::SetApiKey) => {
                         this.set_api_key(&SetApiKey, window, cx)
+                    }
+                    PaletteCommand::Ui(UiCommand::ImportCurlFromClipboard) => {
+                        this.import_curl_from_clipboard(window, cx)
                     }
                 }
             },
@@ -1049,6 +1192,22 @@ impl DispatcherApp {
                     .child(mode.label())
                     .tooltip(move |window, cx| ui::text_tooltip(note.clone(), window, cx)),
             )
+            .children(self.browser.map(|browser| {
+                let tooltip = SharedString::from(browser.tooltip());
+                let dot = if browser.capturing {
+                    theme.danger
+                } else if browser.active() {
+                    theme.success
+                } else {
+                    theme.muted_foreground
+                };
+                ui::h_flex()
+                    .id("browser-status")
+                    .gap_1()
+                    .child(div().size(px(6.)).rounded_full().bg(dot))
+                    .child(browser.label())
+                    .tooltip(move |window, cx| ui::text_tooltip(tooltip.clone(), window, cx))
+            }))
             .child(div().flex_1().truncate().child(root))
             .children(badge)
     }

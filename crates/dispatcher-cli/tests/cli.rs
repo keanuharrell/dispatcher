@@ -416,3 +416,73 @@ fn verbose_logs_have_no_colors_when_stderr_is_not_a_terminal() {
     assert!(stderr.contains("backend: embedded"), "{stderr}");
     assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
 }
+
+#[cfg(feature = "impersonate")]
+#[test]
+fn run_mode_and_profile_need_per_domain_enablement() {
+    let env = Env::new();
+    ok_mocks(&env);
+    let config = env.dir.path().join("browser.toml");
+
+    // Not enabled: refused before anything is sent, naming the fix.
+    let out = env
+        .run(&["health", "--profile", "firefox"])
+        .env("DISPATCHER_BROWSER_CONFIG", &config)
+        .assert()
+        .code(1);
+    let text = stdout(&out);
+    assert!(
+        text.contains("dispatch browser impersonate allow 127.0.0.1"),
+        "{text}"
+    );
+    let received = env.runtime.block_on(env.server.received_requests());
+    assert!(received.unwrap().is_empty());
+
+    env.dispatch(&["browser", "impersonate", "allow", "127.0.0.1"])
+        .env("DISPATCHER_BROWSER_CONFIG", &config)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("impersonated requests"));
+    env.run(&["health", "--profile", "firefox"])
+        .env("DISPATCHER_BROWSER_CONFIG", &config)
+        .assert()
+        .success();
+    env.run(&["health", "--mode", "impersonated"])
+        .env("DISPATCHER_BROWSER_CONFIG", &config)
+        .assert()
+        .success();
+    let received = env
+        .runtime
+        .block_on(env.server.received_requests())
+        .unwrap();
+    let ua = |i: usize| {
+        received[i]
+            .headers
+            .get("user-agent")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(ua(0).contains("Firefox/"), "{}", ua(0));
+    assert!(ua(1).contains("Chrome/"), "{}", ua(1));
+}
+
+#[test]
+fn run_browser_cookies_need_cookie_consent() {
+    let env = Env::new();
+    ok_mocks(&env);
+    let out = env
+        .run(&["health", "--browser-cookies"])
+        .env(
+            "DISPATCHER_BROWSER_CONFIG",
+            env.dir.path().join("browser.toml"),
+        )
+        .assert()
+        .code(1);
+    let text = stdout(&out);
+    assert!(
+        text.contains("dispatch browser cookies allow 127.0.0.1"),
+        "{text}"
+    );
+}

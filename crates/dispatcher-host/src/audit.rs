@@ -33,7 +33,10 @@ enum Msg {
 /// Appends one JSON line per audited invocation to a file:
 ///
 /// - every invocation by an `Agent` or `Mcp` caller;
-/// - every `approval.respond` call, whoever makes it.
+/// - every `approval.respond` call, whoever makes it;
+/// - every `browser.*` invocation, whoever makes it, and every in-page
+///   fetch (`browser.in_page.fetch`): they touch the user's browser session
+///   (ARCHITECTURE.md §8c, §9).
 ///
 /// Inputs are [redacted](redact_action_input) first. Writes happen on a background
 /// thread, so [`record`](AuditSink::record) never blocks on disk. When the
@@ -123,6 +126,7 @@ impl FileAudit {
     pub fn wants(record: &AuditRecord) -> bool {
         matches!(record.caller, Caller::Agent { .. } | Caller::Mcp { .. })
             || record.action == "approval.respond"
+            || record.action.starts_with("browser.")
     }
 }
 
@@ -241,6 +245,26 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn browser_actions_are_audited_for_every_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let audit = FileAudit::open(&path).unwrap();
+        audit.record(&record(
+            Caller::Cli { client: "c".into() },
+            "browser.cookies.allow",
+        ));
+        audit.record(&record(
+            Caller::Ui { client: "w".into() },
+            "browser.in_page.fetch",
+        ));
+        audit.record(&record(Caller::Cli { client: "c".into() }, "request.get"));
+        audit.flush();
+        let got = lines(&path);
+        let actions: Vec<&str> = got.iter().map(|l| l["action"].as_str().unwrap()).collect();
+        assert_eq!(actions, ["browser.cookies.allow", "browser.in_page.fetch"]);
     }
 
     #[test]

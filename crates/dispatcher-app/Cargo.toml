@@ -12,6 +12,12 @@ readme.workspace = true
 keywords = ["http-client", "api", "gpui", "desktop", "ai"]
 categories = ["development-tools", "gui", "web-programming::http-client"]
 
+[features]
+# `mode = "impersonated"` (ARCHITECTURE.md §6). On in the shipped binaries;
+# build with `--no-default-features` where cmake is unavailable.
+default = ["impersonate"]
+impersonate = ["dispatcher-host/impersonate"]
+
 [dependencies]
 dirs.workspace = true
 dispatcher-agent = { path = "../dispatcher-agent" }

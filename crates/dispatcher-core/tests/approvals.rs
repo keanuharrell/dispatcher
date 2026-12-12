@@ -273,6 +273,83 @@ fn unanswered_approvals_expire_as_denied() {
     assert!(pending(&reg).approvals.is_empty());
 }
 
+/// Asks agents with a grant scoped by the input's `text` (`"never"`: not
+/// grantable).
+struct ScopedPolicy;
+
+impl ApprovalPolicy for ScopedPolicy {
+    fn check(&self, caller: &Caller, _: &ActionSpec, input: &Value) -> Decision {
+        if matches!(caller, Caller::Ui { .. }) {
+            return Decision::Allow;
+        }
+        let text = input["text"].as_str().unwrap_or_default().to_owned();
+        Decision::AskScoped {
+            prompt: format!("note {text}?"),
+            scope: (text != "never").then_some(text),
+        }
+    }
+}
+
+#[test]
+fn scoped_grants_cover_only_their_key() {
+    let mut b = Registry::builder()
+        .policy(ScopedPolicy)
+        .approvals(ApprovalBroker::interactive());
+    dispatcher_core::actions::register(&mut b).unwrap();
+    b.register(Note).unwrap();
+    let reg = b.build();
+    let mut rx = reg.events().subscribe();
+    let call = |text: &str| Invocation::new("test.note", json!({"text": text}), agent("s1"));
+
+    let waiting = spawn(&reg, call("docs.rs"));
+    let (id, event) = requested_id(&mut rx);
+    let Event::ApprovalRequested {
+        grantable,
+        grant_scope,
+        ..
+    } = &event
+    else {
+        unreachable!()
+    };
+    assert!(*grantable);
+    assert_eq!(grant_scope.as_deref(), Some("docs.rs"));
+    respond(&reg, &id, "allow_session", None);
+    waiting.join().unwrap().unwrap();
+
+    // The same key: no prompt.
+    block_on(reg.invoke(call("docs.rs"))).unwrap();
+    let grants: ListGrantsOutput =
+        serde_json::from_value(invoke(&reg, "approval.grants", json!({}), ui()).unwrap()).unwrap();
+    assert_eq!(grants.grants[0].scope.as_deref(), Some("docs.rs"));
+
+    // Another key is asked.
+    let other = spawn(&reg, call("bank.com"));
+    let (id, _) = requested_id(&mut rx);
+    respond(&reg, &id, "deny", None);
+    assert_eq!(other.join().unwrap().unwrap_err().code, ErrorCode::Denied);
+
+    // Not grantable: allow_session is allow_once, and the next call asks.
+    let waiting = spawn(&reg, call("never"));
+    let (id, event) = requested_id(&mut rx);
+    assert!(matches!(
+        event,
+        Event::ApprovalRequested {
+            grantable: false,
+            ..
+        }
+    ));
+    let answered = respond(&reg, &id, "allow_session", None);
+    assert_eq!(answered["decision"], "allow_once");
+    waiting.join().unwrap().unwrap();
+    let again = spawn(&reg, call("never"));
+    let (id, _) = requested_id(&mut rx);
+    respond(&reg, &id, "allow_once", None);
+    again.join().unwrap().unwrap();
+    let grants: ListGrantsOutput =
+        serde_json::from_value(invoke(&reg, "approval.grants", json!({}), ui()).unwrap()).unwrap();
+    assert_eq!(grants.grants.len(), 1);
+}
+
 #[test]
 fn allow_session_is_remembered_until_revoked() {
     let reg = registry();
@@ -429,7 +506,7 @@ fn spec(id: &str, side_effect: SideEffect) -> ActionSpec {
 fn decide(policy: &InteractivePolicy, caller: &Caller, id: &str, effect: SideEffect) -> char {
     match policy.check(caller, &spec(id, effect), &json!({})) {
         Decision::Allow => 'a',
-        Decision::Ask(_) => '?',
+        Decision::Ask(_) | Decision::AskScoped { .. } => '?',
         Decision::Deny(_) => 'd',
     }
 }

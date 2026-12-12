@@ -14,8 +14,9 @@ use std::time::Duration;
 use dispatcher_core::action::{ActionError, Caller, ErrorCode, Invocation, JobState, Registry};
 use dispatcher_core::actions::register;
 use dispatcher_core::events::Event;
+use dispatcher_core::session::{BrowserSession, DomainUse, SessionCookie, SessionError};
 use dispatcher_core::transport::Transports;
-use dispatcher_core::{MemorySecretStore, SecretKey, SecretStore};
+use dispatcher_core::{MemorySecretStore, Secret, SecretKey, SecretStore};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -24,6 +25,58 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const FIXTURE_ID: &str = "6f1c2d7e-3b4a-4c5d-8e9f-0a1b2c3d4e5f";
 const TOKEN: &str = "tok-S3cr3t-value-42";
+const COOKIE: &str = "sid-C00kie-value-7";
+
+/// A browser session that enables `hosts` for impersonation and cookies,
+/// whose jar holds `sid` and `theme`, and that records who asked.
+#[derive(Default)]
+struct FakeSession {
+    impersonate: Vec<&'static str>,
+    cookies: Vec<&'static str>,
+    callers: Arc<std::sync::Mutex<Vec<Caller>>>,
+}
+
+fn host_of(url: &str) -> String {
+    url::Url::parse(url).unwrap().host_str().unwrap().to_owned()
+}
+
+impl BrowserSession for FakeSession {
+    fn check(&self, host: &str, what: DomainUse) -> Result<(), SessionError> {
+        let list = match what {
+            DomainUse::Impersonate => &self.impersonate,
+            DomainUse::Cookies => &self.cookies,
+        };
+        if list.contains(&host) {
+            Ok(())
+        } else {
+            Err(SessionError::NotEnabled {
+                host: host.to_owned(),
+                message: format!("{what:?} is not enabled for {host}"),
+            })
+        }
+    }
+
+    fn cookies(
+        &self,
+        url: &str,
+        caller: &Caller,
+    ) -> BoxFuture<'static, Result<Vec<SessionCookie>, SessionError>> {
+        self.callers.lock().unwrap().push(caller.clone());
+        let result = self.check(&host_of(url), DomainUse::Cookies).map(|()| {
+            vec![
+                SessionCookie {
+                    name: "sid".into(),
+                    value: Secret::new(COOKIE),
+                },
+                SessionCookie {
+                    name: "theme".into(),
+                    value: Secret::new("dark"),
+                },
+            ]
+        });
+        Box::pin(async move { result })
+    }
+}
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic")
@@ -55,6 +108,10 @@ struct Harness {
 
 impl Harness {
     async fn new(with_token: bool) -> Self {
+        Self::with_session(with_token, None).await
+    }
+
+    async fn with_session(with_token: bool, session: Option<FakeSession>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         copy_dir(&fixture(), dir.path());
         let root = fs::canonicalize(dir.path()).unwrap();
@@ -64,6 +121,9 @@ impl Harness {
             let store =
                 MemorySecretStore::new().with(SecretKey::new(FIXTURE_ID, "dev", "token"), TOKEN);
             builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(store));
+        }
+        if let Some(session) = session {
+            builder.insert_service::<Arc<dyn BrowserSession>>(Arc::new(session));
         }
         register(&mut builder).unwrap();
         dispatcher_http::install(&builder.get_service::<Transports>().unwrap());
@@ -110,7 +170,8 @@ impl Harness {
         }
     }
 
-    /// Asserts the token appears in no output, error or event so far.
+    /// Asserts the token and the browser cookie appear in no output, error
+    /// or event so far.
     fn assert_no_leak(&mut self) {
         let mut all = self.seen.join("\n");
         while let Ok(event) = self.events.try_recv() {
@@ -118,6 +179,7 @@ impl Harness {
             all.push_str(&serde_json::to_string(&event).unwrap());
         }
         assert!(!all.contains(TOKEN), "token leaked:\n{all}");
+        assert!(!all.contains(COOKIE), "cookie leaked:\n{all}");
     }
 }
 
@@ -520,4 +582,149 @@ async fn cancelling_a_send_job() {
     h.seen
         .push(serde_json::to_string(&h.registry.job_manager().job(&job).unwrap()).unwrap());
     h.assert_no_leak();
+}
+
+#[tokio::test]
+async fn browser_cookies_are_added_and_masked() {
+    let server = MockServer::start().await;
+    mock(&server, "GET", "/health", ResponseTemplate::new(200)).await;
+    let session = FakeSession {
+        cookies: vec!["127.0.0.1"],
+        ..FakeSession::default()
+    };
+    let callers = Arc::clone(&session.callers);
+    let mut h = Harness::with_session(true, Some(session)).await;
+
+    // Without the opt-in, no cookies.
+    h.send_ok(json!({ "id": "health", "vars": vars(&server) }))
+        .await;
+    // With it, after the request's own Cookie header.
+    h.send_ok(json!({
+        "id": "health",
+        "vars": vars(&server),
+        "overrides": {
+            "cookies": "browser",
+            "headers": [{ "op": "set", "name": "Cookie", "value": "mine=1" }]
+        }
+    }))
+    .await;
+    let received = server.received_requests().await.unwrap();
+    assert!(received[0].headers.get("cookie").is_none());
+    assert_eq!(
+        received[1].headers.get("cookie").unwrap(),
+        &format!("mine=1; sid={COOKIE}; theme=dark")
+    );
+    assert_eq!(*callers.lock().unwrap(), vec![cli()]);
+
+    // A host without cookie consent is refused before anything is sent.
+    let err = h
+        .send_err(json!({
+            "id": "health",
+            "overrides": { "url": "http://localhost:1/health", "cookies": "browser" }
+        }))
+        .await;
+    assert_eq!(err.code, ErrorCode::Transport, "{err:?}");
+    assert_eq!(
+        err.details,
+        Some(json!({ "kind": "invalid_request", "host": "localhost" }))
+    );
+
+    // A transport error after the cookies were added masks them. The
+    // cookie only reaches the URL through a variable here, to prove the
+    // masking covers whatever the transport echoes.
+    let err = h
+        .send_err(json!({
+            "id": "health",
+            "vars": { "c": COOKIE },
+            "overrides": { "url": "http://127.0.0.1:1/?c={{c}}", "cookies": "browser" }
+        }))
+        .await;
+    assert_eq!(err.code, ErrorCode::Transport, "{err:?}");
+    h.assert_no_leak();
+}
+
+#[tokio::test]
+async fn browser_features_need_the_session_service() {
+    let mut h = Harness::new(true).await;
+    let err = h
+        .send_err(json!({
+            "id": "health",
+            "vars": { "base_url": "http://127.0.0.1:1" },
+            "overrides": { "cookies": "browser" }
+        }))
+        .await;
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+    // Impersonation: no transport without the feature, no consent without
+    // the session; unsupported either way.
+    let err = h
+        .send_err(json!({
+            "id": "health",
+            "vars": { "base_url": "http://127.0.0.1:1" },
+            "overrides": { "mode": "impersonated" }
+        }))
+        .await;
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+}
+
+#[tokio::test]
+async fn transport_list_names_modes_and_profiles() {
+    let mut h = Harness::new(false).await;
+    let out = h.ok("transport.list", json!({})).await;
+    let modes: Vec<&str> = out["transports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["mode"].as_str().unwrap())
+        .collect();
+    if dispatcher_http::IMPERSONATE {
+        assert_eq!(modes, ["direct", "impersonated"]);
+        let imp = &out["transports"][1];
+        assert_eq!(imp["default_profile"], "chrome");
+        assert_eq!(imp["profiles"][0]["name"], "chrome");
+        assert!(imp["profiles"][0]["alias_of"].is_string());
+    } else {
+        assert_eq!(modes, ["direct"]);
+    }
+}
+
+#[cfg(feature = "impersonate")]
+#[tokio::test]
+async fn impersonated_sends_need_per_domain_enablement() {
+    let server = MockServer::start().await;
+    mock(&server, "GET", "/health", ResponseTemplate::new(200)).await;
+    let session = FakeSession {
+        impersonate: vec!["127.0.0.1"],
+        ..FakeSession::default()
+    };
+    let mut h = Harness::with_session(true, Some(session)).await;
+    let out = h
+        .send_ok(json!({
+            "id": "health",
+            "vars": vars(&server),
+            "overrides": { "mode": "impersonated", "profile": "firefox" }
+        }))
+        .await;
+    assert_eq!(out["status"], 200);
+    let received = server.received_requests().await.unwrap();
+    let ua = received[0].headers.get("user-agent").unwrap();
+    assert!(ua.to_str().unwrap().contains("Firefox/"), "{ua:?}");
+
+    let err = h
+        .send_err(json!({
+            "id": "health",
+            "vars": { "base_url": "http://localhost:1" },
+            "overrides": { "mode": "impersonated" }
+        }))
+        .await;
+    assert_eq!(err.code, ErrorCode::Transport, "{err:?}");
+    assert_eq!(err.details.unwrap()["host"], "localhost");
+    // An unknown profile is the transport's invalid_request.
+    let err = h
+        .send_err(json!({
+            "id": "health",
+            "vars": vars(&server),
+            "overrides": { "mode": "impersonated", "profile": "netscape" }
+        }))
+        .await;
+    assert_eq!(err.details.unwrap()["kind"], "invalid_request");
 }

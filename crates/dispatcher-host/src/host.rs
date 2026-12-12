@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dispatcher_browser::BrowserOptions;
 use dispatcher_core::action::{
     Action, ActionError, ActionSpec, ApprovalBroker, ApprovalPolicy, AuditRecord, AuditSink,
     BrokerMode, Caller, DEFAULT_APPROVAL_TIMEOUT, Decision, InteractivePolicy, Invocation, Job,
@@ -94,8 +95,11 @@ pub enum HostError {
 type Module = Box<dyn FnOnce(&mut RegistryBuilder) -> Result<(), RegistryError> + Send>;
 
 /// Configures a [`Host`]. The default is what the CLI and app use: the core
-/// actions, the direct HTTP transport, the built-in agent (`agent.*`), the
-/// keychain-then-env secret store,
+/// actions, the HTTP transports (direct, and impersonated with the
+/// `impersonate` feature), the built-in agent (`agent.*`), the browser
+/// bridge (`browser.*`, the in-page transport, the `BrowserSession` service
+/// for impersonation consent and synced cookies, and `BrowserPolicy`; only
+/// the daemon serves its socket), the keychain-then-env secret store,
 /// `InteractivePolicy` with the user's policy file ([`load_policy`]),
 /// [`ApprovalMode::NoResponder`], no audit sink, `AllFeatures`, and an owned
 /// multi-threaded tokio runtime.
@@ -110,6 +114,8 @@ pub struct HostBuilder {
     worker_threads: Option<usize>,
     http: bool,
     agent: bool,
+    /// `Some` when the browser module is enabled.
+    browser: Option<BrowserOptions>,
     /// `Some` when MCP clients are enabled.
     mcp_clients: Option<McpClientOptions>,
     modules: Vec<Module>,
@@ -128,6 +134,7 @@ impl Default for HostBuilder {
             worker_threads: None,
             http: true,
             agent: true,
+            browser: Some(BrowserOptions::default()),
             mcp_clients: None,
             modules: Vec::new(),
         }
@@ -146,6 +153,7 @@ impl fmt::Debug for HostBuilder {
             .field("worker_threads", &self.worker_threads)
             .field("http", &self.http)
             .field("agent", &self.agent)
+            .field("browser", &self.browser)
             .field("mcp_clients", &self.mcp_clients)
             .field("modules", &self.modules.len())
             .finish_non_exhaustive()
@@ -247,6 +255,26 @@ impl HostBuilder {
         self
     }
 
+    /// Whether to register the browser bridge: the `browser.*` actions, the
+    /// in-page transport and `BrowserPolicy` around the approval policy
+    /// (default: `true`, with `browser.toml` at
+    /// `dispatcher_browser::default_config_path`).
+    #[must_use]
+    pub fn browser(mut self, enabled: bool) -> Self {
+        self.browser = enabled.then(|| self.browser.take().unwrap_or_default());
+        self
+    }
+
+    /// Enables the browser bridge with consent in `path` instead of the
+    /// default `browser.toml` (tests).
+    #[must_use]
+    pub fn browser_config(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        let mut options = self.browser.take().unwrap_or_default();
+        options.config_path = Some(path.into());
+        self.browser = Some(options);
+        self
+    }
+
     /// Whether to connect to the external MCP servers in `mcp.toml` and
     /// register their tools as `mcp.<server>.<tool>` actions, plus
     /// `mcp.servers`, `mcp.reload` and `mcp.server_tools` (default: `false`;
@@ -305,9 +333,9 @@ impl HostBuilder {
         };
 
         let mut builder = Registry::builder();
-        builder = match self.policy {
-            Some(policy) => builder.policy(SharedPolicy(policy)),
-            None => builder.policy(load_policy()),
+        let policy: Arc<dyn ApprovalPolicy> = match self.policy {
+            Some(policy) => policy,
+            None => Arc::new(load_policy()),
         };
         let broker_mode = match self.approvals {
             ApprovalMode::Interactive => Some(BrokerMode::Interactive),
@@ -322,8 +350,8 @@ impl HostBuilder {
                     .with_timer(timer),
             );
         }
-        if let Some(audit) = self.audit {
-            builder = builder.audit(SharedAudit(audit));
+        if let Some(audit) = &self.audit {
+            builder = builder.audit(SharedAudit(Arc::clone(audit)));
         }
         builder.insert_service::<Arc<dyn SecretStore>>(Arc::clone(&secrets));
         builder.insert_service::<Arc<dyn Entitlements>>(self.entitlements);
@@ -340,9 +368,18 @@ impl HostBuilder {
         if let Some(options) = self.mcp_clients {
             dispatcher_mcp::client::register(&mut builder, options)?;
         }
+        if let Some(mut options) = self.browser {
+            // In-page fetches are audited with the host's sink.
+            options.audit = self.audit.clone();
+            dispatcher_browser::register(&mut builder, options)?;
+        }
         for module in self.modules {
             module(&mut builder)?;
         }
+        // Browser sessions stay behind approval whatever the user's rules
+        // say, unless a domain allows agents (ARCHITECTURE.md §8c).
+        let policy = dispatcher_browser::wrap_policy(&builder, policy);
+        builder = builder.policy(SharedPolicy(policy));
         let registry = builder.build();
         // The agent runs its tools through the registry; a no-op unless an
         // agent module was registered.
@@ -350,6 +387,9 @@ impl HostBuilder {
         // Starts connecting to MCP servers in the background; a no-op unless
         // MCP clients are enabled.
         dispatcher_mcp::client::bind(&registry, runtime.handle.clone());
+        // Gives the browser bridge its events, secrets and runtime; the
+        // daemon also serves its socket.
+        dispatcher_browser::bind(&registry, runtime.handle.clone());
         tracing::debug!(
             actions = registry.specs().len(),
             owned_runtime = runtime.owned.is_some(),

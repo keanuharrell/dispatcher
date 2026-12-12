@@ -1,5 +1,5 @@
 //! The core actions: workspaces, requests and responses (ARCHITECTURE.md §4,
-//! "M1 actions").
+//! "M1 actions"), approvals, secrets, and cURL/HAR import and export.
 //!
 //! [`register`] installs the services they use ([`Workspaces`],
 //! [`ResponseStore`], [`Transports`], `Arc<dyn SecretStore>`) and registers
@@ -12,6 +12,7 @@
 //! where that is acceptable; see [`crate::state::workspaces`].
 
 mod approval;
+mod convert;
 mod patch;
 mod request;
 mod response;
@@ -28,6 +29,11 @@ pub use approval::{
     ListGrantsOutput, RespondApproval, RespondApprovalInput, RespondApprovalOutput, RevokeGrant,
     RevokeGrantInput, RevokeGrantOutput,
 };
+pub use convert::{
+    FromCurl, FromCurlInput, FromCurlOutput, HarImported, ImportCurl, ImportCurlInput,
+    ImportCurlOutput, ImportHar, ImportHarInput, ImportHarOutput, ToCurl, ToCurlInput,
+    ToCurlOutput,
+};
 pub use patch::{KeyValueOp, RequestPatch, SettingsPatch};
 pub use request::{
     CreateRequest, CreateRequestInput, CreateRequestOutput, DeleteRequest, DeleteRequestInput,
@@ -40,7 +46,10 @@ pub use response::{
 pub use secret::{
     DeleteSecret, DeleteSecretInput, DeleteSecretOutput, SetSecret, SetSecretInput, SetSecretOutput,
 };
-pub use send::{SendRequest, SendRequestInput, SendRequestOutput};
+pub use send::{
+    ListTransports, ListTransportsInput, ListTransportsOutput, SendRequest, SendRequestInput,
+    SendRequestOutput, TransportInfo,
+};
 pub use workspace::{
     EnvironmentSummary, ListWorkspaces, ListWorkspacesInput, ListWorkspacesOutput, OpenWorkspace,
     OpenWorkspaceInput, OpenWorkspaceOutput, WorkspaceListItem, WorkspaceSummary,
@@ -89,13 +98,18 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(UpdateRequest)?
         .register(DeleteRequest)?
         .register(SendRequest)?
+        .register(ListTransports)?
         .register(GetResponse)?
         .register(ListApprovals)?
         .register(RespondApproval)?
         .register(ListGrants)?
         .register(RevokeGrant)?
         .register(SetSecret)?
-        .register(DeleteSecret)?;
+        .register(DeleteSecret)?
+        .register(ImportCurl)?
+        .register(FromCurl)?
+        .register(ToCurl)?
+        .register(ImportHar)?;
     Ok(())
 }
 

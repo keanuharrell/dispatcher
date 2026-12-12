@@ -28,6 +28,18 @@ pub struct Request {
     /// How the request is sent. Defaults to `direct`.
     #[serde(default, skip_serializing_if = "SendMode::is_direct")]
     pub mode: SendMode,
+    /// The browser to impersonate with `mode = "impersonated"`: a family
+    /// such as "chrome", "firefox", "safari" or "edge" (its newest version),
+    /// or a versioned profile such as "chrome_149" (`transport.list` lists
+    /// them). Defaults to "chrome". Ignored by other modes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Where cookies come from. `browser` adds the cookies synced from your
+    /// browser for the URL's domain (only for domains you allowed cookie
+    /// sync on); defaults to `none`. In-page requests always use the tab's
+    /// own cookies.
+    #[serde(default, skip_serializing_if = "CookieSource::is_none")]
+    pub cookies: CookieSource,
     /// Query parameters, in order. Duplicates are allowed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub query: Vec<KeyValue>,
@@ -50,6 +62,8 @@ impl Request {
             method,
             url: url.into(),
             mode: SendMode::default(),
+            profile: None,
+            cookies: CookieSource::default(),
             query: Vec::new(),
             headers: Vec::new(),
             body: Body::None,
@@ -163,6 +177,25 @@ impl SendMode {
     /// Whether this is [`SendMode::Direct`].
     pub fn is_direct(&self) -> bool {
         matches!(self, Self::Direct)
+    }
+}
+
+/// Where a request's cookies come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CookieSource {
+    /// Only `Cookie` headers written in the request.
+    #[default]
+    None,
+    /// Also the cookies synced from the browser for the URL's domain
+    /// (`browser.toml` cookie consent; ARCHITECTURE.md §8c).
+    Browser,
+}
+
+impl CookieSource {
+    /// Whether this is [`CookieSource::None`].
+    pub fn is_none(&self) -> bool {
+        matches!(self, Self::None)
     }
 }
 
