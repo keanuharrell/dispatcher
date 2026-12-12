@@ -22,6 +22,9 @@ pub const AGENT_CONTEXT: &str = "AgentPanel";
 /// The key context of the Settings window.
 pub const SETTINGS_CONTEXT: &str = "Settings";
 
+/// The key context of the environment editor window.
+pub const ENVIRONMENTS_CONTEXT: &str = "Environments";
+
 /// The key context of the response viewer.
 pub const RESPONSE_CONTEXT: &str = "ResponseViewer";
 
@@ -78,6 +81,12 @@ actions!(
         Quit,
         /// Opens the search bar of the response viewer.
         FindInResponse,
+        /// Opens the environment editor on the selected environment.
+        EditEnvironments,
+        /// Saves the environment editor's variables.
+        SaveEnvironment,
+        /// Closes the environment editor (asks first with unsaved edits).
+        CloseEnvironments,
     ]
 );
 
@@ -111,6 +120,8 @@ pub fn bindings() -> Vec<KeyBinding> {
         // search shortcut to the viewer (they are not `searchable`), which
         // handles it the same way; the request editor keeps its own.
         KeyBinding::new(primary!("f"), FindInResponse, Some(RESPONSE_CONTEXT)),
+        KeyBinding::new(primary!("s"), SaveEnvironment, Some(ENVIRONMENTS_CONTEXT)),
+        KeyBinding::new("escape", CloseEnvironments, Some(ENVIRONMENTS_CONTEXT)),
         KeyBinding::new(primary!("i"), ToggleAgentPanel, ctx),
         KeyBinding::new(primary!("enter"), Invoke::send(), ctx),
         KeyBinding::new(primary!("."), CancelSend, ctx),
