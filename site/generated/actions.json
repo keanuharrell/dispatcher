@@ -5017,6 +5017,227 @@
     "title": "Browser: Wait For"
   },
   {
+    "description": "Read an environment (environments/<env>.toml): its name, its vars with their values, and the names of the secrets it declares. Secret values are never returned. Errors: invalid_input with details.available for an unknown environment.",
+    "id": "environment.get",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `environment.get`.",
+      "properties": {
+        "env": {
+          "description": "Environment key (file stem under environments/, e.g. \"dev\").",
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "env"
+      ],
+      "title": "GetEnvironmentInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `environment.get` and `environment.update`.",
+      "properties": {
+        "env": {
+          "description": "The environment key.",
+          "type": "string"
+        },
+        "environment": {
+          "description": "The environment: display name, `vars` with their values, and the\n`secrets` it declares (names and descriptions only; values live in\nthe OS keychain and are never returned).",
+          "properties": {
+            "name": {
+              "description": "Display name; the key is shown when absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "secrets": {
+              "additionalProperties": {
+                "description": "Declaration of a secret. Holds no value.",
+                "properties": {
+                  "description": {
+                    "description": "What the secret is for.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "description": "Secrets this environment needs, by name. Values are never stored in\nworkspace files; they live in the OS keychain.",
+              "type": "object"
+            },
+            "vars": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Environment variables.",
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "workspace_id": {
+          "description": "The workspace id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "env",
+        "environment"
+      ],
+      "title": "EnvironmentOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Get Environment"
+  },
+  {
+    "description": "Edit an environment file (environments/<env>.toml), keeping its comments: set or remove (null) `vars`, declare or undeclare (null) `secrets` by name, change its `name`. Secret values are never written to files; the user stores them in the OS keychain (`dispatch secret set NAME`). `create: true` creates the environment if needed. Returns the environment as environment.get does.",
+    "id": "environment.update",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `environment.update`.",
+      "properties": {
+        "create": {
+          "default": false,
+          "description": "Create the environment file if it doesn't exist (default false: an\nunknown environment is an error).",
+          "type": "boolean"
+        },
+        "env": {
+          "description": "Environment key (file stem under environments/, e.g. \"dev\").",
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "New display name; null removes it (the key is shown).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secrets": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "A secret declaration for `environment.update`.",
+            "properties": {
+              "description": {
+                "description": "What the secret is for. Omit it to keep an existing description.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "description": "Secrets to declare (an object, `{}` or `{ \"description\": ... }`) or\nundeclare (null), by name. Only names are written; store values with\nthe CLI (`dispatch secret set NAME`) or the app.",
+          "type": "object"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "Vars to set (a string) or remove (null). Others are kept.",
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "env"
+      ],
+      "title": "UpdateEnvironmentInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `environment.get` and `environment.update`.",
+      "properties": {
+        "env": {
+          "description": "The environment key.",
+          "type": "string"
+        },
+        "environment": {
+          "description": "The environment: display name, `vars` with their values, and the\n`secrets` it declares (names and descriptions only; values live in\nthe OS keychain and are never returned).",
+          "properties": {
+            "name": {
+              "description": "Display name; the key is shown when absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "secrets": {
+              "additionalProperties": {
+                "description": "Declaration of a secret. Holds no value.",
+                "properties": {
+                  "description": {
+                    "description": "What the secret is for.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              "description": "Secrets this environment needs, by name. Values are never stored in\nworkspace files; they live in the OS keychain.",
+              "type": "object"
+            },
+            "vars": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "description": "Environment variables.",
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "workspace_id": {
+          "description": "The workspace id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "env",
+        "environment"
+      ],
+      "title": "EnvironmentOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Update Environment"
+  },
+  {
     "description": "Render saved requests as one .http file (JetBrains HTTP Client, VS Code REST Client): `ids` in that order, every request under `folder`, or the whole workspace. {{variables}} stay as written; disabled headers are written commented out (`# Name: value`), the body's Content-Type is written as a header, and `# @no-redirect` / `# @timeout` carry the settings. What .http can't express (disabled query parameters and form fields, send modes, browser cookies) is in `warnings`. import.http reads the result back.",
     "id": "export.http",
     "input_schema": {
@@ -5164,6 +5385,10 @@
                 "format": "uint",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "existing": {
+                "description": "The variable is an existing secret that already holds this value,\nso nothing new was stored (repeated imports reuse `token` instead of\ncreating `token_2`).",
+                "type": "boolean"
               },
               "location": {
                 "description": "`header`, `query` or `form`.",
@@ -5600,6 +5825,10 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "existing": {
+                "description": "The variable is an existing secret that already holds this value,\nso nothing new was stored (repeated imports reuse `token` instead of\ncreating `token_2`).",
+                "type": "boolean"
+              },
               "location": {
                 "description": "`header`, `query` or `form`.",
                 "type": "string"
@@ -5811,6 +6040,10 @@
                 "format": "uint",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "existing": {
+                "description": "The variable is an existing secret that already holds this value,\nso nothing new was stored (repeated imports reuse `token` instead of\ncreating `token_2`).",
+                "type": "boolean"
               },
               "location": {
                 "description": "`header`, `query` or `form`.",
@@ -6528,6 +6761,10 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "existing": {
+                "description": "The variable is an existing secret that already holds this value,\nso nothing new was stored (repeated imports reuse `token` instead of\ncreating `token_2`).",
+                "type": "boolean"
+              },
               "location": {
                 "description": "`header`, `query` or `form`.",
                 "type": "string"
@@ -6844,6 +7081,702 @@
     },
     "side_effect": "write",
     "title": "Import cURL Command"
+  },
+  {
+    "description": "Save an inline request (request.send's `request` shape) as a new request file, safe to commit: credentials (Authorization, Cookie, API-key headers and parameters) become {{variables}} as in request.from_curl, reusing a secret of the environment that already holds the same value, and a URL starting with the environment's `base_url` becomes {{base_url}}/... `secret_env` also stores new credential values as that environment's secrets (not available to agents). `dry_run` reports the result without writing.",
+    "id": "request.from_inline",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `request.from_inline`.",
+      "properties": {
+        "credentials": {
+          "default": "variable",
+          "description": "\"variable\" (default), \"drop\" or \"keep\"; see import.curl.",
+          "oneOf": [
+            {
+              "const": "variable",
+              "description": "Replace each value with a `{{variable}}` (the default). The values are\nnot written to workspace files.",
+              "type": "string"
+            },
+            {
+              "const": "drop",
+              "description": "Remove the header, query parameter or form field.",
+              "type": "string"
+            },
+            {
+              "const": "keep",
+              "description": "Keep the values verbatim in the request.",
+              "type": "string"
+            }
+          ]
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Report what would be saved without writing anything.",
+          "type": "boolean"
+        },
+        "env": {
+          "description": "The environment whose `base_url` and secrets are matched. Default:\n`secret_env`, else the workspace's default_environment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "description": "Folder under requests/ for the new request. Omit for the top level.",
+          "pattern": "^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Display name; the id is derived from it like request.create's.\nDefault: the request's `name`, else the method and path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request": {
+          "additionalProperties": false,
+          "description": "The request, as request.send takes it inline.",
+          "properties": {
+            "body": {
+              "description": "Body, tagged by type: {\"type\": \"json\", \"content\": \"{...}\"},\n{\"type\": \"text\", \"content\": \"...\", \"content_type\": \"...\"} or\n{\"type\": \"form\", \"fields\": [...]}. Defaults to none.",
+              "oneOf": [
+                {
+                  "description": "No body.",
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                  "properties": {
+                    "content": {
+                      "description": "The JSON text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A plain text body.",
+                  "properties": {
+                    "content": {
+                      "description": "The text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                  "properties": {
+                    "fields": {
+                      "description": "Form fields, in order.",
+                      "items": {
+                        "description": "A name/value pair: a header, a query parameter or a form field.",
+                        "properties": {
+                          "enabled": {
+                            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "description": "Name. May contain `{{variables}}`.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value. May contain `{{variables}}`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "cookies": {
+              "description": "\"none\" (default) or \"browser\" (the cookies synced from the user's\nbrowser, for domains with cookie consent).",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
+            "headers": {
+              "description": "Headers, in order: [{\"name\": \"Accept\", \"value\": \"application/json\"}].",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as \"GET\" or \"POST\". Defaults to GET.",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mode": {
+              "description": "\"direct\" (default), \"impersonated\" or \"in_page\".",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "description": "Display name; only used in approval prompts and logs. Optional.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "profile": {
+              "description": "The browser to impersonate with mode \"impersonated\".",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Query parameters, in order: [{\"name\": \"page\", \"value\": \"1\"}].",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Transport settings (timeout_ms, follow_redirects, ...).",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "trace": {
+                  "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Absolute URL, e.g. \"http://localhost:3000/users\". May contain\n{{variables}}.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": "object"
+        },
+        "secret_env": {
+          "description": "Store the credential values as secrets of this environment (OS\nkeychain) and declare them in its file. Not available to agents.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "title": "FromInlineInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `request.from_inline`.",
+      "properties": {
+        "credentials": {
+          "description": "Credentials found, and what happened to them. Values are never shown.\n`existing` ones are secrets that already hold the value.",
+          "items": {
+            "description": "One credential found in an import. Never holds the value.",
+            "properties": {
+              "action": {
+                "description": "`variable`, `dropped` or `kept`.",
+                "type": "string"
+              },
+              "count": {
+                "description": "How many requests had it (HAR imports repeat headers).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "existing": {
+                "description": "The variable is an existing secret that already holds this value,\nso nothing new was stored (repeated imports reuse `token` instead of\ncreating `token_2`).",
+                "type": "boolean"
+              },
+              "location": {
+                "description": "`header`, `query` or `form`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The header, parameter or field name, as written.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "The variable now standing for the value (`variable` mode).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "location",
+              "name",
+              "action",
+              "count"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "env": {
+          "description": "The environment matched (`env`, `secret_env` or the default).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "The new request's id (absent on a dry run).",
+          "examples": [
+            "health",
+            "users/create-user"
+          ],
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request": {
+          "description": "The request as saved (credentials replaced, URL templated).",
+          "properties": {
+            "body": {
+              "description": "Request body. Defaults to no body.",
+              "oneOf": [
+                {
+                  "description": "No body.",
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+                  "properties": {
+                    "content": {
+                      "description": "The JSON text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A plain text body.",
+                  "properties": {
+                    "content": {
+                      "description": "The text. May contain `{{variables}}`.",
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+                  "properties": {
+                    "fields": {
+                      "description": "Form fields, in order.",
+                      "items": {
+                        "description": "A name/value pair: a header, a query parameter or a form field.",
+                        "properties": {
+                          "enabled": {
+                            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "description": "Name. May contain `{{variables}}`.",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Value. May contain `{{variables}}`.",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "cookies": {
+              "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
+            "headers": {
+              "description": "Request headers, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as `GET` or `POST`. Any valid token is allowed.",
+              "examples": [
+                "GET",
+                "POST",
+                "PUT",
+                "PATCH",
+                "DELETE",
+                "HEAD",
+                "OPTIONS"
+              ],
+              "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+              "type": "string"
+            },
+            "mode": {
+              "description": "How the request is sent. Defaults to `direct`.",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
+            },
+            "name": {
+              "description": "Display name shown in the sidebar and palette.",
+              "type": "string"
+            },
+            "profile": {
+              "description": "The browser to impersonate with `mode = \"impersonated\"`: a family\nsuch as \"chrome\", \"firefox\", \"safari\" or \"edge\" (its newest version),\nor a versioned profile such as \"chrome_149\" (`transport.list` lists\nthem). Defaults to \"chrome\". Ignored by other modes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "query": {
+              "description": "Query parameters, in order. Duplicates are allowed.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Per-request transport settings.",
+              "properties": {
+                "follow_redirects": {
+                  "description": "Whether to follow redirects (up to 10).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "timeout_ms": {
+                  "description": "Total timeout in milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "trace": {
+                  "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Request URL. May contain `{{variables}}`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "method",
+            "url"
+          ],
+          "type": "object"
+        },
+        "revision": {
+          "description": "Content hash of a file on disk (16 hex digits). Pass it back when saving to detect concurrent edits.",
+          "pattern": "^[0-9a-f]{1,16}$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url_variable": {
+          "description": "The URL now starts with this variable (`base_url`) instead of the\nenvironment's value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "request",
+        "credentials",
+        "warnings"
+      ],
+      "title": "FromInlineOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Save Inline Request"
   },
   {
     "description": "Read a saved request: name, method, URL, query params, headers, body and settings, exactly as stored ({{variables}} are not resolved), plus its `revision`. Ids are paths under requests/ without .toml, e.g. \"users/create-user\"; workspace.open returns the full tree.",
@@ -9216,6 +10149,100 @@
     },
     "side_effect": "write",
     "title": "Delete Secret"
+  },
+  {
+    "description": "List the secrets a workspace's environments declare, and for each where its value comes from (keychain, environment variable) or that none is set. Values are never returned. Only the user's own clients (app, CLI) may call this.",
+    "id": "secret.list",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `secret.list`.",
+      "properties": {
+        "env": {
+          "description": "Only this environment. Default: every environment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ListSecretsInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `secret.list`.",
+      "properties": {
+        "secrets": {
+          "description": "Declared secrets, by environment then in file order.",
+          "items": {
+            "description": "One declared secret in `secret.list`. Never holds the value.",
+            "properties": {
+              "description": {
+                "description": "The declaration's description.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "env": {
+                "description": "The environment key.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The secret's name, as `{{name}}` uses it.",
+                "type": "string"
+              },
+              "source": {
+                "description": "Where the value comes from: \"keychain\", \"environment variable\" (see\n`variable`), \"memory\", or null when no value is set.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "variable": {
+                "description": "The environment variable that can provide it (CI): DISPATCHER_SECRET_<NAME>.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "env",
+              "name",
+              "variable"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "description": "The store could not be read for some entries (keychain locked, ...);\ntheir `source` is null.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "workspace_id": {
+          "description": "The workspace id (the keychain service is dispatcher:<workspace_id>).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "secrets"
+      ],
+      "title": "ListSecretsOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "List Secrets"
   },
   {
     "description": "Store a secret value in the OS keychain (service dispatcher:<workspace_id>, account <environment>/<name>). Provider API keys use workspace_id \"providers\", environment \"api-key\", name \"anthropic\" or \"openai\". The value is never returned or logged. Only the user's own clients (app, CLI) may call this.",
