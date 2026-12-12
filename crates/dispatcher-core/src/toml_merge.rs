@@ -53,8 +53,24 @@ pub fn render_with<T: Serialize + ?Sized>(
     value: &T,
     known: &KnownKeys,
 ) -> Result<String, RenderError> {
+    render_styled(existing, value, known, &[])
+}
+
+/// [`render_with`], writing the tables below each dotted path in `inline`
+/// as inline tables (`"$.id" = { exists = true }` under `[expect.json]`
+/// rather than a `[expect.json."$.id"]` header). Only new tables are
+/// affected: the merge keeps whatever style the file already has.
+pub fn render_styled<T: Serialize + ?Sized>(
+    existing: Option<&str>,
+    value: &T,
+    known: &KnownKeys,
+    inline: &[&str],
+) -> Result<String, RenderError> {
     let serialized = toml::to_string_pretty(value)?;
     let mut new_doc: DocumentMut = serialized.parse()?;
+    for path in inline {
+        inline_children(&mut new_doc, path);
+    }
     MultilineLiterals.visit_document_mut(&mut new_doc);
 
     match existing.and_then(|s| s.parse::<DocumentMut>().ok()) {
@@ -63,6 +79,39 @@ pub fn render_with<T: Serialize + ?Sized>(
             Ok(old_doc.to_string())
         }
         None => Ok(new_doc.to_string()),
+    }
+}
+
+/// Turns the child tables of the table at dotted `path` into inline tables.
+fn inline_children(doc: &mut DocumentMut, path: &str) {
+    // `Table::get_mut`, not `Item::get_mut`: the latter inserts missing keys.
+    let mut table = doc.as_table_mut();
+    for segment in path.split('.') {
+        match table.get_mut(segment).and_then(Item::as_table_mut) {
+            Some(child) => table = child,
+            None => return,
+        }
+    }
+    let keys: Vec<String> = table
+        .iter()
+        .filter(|(_, child)| child.is_table())
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    if keys.is_empty() {
+        return;
+    }
+    table.set_implicit(false);
+    for key in keys {
+        if let Some(slot) = table.get_mut(&key)
+            && let Item::Table(child) = std::mem::take(slot)
+        {
+            let mut inline = child.into_inline_table();
+            inline.fmt();
+            *slot = Item::Value(Value::InlineTable(inline));
+            if let Some(mut k) = table.key_mut(&key) {
+                k.fmt();
+            }
+        }
     }
 }
 

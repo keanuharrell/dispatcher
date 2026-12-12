@@ -525,7 +525,16 @@ impl Workspace {
         let path = id.to_workspace_path();
         let existing = self.read_optional(&path)?;
         self.check_revision(id, existing.as_deref(), expected)?;
-        let content = render(existing.as_deref(), request, "request")?;
+        let content = toml_merge::render_styled(
+            existing.as_deref(),
+            request,
+            &toml_merge::KnownKeys::of::<Request>(),
+            REQUEST_INLINE_TABLES,
+        )
+        .map_err(|e| WorkspaceError::Serialize {
+            what: "request".to_owned(),
+            message: e.to_string(),
+        })?;
         self.store.write_atomic(&path, &content)?;
         let revision = Revision::of(&content);
         self.diagnostics.retain(|d| d.path != path);
@@ -869,6 +878,10 @@ fn load_manifest(
     let warnings = Diagnostic::unknown_keys::<Manifest>(path, &content);
     Ok((manifest, warnings))
 }
+
+/// Tables of a request file whose entries are written inline:
+/// `"$.id" = { exists = true }` and `id = { from = "$.id", secret = false }`.
+const REQUEST_INLINE_TABLES: &[&str] = &["expect.json", "capture"];
 
 fn render<T: Serialize + JsonSchema>(
     existing: Option<&str>,

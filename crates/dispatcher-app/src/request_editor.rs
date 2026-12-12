@@ -781,6 +781,8 @@ impl RequestEditor {
             headers: read_rows(&self.headers, cx),
             body,
             settings: base.settings.clone(),
+            expect: base.expect.clone(),
+            capture: base.capture.clone(),
         })
     }
 
