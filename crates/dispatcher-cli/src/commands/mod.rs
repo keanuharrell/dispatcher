@@ -29,6 +29,7 @@ pub mod oneoff;
 pub mod open;
 pub mod run;
 pub mod setup;
+pub mod skill;
 pub mod status;
 
 use std::future::Future;

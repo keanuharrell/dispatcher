@@ -31,6 +31,7 @@ use crate::commands::oneoff::{RequestArgs, SendArgs, after_help};
 use crate::commands::open::OpenArgs;
 use crate::commands::run::RunArgs;
 use crate::commands::setup::SetupArgs;
+use crate::commands::skill::SkillArgs;
 use crate::commands::status::StatusArgs;
 
 /// Send HTTP requests from the terminal, CI or a coding agent: one-off like
@@ -158,6 +159,12 @@ pub enum Command {
         dispatch mcp config --client codex --apply\n  \
         dispatch mcp add github -- npx -y @modelcontextprotocol/server-github")]
     Mcp(McpArgs),
+    /// Teach your coding agent about dispatch: install a skill or AGENTS.md section.
+    #[command(after_help = "Examples:\n  \
+        dispatch skill install\n  \
+        dispatch skill install --harness codex --project\n  \
+        dispatch skill show")]
+    Skill(SkillArgs),
     /// Ask the built-in agent; manage its credentials and sessions.
     Agent(AgentArgs),
     /// Answer approvals agents and MCP clients are waiting for.
@@ -242,7 +249,12 @@ pub const GROUPS: &[(&str, &[GroupEntry])] = &[
     ("Browser", &[("browser", None)]),
     (
         "Agents & MCP",
-        &[("mcp", None), ("agent", None), ("approvals", None)],
+        &[
+            ("mcp", None),
+            ("skill", None),
+            ("approvals", None),
+            ("agent", None),
+        ],
     ),
     (
         "Start here",
