@@ -994,6 +994,17 @@ async fn echoed_secrets_are_masked_in_stored_responses() {
             "vars": vars(&server)
         }))
         .await;
+    // The inline response is the stored, masked one.
+    assert_eq!(out["secrets_masked"], true, "{out}");
+    let inline: Value = serde_json::from_str(out["body"].as_str().unwrap()).unwrap();
+    assert_eq!(inline["headers"]["authorization"], "Bearer ••••");
+    let echoed = out["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "x-echo-authorization")
+        .unwrap();
+    assert_eq!(echoed["value"], "Bearer ••••");
     let id = out["response_id"].clone();
     let view = h.ok("response.get", json!({ "response_id": id })).await;
     assert_eq!(view["secrets_masked"], true, "{view}");

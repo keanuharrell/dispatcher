@@ -724,8 +724,9 @@ an empty `MemorySecretStore` is used (headless, tests).
   client tests an API in one call: `headers` (minus noise such as `date`,
   `server`, CORS and security-policy headers) and `body` as text, up to
   `max_body_bytes` (default 32 KiB; `body_truncated: true` when cut). Both are
-  built from the *stored* response, so they are masked exactly like
-  `response.get`'s. A body that isn't UTF-8 is left out (read it with
+  built from the *stored* (masked) response, so they are masked exactly like
+  `response.get`'s, and `secrets_masked` says when masking replaced
+  anything. A body that isn't UTF-8 is left out (read it with
   `response.get`, base64). `max_body_bytes: 0` returns the summary only; the
   app and the CLI pass it, since they read the body with `response.get`.
 

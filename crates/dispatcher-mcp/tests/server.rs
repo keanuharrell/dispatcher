@@ -117,6 +117,14 @@ async fn lists_tools_with_schemas_and_annotations() {
             .ends_with("Needs the user's approval.")
     );
     assert!(tools.iter().all(|t| t.output_schema.is_none()));
+    let get = tools.iter().find(|t| t.name == "response.get").unwrap();
+    assert!(get.input_schema["properties"].get("offset").is_some());
+    assert!(
+        get.input_schema["properties"]
+            .get("reveal_secrets")
+            .is_none(),
+        "UI only"
+    );
 
     assert!(
         tools
