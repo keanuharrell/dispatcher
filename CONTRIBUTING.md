@@ -44,6 +44,10 @@ reload`) and `!` for a breaking change (`feat!: …`). Commits inside your
 branch can say whatever helps you; keep them small, with an imperative
 subject line. Don't edit `CHANGELOG.md` or the version: the release PR does.
 
+Pull requests merge through GitHub's merge queue: once approved, use "Merge
+when ready" (or `gh pr merge --auto --squash`). The queue re-runs CI on your
+change merged with the latest `main` and merges it only if that passes.
+
 Run all three; CI runs the same on Linux and macOS:
 
 ```sh

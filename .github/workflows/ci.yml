@@ -3,14 +3,21 @@ name: CI
 # No `on.paths` filter: the jobs below always exist and are skipped when no
 # Rust input changed, so skipped checks count as passing under branch
 # protection instead of never reporting.
+#
+# `merge_group`: PRs merge through the merge queue, which tests each one merged
+# with the latest main and needs the required checks (fmt, clippy + test
+# (ubuntu-latest), clippy + test (macos-latest)) to report on it by name.
 on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
 
 concurrency:
+  # Queue runs get their own ref (gh-readonly-queue/main/pr-N-...), so PR
+  # pushes never cancel them; only superseded PR runs are cancelled.
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -23,13 +30,15 @@ env:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    # A merge group has no PR file list: everything runs in the queue.
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-      extension: ${{ steps.filter.outputs.extension }}
+      rust: ${{ github.event_name == 'merge_group' || steps.filter.outputs.rust == 'true' }}
+      extension: ${{ github.event_name == 'merge_group' || steps.filter.outputs.extension == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
         id: filter
+        if: github.event_name != 'merge_group'
         with:
           filters: |
             rust:
