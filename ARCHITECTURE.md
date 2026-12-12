@@ -1363,10 +1363,10 @@ dispatch get|post|put|patch|delete|head URL [ITEM]... | send METHOD URL [ITEM]..
          [--mode M] [--profile P] [--browser-cookies]
          # ITEM: Header:value | name==value (query) | field=value | field:=json (JSON body)
 dispatch ls [FOLDER] [--json] [--workspace DIR]   # saved requests, tree order
-dispatch status [--json] | setup [--print] | open [WORKSPACE] | completions SHELL
+dispatch status [--json] | setup [--print|--yes] | open [WORKSPACE] | completions SHELL
 dispatch help [COMMAND...|agents]            # `help agents`: the guide for coding agents
 dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
-             [--fail-on-status 400] [--output human|json] [--parallel N] [--show-body]
+             [--fail-on-status 400] [--output human|json | --json] [--parallel N] [--show-body]
              [--mode direct|impersonated|in-page] [--profile NAME] [--browser-cookies]   # M4: overrides for every target
 dispatch init [DIR] [--name NAME] [--example]   # workspace.create (or the demo workspace), then next steps
 dispatch actions list [--json]               # id, side effect, title; --json: full specs
@@ -1380,8 +1380,12 @@ dispatch agent [PROMPT|-] [--session ID] [--model M] [--effort E] [--provider an
                [--workspace DIR] [--json]   # one turn; stdin; or a REPL on a terminal
 dispatch agent login [--provider P] [--stdin] | logout [--provider P] | status
 dispatch agent sessions [--json] | show <ID> [--json]
-dispatch approvals [list [--json] | watch | allow <ID> [--session] | deny <ID> [--reason R]
+dispatch approvals [list [--json] | watch [--rex] | allow <ID> [--session] | deny <ID> [--reason R]
                     | grants [--json] | revoke <GRANT_ID>]
+dispatch mcp config [--client claude-code|codex|grok|cursor|vscode|claude-desktop|generic]
+                    [--http [--addr A]] [--apply [--project] [--yes]]
+dispatch skill install|uninstall [--harness claude-code|codex|grok]... [--project] [--agents-md] [--yes]
+dispatch skill show                          # the SKILL.md (frontmatter + agents-guide.txt)
 dispatch import curl [COMMAND | -- WORDS... | -] [--folder F] [--name N]   # request.from_curl; stdin if no COMMAND
 dispatch import har FILE|- [--folder F] [--host H]... [--method M]... [--content-type T]...
                     [--include-static] [--keep-duplicates] [--limit N]       # import.har (the CLI reads FILE)
@@ -1461,9 +1465,44 @@ dispatch browser uninstall [--browser B]...
   tree. **`completions`** is `clap_complete` over `cli::command()`.
   **`open`** runs `$DISPATCHER_APP`, else `open -a Dispatcher --args DIR` on
   macOS, else a sibling `dispatcher-app`, detached. **`setup`** asks before
-  each of `init`, `browser install`, `mcp config --client claude-code` and
-  `agent login` and runs them through `dispatcher_cli::dispatch`; without a
-  TTY (or with `--print`) it only prints them.
+  each step and runs it through `dispatcher_cli::dispatch`: `init`,
+  `browser install`, then for each coding harness found (`commands::harness::detect`:
+  `claude`/`codex`/`grok` on `$PATH`, or `~/.claude`, `~/.codex`, `~/.grok`,
+  `~/.cursor`) `mcp config --client <h> --apply` and `skill install --harness <h>`,
+  and last `agent login`, which defaults to no: Dispatcher doesn't push its own
+  agent, it serves the one you use. `--yes` runs only the harness steps
+  (acceptance: each harness can call `request.send` over MCP and has the skill)
+  and lists the others; without a TTY (or with `--print`) it only prints. It
+  points at `approvals watch`, `--rex` inside Rex.
+- **Harness setup** (`commands/harness.rs`, `edit.rs`, `mcp_config.rs`,
+  `skill.rs`). Paths come only from `HOME`, `PATH`, `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME`, `GROK_HOME` (tests use a temp HOME and fake binaries). Every
+  write is a `Plan`: diffs (or the `claude` command line) on stdout, a
+  `[y/N]` on a TTY, `--yes` otherwise; without a TTY and `--yes` nothing is
+  written (exit 0, hint on stderr). JSON configs are edited as text, replacing
+  or inserting only `<servers key>.dispatcher`, so `~/.claude.json` keeps its
+  key order and JSONC keeps comments (serde_json's map is sorted; turning on
+  `preserve_order` is ruled out above). TOML goes through `toml_edit`, setting
+  only our keys of `[mcp_servers.dispatcher]`. Writes go through a temp file
+  and rename, keeping the old file's mode. Formats, from each harness's docs:
+  Claude Code `claude mcp add --scope user|project` when the CLI is on `PATH`
+  (remove first if a different `dispatcher` exists), else `~/.claude.json` /
+  `.mcp.json` `mcpServers`; Codex `~/.codex/config.toml` / `.codex/config.toml`
+  (`command`/`args`, or `url` + `http_headers`); Grok Build `~/.grok/config.toml`
+  / `.grok/config.toml` (`url` + `headers`); Cursor `~/.cursor/mcp.json`; VS Code
+  `.vscode/mcp.json` `servers` (project only); Claude Desktop its
+  `claude_desktop_config.json` (stdio only). Skills: `SKILL.md` = `name`,
+  `description` frontmatter + `agents-guide.txt`, in `~/.claude/skills/dispatch/`,
+  `~/.agents/skills/dispatch/` (Codex) or `~/.grok/skills/dispatch/`, or the
+  project's `.claude/`, `.agents/`, `.grok/` copies. `--agents-md` writes a
+  `<!-- dispatch:start ... -->`/`<!-- dispatch:end -->` section into `AGENTS.md`
+  (Codex: `~/.codex/AGENTS.md` or the project's; Grok: the project's). The
+  command is `skill`, not `agents`, to stay clear of `dispatch agent`.
+- **`approvals watch --rex`.** With `$REX_SESSION` set and `rex` on `PATH`, it
+  checks the daemon answers (else exit 3), runs `rex split -s $REX_SESSION
+  [-b $REX_BLOCK] --split=right --label approvals --focus=false -- <dispatch>
+  [--socket S] approvals watch` and returns 0; otherwise (or if `rex split`
+  fails) it says why on stderr and watches in place.
 - **Backend selection** (`backend::open_backend`, `BackendMode`; `-v` logs
   the choice as `backend: ...`):
   - default (`Auto`): embedded if `$CI` is set; else the daemon if one
@@ -1667,7 +1706,9 @@ user didn't allow.
      input (redacted), created_ms, expires_ms }`, emits `ApprovalRequested`
      with the same fields, and waits for the first of: an answer, the
      invocation's cancellation (→ `cancelled`, entry removed) or the timeout
-     (→ `denied`, "expired after 10 minutes without an answer");
+     (→ `denied`, "expired after 10 minutes without an answer" plus
+     `APPROVAL_HINT`, which names `dispatch approvals watch`, so an agent can
+     tell its user; an MCP `approval_required` error gets the same hint);
   4. emits `ApprovalResolved { approval_id, caller, action, decision, by,
      reason }`. `decision` is `allow_once`, `allow_session`, `deny`, `expired`
      or `cancelled`; `by` is the responder's `Caller`, `null` for `expired`
@@ -1891,8 +1932,10 @@ each request's `_meta`). We read the client name with
     mode 0600, created on first start and reused. It is a file, not a
     keychain entry: the daemon must start headless, and the file is as
     private as the socket directory.
-- **`dispatch mcp config [--client claude-code|claude-desktop|cursor|generic] [--http [--addr ADDR]]`**
-  prints the snippet on stdout and where to paste it on stderr. stdio:
+- **`dispatch mcp config [--client claude-code|codex|grok|cursor|vscode|claude-desktop|generic] [--http [--addr ADDR]] [--apply ...]`**
+  prints the snippet on stdout and where to paste it on stderr (`--apply`
+  writes it: §8, "Harness setup"). Codex and Grok Build get TOML
+  `[mcp_servers.dispatcher]`, VS Code `{"servers": ...}` with `type`. stdio:
   `{ "mcpServers": { "dispatcher": { "command": <current exe>, "args": ["mcp"] } } }`;
   for Claude Code also `claude mcp add dispatcher -- <exe> mcp`. HTTP: URL
   plus the `Authorization` header from the token file; Claude Code gets

@@ -2970,6 +2970,22 @@
           ]
         },
         {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Same as `--output json` (as in one-off requests)",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
           "defaults": [
             "1"
           ],
@@ -5552,15 +5568,15 @@
     },
     {
       "about": "Serve Dispatcher's actions to MCP clients, or print client config",
-      "after_help": "Examples:\n  dispatch mcp config --client claude-code\n  claude mcp add dispatcher -- dispatch mcp\n  dispatch mcp add github -- npx -y @modelcontextprotocol/server-github",
+      "after_help": "Examples:\n  dispatch mcp config --client claude-code\n  dispatch mcp config --client codex --apply\n  dispatch mcp add github -- npx -y @modelcontextprotocol/server-github",
       "args": [],
       "long_about": null,
       "name": "mcp",
       "path": "dispatch mcp",
       "subcommands": [
         {
-          "about": "Print a config snippet for an MCP client",
-          "after_help": null,
+          "about": "Print an MCP client's config for Dispatcher, or write it (--apply)",
+          "after_help": "Examples:\n  dispatch mcp config --client claude-code\n  dispatch mcp config --client codex --apply\n  dispatch mcp config --client vscode --apply --project --yes\n  dispatch mcp config --client cursor --http",
           "args": [
             {
               "defaults": [
@@ -5581,11 +5597,23 @@
                 },
                 {
                   "help": null,
-                  "name": "claude-desktop"
+                  "name": "codex"
+                },
+                {
+                  "help": null,
+                  "name": "grok"
                 },
                 {
                   "help": null,
                   "name": "cursor"
+                },
+                {
+                  "help": null,
+                  "name": "vscode"
+                },
+                {
+                  "help": null,
+                  "name": "claude-desktop"
                 },
                 {
                   "help": null,
@@ -5634,6 +5662,54 @@
               "value_names": [
                 "ADDR"
               ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Write the config into the client's config file (shows a diff and asks first). For Claude Code, runs `claude mcp add` when the `claude` CLI is installed",
+              "id": "apply",
+              "long": "apply",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "With --apply: configure the project (the git root around the current directory) instead of every project for this user",
+              "id": "project",
+              "long": "project",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "With --apply: don't ask. Without a terminal, --apply only prints unless --yes is given",
+              "id": "yes",
+              "long": "yes",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "y",
+              "takes_value": false,
+              "value_names": []
             }
           ],
           "long_about": null,
@@ -5845,6 +5921,203 @@
           "long_about": null,
           "name": "add",
           "path": "dispatch mcp add",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Teach your coding agent about dispatch: install a skill or AGENTS.md section",
+      "after_help": "Examples:\n  dispatch skill install\n  dispatch skill install --harness codex --project\n  dispatch skill show",
+      "args": [],
+      "long_about": null,
+      "name": "skill",
+      "path": "dispatch skill",
+      "subcommands": [
+        {
+          "about": "Write the dispatch skill (or an AGENTS.md section) for coding harnesses. Shows the change and asks first",
+          "after_help": "Examples:\n  dispatch skill install                      # every detected harness\n  dispatch skill install --harness claude-code --project\n  dispatch skill install --harness codex --agents-md --yes",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The harness (repeatable). Default: every harness found on this machine (binary on PATH or config directory)",
+              "id": "harness",
+              "long": "harness",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "claude-code"
+                },
+                {
+                  "help": null,
+                  "name": "codex"
+                },
+                {
+                  "help": null,
+                  "name": "grok"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "HARNESS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Write into the project (the git root around the current directory) instead of your home directory",
+              "id": "project",
+              "long": "project",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Write a section into AGENTS.md instead of a skill (codex, grok)",
+              "id": "agents_md",
+              "long": "agents-md",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Don't ask. Without a terminal, nothing is written unless --yes",
+              "id": "yes",
+              "long": "yes",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "y",
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "install",
+          "path": "dispatch skill install",
+          "subcommands": []
+        },
+        {
+          "about": "Remove what `install` wrote",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The harness (repeatable). Default: every harness found on this machine (binary on PATH or config directory)",
+              "id": "harness",
+              "long": "harness",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "claude-code"
+                },
+                {
+                  "help": null,
+                  "name": "codex"
+                },
+                {
+                  "help": null,
+                  "name": "grok"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "HARNESS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Write into the project (the git root around the current directory) instead of your home directory",
+              "id": "project",
+              "long": "project",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Write a section into AGENTS.md instead of a skill (codex, grok)",
+              "id": "agents_md",
+              "long": "agents-md",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Don't ask. Without a terminal, nothing is written unless --yes",
+              "id": "yes",
+              "long": "yes",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "y",
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "uninstall",
+          "path": "dispatch skill uninstall",
+          "subcommands": []
+        },
+        {
+          "about": "Print the skill file (SKILL.md) to stdout",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "show",
+          "path": "dispatch skill show",
           "subcommands": []
         }
       ]
@@ -6202,8 +6475,25 @@
         },
         {
           "about": "Prompt for each pending and new approval until Ctrl-C",
-          "after_help": null,
-          "args": [],
+          "after_help": "Examples:\n  dispatch approvals watch\n  dispatch approvals watch --rex   # inside Rex: in a split beside this pane",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Inside Rex ($REX_SESSION set), open the watcher in a split to the right of the current pane and return. Outside Rex, or without the `rex` CLI, it says so and watches here",
+              "id": "rex",
+              "long": "rex",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
           "long_about": null,
           "name": "watch",
           "path": "dispatch approvals watch",
@@ -6383,7 +6673,7 @@
     },
     {
       "about": "Guided first-run setup: workspace, browser host, MCP, agent login",
-      "after_help": "Examples:\n  dispatch setup\n  dispatch setup --print",
+      "after_help": "Examples:\n  dispatch setup\n  dispatch setup --yes\n  dispatch setup --print",
       "args": [
         {
           "defaults": [],
@@ -6398,6 +6688,22 @@
           "possible_values": [],
           "required": false,
           "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Connect every coding harness found (MCP config and skill) without asking. The other steps are only listed",
+          "id": "yes",
+          "long": "yes",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "y",
           "takes_value": false,
           "value_names": []
         }

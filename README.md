@@ -333,9 +333,11 @@ failed, 2 usage or no credentials, 130 Ctrl-C.
 
 Coding agents (Claude Code, Codex, Cursor, ...) can test your API by running
 `dispatch` directly: commands follow curl and httpie conventions, never prompt,
-print machine-readable output with `--json` and use stable exit codes. Paste
-this into your project's `CLAUDE.md` or `AGENTS.md` (it is what
-`dispatch help agents` prints):
+print machine-readable output with `--json` and use stable exit codes.
+`dispatch skill install` writes the guide below as a skill for Claude Code,
+Codex and Grok Build (`--project` for the repository's copy, `--agents-md` for
+an `AGENTS.md` section), or paste it into your `CLAUDE.md` or `AGENTS.md` (it is
+what `dispatch help agents` prints):
 
 <!-- agents-guide:start -->
 ```markdown
@@ -376,21 +378,28 @@ environment (--env, default from dispatcher.toml) and the OS keychain for secret
 
 Discover: `dispatch` (status and next steps), `dispatch --help`, `dispatch <command> --help`,
 `dispatch actions list` and `dispatch call <action> --input JSON` (every capability as JSON).
-MCP: `dispatch mcp config --client claude-code` prints the server config.
+MCP: `dispatch mcp config --client claude-code|codex|grok|cursor|vscode` prints the server
+config. Writes and sends through MCP wait for the user's approval; if one is denied as
+unanswered, ask the user to run `dispatch approvals watch` (or open the Dispatcher app).
 Errors name the fix (did-you-mean for ids and commands); read stderr and retry.
 ```
 <!-- agents-guide:end -->
 
-## Use with Claude Code
+## Use with your coding agent
 
-Dispatcher is an MCP server, so Claude Code can use your workspaces as tools:
+Dispatcher is an MCP server, so the agent you already use (Claude Code, Codex,
+Grok Build, Cursor, VS Code) can use your workspaces as tools. `dispatch setup`
+finds the ones installed and connects each (MCP config plus the skill);
+`dispatch setup --yes` does it without asking. One harness at a time:
 
 ```sh
-dispatch mcp config --client claude-code   # prints the snippet below for your install
-claude mcp add dispatcher -- dispatch mcp
+dispatch mcp config --client claude-code          # print the config (codex, grok, cursor, vscode, generic)
+dispatch mcp config --client codex --apply        # merge it into ~/.codex/config.toml (shows a diff, asks)
+dispatch mcp config --client claude-code --apply  # runs `claude mcp add --scope user ...`
+dispatch skill install --harness claude-code      # ~/.claude/skills/dispatch/SKILL.md
 ```
 
-or in `.mcp.json` at the project root:
+or by hand, in `.mcp.json` at the project root:
 
 ```json
 {
@@ -400,11 +409,15 @@ or in `.mcp.json` at the project root:
 }
 ```
 
-Claude Code's writes and sends wait for your approval. Answer them in the app,
+The [Use with your agent](https://dispatche.rs/guides/use-with-your-agent/)
+page has the exact config for each harness.
+
+Your agent's writes and sends wait for your approval. Answer them in the app,
 or keep a terminal approval console open:
 
 ```sh
 dispatch approvals watch    # prompts for each request: [y]es once / [s]ession / [n]o
+dispatch approvals watch --rex   # inside Rex: the same, in a split beside your agent's pane
 dispatch approvals          # list what's pending; allow <id> [--session] | deny <id> | grants | revoke <id>
 ```
 

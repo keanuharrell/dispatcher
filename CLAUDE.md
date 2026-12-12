@@ -20,14 +20,16 @@ cargo run -p dispatcher-cli -- daemon start|status|stop    # background daemon (
 cargo run -p dispatcher-cli -- daemon run -v               # daemon in the foreground, logging to stderr
 cargo run -p dispatcher-cli -- daemon run --mcp-http       # ... also serving MCP over HTTP on 127.0.0.1:7377
 cargo run -p dispatcher-cli -- mcp                         # MCP server on stdio (proxies to the daemon; --no-daemon embeds)
-cargo run -p dispatcher-cli -- mcp config --client claude-code [--http]  # client config snippet
+cargo run -p dispatcher-cli -- mcp config --client claude-code|codex|grok|cursor|vscode [--http] [--apply [--project] [--yes]]  # client config; --apply merges it (diff first)
+cargo run -p dispatcher-cli -- skill install [--harness claude-code|codex|grok] [--project] [--agents-md]  # dispatch skill / AGENTS.md section
+cargo run -p dispatcher-cli -- setup [--yes|--print]           # detects harnesses, offers MCP config + skill (built-in agent last)
 cargo run -p dispatcher-cli -- mcp add github -- npx -y @modelcontextprotocol/server-github  # external MCP server (mcp.toml)
 cargo run -p dispatcher-cli -- mcp servers | reload       # external servers' status / reconnect (daemon)
 cargo run -p dispatcher-cli -- agent "PROMPT"              # built-in agent, one turn (no prompt: REPL; `-`: stdin; --json)
 cargo run -p dispatcher-cli -- agent login|logout|status   # provider key in the keychain (secret.set); which credential is used
 cargo run -p dispatcher-cli -- agent sessions | show <id>  # transcripts
 cargo run -p dispatcher-cli -- browser session start|stop|list [--headless]  # CDP sessions; then navigate URL / snapshot / click REF / type REF TEXT / screenshot / wait / eval (daemon)
-cargo run -p dispatcher-cli -- approvals [watch|allow <id>|deny <id>|grants|revoke <id>]  # answer approvals (needs the daemon)
+cargo run -p dispatcher-cli -- approvals [watch [--rex]|allow <id>|deny <id>|grants|revoke <id>]  # answer approvals (needs the daemon; --rex: a Rex split)
 cargo run -p dispatcher-cli -- import curl|har ...        # import.curl / request.from_curl / import.har; `export curl <id>`: request.to_curl
 cargo run -p dispatcher-cli -- browser status|install     # browser bridge (also domains, cookies, in-page, impersonate, agents, page-auth, capture)
 cargo run -p dispatcher-cli -- completions zsh|bash|fish   # also: open [WORKSPACE] (desktop app), setup (guided first run)
@@ -71,7 +73,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
   - They invoke actions through the host and must not reimplement behavior.
   - The app may import core model types for rendering.
   - The CLI is clap derive with one module per subcommand under `src/commands/`. Parse with `cli::parse`/`cli::command` (they add the grouped top-level help); a new command also goes in a `cli::GROUPS` heading and gets `after_help` examples. The global daemon flags are hidden per command and listed once at the top. One-off requests (`get`, ..., `send`) are `request.send` with an inline `request`. Commands that invoke actions get their `Arc<dyn Backend>` from `commands::open` / `backend::open_backend`: by default a running daemon if one answers, else an embedded `Host` (never auto-started; `--daemon` starts it via `daemon_spawn::connect_or_start`, `--no-daemon` forces embedded, `$CI` means embedded). Exceptions: `agent` defaults to the daemon and starts it (approvals need a responder; `--no-daemon` answers them in-process via `open_backend_with`), and `approvals` only connects. Exit codes: 0 ok, 1 failed, 2 usage/workspace (including `invalid_input`/`not_found` action errors and agent `no_credentials`), 3 daemon not running, 130 Ctrl-C.
-  - CLI tests run with `--no-daemon` and `DISPATCHER_SECRETS=env` (no keychain access; `memory` for `secret.set`), against wiremock. Tests that go through a daemon or the agent also set `HOME` to a temp dir (agent.toml, sessions, audit log), an empty `PATH` (no real `ant`) and `--socket` to a temp path; `daemon run` honours `DISPATCHER_SECRETS` too.
+  - CLI tests run with `--no-daemon` and `DISPATCHER_SECRETS=env` (no keychain access; `memory` for `secret.set`), against wiremock. Tests that go through a daemon or the agent also set `HOME` to a temp dir (agent.toml, sessions, audit log), an empty `PATH` (no real `ant`) and `--socket` to a temp path; `daemon run` honours `DISPATCHER_SECRETS` too. Harness tests (`mcp config --apply`, `skill`, `setup`) clear the env (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME`, `REX_SESSION` included), set `HOME` to a temp dir and put fake `claude`/`codex`/`grok`/`rex` scripts on `PATH`: never the real configs.
   - Secrets are written only through `secret.set`/`secret.delete`; agents and MCP are denied `secret.*` in the policy, and its whole input is masked in approvals and audit (`redact_action_input`).
 - **All mutation goes through actions.** If the UI needs to change something and no action does it, add the action (with schemas) first. This keeps the agent, MCP and CLI at parity with the UI.
 - **`gpui-component` stays inside `dispatcher-app/src/ui/`.** It churns weekly, so keep the blast radius small.
