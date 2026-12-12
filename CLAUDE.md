@@ -21,7 +21,7 @@ cargo run -p dispatcher-cli -- daemon run -v               # daemon in the foreg
 cargo run -p dispatcher-cli -- daemon run --mcp-http       # ... also serving MCP over HTTP on 127.0.0.1:7377
 cargo run -p dispatcher-cli -- mcp                         # MCP server on stdio (proxies to the daemon; --no-daemon embeds)
 cargo run -p dispatcher-cli -- mcp config --client claude-code|codex|grok|cursor|vscode [--http] [--apply [--project] [--yes]]  # client config; --apply merges it (diff first)
-cargo run -p dispatcher-cli -- skill install [--harness claude-code|codex|grok] [--project] [--agents-md]  # dispatch skill / AGENTS.md section
+cargo run -p dispatcher-cli -- skill install [--harness claude-code|codex|grok] [--project] [--agents-md] [--force]  # dispatch skill / AGENTS.md section (replaces only files it wrote)
 cargo run -p dispatcher-cli -- setup [--yes|--print]           # detects harnesses, offers MCP config + skill (built-in agent last)
 cargo run -p dispatcher-cli -- mcp add github -- npx -y @modelcontextprotocol/server-github  # external MCP server (mcp.toml)
 cargo run -p dispatcher-cli -- mcp servers | reload       # external servers' status / reconnect (daemon)

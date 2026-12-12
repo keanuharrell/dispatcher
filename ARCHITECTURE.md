@@ -1384,7 +1384,7 @@ dispatch approvals [list [--json] | watch [--rex] | allow <ID> [--session] | den
                     | grants [--json] | revoke <GRANT_ID>]
 dispatch mcp config [--client claude-code|codex|grok|cursor|vscode|claude-desktop|generic]
                     [--http [--addr A]] [--apply [--project] [--yes]]
-dispatch skill install|uninstall [--harness claude-code|codex|grok]... [--project] [--agents-md] [--yes]
+dispatch skill install|uninstall [--harness claude-code|codex|grok]... [--project] [--agents-md] [--force] [--yes]
 dispatch skill show                          # the SKILL.md (frontmatter + agents-guide.txt)
 dispatch import curl [COMMAND | -- WORDS... | -] [--folder F] [--name N]   # request.from_curl; stdin if no COMMAND
 dispatch import har FILE|- [--folder F] [--host H]... [--method M]... [--content-type T]...
@@ -1472,21 +1472,42 @@ dispatch browser uninstall [--browser B]...
   and last `agent login`, which defaults to no: Dispatcher doesn't push its own
   agent, it serves the one you use. `--yes` runs only the harness steps
   (acceptance: each harness can call `request.send` over MCP and has the skill)
-  and lists the others; without a TTY (or with `--print`) it only prints. It
-  points at `approvals watch`, `--rex` inside Rex.
+  and lists the others; without a TTY (or with `--print`) it only prints.
+  Interactively it doesn't pass `--yes`, so each step shows its own diff and
+  asks (setup reads one line per question and releases the stdin lock before
+  the step reads its answer). Neither mode passes `--force`. It points at
+  `approvals watch`, `--rex` inside Rex.
 - **Harness setup** (`commands/harness.rs`, `edit.rs`, `mcp_config.rs`,
   `skill.rs`). Paths come only from `HOME`, `PATH`, `CLAUDE_CONFIG_DIR`,
   `CODEX_HOME`, `GROK_HOME` (tests use a temp HOME and fake binaries). Every
   write is a `Plan`: diffs (or the `claude` command line) on stdout, a
   `[y/N]` on a TTY, `--yes` otherwise; without a TTY and `--yes` nothing is
-  written (exit 0, hint on stderr). JSON configs are edited as text, replacing
-  or inserting only `<servers key>.dispatcher`, so `~/.claude.json` keeps its
-  key order and JSONC keeps comments (serde_json's map is sorted; turning on
-  `preserve_order` is ruled out above). TOML goes through `toml_edit`, setting
-  only our keys of `[mcp_servers.dispatcher]`. Writes go through a temp file
-  and rename, keeping the old file's mode. Formats, from each harness's docs:
+  written (exit 0, hint on stderr). A write is a `Transform` (current text →
+  new text), not a fixed result: just before writing the file is re-read, and
+  if it changed since the diff (Claude Code rewrites `~/.claude.json` often)
+  the transform runs again on the fresh text, re-shown and re-asked on a TTY,
+  so a concurrent edit is kept rather than reverted. A delete whose file
+  changed is refused. JSON configs are edited as text, replacing
+  or inserting only `<servers key>.dispatcher` at the top level, so
+  `~/.claude.json` keeps its key order (and its `projects.<path>.mcpServers`)
+  and JSONC keeps comments (serde_json's map is sorted; turning on
+  `preserve_order` is ruled out above). An existing entry is read with its
+  comments and trailing commas stripped and merged (its other keys, e.g.
+  `env`, stay); one that still doesn't parse is refused. A BOM and CRLF line
+  endings are kept. TOML goes through `toml_edit`, setting only our keys of
+  `[mcp_servers.dispatcher]`, compared without formatting and keeping a
+  replaced value's trailing comment. Writes (`edit::write_file`) go through a
+  `tempfile::NamedTempFile` in the target's directory (exclusive, 0600), given
+  the old file's mode (new files 0644, or 0600 when they hold the HTTP
+  token), fsynced, then renamed. A symbolic link (stow, chezmoi, home-manager)
+  is written through to its resolved target, and an unwritable target is an
+  error that leaves the link alone; a file with several hard links is
+  rewritten in place. Formats, from each harness's docs:
   Claude Code `claude mcp add --scope user|project` when the CLI is on `PATH`
-  (remove first if a different `dispatcher` exists), else `~/.claude.json` /
+  and the transport is stdio (remove first if a different `dispatcher` exists;
+  if the add then fails, the error gives the `claude mcp add-json` command that
+  restores the old entry). With `--http` the file is written directly, so the
+  token never appears on a command line. Otherwise `~/.claude.json` /
   `.mcp.json` `mcpServers`; Codex `~/.codex/config.toml` / `.codex/config.toml`
   (`command`/`args`, or `url` + `http_headers`); Grok Build `~/.grok/config.toml`
   / `.grok/config.toml` (`url` + `headers`); Cursor `~/.cursor/mcp.json`; VS Code
@@ -1494,15 +1515,25 @@ dispatch browser uninstall [--browser B]...
   `claude_desktop_config.json` (stdio only). Skills: `SKILL.md` = `name`,
   `description` frontmatter + `agents-guide.txt`, in `~/.claude/skills/dispatch/`,
   `~/.agents/skills/dispatch/` (Codex) or `~/.grok/skills/dispatch/`, or the
-  project's `.claude/`, `.agents/`, `.grok/` copies. `--agents-md` writes a
+  project's `.claude/`, `.agents/`, `.grok/` copies. The frontmatter carries
+  a `# generated-by: dispatch skill install` YAML comment (every harness
+  ignores comments); `install` replaces and `uninstall` removes only files
+  with it (or exactly the first, unmarked version), anything else needs
+  `--force`. `--agents-md` writes a
   `<!-- dispatch:start ... -->`/`<!-- dispatch:end -->` section into `AGENTS.md`
-  (Codex: `~/.codex/AGENTS.md` or the project's; Grok: the project's). The
+  (Codex: `~/.codex/AGENTS.md` or the project's; Grok: the project's).
+  Markers count only as whole lines, and a start without an end, an end
+  without a start, or more than one section is an error to fix by hand, so
+  a stray marker can't take the user's text with it. The
   command is `skill`, not `agents`, to stay clear of `dispatch agent`.
 - **`approvals watch --rex`.** With `$REX_SESSION` set and `rex` on `PATH`, it
   checks the daemon answers (else exit 3), runs `rex split -s $REX_SESSION
-  [-b $REX_BLOCK] --split=right --label approvals --focus=false -- <dispatch>
-  [--socket S] approvals watch` and returns 0; otherwise (or if `rex split`
-  fails) it says why on stderr and watches in place.
+  [-b $REX_BLOCK] --split=right --label approvals --focus=false --shell=none --
+  <dispatch> [--socket S] approvals watch` (`--shell=none`: the arguments stay
+  argv, a socket path with spaces included) and returns 0; otherwise (or if
+  `rex split` fails) it says why on stderr and watches in place. No
+  `--keep-open`: the daemon check up front covers the usual failure, and a
+  kept pane would linger after every Ctrl-C.
 - **Backend selection** (`backend::open_backend`, `BackendMode`; `-v` logs
   the choice as `backend: ...`):
   - default (`Auto`): embedded if `$CI` is set; else the daemon if one

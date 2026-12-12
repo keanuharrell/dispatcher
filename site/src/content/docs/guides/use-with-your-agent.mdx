@@ -40,8 +40,8 @@ only prints unless you pass `--yes`.
     ```
 
     With the `claude` CLI installed, `--apply` runs `claude mcp add` (`--scope project` with
-    `--project`, which writes `.mcp.json`). Without it, Dispatcher adds the entry to
-    `~/.claude.json` itself. By hand, in `.mcp.json` at the project root:
+    `--project`, which writes `.mcp.json`). Without it, or with `--http` (so the token isn't
+    on a command line), Dispatcher adds the entry to `~/.claude.json` itself. By hand, in `.mcp.json` at the project root:
 
     ```json title=".mcp.json"
     {
@@ -131,7 +131,13 @@ only prints unless you pass `--yes`.
 </Tabs>
 
 `dispatch skill uninstall` removes what `skill install` wrote; `dispatch skill show` prints
-the skill. The skill's text is the output of `dispatch help agents`.
+the skill. The skill's text is the output of `dispatch help agents`. Its frontmatter has a
+`# generated-by: dispatch skill install` line: a `SKILL.md` without it is yours, and
+Dispatcher won't replace or remove it unless you pass `--force`.
+
+Config files that are symbolic links (stow, chezmoi, home-manager) are written through to
+their target. If a file changes while Dispatcher waits for your answer, it re-reads it and
+applies its entry to the new content instead of overwriting it.
 
 ## Approvals from a terminal
 

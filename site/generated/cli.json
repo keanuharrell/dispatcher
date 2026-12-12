@@ -6015,6 +6015,22 @@
               "short": "y",
               "takes_value": false,
               "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Replace or remove a skill file dispatch didn't write (one without the generated-by line)",
+              "id": "force",
+              "long": "force",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
             }
           ],
           "long_about": null,
@@ -6102,6 +6118,22 @@
               "possible_values": [],
               "required": false,
               "short": "y",
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Replace or remove a skill file dispatch didn't write (one without the generated-by line)",
+              "id": "force",
+              "long": "force",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
               "takes_value": false,
               "value_names": []
             }
