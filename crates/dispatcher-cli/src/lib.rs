@@ -42,7 +42,7 @@ pub fn dispatch(cli: Cli) -> exit::Code {
             Command::Send(args) => commands::oneoff::run_send(global, args),
             Command::Run(args) => commands::run::run(global, args),
             Command::Ls(args) => commands::ls::run(global, args),
-            Command::Init(args) => commands::init::run(args),
+            Command::Init(args) => commands::init::run(global, args),
             Command::Actions(args) => commands::actions::run(global, args),
             Command::Call(args) => commands::call::run(global, args),
             Command::Import(args) => commands::import::run(global, args),

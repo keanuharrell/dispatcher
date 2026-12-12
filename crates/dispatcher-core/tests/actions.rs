@@ -150,6 +150,7 @@ fn register_installs_services_and_actions() {
             "secret.delete",
             "secret.set",
             "transport.list",
+            "workspace.create",
             "workspace.list",
             "workspace.open",
         ]
@@ -253,6 +254,112 @@ fn open_twice_and_list() {
         "{}",
         no_ws.message
     );
+}
+
+#[test]
+fn create_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("new/api");
+    let registry = registry();
+    let mut rx = registry.events().subscribe();
+
+    let out = ok(
+        &registry,
+        "workspace.create",
+        json!({
+            "path": target,
+            "name": "Demo",
+            "vars": { "user_agent": "demo" },
+            "environments": {
+                "prod": { "name": "Production", "vars": { "base_url": "https://api.example.com" } },
+                "local": { "vars": { "base_url": "http://localhost:8080" } },
+            },
+            "default_environment": "local",
+        }),
+    );
+    let root = fs::canonicalize(&target).unwrap();
+    let ws = &out["workspace"];
+    assert_eq!(ws["name"], "Demo");
+    assert_eq!(ws["root"], root.to_str().unwrap());
+    assert_eq!(ws["default_environment"], "local");
+    assert_eq!(
+        ws["environments"],
+        json!([{"key": "local", "name": "local"}, {"key": "prod", "name": "Production"}])
+    );
+    assert_eq!(out["tree"], json!([]));
+    let id = ws["id"].as_str().unwrap();
+    assert_ne!(id, FIXTURE_ID);
+    assert_eq!(
+        domain_events(&mut rx),
+        [Event::WorkspaceOpened {
+            workspace_id: id.into(),
+            root: root.to_str().unwrap().into(),
+        }]
+    );
+
+    let manifest = fs::read_to_string(root.join("dispatcher.toml")).unwrap();
+    assert_eq!(
+        manifest,
+        format!(
+            "format = 1\nname = \"Demo\"\nid = \"{id}\"\ndefault_environment = \"local\"\n\n[vars]\nuser_agent = \"demo\"\n"
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("environments/prod.toml")).unwrap(),
+        "name = \"Production\"\n\n[vars]\nbase_url = \"https://api.example.com\"\n"
+    );
+    assert!(root.join("requests").is_dir());
+    assert_eq!(
+        fs::read_to_string(root.join(".gitignore")).unwrap(),
+        ".dispatcher/\n"
+    );
+
+    // It is open: request.create works without naming it.
+    let created = ok(
+        &registry,
+        "request.create",
+        json!({ "name": "Health", "url": "{{base_url}}/health" }),
+    );
+    assert_eq!(created["id"], "health");
+
+    // A second create there is a conflict; nothing is overwritten.
+    let again = err(&registry, "workspace.create", json!({ "path": target }));
+    assert_eq!(again.code, ErrorCode::Conflict);
+    assert_eq!(
+        fs::read_to_string(root.join("dispatcher.toml")).unwrap(),
+        manifest
+    );
+}
+
+#[test]
+fn create_workspace_defaults_and_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let registry = registry();
+    let target = dir.path().join("my-api");
+    let out = ok(&registry, "workspace.create", json!({ "path": target }));
+    assert_eq!(out["workspace"]["name"], "my-api");
+    assert_eq!(out["workspace"]["default_environment"], "dev");
+    assert_eq!(
+        out["workspace"]["environments"],
+        json!([{"key": "dev", "name": "Development"}])
+    );
+
+    for (input, path) in [
+        (json!({ "path": "relative/dir" }), "/path"),
+        (
+            json!({ "path": dir.path().join("a"), "default_environment": "prod" }),
+            "/default_environment",
+        ),
+        (
+            json!({ "path": dir.path().join("b"), "environments": { "../up": {} } }),
+            "/environments/../up",
+        ),
+    ] {
+        let e = err(&registry, "workspace.create", input);
+        assert_eq!(e.code, ErrorCode::InvalidInput, "{e:?}");
+        assert_eq!(e.details.as_ref().unwrap()[0]["path"], path, "{e:?}");
+    }
+    assert!(!dir.path().join("a").exists());
 }
 
 #[test]

@@ -43,6 +43,7 @@
 
 mod audit;
 mod backend;
+pub mod example;
 mod host;
 pub mod keychain;
 

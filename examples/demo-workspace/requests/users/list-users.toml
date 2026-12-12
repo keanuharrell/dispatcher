@@ -1,0 +1,16 @@
+name = "List users"
+method = "GET"
+url = "{{base_url}}/users"
+
+[[query]]
+name = "page"
+value = "1"
+
+[[query]]
+name = "per_page"
+value = "10"
+
+[[query]]
+name = "role"
+value = "admin"
+enabled = false

@@ -1,0 +1,16 @@
+name = "Create todo"
+method = "POST"
+url = "{{base_url}}/todos"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"
+
+[body]
+type = "json"
+content = '''
+{
+  "title": "Try Dispatcher",
+  "completed": false
+}
+'''

@@ -1,0 +1,4 @@
+name = "Demo (dispatche.rs)"
+
+[vars]
+base_url = "https://dispatche.rs/demo/api"

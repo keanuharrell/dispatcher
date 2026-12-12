@@ -589,6 +589,7 @@ an empty `MemorySecretStore` is used (headless, tests).
 |-------------------|----------|-----------------------------------------------|-----------------------------|
 | `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name}], diagnostics }, tree }` |
 | `workspace.list`  | read     | `{}`                                          | `{ workspaces: [{ id, name, root, request_count }] }` |
+| `workspace.create` | write  | `{ path, name?, vars?, environments?: {key: Environment}, default_environment? }` | same as `workspace.open` |
 | `request.get`     | read     | `{ workspace?, id }`                          | `{ request, revision }`     |
 | `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
 | `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
@@ -603,6 +604,14 @@ an empty `MemorySecretStore` is used (headless, tests).
   take `workspace: Option<String>`, an id (the manifest `id`) or a path. When
   it's omitted and exactly one workspace is open, that one is used; otherwise
   the error is `invalid_input` and lists the open workspaces.
+- **`workspace.create`** (added with the demo workspace, issue #32) writes
+  `Workspace::create`: a manifest with a new id, the environments (a `dev`
+  one when none are given), `requests/` and a `.gitignore`, then opens it.
+  `path` must be absolute; an existing `dispatcher.toml` is `conflict`. Bad
+  environment keys or a `default_environment` that isn't one of them are
+  `invalid_input` before anything is written. `dispatch init` uses it, so
+  creating a workspace goes through the registry like every other write
+  (agents and MCP clients get an approval prompt: it is `write`).
 - **Request handlers re-read the file first,** under the workspace lock, so
   outside edits (by hand, `git pull`, an agent editing files) are seen before
   a file watcher exists, and announced with `RequestChanged`.
@@ -1332,7 +1341,7 @@ dispatch help [COMMAND...|agents]            # `help agents`: the guide for codi
 dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--fail-on-status 400] [--output human|json] [--parallel N] [--show-body]
              [--mode direct|impersonated|in-page] [--profile NAME] [--browser-cookies]   # M4: overrides for every target
-dispatch init [DIR] [--name NAME]            # Workspace::init, then next steps
+dispatch init [DIR] [--name NAME] [--example]   # workspace.create (or the demo workspace), then next steps
 dispatch actions list [--json]               # id, side effect, title; --json: full specs
 dispatch call <ACTION_ID> [--input JSON|-] [--detach] [--workspace DIR]
 dispatch jobs list [--json] | get <ID> | cancel <ID>
@@ -1496,8 +1505,27 @@ dispatch browser uninstall [--browser B]...
   - `--detach` starts a job (`spawn_job`) and prints its id. It needs the
     daemon (an embedded job would die with the process), so it is a usage
     error otherwise. `jobs list|get|cancel` manage jobs.
-- **`init`** calls `Workspace::init` directly: creating a workspace has no
-  action yet (nothing is open to act on). An existing workspace is exit 2.
+- **`init`** calls `workspace.create` through the usual backend. An existing
+  workspace is exit 2 (checked before connecting, and `conflict` from the
+  action). `--example` creates the demo workspace instead (default directory
+  `./dispatcher-demo`):
+  - The files of `examples/demo-workspace/` are embedded with `include_str!`
+    in `dispatcher_host::example` (`DEMO_FILES`), parsed with the core model
+    types and replayed as `workspace.create` (manifest vars, environments
+    `demo` and `local`) then `request.create` + `request.update` per request.
+    Nothing is copied as bytes, so the example is held to the form the
+    actions write: `crates/dispatcher-host/tests/example.rs` checks that
+    `DEMO_FILES` lists exactly the directory's files and that creating it
+    reproduces every file byte for byte (apart from the new manifest id).
+    Variables come back sorted, since JSON objects over the wire are.
+  - There is no response-to-variable chaining yet, so the demo API's bearer
+    token and session cookie are deterministic and stored as plain `token`
+    and `session` variables; the `auth/log-in` request shows where they come
+    from. They are public demo values, not secrets.
+  - The host module takes any `Backend`, so the app offers the same
+    workspace: its empty state (no workspace open) has an "Open Sample
+    Workspace" button that creates `~/dispatcher-demo` through
+    `Api::create_demo_workspace` (or opens it if it exists).
 - **`dispatch agent`** (`commands/agent.rs`, M2).
   - Modes: a PROMPT argument runs one turn; `-`, or no argument with stdin
     piped, reads the prompt from stdin and runs one turn; no argument on a
@@ -2746,16 +2774,53 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
 - **Pull request CI.** GitHub runs no `pull_request` workflows while a pull
   request has merge conflicts with its base, so a branch that has drifted
   from its base shows no checks at all. Merge the base in to get CI back.
+- **Demo API** (issue #32). The same Worker serves a public demo API under
+  `https://dispatche.rs/demo/api/` (`site/worker/demo.ts`, data in
+  `demo-data.ts`, OpenAPI 3.1 in `demo-openapi.ts`, guide at `/demo-api/`),
+  so the quickstart's first command (`dispatch get dispatche.rs/demo/api/users`)
+  works for everyone and `dispatch init --example` has something to target.
+  - Endpoints: users and todos CRUD with pagination (`page`, `per_page`,
+    `X-Total-Count`, `Link`) and filters, `POST /auth/login` (public demo
+    account `demo@dispatche.rs` / `dispatcher`) returning a JWT-shaped
+    bearer token, `GET /me`, a cookie login (`/session/login`,
+    `/session/me`, also an HTML form so a browser can get the cookie for
+    cookie sync), `/slow?ms=`, `/status/:code`, `/echo`, `/redirect/:n`,
+    `/gzip` (`Content-Encoding: gzip` with workerd's `encodeBody: "manual"`)
+    and `/openapi.json`. A route table drives the router, the index and the
+    405 `Allow` header; a test checks that the OpenAPI paths match it.
+  - **No storage, on purpose.** No KV, D1 or Durable Objects: nothing to
+    pay for, fill up, leak or clean. Users and todos are generated from a
+    fixed seed (mulberry32), identical in every isolate. Writes validate and
+    answer realistically but never persist (`X-Demo-Persisted: false`). The
+    token and session cookie are deterministic HMACs of fixed data, so the
+    sample workspace can keep them as variables (there is no
+    response-to-variable chaining yet).
+  - **Limits.** Request bodies up to 64 KiB (413; checked on
+    `Content-Length` and while streaming), `per_page` up to 100, `/slow` up
+    to 5 s, `/redirect` up to 10, `/status` 200 to 599, so every response
+    stays small (a test caps them under 64 KiB). The Workers rate-limiting
+    binding `DEMO_RATE_LIMITER` (120 requests a minute per
+    `CF-Connecting-IP`, `ratelimits` in `wrangler.jsonc`) answers 429; it is
+    not storage, and the code works without it (tests, other hosts).
+  - Errors are always `{ "error": { code, message, details? } }`. `GET`
+    and `HEAD` get `Access-Control-Allow-Origin: *` and preflights allow
+    `GET` with `Authorization`; writes get no CORS headers. Everything is
+    `Cache-Control: no-store`. `/echo` masks credentials (`Authorization`
+    keeps its scheme, cookie values, headers named like token, secret,
+    password, API key or session) and drops client addresses and `cf-*`.
+  - Tests: `site/worker/demo.test.ts` (node --test) covers every endpoint
+    and limit through the Worker's `fetch`.
 - **Deployment.** `site/wrangler.jsonc` deploys `site/dist/` as the Worker
-  `dispatche-rs`: static assets plus a few lines of Worker code
-  (`site/worker/index.ts`) that run only for `/install` and `/install/`
-  (`assets.run_worker_first`), because static assets alone can't negotiate.
+  `dispatche-rs`: static assets plus Worker code (`site/worker/index.ts`)
+  that runs only for `/install`, `/install/` and the demo API (`/demo/api`,
+  `/demo/api/*`; `assets.run_worker_first`). `/install` needs it because
+  static assets alone can't negotiate.
   A request whose `Accept` contains `text/html` (a browser) gets the install
   page (`src/pages/install/`, built to `/install/index.html`); anything else
   (curl, wget) gets `public/install.sh` as `text/plain`, both with
   `Vary: Accept`. So `curl -fsSL https://dispatche.rs/install | sh` and the
-  page share one URL; `/install.sh` is a plain asset. Every other path never
-  invokes the Worker. Its tests (`pnpm test`, a fake `ASSETS` binding) run
+  page share one URL; `/install.sh` is a plain asset. Every other path
+  outside `/demo/api` never invokes the Worker. Its tests (`pnpm test`, a fake `ASSETS` binding) run
   in `site.yml`; the module may export only `default` and types, since
   workerd treats other named exports as entrypoints. Unknown paths serve
   `404.html` with a 404 status. `site/public/_headers` caches `/_astro/*`

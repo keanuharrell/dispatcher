@@ -1,0 +1,12 @@
+format = 1
+name = "Dispatcher demo API"
+id = "5e0d2c1a-7b3f-4d8e-9a6c-1f2e3d4c5b6a"
+default_environment = "demo"
+
+[vars]
+email = "demo@dispatche.rs"
+password = "dispatcher"
+session = "c2Vzc2lvbjox.fJqp5SVYO7Wkjr_dZjPLwXW-POoaGYi0hDYv_zvwz9c"
+status_code = "201"
+token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2Rpc3BhdGNoZS5ycy9kZW1vL2FwaSIsInN1YiI6IjEiLCJlbWFpbCI6ImRlbW9AZGlzcGF0Y2hlLnJzIiwic2NvcGUiOiJkZW1vIiwiaWF0IjoxNzY3MjI1NjAwfQ.pwTuWk5Hv9Tor1oDSjWs-f8q1x8mhXFsAXSFF5LVB1I"
+user_id = "2"

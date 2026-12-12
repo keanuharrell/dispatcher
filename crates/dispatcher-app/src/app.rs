@@ -527,6 +527,36 @@ impl DispatcherApp {
         self.tasks.push(task);
     }
 
+    /// Opens the sample workspace for the demo API in ~/dispatcher-demo,
+    /// creating it first (as `dispatch init --example` does) if needed.
+    fn open_demo_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dir) = dirs::home_dir().map(|home| home.join("dispatcher-demo")) else {
+            self.notify(NoticeKind::Error, "No home directory".into(), window, cx);
+            return;
+        };
+        if dir.join("dispatcher.toml").is_file() {
+            self.open_workspace(dir, window, cx);
+            return;
+        }
+        let create = self.api.create_demo_workspace(dir.clone());
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = create.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(out) => this.show_workspace(out, None, window, cx),
+                Err(e) => {
+                    let message = format!(
+                        "Cannot create the sample workspace in {}: {}",
+                        dir.display(),
+                        present::error_summary(&e)
+                    );
+                    this.notify(NoticeKind::Error, message, window, cx);
+                }
+            })
+            .ok();
+        });
+        self.tasks.push(task);
+    }
+
     /// Shows an opened workspace. `first`, when given, is the first request
     /// already read, shown at once instead of after a `request.get`.
     fn show_workspace(
@@ -1239,13 +1269,19 @@ impl DispatcherApp {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Open a directory containing a dispatcher.toml."),
+                    .child("Open a directory containing a dispatcher.toml, or try the sample workspace for the public demo API."),
             )
             .child(
                 Button::new("empty-open")
                     .primary()
                     .label("Open Workspace…")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenWorkspace), cx)),
+            )
+            .child(
+                Button::new("empty-demo")
+                    .label("Open Sample Workspace")
+                    .tooltip("Creates ~/dispatcher-demo (dispatch init --example) and opens it")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_demo_workspace(window, cx))),
             )
     }
 }

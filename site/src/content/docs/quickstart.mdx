@@ -1,6 +1,6 @@
 ---
 title: Quickstart
-description: Install Dispatcher with Homebrew or the install script, create a workspace and send your first request.
+description: Install Dispatcher with Homebrew or the install script, send your first request to the public demo API and save it in a workspace.
 ---
 
 import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
@@ -46,11 +46,13 @@ Install a release, send a request, then save it in a workspace.
    The [install page](/install/) has the signed DMG, checksums and every option. Check it
    worked with `dispatch --version`.
 
-2. **Send a request.** One-off requests need no setup:
+2. **Send a request.** One-off requests need no setup. The [demo API](/demo-api/) is public,
+   so this works for everyone:
 
    ```sh
-   dispatch get https://httpbin.org/get
-   dispatch post :3000/users name=ada age:=36   # a local API, JSON body from fields
+   dispatch get dispatche.rs/demo/api/users
+   dispatch post dispatche.rs/demo/api/echo name=ada age:=36   # JSON body from fields
+   dispatch get :3000/users                                     # your own API on localhost
    ```
 
    Run `dispatch` alone to see what to try next.
@@ -62,6 +64,10 @@ Install a release, send a request, then save it in a workspace.
    dispatch init my-api && cd my-api
    ```
 
+   To start from a full example instead, `dispatch init --example` creates a workspace for
+   the demo API, with environments, variables and a request for each feature; `dispatch run .`
+   in it sends them all. See [the sample workspace](/demo-api/#the-sample-workspace).
+
 4. **Add a variable and a request.** Variables go in the environment file; each request is
    its own file under `requests/`.
 
@@ -69,7 +75,7 @@ Install a release, send a request, then save it in a workspace.
    name = "Development"
 
    [vars]
-   base_url = "https://httpbin.org/anything"
+   base_url = "https://dispatche.rs/demo/api"
    ```
 
    ```toml title="requests/users/list-users.toml"

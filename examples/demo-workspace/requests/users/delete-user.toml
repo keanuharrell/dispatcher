@@ -1,0 +1,7 @@
+name = "Delete user"
+method = "DELETE"
+url = "{{base_url}}/users/{{user_id}}"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"

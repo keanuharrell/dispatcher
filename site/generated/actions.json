@@ -8263,6 +8263,381 @@
     "title": "List Send Modes"
   },
   {
+    "description": "Create a new Dispatcher workspace in a directory (created if missing) and open it: dispatcher.toml with a new id, one file per environment under environments/, an empty requests/ and a .gitignore for .dispatcher/. `path` must be absolute and must not already be a workspace (`conflict`). Without `environments`, one `dev` environment is created. Returns the same summary and tree as workspace.open; add requests with request.create.",
+    "id": "workspace.create",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `workspace.create`.",
+      "properties": {
+        "default_environment": {
+          "description": "Key of the environment used when none is given. Defaults to the first\nenvironment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "environments": {
+          "additionalProperties": {
+            "description": "An environment, `environments/<key>.toml`. The key is the file stem.",
+            "properties": {
+              "name": {
+                "description": "Display name; the key is shown when absent.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "secrets": {
+                "additionalProperties": {
+                  "description": "Declaration of a secret. Holds no value.",
+                  "properties": {
+                    "description": {
+                      "description": "What the secret is for.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "type": "object"
+                },
+                "description": "Secrets this environment needs, by name. Values are never stored in\nworkspace files; they live in the OS keychain.",
+                "type": "object"
+              },
+              "vars": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables.",
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "description": "Environments by key (the file stem, e.g. \"dev\"), in order. Defaults\nto one `dev` environment named \"Development\".",
+          "type": "object"
+        },
+        "name": {
+          "description": "Display name. Defaults to the directory name.",
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute path of the directory to create the workspace in. It is\ncreated if missing; it must not already hold a dispatcher.toml.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Workspace-wide variables (the manifest's `[vars]`).",
+          "type": "object"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "CreateWorkspaceInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$defs": {
+        "TreeNode": {
+          "description": "A node of the request tree shown in the sidebar.",
+          "oneOf": [
+            {
+              "description": "A folder under `requests/`.",
+              "properties": {
+                "children": {
+                  "description": "Folders first, then requests, each sorted by name.",
+                  "items": {
+                    "$ref": "#/$defs/TreeNode"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "folder",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Display name (the directory name).",
+                  "type": "string"
+                },
+                "path": {
+                  "description": "Path relative to `requests/`, such as `users`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name",
+                "path",
+                "children"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A request.",
+              "properties": {
+                "id": {
+                  "description": "The request id.",
+                  "examples": [
+                    "health",
+                    "users/create-user"
+                  ],
+                  "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "request",
+                  "type": "string"
+                },
+                "method": {
+                  "description": "HTTP method.",
+                  "examples": [
+                    "GET",
+                    "POST",
+                    "PUT",
+                    "PATCH",
+                    "DELETE",
+                    "HEAD",
+                    "OPTIONS"
+                  ],
+                  "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+                  "type": "string"
+                },
+                "name": {
+                  "description": "Display name.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "id",
+                "name",
+                "method"
+              ],
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `workspace.open`.",
+      "properties": {
+        "tree": {
+          "description": "The request tree: folders first, then requests, each sorted by name.",
+          "items": {
+            "description": "A node of the request tree shown in the sidebar.",
+            "oneOf": [
+              {
+                "description": "A folder under `requests/`.",
+                "properties": {
+                  "children": {
+                    "description": "Folders first, then requests, each sorted by name.",
+                    "items": {
+                      "$ref": "#/$defs/TreeNode"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "folder",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Display name (the directory name).",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "Path relative to `requests/`, such as `users`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "name",
+                  "path",
+                  "children"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A request.",
+                "properties": {
+                  "id": {
+                    "description": "The request id.",
+                    "examples": [
+                      "health",
+                      "users/create-user"
+                    ],
+                    "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "request",
+                    "type": "string"
+                  },
+                  "method": {
+                    "description": "HTTP method.",
+                    "examples": [
+                      "GET",
+                      "POST",
+                      "PUT",
+                      "PATCH",
+                      "DELETE",
+                      "HEAD",
+                      "OPTIONS"
+                    ],
+                    "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Display name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "name",
+                  "method"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "description": "An open workspace, as `workspace.open` describes it.",
+          "properties": {
+            "default_environment": {
+              "description": "Environment used when none is given.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diagnostics": {
+              "description": "Files that could not be loaded and were skipped.",
+              "items": {
+                "description": "A problem with one workspace file. With [`Severity::Error`] the file was\nskipped; with [`Severity::Warning`] it loaded. Either way, the rest of the\nworkspace loaded.",
+                "properties": {
+                  "column": {
+                    "description": "1-based column (in characters), when known.",
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "line": {
+                    "description": "1-based line, when known.",
+                    "format": "uint",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "message": {
+                    "description": "What's wrong.",
+                    "type": "string"
+                  },
+                  "path": {
+                    "description": "File path relative to the workspace root.",
+                    "type": "string"
+                  },
+                  "severity": {
+                    "default": "error",
+                    "description": "Whether the file was skipped (error) or loaded (warning).",
+                    "oneOf": [
+                      {
+                        "const": "warning",
+                        "description": "The file loaded, but something in it is ignored (such as an unknown key).",
+                        "type": "string"
+                      },
+                      {
+                        "const": "error",
+                        "description": "The file couldn't be loaded and was skipped.",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "path",
+                  "severity",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "environments": {
+              "description": "Environments, sorted by key.",
+              "items": {
+                "description": "A workspace environment.",
+                "properties": {
+                  "key": {
+                    "description": "Key to pass as `env` (the file stem, e.g. \"dev\").",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Display name; the key when the file sets none.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "key",
+                  "name"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "id": {
+              "description": "Workspace id. Pass it (or `root`) as `workspace` to other actions.",
+              "type": "string"
+            },
+            "name": {
+              "description": "Display name.",
+              "type": "string"
+            },
+            "root": {
+              "description": "Canonical absolute path of the workspace root.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "root",
+            "default_environment",
+            "environments",
+            "diagnostics"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "workspace",
+        "tree"
+      ],
+      "title": "OpenWorkspaceOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Create Workspace"
+  },
+  {
     "description": "List the workspaces currently open in Dispatcher (by any client), with their id, name, root and request count. Use it to find the `workspace` value other actions need when several workspaces are open. Cheap; takes no input.",
     "id": "workspace.list",
     "input_schema": {

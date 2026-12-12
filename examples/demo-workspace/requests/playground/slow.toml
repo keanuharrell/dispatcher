@@ -1,0 +1,10 @@
+name = "Slow"
+method = "GET"
+url = "{{base_url}}/slow"
+
+[[query]]
+name = "ms"
+value = "1500"
+
+[settings]
+timeout_ms = 10000

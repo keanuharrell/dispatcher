@@ -1,0 +1,17 @@
+name = "Create user"
+method = "POST"
+url = "{{base_url}}/users"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"
+
+[body]
+type = "json"
+content = '''
+{
+  "name": "Ada Lovelace",
+  "email": "ada@example.com",
+  "role": "member"
+}
+'''
