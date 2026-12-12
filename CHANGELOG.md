@@ -9,7 +9,7 @@ pull requests (Conventional Commits); see `docs/releasing.md`.
 
 ## [Unreleased]
 
-## [0.1.0]
+## [0.1.0] - 2026-12-12
 
 The first release: everything in the milestone sections below.
 

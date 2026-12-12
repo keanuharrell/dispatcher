@@ -3,5 +3,5 @@
   "done": "Milestones 1 to 4 are done: workspaces, the action registry, HTTP, the dispatch CLI and daemon, the desktop app, the MCP server and client, approvals with an audit log, the built-in agent, cURL and HAR import, the Chrome extension bridge (capture, cookie sync, in-page sends), impersonated browser fingerprints and CDP agent browsing.",
   "inProgress": "Next up (M5): a stable WASM component plugin API.",
   "later": "Models and containers come later.",
-  "releases": "There are no binary releases yet; build from source."
+  "releases": "Dispatcher 0.1.0 is out: a signed macOS app (Homebrew or DMG) and the dispatch CLI for macOS and Linux."
 }
