@@ -316,8 +316,7 @@ fn bridge_error(error: BridgeError, url: &url::Url) -> TransportError {
                 TransportErrorKind::Connect,
                 format!(
                     "no browser tab is open on {}: open one first (in-page requests run inside \
-                     a tab of the site), or start a Dispatcher browser session \
-                     (`dispatch browser session start`), which opens one itself",
+                     a tab of the site)",
                     url.origin().ascii_serialization()
                 ),
             ),

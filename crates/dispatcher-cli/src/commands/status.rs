@@ -201,13 +201,10 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
             println!("  browser    {DIM}unknown (the daemon talks to the extension){DIM:#}")
         }
     }
-    match &credential {
-        Some(source) => {
-            println!("  agent      {GREEN}{provider}{GREEN:#} {DIM}credential from {source}{DIM:#}")
-        }
-        None => println!(
-            "  agent      {DIM}{provider}: no credential (`dispatch agent login`; only needed for `dispatch agent`){DIM:#}"
-        ),
+    // The built-in agent is parked (ARCHITECTURE.md §14): only shown once
+    // someone gave it a credential.
+    if let Some(source) = &credential {
+        println!("  agent      {GREEN}{provider}{GREEN:#} {DIM}credential from {source}{DIM:#}")
     }
     println!("\n{BOLD}Try:{BOLD:#}");
     let width = next.iter().map(|(c, _)| c.len()).max().unwrap_or(0);

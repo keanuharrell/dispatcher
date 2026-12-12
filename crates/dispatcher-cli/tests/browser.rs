@@ -24,6 +24,7 @@ fn env(cmd: &mut std::process::Command, dir: &Path) {
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_DATA_HOME")
         .env_remove("DISPATCHER_EXTENSION_IDS")
+        .env_remove("DISPATCHER_AGENT_BROWSING")
         .env("HOME", dir.join("home"))
         .env("NO_COLOR", "1")
         .env("DISPATCHER_SECRETS", "memory")
@@ -243,28 +244,63 @@ fn native_host_speaks_native_messaging_and_waits_for_the_daemon() {
     assert!(status.success(), "{status:?}");
 }
 
+/// `dispatch` with agent browsing (parked, off by default) turned on.
+fn dispatch_browsing(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = dispatch(dir, args);
+    cmd.env("DISPATCHER_AGENT_BROWSING", "1");
+    cmd
+}
+
 #[test]
-fn browser_sessions_explain_what_is_missing() {
+fn agent_browsing_is_parked_by_default() {
     let dir = tempfile::tempdir().unwrap();
-    dispatch(dir.path(), &["browser", "session", "list"])
+    for args in [
+        &["browser", "session", "list"][..],
+        &["browser", "snapshot"],
+        &["browser", "session", "start", "--headless"],
+    ] {
+        dispatch(dir.path(), args)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("agent_browsing = true"));
+    }
+    // Neither in `browser --help` nor in `browser status`.
+    let help = dispatch(dir.path(), &["browser", "--help"])
         .assert()
-        .success()
-        .stdout(predicate::str::contains("no browser session"));
-    dispatch(dir.path(), &["browser", "snapshot"])
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("browser.session.start"));
+        .success();
+    let help = String::from_utf8_lossy(&help.get_output().stdout).into_owned();
+    for hidden in ["session", "navigate", "eval", "screenshot", "page-auth"] {
+        assert!(!help.contains(hidden), "{hidden} in:\n{help}");
+    }
     dispatch(dir.path(), &["browser", "status"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("sessions   none"));
-    dispatch(dir.path(), &["browser", "session", "start", "--headless"])
+        .stdout(predicate::str::contains("sessions").not());
+    let actions = dispatch(dir.path(), &["actions", "list"])
+        .assert()
+        .success();
+    let actions = String::from_utf8_lossy(&actions.get_output().stdout).into_owned();
+    assert!(!actions.contains("browser.eval"), "{actions}");
+}
+
+#[test]
+fn browser_sessions_explain_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    dispatch_browsing(dir.path(), &["browser", "session", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("no browser session"));
+    dispatch_browsing(dir.path(), &["browser", "snapshot"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("browser.session.start"));
+    dispatch_browsing(dir.path(), &["browser", "session", "start", "--headless"])
         .env("DISPATCHER_CHROME", dir.path().join("no-such-chrome"))
         .env("DISPATCHER_BROWSER_DATA", dir.path().join("data"))
         .assert()
         .code(1)
         .stderr(predicate::str::contains("DISPATCHER_CHROME"));
-    dispatch(dir.path(), &["browser", "navigate", "file:///etc/passwd"])
+    dispatch_browsing(dir.path(), &["browser", "navigate", "file:///etc/passwd"])
         .assert()
         .failure();
 }
@@ -272,7 +308,7 @@ fn browser_sessions_explain_what_is_missing() {
 #[test]
 fn page_auth_consent_is_written_to_browser_toml() {
     let dir = tempfile::tempdir().unwrap();
-    dispatch(
+    dispatch_browsing(
         dir.path(),
         &["browser", "page-auth", "allow", "youtube.com"],
     )

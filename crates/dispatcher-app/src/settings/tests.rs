@@ -340,6 +340,21 @@ fn standing_grants_can_be_revoked(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn advanced_shows_and_hides_the_built_in_agent(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    let shown = |h: &mut Harness<'_>| h.cx.update(|_, cx| crate::app::agent_shown(cx));
+    assert!(!shown(&mut h), "parked: hidden by default");
+    h.update(|s, window, cx| s.show(Section::Advanced, window, cx));
+    h.update(|s, window, cx| s.set_show_agent(true, window, cx));
+    assert!(shown(&mut h));
+    h.update(|s, window, cx| s.show(Section::Agent, window, cx));
+    // Hiding it again leaves its section.
+    h.update(|s, window, cx| s.set_show_agent(false, window, cx));
+    assert!(!shown(&mut h));
+    assert_eq!(h.read(|s| s.section), Section::Advanced);
+}
+
+#[gpui::test]
 fn agent_key_login_and_logout(cx: &mut TestAppContext) {
     let mut h = open(cx, false);
     h.cx.run_until_parked();

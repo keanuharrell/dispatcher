@@ -107,18 +107,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         if: env.RUST_CHANGED == 'true'
-      # GPUI's packages, plus cmake and libclang for BoringSSL (the
-      # `impersonate` feature, on by default in the CLI and app).
+      # GPUI's packages. No cmake or libclang: BoringSSL only comes with the
+      # non-default `impersonate` feature (the `impersonate` job below).
       - name: Install system dependencies
         if: env.RUST_CHANGED == 'true' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
-            libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 \
-            cmake clang libclang-dev
-      - name: Check build tools
-        if: env.RUST_CHANGED == 'true'
-        run: cmake --version && clang --version
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
       - name: Install toolchain (from rust-toolchain.toml)
         if: env.RUST_CHANGED == 'true'
         run: rustup show active-toolchain || rustup toolchain install
@@ -128,10 +124,29 @@ jobs:
         if: env.RUST_CHANGED == 'true'
       - run: cargo test --workspace --locked
         if: env.RUST_CHANGED == 'true'
-      # dispatcher-http on its own builds without `impersonate`: keep that
-      # configuration green too.
-      - name: dispatcher-http without the impersonate feature
-        if: env.RUST_CHANGED == 'true'
+
+  # The impersonated transport (`--features impersonate`, ARCHITECTURE.md §6)
+  # is off by default and in release builds; build and test it here so it
+  # doesn't rot. Not a required check. The crates that have the feature, so
+  # none of GPUI's packages are needed.
+  impersonate:
+    name: clippy + test (impersonate)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # cmake and libclang for BoringSSL.
+      - name: Install system dependencies
         run: |
-          cargo clippy -p dispatcher-http --all-targets --locked -- -D warnings
-          cargo test -p dispatcher-http --locked
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake clang libclang-dev
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: >-
+          cargo clippy -p dispatcher-http -p dispatcher-host -p dispatcher-cli
+          --features dispatcher-cli/impersonate --all-targets --locked -- -D warnings
+      - run: >-
+          cargo test -p dispatcher-http -p dispatcher-host -p dispatcher-cli
+          --features dispatcher-cli/impersonate --locked

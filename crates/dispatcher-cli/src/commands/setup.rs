@@ -1,12 +1,12 @@
 //! `dispatch setup`: a guided first run. Each step is skippable and only
 //! runs an existing command (`init`, `browser install`, `mcp config
-//! --apply`, `skill install`, `agent login`).
+//! --apply`, `skill install`).
 //!
 //! Coding harnesses found on this machine (`claude`, `codex`, `grok` on
 //! `$PATH`, or their config directories; [`super::harness::detect`]) each
-//! get two steps: the MCP server config and the dispatch skill. The
-//! built-in agent comes last and defaults to no: Dispatcher works with the
-//! agent you already use.
+//! get two steps: the MCP server config and the dispatch skill. The parked
+//! built-in agent (ARCHITECTURE.md §14) isn't offered: Dispatcher works
+//! with the agent you already use.
 //!
 //! - On a terminal it asks before each step.
 //! - `--yes` runs the harness steps without asking and only lists the
@@ -120,14 +120,6 @@ fn steps(in_workspace: bool, detected: &[Detected]) -> Vec<Step> {
             pass_yes: false,
         });
     }
-    steps.push(Step {
-        question: "Also set up the built-in agent (your own API key)?".into(),
-        command: strings(&["agent", "login"]),
-        why: "optional, only for `dispatch agent`; your coding agent doesn't need it".into(),
-        default_yes: false,
-        auto: false,
-        pass_yes: false,
-    });
     steps
 }
 
@@ -308,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn harness_steps_come_before_the_built_in_agent() {
+    fn harness_steps_and_no_built_in_agent() {
         let list = steps(true, &[found(Harness::ClaudeCode), found(Harness::Cursor)]);
         let commands: Vec<String> = list.iter().map(Step::display).collect();
         assert_eq!(
@@ -318,11 +310,8 @@ mod tests {
                 "dispatch mcp config --client claude-code --apply",
                 "dispatch skill install --harness claude-code",
                 "dispatch mcp config --client cursor --apply",
-                "dispatch agent login",
             ]
         );
-        let agent = list.last().map(|s| (s.default_yes, s.auto));
-        assert_eq!(agent, Some((false, false)));
         // Every step parses as a command, with the --yes setup adds.
         for step in &list {
             let mut argv = vec!["dispatch".to_owned()];
@@ -347,7 +336,6 @@ mod tests {
                 "dispatch init",
                 "dispatch browser install",
                 "dispatch mcp config",
-                "dispatch agent login",
             ]
         );
     }
