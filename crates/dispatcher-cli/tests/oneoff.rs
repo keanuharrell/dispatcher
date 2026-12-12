@@ -581,10 +581,10 @@ fn bare_dispatch_prints_a_status_screen() {
     assert!(text.contains("workspace  none here"), "{text}");
     assert!(text.contains("daemon     not running"), "{text}");
     assert!(
-        text.contains("dispatch get localhost:3000/health"),
+        text.contains("dispatch get dispatche.rs/demo/api/users"),
         "{text}"
     );
-    assert!(text.contains("dispatch init"), "{text}");
+    assert!(text.contains("dispatch init --example"), "{text}");
     assert!(text.contains("no credential"), "{text}");
     // It never starts a daemon.
     assert!(!env.dir.path().join("unused.sock").exists());

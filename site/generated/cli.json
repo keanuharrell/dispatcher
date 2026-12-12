@@ -3140,13 +3140,13 @@
     },
     {
       "about": "Create a workspace (a folder of TOML request files)",
-      "after_help": "Examples:\n  dispatch init\n  dispatch init my-api --name \"My API\"",
+      "after_help": "Examples:\n  dispatch init\n  dispatch init my-api --name \"My API\"\n  dispatch init --example            # a workspace for the public demo API, in ./dispatcher-demo",
       "args": [
         {
           "defaults": [],
           "env": null,
           "global": false,
-          "help": "Where to create it (created if missing). Default: the current directory",
+          "help": "Where to create it (created if missing). Default: the current directory, or ./dispatcher-demo with --example",
           "id": "dir",
           "long": null,
           "long_help": null,
@@ -3164,7 +3164,7 @@
           "defaults": [],
           "env": null,
           "global": false,
-          "help": "The workspace name. Default: the directory name",
+          "help": "The workspace name. Default: the directory name (with --example, the example's name)",
           "id": "name",
           "long": "name",
           "long_help": null,
@@ -3177,6 +3177,22 @@
           "value_names": [
             "NAME"
           ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Create the sample workspace for the public demo API (https://dispatche.rs/demo/api): environments, variables and requests to run right away",
+          "id": "example",
+          "long": "example",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
         }
       ],
       "long_about": null,

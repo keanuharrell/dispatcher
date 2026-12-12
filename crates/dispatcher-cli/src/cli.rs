@@ -128,7 +128,10 @@ pub enum Command {
     #[command(visible_alias = "list")]
     Ls(LsArgs),
     /// Create a workspace (a folder of TOML request files).
-    #[command(after_help = "Examples:\n  dispatch init\n  dispatch init my-api --name \"My API\"")]
+    #[command(after_help = "Examples:\n  \
+        dispatch init\n  \
+        dispatch init my-api --name \"My API\"\n  \
+        dispatch init --example            # a workspace for the public demo API, in ./dispatcher-demo")]
     Init(InitArgs),
     /// Import requests from a cURL command or a HAR file.
     #[command(after_help = "Examples:\n  \

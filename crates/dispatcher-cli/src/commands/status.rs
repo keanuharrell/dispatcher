@@ -129,7 +129,7 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
             root.display()
         ),
         None => println!(
-            "  workspace  {DIM}none here (one-off requests don't need one; `dispatch init` creates one){DIM:#}"
+            "  workspace  {DIM}none here (one-off requests don't need one; `dispatch init` creates one, `dispatch init --example` a sample){DIM:#}"
         ),
     }
     match daemon_pid {
@@ -287,16 +287,16 @@ fn suggestions(workspace: Option<&WorkspaceStatus>) -> Vec<(String, &'static str
         ],
         None => vec![
             (
-                "dispatch get localhost:3000/health".into(),
-                "send a one-off request (no setup needed)",
+                "dispatch get dispatche.rs/demo/api/users".into(),
+                "send a one-off request to the public demo API (no setup needed)",
             ),
             (
-                "dispatch post :3000/users name=ada".into(),
-                "POST a JSON body",
+                "dispatch init --example".into(),
+                "create a sample workspace for the demo API, ready to run",
             ),
             (
                 "dispatch init".into(),
-                "create a workspace here to save requests",
+                "create an empty workspace here to save requests",
             ),
         ],
     }

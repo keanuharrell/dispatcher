@@ -1,0 +1,7 @@
+name = "Me"
+method = "GET"
+url = "{{base_url}}/me"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"

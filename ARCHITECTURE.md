@@ -1208,7 +1208,7 @@ dispatch help [COMMAND...|agents]            # `help agents`: the guide for codi
 dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--fail-on-status 400] [--output human|json] [--parallel N] [--show-body]
              [--mode direct|impersonated|in-page] [--profile NAME] [--browser-cookies]   # M4: overrides for every target
-dispatch init [DIR] [--name NAME]            # Workspace::init, then next steps
+dispatch init [DIR] [--name NAME] [--example]   # workspace.create (or the demo workspace), then next steps
 dispatch actions list [--json]               # id, side effect, title; --json: full specs
 dispatch call <ACTION_ID> [--input JSON|-] [--detach] [--workspace DIR]
 dispatch jobs list [--json] | get <ID> | cancel <ID>
@@ -1372,8 +1372,27 @@ dispatch browser uninstall [--browser B]...
   - `--detach` starts a job (`spawn_job`) and prints its id. It needs the
     daemon (an embedded job would die with the process), so it is a usage
     error otherwise. `jobs list|get|cancel` manage jobs.
-- **`init`** calls `Workspace::init` directly: creating a workspace has no
-  action yet (nothing is open to act on). An existing workspace is exit 2.
+- **`init`** calls `workspace.create` through the usual backend. An existing
+  workspace is exit 2 (checked before connecting, and `conflict` from the
+  action). `--example` creates the demo workspace instead (default directory
+  `./dispatcher-demo`):
+  - The files of `examples/demo-workspace/` are embedded with `include_str!`
+    in `dispatcher_host::example` (`DEMO_FILES`), parsed with the core model
+    types and replayed as `workspace.create` (manifest vars, environments
+    `demo` and `local`) then `request.create` + `request.update` per request.
+    Nothing is copied as bytes, so the example is held to the form the
+    actions write: `crates/dispatcher-host/tests/example.rs` checks that
+    `DEMO_FILES` lists exactly the directory's files and that creating it
+    reproduces every file byte for byte (apart from the new manifest id).
+    Variables come back sorted, since JSON objects over the wire are.
+  - There is no response-to-variable chaining yet, so the demo API's bearer
+    token and session cookie are deterministic and stored as plain `token`
+    and `session` variables; the `auth/log-in` request shows where they come
+    from. They are public demo values, not secrets.
+  - The host module takes any `Backend`, so the app offers the same
+    workspace: its empty state (no workspace open) has an "Open Sample
+    Workspace" button that creates `~/dispatcher-demo` through
+    `Api::create_demo_workspace` (or opens it if it exists).
 - **`dispatch agent`** (`commands/agent.rs`, M2).
   - Modes: a PROMPT argument runs one turn; `-`, or no argument with stdin
     piped, reads the prompt from stdin and runs one turn; no argument on a

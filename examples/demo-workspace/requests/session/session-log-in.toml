@@ -1,0 +1,14 @@
+name = "Session log in"
+method = "POST"
+url = "{{base_url}}/session/login"
+
+[body]
+type = "form"
+
+[[body.fields]]
+name = "email"
+value = "{{email}}"
+
+[[body.fields]]
+name = "password"
+value = "{{password}}"

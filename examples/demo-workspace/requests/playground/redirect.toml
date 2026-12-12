@@ -1,0 +1,6 @@
+name = "Redirect"
+method = "GET"
+url = "{{base_url}}/redirect/3"
+
+[settings]
+follow_redirects = true

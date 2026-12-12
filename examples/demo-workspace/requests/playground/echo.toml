@@ -1,0 +1,23 @@
+name = "Echo"
+method = "POST"
+url = "{{base_url}}/echo"
+
+[[query]]
+name = "source"
+value = "dispatcher"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"
+
+[[headers]]
+name = "X-Demo"
+value = "hello"
+
+[body]
+type = "json"
+content = '''
+{
+  "hello": "world"
+}
+'''

@@ -1,0 +1,12 @@
+name = "List todos"
+method = "GET"
+url = "{{base_url}}/todos"
+
+[[query]]
+name = "completed"
+value = "false"
+
+[[query]]
+name = "user_id"
+value = "1"
+enabled = false

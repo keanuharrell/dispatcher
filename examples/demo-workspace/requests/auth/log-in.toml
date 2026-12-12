@@ -1,0 +1,12 @@
+name = "Log in"
+method = "POST"
+url = "{{base_url}}/auth/login"
+
+[body]
+type = "json"
+content = '''
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+'''

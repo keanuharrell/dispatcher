@@ -1,0 +1,3 @@
+name = "Status"
+method = "GET"
+url = "{{base_url}}/status/{{status_code}}"

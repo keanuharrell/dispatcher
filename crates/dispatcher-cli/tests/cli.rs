@@ -397,6 +397,69 @@ fn init_then_run_fails_cleanly() {
 }
 
 #[test]
+fn init_example_creates_the_demo_workspace() {
+    let env = Env::new();
+    let mut cmd = env.dispatch(&["init", "--example"]);
+    cmd.current_dir(env.dir.path());
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Created the demo workspace \"Dispatcher demo API\"",
+        ))
+        .stdout(predicate::str::contains("cd dispatcher-demo"));
+    let root = env.dir.path().join("dispatcher-demo");
+    let manifest = std::fs::read_to_string(root.join("dispatcher.toml")).unwrap();
+    assert!(
+        manifest.contains("default_environment = \"demo\""),
+        "{manifest}"
+    );
+    assert!(root.join("environments/local.toml").is_file());
+
+    let mut cmd = env.dispatch(&["ls"]);
+    cmd.current_dir(&root);
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("users/list-users"))
+        .stdout(predicate::str::contains("auth/log-in"));
+
+    // The requests send: the bearer token comes from the manifest's vars.
+    env.mock(
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .and(header(
+                "authorization",
+                format!("Bearer {}", demo_token(&manifest)).as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}")),
+    );
+    let mut cmd = env.dispatch(&["run", "auth/me", "--var"]);
+    cmd.arg(format!("base_url={}", env.server.uri()))
+        .current_dir(&root);
+    cmd.assert().success();
+
+    // Into a named directory, with another name; a second time is exit 2.
+    let mut cmd = env.dispatch(&["init", "--example", "other", "--name", "Mine"]);
+    cmd.current_dir(env.dir.path());
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("\"Mine\""));
+    let mut cmd = env.dispatch(&["init", "--example", "other"]);
+    cmd.current_dir(env.dir.path());
+    cmd.assert()
+        .code(2)
+        .stderr(predicate::str::contains("already a Dispatcher workspace"));
+}
+
+/// The `token` variable of a manifest.
+fn demo_token(manifest: &str) -> String {
+    let line = manifest
+        .lines()
+        .find(|l| l.starts_with("token = "))
+        .unwrap();
+    line["token = ".len()..].trim_matches('"').to_owned()
+}
+
+#[test]
 fn no_workspace_is_a_usage_error() {
     let env = Env::new();
     let mut cmd = env.dispatch(&["run", "health"]);

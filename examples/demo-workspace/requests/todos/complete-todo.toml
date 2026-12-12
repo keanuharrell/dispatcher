@@ -1,0 +1,15 @@
+name = "Complete todo"
+method = "PATCH"
+url = "{{base_url}}/todos/1"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{token}}"
+
+[body]
+type = "json"
+content = '''
+{
+  "completed": true
+}
+'''

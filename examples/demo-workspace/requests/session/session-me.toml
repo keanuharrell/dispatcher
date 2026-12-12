@@ -1,0 +1,7 @@
+name = "Session me"
+method = "GET"
+url = "{{base_url}}/session/me"
+
+[[headers]]
+name = "Cookie"
+value = "demo_session={{session}}"

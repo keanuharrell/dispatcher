@@ -1,0 +1,3 @@
+name = "Gzip"
+method = "GET"
+url = "{{base_url}}/gzip"

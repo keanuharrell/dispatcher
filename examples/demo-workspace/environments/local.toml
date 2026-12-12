@@ -1,0 +1,4 @@
+name = "Local (wrangler dev)"
+
+[vars]
+base_url = "http://localhost:8787/demo/api"
