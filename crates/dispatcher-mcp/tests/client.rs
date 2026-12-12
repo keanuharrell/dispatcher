@@ -14,8 +14,8 @@ use dispatcher_core::action::{
 use dispatcher_core::events::Event;
 use dispatcher_core::secrets::MemorySecretStore;
 use dispatcher_host::{ApprovalMode, Host};
-use dispatcher_mcp::DispatcherMcpServer;
 use dispatcher_mcp::client::{McpClientOptions, secret_key};
+use dispatcher_mcp::{DispatcherMcpServer, ToolGroup, ToolGroups};
 use futures::executor::block_on;
 use serde_json::{Value, json};
 
@@ -595,9 +595,19 @@ mod own_server {
         .unwrap();
         let backend: Arc<dyn dispatcher_protocol::Backend> = Arc::new(f.host.clone());
 
-        // Default: no proxy of the client tools, but the management actions.
-        let (names, client, changed) =
+        // Not in the default tool groups.
+        let (core, core_client, _) =
             tool_names(DispatcherMcpServer::in_process(Arc::clone(&backend))).await;
+        assert!(!core.iter().any(|n| n.starts_with("mcp.")), "{core:?}");
+        core_client.cancel().await.unwrap();
+
+        // With mcp-servers (and extra, for plugin.hello below): no proxy of
+        // the client tools, but the management actions.
+        let groups = ToolGroups::CORE
+            .with(ToolGroup::McpServers)
+            .with(ToolGroup::Extra);
+        let (names, client, changed) =
+            tool_names(DispatcherMcpServer::in_process(Arc::clone(&backend)).tools(groups)).await;
         assert!(names.iter().any(|n| n == "mcp.servers"), "{names:?}");
         assert!(
             !names.iter().any(|n| n.starts_with("mcp.test.")),
@@ -606,7 +616,9 @@ mod own_server {
 
         // Opted in: they are offered.
         let (exposed, exposed_client, exposed_changed) = tool_names(
-            DispatcherMcpServer::in_process(Arc::clone(&backend)).expose_mcp_client_tools(true),
+            DispatcherMcpServer::in_process(Arc::clone(&backend))
+                .tools(groups)
+                .expose_mcp_client_tools(true),
         )
         .await;
         assert!(exposed.iter().any(|n| n == "mcp.test.echo"), "{exposed:?}");

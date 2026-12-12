@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision, SideEffect};
 use dispatcher_host::Host;
-use dispatcher_mcp::DispatcherMcpServer;
+use dispatcher_mcp::{DispatcherMcpServer, ToolGroups};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
 };
@@ -48,6 +48,12 @@ fn copy_dir(from: &Path, to: &Path) {
 }
 
 async fn connect() -> (RunningService<RoleClient, ClientConfig>, tempfile::TempDir) {
+    connect_with(ToolGroups::default()).await
+}
+
+async fn connect_with(
+    groups: ToolGroups,
+) -> (RunningService<RoleClient, ClientConfig>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic");
     copy_dir(&fixture, &dir.path().join("ws"));
@@ -57,7 +63,7 @@ async fn connect() -> (RunningService<RoleClient, ClientConfig>, tempfile::TempD
         .policy(ReadOnlyWithoutResponder)
         .build()
         .unwrap();
-    let server = DispatcherMcpServer::in_process(Arc::new(host));
+    let server = DispatcherMcpServer::in_process(Arc::new(host)).tools(groups);
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();
@@ -108,8 +114,9 @@ async fn lists_tools_with_schemas_and_annotations() {
         send.description
             .as_deref()
             .unwrap()
-            .contains("requires user approval")
+            .ends_with("Needs the user's approval.")
     );
+    assert!(tools.iter().all(|t| t.output_schema.is_none()));
 
     assert!(
         tools
@@ -131,11 +138,12 @@ async fn opens_a_workspace_and_reads_a_request() {
         .await
         .unwrap();
     assert_eq!(opened.is_error, Some(false), "{}", text(&opened));
-    let structured = opened.structured_content.clone().unwrap();
-    assert_eq!(structured["workspace"]["name"], "Basic API");
-    // The same output as pretty JSON text, for clients that only read text.
+    // The output once, as compact JSON text: what every client reads.
+    assert!(opened.structured_content.is_none());
+    assert!(!text(&opened).contains('\n'), "compact");
     let parsed: Value = serde_json::from_str(&text(&opened)).unwrap();
-    assert_eq!(parsed, structured);
+    assert_eq!(parsed["workspace"]["name"], "Basic API");
+    assert!(parsed["tree"].is_array());
 
     let got = client
         .peer()
@@ -143,7 +151,8 @@ async fn opens_a_workspace_and_reads_a_request() {
         .await
         .unwrap();
     assert_eq!(got.is_error, Some(false), "{}", text(&got));
-    assert_eq!(got.structured_content.unwrap()["request"]["name"], "Health");
+    let got: Value = serde_json::from_str(&text(&got)).unwrap();
+    assert_eq!(got["request"]["name"], "Health");
     client.cancel().await.unwrap();
 }
 
@@ -204,5 +213,107 @@ async fn unknown_and_excluded_tools_are_protocol_errors() {
         let rendered = error.to_string();
         assert!(rendered.contains("unknown tool"), "{name}: {rendered}");
     }
+    client.cancel().await.unwrap();
+}
+
+/// The tools an agent loads by default, and what they cost it.
+const DEFAULT_TOOLS: &[&str] = &[
+    "request.create",
+    "request.from_curl",
+    "request.get",
+    "request.send",
+    "request.update",
+    "response.get",
+    "workspace.list",
+    "workspace.open",
+];
+
+/// The budget for the default `tools/list` result, in bytes of compact
+/// JSON (about 4 KB of tokens). Raise it only for a tool that earns it.
+const DEFAULT_TOOLS_BUDGET: usize = 16 * 1024;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_tool_list_is_small() {
+    let (client, _dir) = connect().await;
+    let list = client.peer().list_tools(None).await.unwrap();
+    let mut names: Vec<&str> = list.tools.iter().map(|t| t.name.as_ref()).collect();
+    names.sort_unstable();
+    assert_eq!(names, DEFAULT_TOOLS);
+
+    let size = serde_json::to_string(&list).unwrap().len();
+    eprintln!("default tools/list: {} tools, {size} bytes", names.len());
+    assert!(
+        size <= DEFAULT_TOOLS_BUDGET,
+        "the default tools/list is {size} bytes, over the {DEFAULT_TOOLS_BUDGET}-byte budget"
+    );
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn groups_add_tools_but_never_unusable_ones() {
+    let (client, _dir) = connect_with(ToolGroups::ALL).await;
+    let tools = client.peer().list_tools(None).await.unwrap().tools;
+    let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
+    for name in [
+        "request.delete",
+        "import.curl",
+        "import.har",
+        "browser.status",
+    ] {
+        assert!(names.contains(&name), "{name} with all: {names:?}");
+    }
+    for name in &names {
+        assert!(
+            !name.ends_with(".allow")
+                && !name.starts_with("browser.host.install")
+                && !name.starts_with("browser.host.uninstall")
+                && !name.starts_with("secret.")
+                && !name.starts_with("approval.")
+                && !name.starts_with("agent."),
+            "{name} can never succeed for an MCP client"
+        );
+    }
+    client.cancel().await.unwrap();
+
+    let (client, _dir) = connect_with("core,browser".parse().unwrap()).await;
+    let names: Vec<String> = client
+        .peer()
+        .list_tools(None)
+        .await
+        .unwrap()
+        .tools
+        .into_iter()
+        .map(|t| t.name.into_owned())
+        .collect();
+    assert!(names.iter().any(|n| n == "browser.status"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "request.delete"), "{names:?}");
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_outside_the_groups_cannot_be_called() {
+    let (client, _dir) = connect().await;
+    for name in ["request.delete", "browser.status", "browser.cookies.allow"] {
+        let error = client
+            .peer()
+            .call_tool(call(name, json!({})))
+            .await
+            .expect_err(name);
+        assert!(
+            error.to_string().contains("unknown tool"),
+            "{name}: {error}"
+        );
+    }
+    client.cancel().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instructions_carry_the_workflow() {
+    let (client, _dir) = connect().await;
+    let info = client.peer().peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
+    assert!(instructions.contains("request.send"), "{instructions}");
+    assert!(instructions.contains("--tools"), "{instructions}");
+    assert!(instructions.len() < 1500, "{} bytes", instructions.len());
     client.cancel().await.unwrap();
 }
