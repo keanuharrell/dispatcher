@@ -1977,6 +1977,48 @@ unchanged; anything else is an environment's `[network]` table, and
     credentials, read only when that section is shown; `BrowserChanged`
     reloads the browser section. A Settings global is set before the
     window opens, so a double ⌘, opens one window.
+  - **Environment editor** (`environments/`, #64): a window of its own,
+    opened by the last entry of the toolbar's environment select
+    ("Edit environments…", which then puts the previous environment back),
+    an "Environments…" button when the workspace has none, or the palette.
+    One window, like Settings; opening it again points it at the main
+    window's workspace and environment. A left nav lists the environments
+    (display name, key, `default` tag) and "New environment"; the content
+    shows, for the selected one:
+    - **Variables**: the display name and one row per var (name, value,
+      remove), `base_url` first, "Add variable". Edits are checked as they
+      are typed (the interpolation name grammar, duplicates; a name with
+      `=` is refused without echoing what follows) and saved with ⌘S,
+      Enter or Save as one `environment.update` with only the difference
+      from what was loaded (a rename is a removal plus an addition), so
+      changes made elsewhere to other vars survive. Server errors show
+      under the group.
+    - **Secrets**: name, description and a source badge from `secret.list`
+      (`keychain`/`memory`, `env` naming `DISPATCHER_SECRET_<NAME>`, or
+      `unset`). Set… (Replace… when stored) opens the masked secret dialog:
+      Enter or Save sends the value to `secret.set`, the input is cleared
+      however the dialog closes and each dialog gets a fresh input. Remove
+      (stored values only) asks for confirmation, then `secret.delete`; the
+      declaration stays. "Add secret" declares a name (and description)
+      through `environment.update`, then opens Set…; × undeclares it.
+    - **Network**: a read-only summary of `[network]` (a literal password
+      in a proxy URL or `client_pkcs12_password` is masked, `{{vars}}`
+      shown as written) with "Edit in file", which opens the TOML in the
+      system editor: network settings are edited by hand only.
+    - **New environment**: key (checked like a file name; an existing key
+      is refused), optional display name and "Copy from" (vars and secret
+      declarations, never values), through `environment.update { create:
+      true }`.
+
+    `WorkspaceChanged` for `environments/*` refreshes the list (the main
+    window's select follows too), and for the shown file rereads it. With
+    unsaved edits the rows are kept and a banner says the file changed on
+    disk (Revert rereads it). Esc closes the window, and ⌘S saves (context
+    `Environments`); with unsaved edits, Esc or switching environment only
+    warns the first time. There is no default-environment toggle: no
+    action changes `default_environment` of an existing workspace yet, so
+    the default is only shown. Debug builds: `DISPATCHER_DEBUG_ENVIRONMENTS=
+    <env>|new|<env>#<secret>` opens it at launch, for screenshots.
   - **Swapping the backend.** `Api` clones share one connection behind a
     lock (`Api::reconnect(Target)`, a `tokio::sync::watch` generation).
     Each reconnect takes a sequence number; a result that a later
@@ -2005,7 +2047,10 @@ unchanged; anything else is an environment's `[network]` table, and
   executor. The viewer fetches at most 2 MiB of a body and says when it is
   truncated.
 - **gpui-component notes.** `InputState::set_value` emits no `Change`
-  event, which is what lets programmatic loads skip the save path.
+  event, which is what lets programmatic loads skip the save path. Enter in
+  a dialog's input confirms the dialog (`on_ok`, then `on_close`) before
+  the input's `PressEnter` reaches subscribers, so a dialog that must act
+  on Enter does it in `on_ok` (the secret dialog does).
   Notifications and dialogs need the window to be wrapped in `Root`, tests
   included.
 
