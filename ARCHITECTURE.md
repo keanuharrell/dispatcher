@@ -2499,6 +2499,8 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
   pages ship only Starlight's own scripts. The landing page
   (`src/pages/index.astro`) has one inline script that sends a yellow dot
   along the registry diagram once, skipped under `prefers-reduced-motion`.
+  The install page (`src/pages/install/`) shares its look and has one small
+  script, the copy buttons of `src/components/Command.astro`.
   The logo (the "Signal d" mark from `brand/` and the wordmark as live text)
   is referenced only from `src/components/Logo.astro`. Favicons, the
   apple-touch icon and `site.webmanifest` are copies of `brand/` files in
@@ -2514,7 +2516,17 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
   request has merge conflicts with its base, so a branch that has drifted
   from its base shows no checks at all. Merge the base in to get CI back.
 - **Deployment.** `site/wrangler.jsonc` deploys `site/dist/` as the Worker
-  `dispatche-rs` (static assets only, no Worker code). Unknown paths serve
+  `dispatche-rs`: static assets plus a few lines of Worker code
+  (`site/worker/index.ts`) that run only for `/install` and `/install/`
+  (`assets.run_worker_first`), because static assets alone can't negotiate.
+  A request whose `Accept` contains `text/html` (a browser) gets the install
+  page (`src/pages/install/`, built to `/install/index.html`); anything else
+  (curl, wget) gets `public/install.sh` as `text/plain`, both with
+  `Vary: Accept`. So `curl -fsSL https://dispatche.rs/install | sh` and the
+  page share one URL; `/install.sh` is a plain asset. Every other path never
+  invokes the Worker. Its tests (`pnpm test`, a fake `ASSETS` binding) run
+  in `site.yml`; the module may export only `default` and types, since
+  workerd treats other named exports as entrypoints. Unknown paths serve
   `404.html` with a 404 status. `site/public/_headers` caches `/_astro/*`
   for a year (`immutable`, the file names are content hashes) and
   `/schema/*` for five minutes, with CORS open so editors can fetch the
@@ -2592,6 +2604,16 @@ checklist and every secret are in `docs/releasing.md`.
   `/usr/local`, `/home/linuxbrew/.linuxbrew`). Every other path, including
   `Dispatcher.app/Contents/MacOS/dispatch` (where the cask's link resolves
   to, and which survives cask upgrades), is kept as is.
+- **Install script.** `site/public/install.sh` (POSIX `sh`, for
+  `curl -fsSL https://dispatche.rs/install | sh`) installs the `dispatch`
+  tarball for the machine's target into `~/.local/bin` (or `--dir`), never
+  with sudo. It finds the latest version from the redirect of
+  `releases/latest` rather than the GitHub API (no rate limit), verifies the
+  tarball's `.sha256`, and prints a PATH line for the user's shell. Its body
+  runs from a `main` call on the last line, so a truncated download runs
+  nothing. `DISPATCH_DOWNLOAD_BASE` points it at a mirror or a local test
+  server. It depends on the asset names above (`docs/releasing.md`). The
+  app itself is installed with the cask or the DMG.
 - **Publishing rules.** Stable tags publish the release and update the tap
   (the tap points at download URLs, which 404 while a release is a draft).
   Prerelease tags (`-rc.1`, …) publish a GitHub prerelease and leave the tap

@@ -17,13 +17,23 @@ the app, the `dispatch` CLI and (soon) agents over MCP all call the same way.
 
 ## Install
 
+**The CLI** (macOS and Linux, x86_64 and arm64), into `~/.local/bin`:
+
+```sh
+curl -fsSL https://dispatche.rs/install | sh
+```
+
+The script verifies the download's SHA-256 and never uses sudo; pass
+`sh -s -- --version X --dir DIR` to pin a release or install elsewhere. Every
+option is on [dispatche.rs/install](https://dispatche.rs/install).
+
 **macOS, the app and the CLI** (Dispatcher.app, with `dispatch` on your PATH):
 
 ```sh
 brew install --cask keanuharrell/tap/dispatcher
 ```
 
-**The CLI only** (macOS and Linux, x86_64 and arm64):
+**The CLI with Homebrew** (macOS and Linux):
 
 ```sh
 brew install keanuharrell/tap/dispatch
