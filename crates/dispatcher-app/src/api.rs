@@ -25,7 +25,10 @@
 use std::{
     fmt,
     future::Future,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -105,6 +108,9 @@ struct Conn {
 struct Shared {
     conn: RwLock<Arc<Conn>>,
     generation: watch::Sender<u64>,
+    /// Bumped by every [`Api::reconnect`]; a result whose number is no
+    /// longer the latest was superseded and is dropped.
+    requested: AtomicU64,
 }
 
 /// A cloneable handle on the backend, plus the caller every invocation from
@@ -146,6 +152,7 @@ impl Api {
             shared: Arc::new(Shared {
                 conn: RwLock::new(Arc::new(conn)),
                 generation,
+                requested: AtomicU64::new(0),
             }),
             client,
             startup_notice,
@@ -232,6 +239,7 @@ impl Api {
     /// for seconds) and swaps every clone over to it. On error the current
     /// backend stays.
     pub fn reconnect(&self, target: Target) -> BoxFuture<'static, Result<(), String>> {
+        let seq = self.shared.requested.fetch_add(1, Ordering::SeqCst) + 1;
         let (tx, rx) = futures::channel::oneshot::channel();
         let client = self.client.clone();
         let spawned = std::thread::Builder::new()
@@ -251,6 +259,10 @@ impl Api {
             let conn = rx
                 .await
                 .map_err(|_| "the connection attempt stopped".to_owned())??;
+            // A later reconnect wins, whichever finishes first.
+            if shared.requested.load(Ordering::SeqCst) != seq {
+                return Ok(());
+            }
             swap(&shared, conn);
             Ok(())
         }

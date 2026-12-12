@@ -13,6 +13,8 @@ pub struct HostStatus {
     pub wrapper_installed: bool,
     pub wrapper_exe: Option<String>,
     pub dispatch_exe: Option<String>,
+    #[serde(default)]
+    pub install_problem: Option<String>,
     pub browsers: Vec<HostBrowser>,
 }
 
@@ -129,13 +131,14 @@ pub struct McpServer {
 }
 
 /// The coding agents ("harnesses") Settings has config snippets for, with
-/// the `dispatch mcp config --client` value each maps to.
-// TODO(#33): Codex, Grok Build and VS Code once `dispatch mcp config`
-// supports them on main; better, a per-harness config action, so the app
-// stops shelling out for it.
-pub const HARNESSES: [(&str, &str); 3] = [
+/// the `dispatch mcp config --client` value each maps to. The CLI owns the
+/// config formats; the app only shows what it prints.
+pub const HARNESSES: [(&str, &str); 6] = [
     ("Claude Code", "claude-code"),
+    ("Codex", "codex"),
+    ("Grok Build", "grok"),
     ("Cursor", "cursor"),
+    ("VS Code", "vscode"),
     ("Other (JSON)", "generic"),
 ];
 

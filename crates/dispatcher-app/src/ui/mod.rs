@@ -266,10 +266,15 @@ pub fn open_secret_dialog(
         }
         let save_input = input.clone();
         let cancel_input = input.clone();
+        let close_input = input.clone();
         let on_save = on_save.clone();
         dialog
             .title(title.clone())
             .w(px(480.))
+            // Esc and a backdrop click close it too: never keep the key.
+            .on_close(move |_, window, cx| {
+                close_input.update(cx, |s, cx| s.set_value("", window, cx));
+            })
             .child(
                 v_flex()
                     .gap_2()

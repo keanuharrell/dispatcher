@@ -157,7 +157,11 @@ pub enum UpdateState {
 
 /// The open Settings window, so ⌘, focuses it instead of opening another.
 #[derive(Default)]
-struct SettingsWindow(Option<WindowHandle<Root>>);
+struct SettingsWindow {
+    handle: Option<WindowHandle<Root>>,
+    /// A window is being opened: a second ⌘, before it exists does nothing.
+    opening: bool,
+}
 
 impl Global for SettingsWindow {}
 
@@ -197,7 +201,10 @@ fn open_at(
     section: Section,
     cx: &mut App,
 ) {
-    let existing = cx.try_global::<SettingsWindow>().and_then(|w| w.0);
+    if cx.try_global::<SettingsWindow>().is_some_and(|w| w.opening) {
+        return;
+    }
+    let existing = cx.try_global::<SettingsWindow>().and_then(|w| w.handle);
     if let Some(handle) = existing
         && handle
             .update(cx, |_, window, _| window.activate_window())
@@ -215,21 +222,36 @@ fn open_at(
         }),
         ..Default::default()
     };
+    // Set before the window exists, synchronously.
+    cx.set_global(SettingsWindow {
+        handle: None,
+        opening: true,
+    });
     let opened = cx.open_window(options, move |window, cx| {
         let settings = cx.new(|cx| {
             let mut settings = Settings::new(api, dispatch, socket, window, cx);
-            settings.section = section;
+            settings.show(section, window, cx);
             settings
         });
         let focus = settings.read(cx).focus_handle.clone();
         focus.focus(window, cx);
         ui::root(settings, window, cx)
     });
-    cx.spawn(async move |cx| match opened.await {
-        Ok(handle) => {
-            cx.update(|cx| cx.set_global(SettingsWindow(Some(handle))));
-        }
-        Err(e) => eprintln!("dispatcher: cannot open the Settings window: {e}"),
+    cx.spawn(async move |cx| {
+        let result = opened.await;
+        let handle = match result {
+            Ok(handle) => Some(handle),
+            Err(e) => {
+                eprintln!("dispatcher: cannot open the Settings window: {e}");
+                None
+            }
+        };
+        cx.update(|cx| {
+            cx.set_global(SettingsWindow {
+                handle,
+                opening: false,
+            })
+        });
     })
     .detach();
 }
@@ -249,6 +271,11 @@ pub struct Settings {
     pub(crate) daemon: Load<DaemonInfo>,
     /// A start / stop / restart in flight.
     pub(crate) daemon_busy: Option<Control>,
+    /// Stop or Restart clicked once while jobs run: the next click confirms.
+    pub(crate) armed: Option<Control>,
+    /// The last workspace from app.json, read when the window opens and
+    /// on refresh (not every frame).
+    last_workspace: Option<String>,
     pub(crate) host: Load<HostStatus>,
     host_busy: bool,
     pub(crate) browser: Load<BrowserStatus>,
@@ -266,7 +293,6 @@ pub struct Settings {
     agent_config: Option<AgentConfigOutput>,
     model: Entity<InputState>,
     effort: Entity<SelectState<Vec<&'static str>>>,
-    key_input: Entity<InputState>,
     /// Every notification shown, for tests.
     pub(crate) notices: Vec<String>,
     tasks: Vec<Task<()>>,
@@ -325,6 +351,8 @@ impl Settings {
             update: UpdateState::Idle,
             daemon: Load::Loading,
             daemon_busy: None,
+            armed: None,
+            last_workspace: None,
             host: Load::Loading,
             host_busy: false,
             browser: Load::Loading,
@@ -341,7 +369,6 @@ impl Settings {
             agent_config: None,
             model,
             effort,
-            key_input: ui::masked_input("API key", window, cx),
             notices: Vec::new(),
             tasks: Vec::new(),
             _events: events,
@@ -396,7 +423,11 @@ impl Settings {
         self.load_servers(window, cx);
         self.probe_endpoint(window, cx);
         self.load_grants(window, cx);
-        self.load_agent(window, cx);
+        // Keychain lookups only when the user looks at the agent.
+        if self.section == Section::Agent {
+            self.load_agent(window, cx);
+        }
+        self.last_workspace = crate::config::last_workspace().map(|p| p.display().to_string());
         cx.notify();
     }
 
@@ -551,7 +582,8 @@ impl Settings {
 
     /// Starts, stops or restarts the daemon, then moves the app onto (or
     /// off) it, unless `DISPATCHER_NO_DAEMON` pins the app to an embedded
-    /// host.
+    /// host. Stop and Restart cancel running jobs, so with jobs running the
+    /// first click only warns and the second confirms.
     pub(crate) fn control_daemon(
         &mut self,
         what: Control,
@@ -564,25 +596,35 @@ impl Settings {
         if self.daemon_busy.is_some() {
             return;
         }
+        let jobs = self
+            .daemon
+            .ready()
+            .filter(|i| i.running)
+            .map_or(0, |i| i.jobs_running);
+        if what != Control::Start && jobs > 0 && self.armed != Some(what) {
+            self.armed = Some(what);
+            let message = format!(
+                "{jobs} running job(s) will be cancelled. Click {} again to confirm.",
+                capitalize(what.verb())
+            );
+            self.notify(NoticeKind::Warning, message, window, cx);
+            cx.notify();
+            return;
+        }
+        self.armed = None;
         self.daemon_busy = Some(what);
         cx.notify();
-        let run = daemon::control(&exe, self.socket.as_deref(), what);
-        let api = self.api.clone();
-        let follow = self.follow_daemon;
+        let target = self.follow_daemon.then(|| match what {
+            Control::Stop => Target::Embedded {
+                reason: "the daemon was stopped from Settings".into(),
+            },
+            Control::Start | Control::Restart => Target::Daemon { start: false },
+        });
+        let done = spawn_control(&exe, self.socket.as_deref(), what, self.api.clone(), target);
         let task = cx.spawn_in(window, async move |this, cx| {
-            let result = run.await;
-            let moved = match (&result, follow) {
-                (Ok(_), true) => {
-                    let target = match what {
-                        Control::Stop => Target::Embedded {
-                            reason: "the daemon was stopped from Settings".into(),
-                        },
-                        Control::Start | Control::Restart => Target::Daemon { start: false },
-                    };
-                    Some(api.reconnect(target).await)
-                }
-                _ => None,
-            };
+            let (result, moved) = done
+                .await
+                .unwrap_or_else(|_| (Err("the daemon control thread stopped".to_owned()), None));
             this.update_in(cx, |this, window, cx| {
                 this.daemon_busy = None;
                 match (result, moved) {
@@ -600,6 +642,35 @@ impl Settings {
                     }
                 }
                 this.load_daemon(window, cx);
+                cx.notify();
+            })
+            .ok();
+        });
+        self.push_task(task);
+    }
+
+    /// Moves the app onto a daemon that runs while the app is embedded (it
+    /// was started again by something else, such as the browser's native
+    /// host, after Stop).
+    pub(crate) fn use_daemon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reconnect = self.api.reconnect(Target::Daemon { start: false });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = reconnect.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(()) => this.notify(
+                        NoticeKind::Success,
+                        "The app now uses the daemon".into(),
+                        window,
+                        cx,
+                    ),
+                    Err(e) => this.notify(
+                        NoticeKind::Error,
+                        format!("Cannot connect to the daemon: {e}"),
+                        window,
+                        cx,
+                    ),
+                }
                 cx.notify();
             })
             .ok();
@@ -694,8 +765,6 @@ impl Settings {
         };
         self.reveal = false;
         let client = HARNESSES[self.harness_ix.min(HARNESSES.len() - 1)].1;
-        // TODO(#33): a per-harness config action, once one exists, instead
-        // of `dispatch mcp config`.
         let run = daemon::mcp_config(&exe, self.socket.as_deref(), client, self.http);
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = run.await;
@@ -900,7 +969,9 @@ impl Settings {
         ui::open_secret_dialog(
             format!("Set {label} API key").into(),
             hint.into(),
-            self.key_input.clone(),
+            // A fresh input per dialog: no key outlives it or reaches
+            // another provider's Save.
+            ui::masked_input("API key", window, cx),
             on_save,
             window,
             cx,
@@ -953,6 +1024,41 @@ fn capitalize(s: &str) -> String {
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
+}
+
+/// What a daemon start / stop / restart did, and whether the app followed.
+type ControlOutcome = (Result<String, String>, Option<Result<(), String>>);
+
+/// Runs `what`, then moves the app to `target`, on a thread of its own:
+/// closing Settings half-way must not leave the main window on a dead
+/// client, so nothing here belongs to the Settings entity. The receiver
+/// only reports back.
+fn spawn_control(
+    exe: &Path,
+    socket: Option<&Path>,
+    what: Control,
+    api: Api,
+    target: Option<Target>,
+) -> futures::channel::oneshot::Receiver<ControlOutcome> {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let run = daemon::control(exe, socket, what);
+    let spawned = std::thread::Builder::new()
+        .name("dispatcher-daemon-control".into())
+        .spawn(move || {
+            let outcome = futures::executor::block_on(async move {
+                let result = run.await;
+                let moved = match (&result, target) {
+                    (Ok(_), Some(target)) => Some(api.reconnect(target).await),
+                    _ => None,
+                };
+                (result, moved)
+            });
+            let _ = tx.send(outcome);
+        });
+    if let Err(e) = spawned {
+        eprintln!("dispatcher: cannot control the daemon: {e}");
+    }
+    rx
 }
 
 fn provider_label(p: &ProviderCredential) -> &'static str {
@@ -1170,8 +1276,9 @@ impl Settings {
         let config_path = app_config_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "unknown".into());
-        let last = crate::config::last_workspace()
-            .map(|p| p.display().to_string())
+        let last = self
+            .last_workspace
+            .clone()
             .unwrap_or_else(|| "none yet".into());
         vec![
             group(cx)
@@ -1336,7 +1443,27 @@ impl Settings {
                 self.api.note().trim_start_matches("embedded: ")
             ),
         };
-        rows = rows.child(row("This app", div().child(mode), cx));
+        let offer_daemon = self.follow_daemon
+            && self.api.mode() == BackendMode::Embedded
+            && info.as_ref().is_some_and(|i| i.running);
+        rows = rows.child(row(
+            "This app",
+            ui::h_flex()
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(mode))
+                .when(offer_daemon, |el| {
+                    el.child(
+                        Button::new("use-daemon")
+                            .xsmall()
+                            .label("Use daemon")
+                            .tooltip("A daemon is running again; move this app onto it")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.use_daemon(window, cx)),
+                            ),
+                    )
+                }),
+            cx,
+        ));
         out.push(rows.into_any_element());
         out.push(
             ui::h_flex()
@@ -1354,7 +1481,12 @@ impl Settings {
                 .child(
                     Button::new("daemon-stop")
                         .small()
-                        .label("Stop")
+                        .when(self.armed == Some(Control::Stop), |b| b.danger())
+                        .label(if self.armed == Some(Control::Stop) {
+                            "Stop and cancel jobs"
+                        } else {
+                            "Stop"
+                        })
                         .disabled(!running || busy.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.control_daemon(Control::Stop, window, cx)
@@ -1363,7 +1495,12 @@ impl Settings {
                 .child(
                     Button::new("daemon-restart")
                         .small()
-                        .label("Restart")
+                        .when(self.armed == Some(Control::Restart), |b| b.danger())
+                        .label(if self.armed == Some(Control::Restart) {
+                            "Restart and cancel jobs"
+                        } else {
+                            "Restart"
+                        })
                         .disabled(!running || busy.is_some())
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.control_daemon(Control::Restart, window, cx)
@@ -1513,7 +1650,15 @@ impl Settings {
                     rows = rows.child(row("Runs", mono(exe, cx), cx));
                 }
                 out.push(rows.into_any_element());
-                if !host.can_install {
+                if let Some(problem) = host.install_problem.clone() {
+                    out.push(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().warning)
+                            .child(problem)
+                            .into_any_element(),
+                    );
+                } else if !host.can_install {
                     out.push(
                         muted(
                             "This backend doesn't know which `dispatch` to install; run \
@@ -1651,7 +1796,11 @@ impl Settings {
                                 Button::new("copy-snippet")
                                     .small()
                                     .primary()
-                                    .label("Copy")
+                                    .label(if has_token {
+                                        "Copy (includes token)"
+                                    } else {
+                                        "Copy"
+                                    })
                                     .disabled(self.snippet.ready().is_none())
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.copy_snippet(window, cx)

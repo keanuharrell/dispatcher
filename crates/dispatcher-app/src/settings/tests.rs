@@ -17,7 +17,7 @@ use super::*;
 fn fake_dispatch(dir: &Path, running: bool) -> PathBuf {
     let state = dir.join("daemon-running");
     if running {
-        std::fs::write(&state, "").unwrap();
+        std::fs::write(&state, "0").unwrap();
     }
     let script = format!(
         r#"#!/bin/sh
@@ -26,14 +26,14 @@ if [ "$1" = "--socket" ]; then shift 2; fi
 case "$1 $2" in
   "daemon status")
     if [ -f "$state" ]; then
-      echo '{{"running":true,"server":{{"name":"dispatcher","version":"0.1.0","pid":4242,"build_id":"old","exe":"/opt/dispatch"}},"uptime_ms":65000,"clients":1,"open_workspaces":0,"jobs_running":0,"socket":"/tmp/d.sock","log":"/tmp/d.log","cli":{{"version":"0.1.0","build_id":"new","freshness":"outdated"}}}}'
+      echo '{{"running":true,"server":{{"name":"dispatcher","version":"0.1.0","pid":4242,"build_id":"old","exe":"/opt/dispatch"}},"uptime_ms":65000,"clients":1,"open_workspaces":0,"jobs_running":'"$(cat "$state")"',"socket":"/tmp/d.sock","log":"/tmp/d.log","cli":{{"version":"0.1.0","build_id":"new","freshness":"outdated"}}}}'
       exit 0
     fi
     echo '{{"running":false,"socket":"/tmp/d.sock","log":"/tmp/d.log","cli":{{"version":"0.1.0","build_id":"new"}}}}'
     exit 3;;
-  "daemon start") touch "$state"; echo "started daemon (pid 4242) on /tmp/d.sock";;
+  "daemon start") echo 0 > "$state"; echo "started daemon (pid 4242) on /tmp/d.sock";;
   "daemon stop") [ -f "$state" ] || {{ echo "not running"; exit 3; }}; rm -f "$state"; echo "stopped daemon (pid 4242)";;
-  "daemon restart") touch "$state"; echo "stopped daemon (pid 4242)"; echo "started daemon (pid 4243) on /tmp/d.sock";;
+  "daemon restart") echo 0 > "$state"; echo "stopped daemon (pid 4242)"; echo "started daemon (pid 4243) on /tmp/d.sock";;
   "mcp config")
     if [ "$5" = "--http" ]; then
       echo '# Add to your config (it contains the token):' >&2
@@ -221,7 +221,7 @@ fn mcp_snippets_mask_the_token(cx: &mut TestAppContext) {
     // Another harness: the snippet follows the select.
     h.update(|s, window, cx| {
         s.http = false;
-        s.harness_ix = 1;
+        s.harness_ix = 3;
         s.load_snippet(window, cx);
     });
     h.wait(|s| matches!(&s.snippet, Load::Ready((_, t)) if t.contains(r#""client":"cursor""#)));
@@ -328,6 +328,10 @@ fn standing_grants_can_be_revoked(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_key_login_and_logout(cx: &mut TestAppContext) {
     let mut h = open(cx, false);
+    h.cx.run_until_parked();
+    // Read only when the section is shown: no keychain lookups otherwise.
+    assert!(h.read(|s| s.credentials.clone()).ready().is_none());
+    h.update(|s, window, cx| s.show(Section::Agent, window, cx));
     h.wait(|s| s.credentials.ready().is_some());
     let anthropic = |s: &Settings| s.credentials.ready().map(|c| c.providers[0].clone());
     let before = h.read(anthropic).unwrap();
@@ -364,11 +368,60 @@ fn settings_opens_once(cx: &mut TestAppContext) {
         .build()
         .unwrap();
     let api = Api::embedded(Arc::new(host), "test");
-    cx.update(|cx| open_with(api.clone(), None, None, cx));
+    // Twice before the first window exists (a double ⌘,): still one.
+    cx.update(|cx| {
+        open_with(api.clone(), None, None, cx);
+        open_with(api.clone(), None, None, cx);
+    });
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 1);
     // ⌘, again focuses the open window.
     cx.update(|cx| open_with(api, None, None, cx));
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 1);
+}
+
+#[gpui::test]
+fn stopping_with_running_jobs_asks_first(cx: &mut TestAppContext) {
+    let mut h = open(cx, true);
+    std::fs::write(h.dir.path().join("daemon-running"), "2").unwrap();
+    h.update(|s, window, cx| s.load_daemon(window, cx));
+    h.wait(|s| matches!(&s.daemon, Load::Ready(i) if i.jobs_running == 2));
+    h.update(|s, window, cx| s.control_daemon(Control::Stop, window, cx));
+    assert_eq!(h.read(|s| s.armed), Some(Control::Stop));
+    assert_eq!(h.read(|s| s.daemon_busy), None, "nothing ran yet");
+    assert!(h.read(|s| {
+        s.notices
+            .iter()
+            .any(|n| n.contains("2 running job(s) will be cancelled"))
+    }));
+    h.update(|s, window, cx| s.control_daemon(Control::Stop, window, cx));
+    h.wait(|s| s.daemon_busy.is_none() && matches!(&s.daemon, Load::Ready(i) if !i.running));
+}
+
+#[gpui::test]
+fn every_harness_has_a_snippet(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    for (ix, (_, client)) in model::HARNESSES.iter().enumerate() {
+        h.update(|s, window, cx| {
+            s.harness_ix = ix;
+            s.load_snippet(window, cx);
+        });
+        let want = format!(r#""client":"{client}""#);
+        h.wait(|s| matches!(&s.snippet, Load::Ready((_, t)) if t.contains(&want)));
+    }
+}
+
+#[gpui::test]
+fn daemon_control_runs_on_its_own_thread(cx: &mut TestAppContext) {
+    // The thread owns the work and the reconnect: closing Settings (which
+    // drops its tasks) can't cut it short.
+    let mut h = open(cx, true);
+    h.wait(|s| matches!(&s.daemon, Load::Ready(i) if i.running));
+    let exe = h.dir.path().join("dispatch");
+    let api = h.read(|s| s.api.clone());
+    let rx = spawn_control(&exe, None, Control::Stop, api, None);
+    let (result, moved) = futures::executor::block_on(rx).unwrap();
+    assert!(result.unwrap().contains("stopped daemon"));
+    assert!(moved.is_none());
 }
