@@ -255,6 +255,9 @@ fn from_curl_saves_without_credentials() {
 #[test]
 fn from_curl_can_store_secrets_in_an_environment() {
     let s = setup();
+    s.secrets
+        .set(&SecretKey::new(FIXTURE_ID, "dev", "token"), &"other".into())
+        .unwrap();
     let out = s.ok(
         "request.from_curl",
         json!({
@@ -262,7 +265,8 @@ fn from_curl_can_store_secrets_in_an_environment() {
             "secret_env": "dev",
         }),
     );
-    // `token` is already a dev secret, so the import gets its own name.
+    // `token` is a dev secret holding another value, so the import gets its
+    // own name and `token` keeps its value.
     assert_eq!(out["request"]["headers"][0]["value"], "Bearer {{token_2}}");
     let stored = s
         .secrets
@@ -270,12 +274,12 @@ fn from_curl_can_store_secrets_in_an_environment() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.expose(), "abc");
-    assert!(
-        s.secrets
-            .get(&SecretKey::new(FIXTURE_ID, "dev", "token"))
-            .unwrap()
-            .is_none()
-    );
+    let token = s
+        .secrets
+        .get(&SecretKey::new(FIXTURE_ID, "dev", "token"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(token.expose(), "other");
     let env = s.file("environments/dev.toml");
     assert!(env.contains("# Names only."), "comments kept:\n{env}");
     assert!(env.contains("token_2"), "{env}");
@@ -288,6 +292,186 @@ fn from_curl_can_store_secrets_in_an_environment() {
         json!({ "command": "curl https://x.io -H 'Cookie: a=b'", "secret_env": "staging" }),
     );
     assert_eq!(e.code, ErrorCode::InvalidInput);
+}
+
+#[test]
+fn repeated_secret_env_imports_reuse_the_stored_secret() {
+    let s = setup();
+    let command = "curl https://api.example.com/x -H 'Authorization: Bearer abc'";
+    // The first import fills the declared but unset `token`; the next ones
+    // find it holds the same value.
+    for round in 0..3 {
+        let out = s.ok(
+            "request.from_curl",
+            json!({ "command": command, "secret_env": "dev" }),
+        );
+        assert_eq!(out["request"]["headers"][0]["value"], "Bearer {{token}}");
+        assert_eq!(
+            out["credentials"][0].get("existing").is_some(),
+            round > 0,
+            "round {round}"
+        );
+    }
+    let token = s
+        .secrets
+        .get(&SecretKey::new(FIXTURE_ID, "dev", "token"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(token.expose(), "abc");
+    let env = s.file("environments/dev.toml");
+    assert!(!env.contains("token_2"), "{env}");
+    // A different value gets its own name, once.
+    for _ in 0..2 {
+        let out = s.ok(
+            "request.from_curl",
+            json!({ "command": "curl https://api.example.com/x -H 'Authorization: Bearer other'", "secret_env": "dev" }),
+        );
+        assert_eq!(out["request"]["headers"][0]["value"], "Bearer {{token_2}}");
+    }
+    assert!(!s.file("environments/dev.toml").contains("token_3"));
+}
+
+#[test]
+fn from_inline_scrubs_credentials_and_templates_the_base_url() {
+    let s = setup();
+    s.secrets
+        .set(&SecretKey::new(FIXTURE_ID, "dev", "token"), &"t0k".into())
+        .unwrap();
+    let inline = json!({
+        "method": "GET",
+        "url": "http://localhost:8080/users?page=2",
+        "headers": [
+            { "name": "Authorization", "value": "Bearer t0k" },
+            { "name": "X-Api-Key", "value": "k1" },
+            { "name": "Accept", "value": "application/json" },
+        ],
+    });
+    let dry = s.ok(
+        "request.from_inline",
+        json!({ "request": inline, "folder": "users", "name": "list", "dry_run": true }),
+    );
+    assert_eq!(dry.get("id"), None);
+    assert_eq!(dry["env"], "dev");
+    assert!(!s.root.join("requests/users/list.toml").exists());
+
+    let out = s.ok(
+        "request.from_inline",
+        json!({ "request": inline, "folder": "users", "name": "list" }),
+    );
+    assert_eq!(out["id"], "users/list");
+    assert_eq!(out["url_variable"], "base_url");
+    assert_eq!(out["credentials"][0]["variable"], "token");
+    assert_eq!(out["credentials"][0]["existing"], true);
+    assert_eq!(out["credentials"][1]["variable"], "x_api_key");
+    let file = s.file("requests/users/list.toml");
+    assert!(
+        file.contains("url = \"{{base_url}}/users?page=2\""),
+        "{file}"
+    );
+    assert!(file.contains("Bearer {{token}}"), "{file}");
+    assert!(!file.contains("t0k") && !file.contains("k1"), "{file}");
+    // Without secret_env, new values aren't stored, and a hint says so.
+    assert!(out["warnings"][0].as_str().unwrap().contains("x_api_key"));
+    assert!(!out["warnings"][0].as_str().unwrap().contains("{{token}}"));
+
+    // With secret_env they are, and declared.
+    let out = s.ok(
+        "request.from_inline",
+        json!({ "request": { "url": "https://elsewhere.io/a", "headers": [{ "name": "X-Api-Key", "value": "k2" }] }, "secret_env": "dev" }),
+    );
+    assert_eq!(out["request"]["url"], "https://elsewhere.io/a");
+    assert_eq!(out["id"], "get-a");
+    let stored = s
+        .secrets
+        .get(&SecretKey::new(FIXTURE_ID, "dev", "x_api_key"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.expose(), "k2");
+    assert!(s.file("environments/dev.toml").contains("x_api_key"));
+
+    let e = s.err_as(
+        mcp(),
+        "request.from_inline",
+        json!({ "request": inline, "secret_env": "dev" }),
+    );
+    assert_eq!(e.code, ErrorCode::Denied);
+}
+
+#[test]
+fn agents_cannot_test_guesses_against_stored_secrets() {
+    let s = setup();
+    s.secrets
+        .set(
+            &SecretKey::new(FIXTURE_ID, "dev", "token"),
+            &"right-guess".into(),
+        )
+        .unwrap();
+    let try_guess = |guess: &str, dry_run: bool| {
+        s.call_as(
+            mcp(),
+            "request.from_inline",
+            json!({
+                "request": { "url": "https://x.io/a", "headers": [{ "name": "Authorization", "value": format!("Bearer {guess}") }] },
+                "dry_run": dry_run,
+            }),
+        )
+        .unwrap()
+    };
+    for dry_run in [true, false] {
+        let mut right = try_guess("right-guess", dry_run);
+        let mut wrong = try_guess("wrong-guess", dry_run);
+        assert_eq!(
+            right["credentials"], wrong["credentials"],
+            "dry_run {dry_run}"
+        );
+        assert_eq!(right["credentials"][0].get("existing"), None);
+        assert_eq!(right["request"]["headers"], wrong["request"]["headers"]);
+        assert_eq!(right["warnings"], wrong["warnings"]);
+        // Only ids and revisions may differ (two saves).
+        for out in [&mut right, &mut wrong] {
+            out.as_object_mut().unwrap().remove("id");
+            out.as_object_mut().unwrap().remove("revision");
+        }
+        if dry_run {
+            assert_eq!(right, wrong);
+        }
+    }
+    // The user's own client does get the comparison.
+    let out = s.ok(
+        "request.from_inline",
+        json!({ "request": { "url": "https://x.io/a", "headers": [{ "name": "Authorization", "value": "Bearer right-guess" }] }, "dry_run": true }),
+    );
+    assert_eq!(out["credentials"][0]["existing"], true);
+}
+
+#[test]
+fn from_inline_scrubs_bodies_and_userinfo() {
+    let s = setup();
+    let out = s.ok(
+        "request.from_inline",
+        json!({
+            "name": "login",
+            "request": {
+                "method": "POST",
+                "url": "http://u:pw123@host.io/x",
+                "body": { "type": "text", "content_type": "application/x-www-form-urlencoded",
+                          "content": "grant_type=cc&client_secret=SEKRIT" },
+            },
+        }),
+    );
+    let file = s.file(&format!("requests/{}.toml", out["id"].as_str().unwrap()));
+    assert!(
+        !file.contains("pw123") && !file.contains("SEKRIT"),
+        "{file}"
+    );
+    let out = s.ok(
+        "request.from_inline",
+        json!({ "name": "json", "request": { "method": "POST", "url": "http://h.io/l",
+                "body": { "type": "json", "content": "{\"username\":\"a\",\"password\":\"hunter2\"}" } } }),
+    );
+    let file = s.file(&format!("requests/{}.toml", out["id"].as_str().unwrap()));
+    assert!(!file.contains("hunter2"), "{file}");
+    assert!(file.contains("{{password}}"), "{file}");
 }
 
 #[test]

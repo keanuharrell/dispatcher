@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use clap::{Args, Subcommand, ValueEnum};
-use dispatcher_core::action::ActionError;
+use dispatcher_core::action::{ActionError, ErrorCode};
 use dispatcher_core::convert::shell::quote;
 use serde_json::{Map, Value, json};
 
@@ -172,9 +172,19 @@ pub fn run(global: &GlobalArgs, args: &ImportArgs) -> anyhow::Result<Code> {
     block_on(global, import(global, args))
 }
 
-fn fail(error: &ActionError) -> anyhow::Result<Code> {
-    eprintln!("{}", to_json(error, std::io::stderr().is_terminal())?);
-    Ok(code_for(error.code))
+/// An action error: JSON on stderr with --json, else an `error:` line.
+/// A missing keychain (`--secret-env` with no writable store) is a setup
+/// problem: exit 2.
+fn fail(error: &ActionError, json: bool) -> anyhow::Result<Code> {
+    if json {
+        eprintln!("{}", to_json(error, std::io::stderr().is_terminal())?);
+    } else {
+        eprintln!("error: {}", error.message);
+    }
+    Ok(match error.code {
+        ErrorCode::Unsupported => Code::USAGE,
+        code => code_for(code),
+    })
 }
 
 fn read_stdin(what: &str) -> anyhow::Result<String> {
@@ -294,7 +304,7 @@ async fn import(global: &GlobalArgs, args: &ImportArgs) -> anyhow::Result<Code> 
     };
     let output = match invoke(&*backend, action, Value::Object(input)).await {
         Ok(output) => output,
-        Err(e) => return fail(&e),
+        Err(e) => return fail(&e, common.json),
     };
     if common.json {
         println!("{}", to_json(&output, stdout_is_tty())?);
@@ -315,7 +325,7 @@ async fn import(global: &GlobalArgs, args: &ImportArgs) -> anyhow::Result<Code> 
         "import.http" => print_http(&output),
         _ => print_har(&output),
     }
-    print_credentials(&output);
+    print_credentials(&output, common.secret_env.as_deref());
     Ok(Code::OK)
 }
 
@@ -327,7 +337,8 @@ fn print_warnings(output: &Value) {
     }
 }
 
-fn print_credentials(output: &Value) {
+fn print_credentials(output: &Value, secret_env: Option<&str>) {
+    let mut unset = Vec::new();
     for c in output["credentials"].as_array().into_iter().flatten() {
         let place = format!(
             "{} {}",
@@ -335,7 +346,15 @@ fn print_credentials(output: &Value) {
             c["name"].as_str().unwrap_or_default()
         );
         let line = match c["variable"].as_str() {
-            Some(variable) => format!("credential: {place} -> {{{{{variable}}}}}"),
+            Some(variable) if c["existing"] == true => {
+                format!("credential: {place} -> {{{{{variable}}}}} (already stored)")
+            }
+            Some(variable) => {
+                if !unset.contains(&variable) {
+                    unset.push(variable);
+                }
+                format!("credential: {place} -> {{{{{variable}}}}}")
+            }
             None => format!(
                 "credential: {place} {}",
                 c["action"].as_str().unwrap_or_default()
@@ -343,6 +362,28 @@ fn print_credentials(output: &Value) {
         };
         eprintln!("{line}");
     }
+    if secret_env.is_none() && !unset.is_empty() {
+        eprintln!("{}", set_hint(&unset, None));
+    }
+}
+
+/// "store the values with `dispatch secret set token`" for `names`.
+pub fn set_hint(names: &[&str], env: Option<&str>) -> String {
+    let env = env.map_or_else(String::new, |e| format!(" --env {e}"));
+    let commands: Vec<String> = names
+        .iter()
+        .map(|n| format!("`dispatch secret set {n}{env}`"))
+        .collect();
+    let (what, them) = if names.len() == 1 {
+        ("value", "it")
+    } else {
+        ("values", "them")
+    };
+    format!(
+        "hint: the {what} {} not saved; store {them} in the keychain with {}",
+        if names.len() == 1 { "was" } else { "were" },
+        commands.join(", ")
+    )
 }
 
 fn print_har(output: &Value) {

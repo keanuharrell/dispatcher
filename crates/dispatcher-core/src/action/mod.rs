@@ -158,6 +158,15 @@ pub trait Action: Send + Sync + 'static {
         cx: ActionContext,
         input: Self::Input,
     ) -> BoxFuture<'static, Result<Self::Output, ActionError>>;
+
+    /// The action's own approval hook: `Some(what)` when this input makes a
+    /// change agents and MCP clients must never make unasked. The registry
+    /// then asks every time (no session grant), whatever the policy said
+    /// short of a deny, with `what` (the changed keys and values, secrets
+    /// masked) in the prompt. The user's own clients are not affected.
+    fn always_ask(&self, _input: &Self::Input) -> Option<String> {
+        None
+    }
 }
 
 /// A type-erased handler: JSON in, JSON out. Typed actions are wrapped into
@@ -172,6 +181,11 @@ pub trait ErasedHandler: Send + Sync + 'static {
         cx: ActionContext,
         input: Value,
     ) -> BoxFuture<'static, Result<Value, ActionError>>;
+
+    /// [`Action::always_ask`] for the JSON input.
+    fn always_ask(&self, _input: &Value) -> Option<String> {
+        None
+    }
 }
 
 impl<F> ErasedHandler for F
@@ -194,6 +208,11 @@ where
 pub(crate) struct TypedHandler<A>(pub(crate) Arc<A>);
 
 impl<A: Action> ErasedHandler for TypedHandler<A> {
+    fn always_ask(&self, input: &Value) -> Option<String> {
+        let input: A::Input = serde_json::from_value(input.clone()).ok()?;
+        self.0.always_ask(&input)
+    }
+
     fn call(
         &self,
         cx: ActionContext,

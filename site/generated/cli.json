@@ -2958,7 +2958,7 @@
     },
     {
       "about": "Send saved requests: by id, file or folder",
-      "after_help": "Examples:\n  dispatch run users/list                  # one request by id (`dispatch ls` lists them)\n  dispatch run users --env prod            # every request in a folder\n  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report\n  dispatch run users --watch               # re-run on every change to the workspace\n\nWatch:\n  --watch runs the targets once, then again whenever a request, environment\n  or dispatcher.toml changes (edits on disk, or through the app or an agent),\n  after 200 ms without further changes. It uses the daemon's file watcher,\n  starting the daemon if needed, so it can't be combined with --no-daemon,\n  and it prints human output only (no --output json). Ctrl-C stops it and\n  exits with the last run's exit code.\n\nSecrets:\n  Values for an environment's [secrets] come from the OS keychain\n  (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from\n  DISPATCHER_SECRET_<NAME> environment variables (name uppercased, other\n  characters as _), which is how CI provides them. Set DISPATCHER_SECRETS=env\n  to skip the keychain entirely (embedded mode only).\n\nExit codes:\n  0  every response had a status below --fail-on-status\n  1  a response had status >= --fail-on-status, or a transport error\n  2  usage or workspace error: unknown target, missing variable, bad file",
+      "after_help": "Examples:\n  dispatch run users/list                  # one request by id (`dispatch ls` lists them)\n  dispatch run users --env prod            # every request in a folder\n  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report\n  dispatch run users --watch               # re-run on every change to the workspace\n\nWatch:\n  --watch runs the targets once, then again whenever a request, environment\n  or dispatcher.toml changes (edits on disk, or through the app or an agent),\n  after 200 ms without further changes. It uses the daemon's file watcher,\n  starting the daemon if needed, so it can't be combined with --no-daemon,\n  and it prints human output only (no --output json). Ctrl-C stops it and\n  exits with the last run's exit code.\n\nSecrets:\n  Values for an environment's [secrets] come from the OS keychain\n  (`dispatch secret set NAME` stores one; service \"dispatcher:<workspace id>\",\n  account \"<env>/<name>\"), then from DISPATCHER_SECRET_<NAME> environment\n  variables (name uppercased, other characters as _), which is how CI\n  provides them. Those variables are read from this shell, also when a\n  daemon runs the request. `dispatch secret list` shows where each comes\n  from. Set DISPATCHER_SECRETS=env to skip the keychain entirely.\n\nExit codes:\n  0  every response had a status below --fail-on-status\n  1  a response had status >= --fail-on-status, or a transport error\n  2  usage or workspace error: unknown target, missing variable, bad file",
       "args": [
         {
           "defaults": [],
@@ -4169,6 +4169,240 @@
           "long_about": null,
           "name": "http",
           "path": "dispatch export http",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Store API tokens in the keychain once, use them in requests by name",
+      "after_help": "Examples:\n  dispatch secret set token\n  dispatch secret list\n  dispatch secret rm token --env prod",
+      "args": [],
+      "long_about": "Store API tokens and passwords once, use them as {{name}}.\n\nA secret's value lives in your OS keychain (or, in CI, in an environment\nvariable DISPATCHER_SECRET_<NAME>); request and environment files only\nname it, so they are safe to commit, and nothing an agent reads (files,\ncommand lines, outputs) contains it:\n\n  dispatch secret set token            # prompts for the value (hidden)\n  dispatch get :3000/me -H 'Authorization: Bearer {{token}}'\n\nSecrets belong to an environment (environments/<env>.toml): --env, else\nthe workspace's default environment. DISPATCHER_SECRET_<NAME> in your\nshell is used when the keychain has no value, with or without a daemon.",
+      "name": "secret",
+      "path": "dispatch secret",
+      "subcommands": [
+        {
+          "about": "Store a secret's value (prompted, or read from stdin) and declare it",
+          "after_help": "Examples:\n  dispatch secret set token\n  dispatch secret set token --env prod\n  pbpaste | dispatch secret set token\n  op read op://dev/api/token | dispatch secret set token",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The secret's name, as used in {{NAME}}",
+              "id": "name",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "What the secret is for (written to the environment file)",
+              "id": "description",
+              "long": "description",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "TEXT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The environment. Default: the workspace's default environment (or its only one)",
+              "id": "env",
+              "long": "env",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "e",
+              "takes_value": true,
+              "value_names": [
+                "ENV"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+              "id": "workspace",
+              "long": "workspace",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "w",
+              "takes_value": true,
+              "value_names": [
+                "DIR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "set",
+          "path": "dispatch secret set",
+          "subcommands": []
+        },
+        {
+          "about": "List declared secrets and where each value comes from (never values)",
+          "after_help": "Examples:\n  dispatch secret list\n  dispatch secret list --env prod --json",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print secret.list's JSON output",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The environment. Default: every environment",
+              "id": "env",
+              "long": "env",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "e",
+              "takes_value": true,
+              "value_names": [
+                "ENV"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The workspace (or a directory inside it)",
+              "id": "workspace",
+              "long": "workspace",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "w",
+              "takes_value": true,
+              "value_names": [
+                "DIR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch secret list",
+          "subcommands": []
+        },
+        {
+          "about": "Remove a secret's value (and with --undeclare, its declaration)",
+          "after_help": "Examples:\n  dispatch secret rm token\n  dispatch secret rm token --env prod --undeclare",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The secret's name",
+              "id": "name",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also remove the declaration from the environment file",
+              "id": "undeclare",
+              "long": "undeclare",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The environment. Default: the workspace's default environment (or its only one)",
+              "id": "env",
+              "long": "env",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "e",
+              "takes_value": true,
+              "value_names": [
+                "ENV"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+              "id": "workspace",
+              "long": "workspace",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "w",
+              "takes_value": true,
+              "value_names": [
+                "DIR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "rm",
+          "path": "dispatch secret rm",
           "subcommands": []
         }
       ]

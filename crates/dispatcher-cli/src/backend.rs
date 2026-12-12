@@ -6,9 +6,14 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
-use dispatcher_core::EnvSecretStore;
+use dispatcher_core::action::{ActionError, ActionSpec, Invocation, Job, JobId};
+use dispatcher_core::{CallerSecretEnv, EnvSecretStore};
 use dispatcher_host::{ApprovalMode, Host, SecretStoreChoice};
-use dispatcher_protocol::{Backend, BuildInfo, Freshness, InitializeResult, Outcome, ServerInfo};
+use dispatcher_protocol::{
+    Backend, BuildInfo, EventStream, Freshness, InitializeResult, Outcome, ServerInfo,
+};
+use futures::future::BoxFuture;
+use serde_json::Value;
 
 use crate::daemon_spawn::{
     Connected, SpawnOptions, check_build, cli_client_info, connect, connect_or_start, local_build,
@@ -236,7 +241,71 @@ fn daemon(connected: Connected) -> OpenedBackend {
             pid: connected.init.server.pid,
             started: connected.spawned.is_some(),
         },
-        backend: Arc::new(connected.client),
+        backend: Arc::new(ForwardSecretEnv::new(connected.client)),
+    }
+}
+
+/// A daemon connection that sends this shell's `DISPATCHER_SECRET_*`
+/// variables with every invocation, so they win over the daemon's own
+/// environment and a secret resolves exactly as it would in-process
+/// (ARCHITECTURE.md §5, "Secret environment variables"). The values travel
+/// only over the user's private socket and are never logged.
+#[derive(Debug)]
+pub struct ForwardSecretEnv<B> {
+    inner: B,
+    env: CallerSecretEnv,
+}
+
+impl<B> ForwardSecretEnv<B> {
+    /// Forwards this process's variables.
+    pub fn new(inner: B) -> Self {
+        Self::with_env(inner, CallerSecretEnv::from_process_env())
+    }
+
+    pub fn with_env(inner: B, env: CallerSecretEnv) -> Self {
+        Self { inner, env }
+    }
+
+    fn attach(&self, invocation: Invocation) -> Invocation {
+        if invocation.secret_env.is_some() {
+            return invocation;
+        }
+        let env = self.env.clone();
+        invocation.with_secret_env(Some(env))
+    }
+}
+
+impl<B: Backend> Backend for ForwardSecretEnv<B> {
+    fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
+        self.inner.specs()
+    }
+
+    fn invoke(&self, invocation: Invocation) -> BoxFuture<'static, Result<Value, ActionError>> {
+        self.inner.invoke(self.attach(invocation))
+    }
+
+    fn spawn_job(&self, invocation: Invocation) -> BoxFuture<'static, Result<JobId, ActionError>> {
+        self.inner.spawn_job(self.attach(invocation))
+    }
+
+    fn jobs(&self) -> BoxFuture<'static, Result<Vec<Job>, ActionError>> {
+        self.inner.jobs()
+    }
+
+    fn job(&self, id: JobId) -> BoxFuture<'static, Result<Option<Job>, ActionError>> {
+        self.inner.job(id)
+    }
+
+    fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>> {
+        self.inner.cancel_job(id)
+    }
+
+    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream, ActionError>> {
+        self.inner.subscribe()
+    }
+
+    fn open_workspaces(&self) -> Option<usize> {
+        self.inner.open_workspaces()
     }
 }
 

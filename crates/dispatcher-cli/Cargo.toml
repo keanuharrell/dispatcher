@@ -45,6 +45,7 @@ futures.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 rpassword.workspace = true
+zeroize.workspace = true
 similar.workspace = true
 strsim.workspace = true
 # Exclusive, 0600 temp files for config writes (`commands/edit.rs`).

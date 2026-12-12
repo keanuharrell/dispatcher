@@ -34,6 +34,11 @@ Saved requests (a workspace is a folder with dispatcher.toml, TOML files in git)
 Inside a workspace, {{variables}} in URLs, headers and bodies come from --var, the
 environment (--env, default from dispatcher.toml) and the OS keychain for secrets.
 
+Secrets: never put a real token in a command, file or --var. Write {{token}}
+(-H 'Authorization: Bearer {{token}}') and ask the user to run `dispatch secret set token`
+(it prompts; the value goes to the keychain, never to you); `dispatch secret list` shows
+which are set. --save turns credentials it recognizes and the host into {{variables}}.
+
 Discover: `dispatch` (status and next steps), `dispatch --help`, `dispatch <command> --help`,
 `dispatch actions list` and `dispatch call <action> --input JSON` (every capability as JSON).
 MCP: `dispatch mcp config --client claude-code|codex|grok|cursor|vscode` prints the server

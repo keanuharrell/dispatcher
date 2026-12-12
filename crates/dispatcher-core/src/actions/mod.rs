@@ -13,6 +13,7 @@
 
 mod approval;
 mod convert;
+mod environment;
 mod patch;
 mod request;
 mod response;
@@ -31,9 +32,13 @@ pub use approval::{
 };
 pub use convert::{
     ExportHttp, ExportHttpInput, ExportHttpOutput, FromCurl, FromCurlInput, FromCurlOutput,
-    HarImported, HttpImported, ImportCurl, ImportCurlInput, ImportCurlOutput, ImportHar,
-    ImportHarInput, ImportHarOutput, ImportHttp, ImportHttpInput, ImportHttpOutput, ToCurl,
-    ToCurlInput, ToCurlOutput,
+    FromInline, FromInlineInput, FromInlineOutput, HarImported, HttpImported, ImportCurl,
+    ImportCurlInput, ImportCurlOutput, ImportHar, ImportHarInput, ImportHarOutput, ImportHttp,
+    ImportHttpInput, ImportHttpOutput, ToCurl, ToCurlInput, ToCurlOutput,
+};
+pub use environment::{
+    EnvironmentOutput, GetEnvironment, GetEnvironmentInput, SecretDeclaration, UpdateEnvironment,
+    UpdateEnvironmentInput,
 };
 pub use patch::{KeyValueOp, RequestPatch, SettingsPatch};
 pub use request::{
@@ -45,7 +50,8 @@ pub use response::{
     BodyEncoding, BodyMode, DEFAULT_MAX_BODY_BYTES, GetResponse, GetResponseInput, ResponseView,
 };
 pub use secret::{
-    DeleteSecret, DeleteSecretInput, DeleteSecretOutput, SetSecret, SetSecretInput, SetSecretOutput,
+    DeleteSecret, DeleteSecretInput, DeleteSecretOutput, ListSecrets, ListSecretsInput,
+    ListSecretsOutput, SecretEntry, SetSecret, SetSecretInput, SetSecretOutput,
 };
 pub use send::{
     InlineRequest, ListTransports, ListTransportsInput, ListTransportsOutput, SendRequest,
@@ -109,8 +115,12 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(RevokeGrant)?
         .register(SetSecret)?
         .register(DeleteSecret)?
+        .register(ListSecrets)?
+        .register(GetEnvironment)?
+        .register(UpdateEnvironment)?
         .register(ImportCurl)?
         .register(FromCurl)?
+        .register(FromInline)?
         .register(ToCurl)?
         .register(ImportHar)?
         .register(ImportHttp)?

@@ -6,7 +6,7 @@
 //! The host adds the OS keychain store (through `keyring-core`) in front of
 //! the env store.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -132,6 +132,106 @@ pub trait SecretStore: Send + Sync + fmt::Debug {
     fn is_writable(&self) -> bool {
         true
     }
+
+    /// What this store is, for people: `keychain`, `environment variable`,
+    /// `memory`. Shown by `secret.list` as where a value comes from.
+    fn kind(&self) -> &'static str {
+        "store"
+    }
+
+    /// Which store holds a value for `key` ([`kind`](Self::kind)), or `None`
+    /// if none does. Like [`contains`](Self::contains), it never needs to
+    /// read the value where the store can tell without.
+    fn locate(&self, key: &SecretKey) -> Result<Option<&'static str>, SecretError> {
+        Ok(self.contains(key)?.then(|| self.kind()))
+    }
+
+    /// This store as seen by one call whose client forwarded its own
+    /// `DISPATCHER_SECRET_*` variables (ARCHITECTURE.md §5, "Secret
+    /// environment variables"): `Some` replacement when the store reads the
+    /// process environment, `None` when it is unaffected. A daemon serves
+    /// many shells, so the caller's variables replace the daemon's own.
+    fn scoped_to_caller(&self, _env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
+        None
+    }
+}
+
+/// The `DISPATCHER_SECRET_*` variables of a client's environment, forwarded
+/// with a call to the daemon so a secret resolves the same with or without
+/// one (the daemon's own environment is ignored for that call).
+///
+/// Values are [`Secret`]s: `Debug` lists only the variable names. The type
+/// serializes as a plain `{ name: value }` map on the wire; never log it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct CallerSecretEnv(BTreeMap<String, Secret>);
+
+impl CallerSecretEnv {
+    /// The `DISPATCHER_SECRET_*` variables of this process.
+    pub fn from_process_env() -> Self {
+        Self::from_vars(
+            std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
+        )
+    }
+
+    /// The `DISPATCHER_SECRET_*` entries of `vars`; others are ignored.
+    pub fn from_vars<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>,
+    {
+        Self(
+            vars.into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .filter(|(k, _)| k.starts_with(EnvSecretStore::PREFIX))
+                .map(|(k, v)| (k, Secret::new(v)))
+                .collect(),
+        )
+    }
+
+    /// Variable names, sorted.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.0.keys().map(String::as_str)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// An [`EnvSecretStore`] reading these variables.
+    pub fn store(&self) -> EnvSecretStore {
+        EnvSecretStore::from_vars(
+            self.0
+                .iter()
+                .map(|(k, v)| (k.clone(), v.expose().to_owned())),
+        )
+    }
+}
+
+impl fmt::Debug for CallerSecretEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("CallerSecretEnv")
+            .field(&self.0.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl serde::Serialize for CallerSecretEnv {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (k, v) in &self.0 {
+            map.serialize_entry(k, v.expose())?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for CallerSecretEnv {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let map = BTreeMap::<String, String>::deserialize(deserializer)?;
+        Ok(Self::from_vars(map))
+    }
 }
 
 /// An in-memory store, for tests and embedded use.
@@ -171,6 +271,10 @@ impl SecretStore for MemorySecretStore {
     fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
         self.lock().remove(key);
         Ok(())
+    }
+
+    fn kind(&self) -> &'static str {
+        "memory"
     }
 }
 
@@ -254,6 +358,14 @@ impl SecretStore for EnvSecretStore {
     fn is_writable(&self) -> bool {
         false
     }
+
+    fn kind(&self) -> &'static str {
+        "environment variable"
+    }
+
+    fn scoped_to_caller(&self, env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
+        Some(Arc::new(env.store()))
+    }
 }
 
 /// Several stores in order. Reads return the first hit; writes and deletes
@@ -304,6 +416,31 @@ impl SecretStore for ChainSecretStore {
 
     fn is_writable(&self) -> bool {
         self.0.iter().any(|s| s.is_writable())
+    }
+
+    fn locate(&self, key: &SecretKey) -> Result<Option<&'static str>, SecretError> {
+        for store in &self.0 {
+            if let Some(kind) = store.locate(key)? {
+                return Ok(Some(kind));
+            }
+        }
+        Ok(None)
+    }
+
+    fn scoped_to_caller(&self, env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
+        let mut changed = false;
+        let stores = self
+            .0
+            .iter()
+            .map(|store| match store.scoped_to_caller(env) {
+                Some(scoped) => {
+                    changed = true;
+                    scoped
+                }
+                None => Arc::clone(store),
+            })
+            .collect();
+        changed.then(|| Arc::new(Self(stores)) as Arc<dyn SecretStore>)
     }
 }
 
@@ -380,11 +517,64 @@ mod tests {
         chain.delete(&key("c")).unwrap();
         assert_eq!(mem.get(&key("c")).unwrap(), None);
 
+        assert_eq!(
+            chain.locate(&key("a")).unwrap(),
+            Some("environment variable")
+        );
+        assert_eq!(chain.locate(&key("c")).unwrap(), None);
+        mem.set(&key("m"), &Secret::new("x")).unwrap();
+        assert_eq!(chain.locate(&key("m")).unwrap(), Some("memory"));
+
         let read_only = ChainSecretStore::new(vec![env]);
         assert!(!read_only.is_writable());
         assert_eq!(
             read_only.set(&key("c"), &Secret::new("x")),
             Err(SecretError::NoWritableStore)
         );
+    }
+
+    #[test]
+    fn caller_env_replaces_the_process_environment() {
+        let daemon: Arc<dyn SecretStore> = Arc::new(EnvSecretStore::from_vars([
+            ("DISPATCHER_SECRET_TOKEN", "daemon"),
+            ("DISPATCHER_SECRET_ONLY_DAEMON", "d"),
+        ]));
+        let mem: Arc<dyn SecretStore> =
+            Arc::new(MemorySecretStore::new().with(key("kept"), "from-mem"));
+        let chain = ChainSecretStore::new(vec![mem, daemon]);
+        let caller =
+            CallerSecretEnv::from_vars([("DISPATCHER_SECRET_TOKEN", "caller"), ("PATH", "/bin")]);
+        assert_eq!(
+            caller.names().collect::<Vec<_>>(),
+            ["DISPATCHER_SECRET_TOKEN"]
+        );
+        let scoped = chain.scoped_to_caller(&caller).unwrap();
+        assert_eq!(
+            scoped.get(&key("token")).unwrap(),
+            Some(Secret::new("caller"))
+        );
+        // The daemon's own variables are gone, other stores stay.
+        assert_eq!(scoped.get(&key("only_daemon")).unwrap(), None);
+        assert_eq!(
+            scoped.get(&key("kept")).unwrap(),
+            Some(Secret::new("from-mem"))
+        );
+        // Stores that don't read the environment are unaffected.
+        assert!(MemorySecretStore::new().scoped_to_caller(&caller).is_none());
+    }
+
+    #[test]
+    fn caller_env_hides_values() {
+        let caller = CallerSecretEnv::from_vars([("DISPATCHER_SECRET_TOKEN", "hunter2")]);
+        let debug = format!("{caller:?}");
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(debug.contains("DISPATCHER_SECRET_TOKEN"), "{debug}");
+        let json = serde_json::to_value(&caller).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "DISPATCHER_SECRET_TOKEN": "hunter2" })
+        );
+        let back: CallerSecretEnv = serde_json::from_value(json).unwrap();
+        assert_eq!(back, caller);
     }
 }

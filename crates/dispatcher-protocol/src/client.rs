@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use dispatcher_core::CallerSecretEnv;
 use dispatcher_core::action::{ActionError, ActionSpec, Caller, Invocation, Job, JobId};
 use dispatcher_core::events::Event;
 use futures::future::{BoxFuture, Either, FutureExt, select};
@@ -259,16 +260,29 @@ impl Client {
             action: action.to_owned(),
             input,
             detach: false,
+            secret_env: None,
         };
         self.request(methods::ACTIONS_INVOKE, params).await
     }
 
     /// `actions.invoke` with `detach: true`: starts a job.
     pub async fn invoke_detached(&self, action: &str, input: Value) -> Result<JobId, ClientError> {
+        self.invoke_detached_with(action, input, None).await
+    }
+
+    /// [`invoke_detached`](Self::invoke_detached) forwarding the caller's
+    /// `DISPATCHER_SECRET_*` variables.
+    pub async fn invoke_detached_with(
+        &self,
+        action: &str,
+        input: Value,
+        secret_env: Option<CallerSecretEnv>,
+    ) -> Result<JobId, ClientError> {
         let params = InvokeParams {
             action: action.to_owned(),
             input,
             detach: true,
+            secret_env,
         };
         let result: DetachedResult = self.request(methods::ACTIONS_INVOKE, params).await?;
         Ok(result.job_id)
@@ -572,6 +586,7 @@ impl Backend for Client {
                 action: invocation.action,
                 input: invocation.input,
                 detach: false,
+                secret_env: invocation.secret_env,
             };
             let params = serde_json::to_value(params)
                 .map_err(|e| ActionError::internal(format!("cannot encode params: {e}")))?;
@@ -587,7 +602,7 @@ impl Backend for Client {
     fn spawn_job(&self, invocation: Invocation) -> BoxFuture<'static, Result<JobId, ActionError>> {
         let this = self.clone();
         async move {
-            this.invoke_detached(&invocation.action, invocation.input)
+            this.invoke_detached_with(&invocation.action, invocation.input, invocation.secret_env)
                 .await
                 .map_err(ClientError::into_action_error)
         }

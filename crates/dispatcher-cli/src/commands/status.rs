@@ -11,11 +11,12 @@ use std::time::Duration;
 use anstream::println;
 use anstyle::{AnsiColor, Style};
 use clap::Args;
+use dispatcher_core::actions::ListSecretsOutput;
 use dispatcher_core::find_root;
 use dispatcher_protocol::Backend;
 use serde_json::{Value, json};
 
-use crate::backend::embedded_host;
+use crate::backend::{ForwardSecretEnv, embedded_host};
 use crate::cli::GlobalArgs;
 use crate::commands::{agent, block_on, invoke, open_workspace, stdout_is_tty, to_json};
 use crate::daemon_spawn::connect;
@@ -46,7 +47,7 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
     let daemon = connect(&socket).await.ok().flatten();
     let daemon_pid = daemon.as_ref().map(|(_, init)| init.server.pid);
     let backend: Arc<dyn Backend> = match daemon {
-        Some((client, _)) => Arc::new(client),
+        Some((client, _)) => Arc::new(ForwardSecretEnv::new(client)),
         None => Arc::new(embedded_host()?),
     };
 
@@ -78,7 +79,31 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
             _ => ("anthropic".to_owned(), None),
         };
 
-    let next = suggestions(workspace.as_ref());
+    let secrets = match &workspace {
+        Some(WorkspaceStatus::Open {
+            id, default_env, ..
+        }) => tokio::time::timeout(
+            CREDENTIAL_TIMEOUT,
+            secrets_status(&*backend, id, default_env.as_deref()),
+        )
+        .await
+        .ok()
+        .flatten(),
+        _ => None,
+    };
+
+    let mut next = suggestions(workspace.as_ref());
+    if let Some(secrets) = &secrets
+        && let Some(first) = secrets.unset.first()
+    {
+        next.insert(
+            0,
+            (
+                format!("dispatch secret set {first}{}", secrets.env_flag()),
+                "store a missing secret in the keychain (prompted, never in history)",
+            ),
+        );
+    }
     if args.json {
         let doc = json!({
             "version": env!("CARGO_PKG_VERSION"),
@@ -92,6 +117,7 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
                 "connected": !extensions.is_empty(),
                 "checked": daemon_pid.is_some(),
             },
+            "secrets": secrets.as_ref().map(SecretsStatus::to_json),
             "agent": { "provider": provider, "credential": credential },
             "next": next.iter().map(|(cmd, what)| json!({ "command": cmd, "description": what })).collect::<Vec<_>>(),
         });
@@ -132,6 +158,31 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
             "  workspace  {DIM}none here (one-off requests don't need one; `dispatch init` creates one, `dispatch init --example` a sample){DIM:#}"
         ),
     }
+    if let Some(secrets) = &secrets {
+        let scope = secrets
+            .env
+            .as_deref()
+            .map_or_else(String::new, |e| format!(" in {e}"));
+        if secrets.declared == 0 {
+            println!(
+                "  secrets    {DIM}none declared{scope} (`dispatch secret set token` stores one in the keychain){DIM:#}"
+            );
+        } else if secrets.unset.is_empty() {
+            println!(
+                "  secrets    {GREEN}{} set{GREEN:#}{DIM}{scope} (`dispatch secret list`){DIM:#}",
+                secrets.declared
+            );
+        } else {
+            println!(
+                "  secrets    {YELLOW}{} of {} not set{YELLOW:#}{scope}: {} {DIM}(`dispatch secret set {}{}`){DIM:#}",
+                secrets.unset.len(),
+                secrets.declared,
+                secrets.unset.join(", "),
+                secrets.unset[0],
+                secrets.env_flag(),
+            );
+        }
+    }
     match daemon_pid {
         Some(pid) => println!("  daemon     {GREEN}running{GREEN:#} {DIM}(pid {pid}){DIM:#}"),
         None => println!(
@@ -167,6 +218,57 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
         "\n{DIM}`dispatch --help` lists every command; `dispatch help agents` is the guide for coding agents.{DIM:#}"
     );
     Ok(Code::OK)
+}
+
+/// The default environment's secrets: how many it declares, which have no
+/// value. Never values.
+#[derive(Debug)]
+struct SecretsStatus {
+    env: Option<String>,
+    declared: usize,
+    unset: Vec<String>,
+    /// Several environments: commands name `--env`.
+    several_envs: bool,
+}
+
+impl SecretsStatus {
+    fn env_flag(&self) -> String {
+        match (&self.env, self.several_envs) {
+            (Some(env), true) => format!(" --env {env}"),
+            _ => String::new(),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({ "env": self.env, "declared": self.declared, "unset": self.unset })
+    }
+}
+
+/// `secret.list` for the default environment (every one without a default).
+async fn secrets_status(
+    backend: &dyn Backend,
+    workspace: &str,
+    env: Option<&str>,
+) -> Option<SecretsStatus> {
+    let mut input = json!({ "workspace": workspace });
+    if let Some(env) = env {
+        input["env"] = json!(env);
+    }
+    let out = invoke(backend, "secret.list", input).await.ok()?;
+    let list: ListSecretsOutput = serde_json::from_value(out).ok()?;
+    let envs: std::collections::BTreeSet<&str> =
+        list.secrets.iter().map(|s| s.env.as_str()).collect();
+    Some(SecretsStatus {
+        env: env.map(str::to_owned),
+        declared: list.secrets.len(),
+        unset: list
+            .secrets
+            .iter()
+            .filter(|s| s.source.is_none())
+            .map(|s| s.name.clone())
+            .collect(),
+        several_envs: env.is_none() && envs.len() > 1,
+    })
 }
 
 #[derive(Debug)]
