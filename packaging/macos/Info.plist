@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Dispatcher.app's Info.plist. scripts/bundle-mac.sh replaces the @NAME@
+  placeholders. Keep the bundle id stable: macOS keys preferences, saved
+  window state and keychain access prompts on it.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Dispatcher</string>
+	<key>CFBundleName</key>
+	<string>Dispatcher</string>
+	<key>CFBundleExecutable</key>
+	<string>dispatcher-app</string>
+	<key>CFBundleIdentifier</key>
+	<string>rs.dispatche.Dispatcher</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@BUILD@</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © The Dispatcher Contributors. MIT OR Apache-2.0.</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<!-- GPUI's floor, the same as Zed's (10.15.7). Apple Silicon builds are
+	     11.0+ regardless. Keep in sync with MACOSX_DEPLOYMENT_TARGET in
+	     scripts/bundle-mac.sh and `depends_on macos:` in the cask. -->
+	<key>LSMinimumSystemVersion</key>
+	<string>@MIN_MACOS@</string>
+	<!-- Retina rendering; without it macOS scales a 1x backing store. -->
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- GPUI renders with Metal on whichever GPU is active; don't force the
+	     discrete GPU on dual-GPU Macs. -->
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>

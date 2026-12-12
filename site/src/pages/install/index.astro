@@ -1,0 +1,570 @@
+---
+// The install page. Browsers reach it at /install: the Worker in
+// worker/index.ts serves this page (built to /install/index.html) when the
+// request accepts text/html, and install.sh otherwise, so
+// `curl -fsSL https://dispatche.rs/install | sh` and this page share a URL.
+import '@fontsource-variable/geist';
+import '@fontsource-variable/geist-mono';
+import '../../styles/tokens.css';
+
+import Command from '../../components/Command.astro';
+import Logo from '../../components/Logo.astro';
+import status from '../../data/status.json';
+
+const GITHUB = 'https://github.com/keanuharrell/dispatcher';
+const RELEASES = `${GITHUB}/releases`;
+const LATEST = `${RELEASES}/latest`;
+const CURL = 'curl -fsSL https://dispatche.rs/install | sh';
+
+const title = 'Install Dispatcher';
+const description =
+  'Install the Dispatcher desktop app and the dispatch CLI on macOS and Linux: Homebrew, a signed DMG, or a one-line install script.';
+
+const githubIcon =
+  'M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3';
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="canonical" href={new URL('/install', Astro.site)} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={new URL('/install', Astro.site)} />
+    <meta name="theme-color" content="#0A0B0D" />
+    <meta name="color-scheme" content="dark" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="masthead">
+      <nav class="wrap nav" aria-label="Main">
+        <a href="/" class="brand" aria-label="dispatche.rs home"><Logo size={17} /></a>
+        <ul>
+          <li><a href="/install" aria-current="page">Install</a></li>
+          <li class="hide-sm"><a href="/introduction/">Docs</a></li>
+          <li class="hide-sm"><a href="/reference/cli/dispatch/">Reference</a></li>
+          <li>
+            <a href={GITHUB} class="icon-link" aria-label="GitHub">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d={githubIcon} fill="currentColor"></path></svg>
+            </a>
+          </li>
+          <li><a class="button small solid" href="/quickstart/">Quickstart</a></li>
+        </ul>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero wrap" aria-labelledby="headline">
+        <p class="kicker mono"><span class="dot" aria-hidden="true"></span>{status.releases}</p>
+        <h1 id="headline">Install Dispatcher</h1>
+        <p class="subline">
+          The desktop app for macOS and the <code>dispatch</code> CLI for macOS and Linux. One command installs the CLI:
+        </p>
+        <div class="hero-cmd">
+          <Command cmd={CURL} />
+        </div>
+        <p class="fine">
+          Downloads the latest release from GitHub, checks its SHA-256, and puts <code>dispatch</code> in
+          <code>~/.local/bin</code>. No sudo. <a class="text-link" href="/install.sh">Read the script</a>
+        </p>
+      </section>
+
+      <section class="wrap section" aria-labelledby="macos">
+        <div class="section-head">
+          <h2 id="macos">macOS</h2>
+          <p>
+            <code>Dispatcher.app</code> is universal (Apple silicon and Intel), signed and notarized, for macOS 10.15.7 or
+            later. It carries its own <code>dispatch</code>, so the app and the daemon it starts are always the same
+            version.
+          </p>
+        </div>
+        <div class="panels two">
+          <div class="panel">
+            <h3 class="slash mono">/homebrew</h3>
+            <Command label="App + CLI on your PATH" cmd="brew install --cask keanuharrell/tap/dispatcher" />
+            <Command label="CLI only" cmd="brew install keanuharrell/tap/dispatch" />
+            <p class="note">
+              Install one or the other: both provide <code>dispatch</code>. <code>brew upgrade</code> keeps them current.
+            </p>
+          </div>
+          <div class="panel">
+            <h3 class="slash mono">/dmg</h3>
+            <p class="lead">Prefer a download?</p>
+            <p class="note">
+              Get <code>Dispatcher-&lt;version&gt;-universal.dmg</code> from the latest release and drag the app to
+              Applications. To use its CLI from a terminal, link it onto your PATH:
+            </p>
+            <Command cmd="mkdir -p ~/.local/bin && ln -sf /Applications/Dispatcher.app/Contents/MacOS/dispatch ~/.local/bin/" />
+            <div class="actions">
+              <a class="button outline" href={LATEST}>Latest release</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="linux">
+        <div class="section-head">
+          <h2 id="linux">Linux</h2>
+          <p>
+            The CLI for x86_64 and aarch64, built against glibc 2.35 (Ubuntu 22.04, Debian 12, Fedora 36 and newer).
+            There's no Linux desktop app yet.
+          </p>
+        </div>
+        <div class="panels two">
+          <div class="panel">
+            <h3 class="slash mono">/script</h3>
+            <Command cmd={CURL} />
+            <p class="note">
+              Options go after <code>sh -s --</code>: <code>--version 0.2.0</code> pins a release,
+              <code>--dir DIR</code> installs elsewhere. The same works on macOS.
+            </p>
+            <Command label="Pinned, into ~/bin" cmd="curl -fsSL https://dispatche.rs/install | sh -s -- --version 0.2.0 --dir ~/bin" />
+          </div>
+          <div class="panel">
+            <h3 class="slash mono">/homebrew</h3>
+            <Command cmd="brew install keanuharrell/tap/dispatch" />
+            <p class="note">
+              Or download <code>dispatch-&lt;version&gt;-&lt;target&gt;.tar.gz</code> from the
+              <a class="text-link" href={LATEST}>latest release</a> and check it against <code>SHA256SUMS</code>.
+              Alpine (musl), other architectures and Windows: <a class="text-link" href={`${GITHUB}#quickstart`}>build
+              from source</a>; under WSL2, the Linux instructions apply.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="agents">
+        <div class="section-head">
+          <h2 id="agents">Use it from your coding agent</h2>
+          <p>
+            Every action is an MCP tool. Writes and network sends wait for your approval, and secrets never leave the
+            keychain.
+          </p>
+        </div>
+        <div class="panels two">
+          <div class="panel">
+            <h3 class="slash mono">/mcp</h3>
+            <Command label="Print the config for your client" cmd="dispatch mcp config --client claude-code" />
+            <p class="note">
+              Paste the snippet into your client's MCP settings. <a class="text-link" href="/guides/cli-and-daemon/">CLI
+              and daemon guide</a>
+            </p>
+          </div>
+          <div class="panel">
+            <h3 class="slash mono">/shell</h3>
+            <Command label="A compact guide for agents with a shell" cmd="dispatch help agents" />
+            <p class="note">Agents that run commands can use <code>dispatch</code> directly; this prints how.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap section" aria-labelledby="verify">
+        <div class="section-head">
+          <h2 id="verify">Verify and uninstall</h2>
+          <p>
+            Release assets come with <code>.sha256</code> files and a <code>SHA256SUMS</code> list. The install script
+            checks them for you.
+          </p>
+        </div>
+        <div class="panels two">
+          <div class="panel">
+            <h3 class="slash mono">/verify</h3>
+            <Command cmd="dispatch --version" />
+            <Command label="Downloaded by hand" cmd="shasum -a 256 -c SHA256SUMS --ignore-missing" />
+            <Command label="The app (macOS)" cmd="spctl --assess --type execute -vv /Applications/Dispatcher.app" />
+          </div>
+          <div class="panel">
+            <h3 class="slash mono">/uninstall</h3>
+            <Command label="Homebrew (--zap also removes settings)" cmd="brew uninstall --zap --cask dispatcher" />
+            <Command label="Install script" cmd="dispatch daemon stop; rm ~/.local/bin/dispatch" />
+            <p class="note">
+              Settings live in <code>~/Library/Application Support/dispatcher</code> on macOS and
+              <code>~/.config/dispatcher</code> on Linux. Secrets are in the OS keychain under services named
+              <code>dispatcher:*</code>. Your workspaces are your own folders and stay where they are.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrap status" aria-labelledby="next">
+        <h2 id="next" class="sr-only">Next</h2>
+        <p>
+          <span class="dot" aria-hidden="true"></span>
+          <span>
+            Installed? Create a workspace and send your first request in the
+            <a class="text-link" href="/quickstart/">quickstart</a>.
+          </span>
+        </p>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap footer-inner">
+        <Logo size={15} />
+        <ul class="mono">
+          <li><a href="/install">Install</a></li>
+          <li><a href="/introduction/">Docs</a></li>
+          <li><a href="/reference/cli/dispatch/">Reference</a></li>
+          <li><a href={GITHUB}>GitHub</a></li>
+          <li><a href={`${GITHUB}/blob/main/CHANGELOG.md`}>Changelog</a></li>
+        </ul>
+        <p class="mono license">Apache-2.0 or MIT</p>
+      </div>
+    </footer>
+  </body>
+</html>
+
+<style is:global>
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+  html {
+    background: var(--dr-page);
+    color: var(--dr-text);
+    color-scheme: dark;
+    font-family: var(--dr-font);
+    font-size: 100%;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    margin: 0;
+  }
+  a {
+    color: inherit;
+  }
+  :focus-visible {
+    outline: var(--dr-focus);
+    outline-offset: var(--dr-focus-offset);
+  }
+  code,
+  .mono {
+    font-family: var(--dr-font-mono);
+  }
+  p code {
+    font-size: 0.88em;
+    padding: 0.08em 0.35em;
+    border: 1px solid var(--dr-hairline);
+    border-radius: 4px;
+    background: var(--dr-panel);
+  }
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+</style>
+
+<style>
+  /* Shared with the landing page (src/pages/index.astro). */
+  .wrap {
+    width: min(var(--dr-max), 100% - 3rem);
+    margin-inline: auto;
+  }
+  @media (max-width: 40rem) {
+    .wrap {
+      width: calc(100% - 2.5rem);
+    }
+  }
+  .skip {
+    position: absolute;
+    left: 1rem;
+    top: -3rem;
+    background: var(--dr-text);
+    color: var(--dr-page);
+    padding: 0.5rem 0.75rem;
+    z-index: 10;
+  }
+  .skip:focus {
+    top: 0.75rem;
+  }
+  .masthead {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: color-mix(in srgb, var(--dr-page) 82%, transparent);
+    backdrop-filter: blur(12px);
+    border-block-end: 1px solid var(--dr-hairline);
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    height: 3.5rem;
+  }
+  .brand {
+    color: var(--dr-text);
+    text-decoration: none;
+    display: flex;
+  }
+  .nav ul {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-size: 0.875rem;
+  }
+  .nav ul a:not(.button) {
+    color: var(--dr-muted);
+    text-decoration: none;
+  }
+  .nav ul a[aria-current='page'] {
+    color: var(--dr-text);
+  }
+  .nav ul a:not(.button):hover {
+    color: var(--dr-text);
+  }
+  .icon-link {
+    display: flex;
+  }
+  @media (max-width: 30rem) {
+    .hide-sm {
+      display: none;
+    }
+    .nav ul {
+      gap: 1rem;
+    }
+  }
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 2.75rem;
+    padding: 0 1.25rem;
+    border-radius: var(--dr-radius-sm);
+    font-size: 0.9375rem;
+    font-weight: 500;
+    text-decoration: none;
+    border: 1px solid transparent;
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease;
+  }
+  .button.small {
+    height: 2rem;
+    padding: 0 0.85rem;
+    font-size: 0.875rem;
+  }
+  .button.solid {
+    background: var(--dr-text);
+    color: var(--dr-page);
+  }
+  .button.solid:hover {
+    background: #c9ccd1;
+  }
+  .button.outline {
+    border-color: var(--dr-hairline-strong);
+    color: var(--dr-text);
+  }
+  .button.outline:hover {
+    border-color: var(--dr-muted);
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 1.5rem;
+  }
+
+  /* Hero: smaller than the landing page's, the command is the point. */
+  .hero {
+    padding-block: clamp(3.5rem, 9vw, 7rem) clamp(3rem, 6vw, 5rem);
+  }
+  .kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0 0 2rem;
+    font-size: 0.8125rem;
+    color: var(--dr-muted);
+  }
+  .dot {
+    display: inline-block;
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    background: var(--dr-signal);
+    box-shadow: 0 0 0 3px rgb(242 183 5 / 0.15);
+    flex: none;
+  }
+  h1 {
+    margin: 0 0 1.5rem;
+    font-size: clamp(2.6rem, 6vw, 4.5rem);
+    font-weight: var(--dr-display-weight);
+    letter-spacing: var(--dr-display-tracking);
+    line-height: 1;
+  }
+  .subline {
+    max-width: 36rem;
+    margin: 0 0 1.5rem;
+    font-size: clamp(1.05rem, 1.5vw, 1.2rem);
+    color: var(--dr-muted);
+  }
+  .hero-cmd {
+    max-width: 40rem;
+  }
+  .hero-cmd :global(.line) {
+    padding-block: 0.9rem;
+  }
+  .hero-cmd :global(code) {
+    font-size: 0.95rem;
+  }
+  .fine {
+    max-width: 40rem;
+    margin: 1rem 0 0;
+    font-size: 0.875rem;
+    color: var(--dr-muted);
+  }
+
+  /* Sections and panels */
+  .section {
+    padding-block: clamp(3rem, 6vw, 4.5rem);
+    border-block-start: 1px solid var(--dr-hairline);
+  }
+  .section-head {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 2rem;
+    align-items: end;
+    margin-block-end: 2rem;
+  }
+  .section-head h2 {
+    margin: 0;
+    font-size: clamp(1.9rem, 3.6vw, 3rem);
+    font-weight: var(--dr-display-weight);
+    letter-spacing: -0.035em;
+    line-height: 1.05;
+  }
+  .section-head p {
+    margin: 0;
+    color: var(--dr-muted);
+    max-width: 34rem;
+  }
+  .text-link {
+    color: var(--dr-text);
+    text-decoration-color: var(--dr-hairline-strong);
+    text-underline-offset: 0.2em;
+  }
+  .text-link:hover {
+    text-decoration-color: var(--dr-signal);
+  }
+  .panels {
+    display: grid;
+    border: 1px solid var(--dr-hairline);
+    border-radius: var(--dr-radius-sm);
+    overflow: hidden;
+  }
+  .panels.two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .panel {
+    padding: clamp(1.5rem, 3vw, 2.25rem);
+    min-width: 0;
+  }
+  .panel + .panel {
+    border-inline-start: 1px solid var(--dr-hairline);
+  }
+  .slash {
+    margin: 0 0 1.25rem;
+    font-size: 0.8125rem;
+    font-weight: 400;
+    color: var(--dr-muted);
+  }
+  .lead {
+    margin: 0 0 0.75rem;
+    font-size: 1.25rem;
+    line-height: 1.35;
+    letter-spacing: -0.015em;
+  }
+  .note {
+    margin: 1rem 0;
+    font-size: 0.9rem;
+    color: var(--dr-muted);
+  }
+  .note:last-child {
+    margin-bottom: 0;
+  }
+  @media (max-width: 56rem) {
+    .section-head {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1rem;
+    }
+    .panels.two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .panel + .panel {
+      border-inline-start: 0;
+      border-block-start: 1px solid var(--dr-hairline);
+    }
+  }
+
+  .status {
+    padding-block: 2.5rem 4rem;
+    border-block-start: 1px solid var(--dr-hairline);
+  }
+  .status p {
+    display: flex;
+    gap: 0.85rem;
+    align-items: baseline;
+    margin: 0;
+    color: var(--dr-muted);
+  }
+
+  .footer {
+    border-block-start: 1px solid var(--dr-hairline);
+    padding-block: 2rem 2.5rem;
+  }
+  .footer-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem 2.5rem;
+  }
+  .footer ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.5rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    font-size: 0.8125rem;
+  }
+  .footer a {
+    color: var(--dr-muted);
+    text-decoration: none;
+  }
+  .footer a:hover {
+    color: var(--dr-text);
+  }
+  .license {
+    margin: 0 0 0 auto;
+    font-size: 0.8125rem;
+    color: var(--dr-muted);
+  }
+  @media (max-width: 40rem) {
+    .license {
+      margin-inline-start: 0;
+    }
+  }
+</style>

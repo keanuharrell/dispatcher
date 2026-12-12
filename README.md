@@ -11,14 +11,47 @@ the app, the `dispatch` CLI and (soon) agents over MCP all call the same way.
 > **Status:** Milestones 1–3 are done: workspace format, action registry, direct
 > HTTP sending, the `dispatch` CLI, a background daemon, the desktop app, the
 > built-in agent and MCP, cURL/HAR import and the browser extension.
-> It's early and nothing is stable yet. There are no binary releases; build
-> from source.
+> It's early and nothing is stable yet.
 
 ![The Dispatcher desktop app showing the Acme API workspace](docs/screenshot.png)
 
+## Install
+
+**The CLI** (macOS and Linux, x86_64 and arm64), into `~/.local/bin`:
+
+```sh
+curl -fsSL https://dispatche.rs/install | sh
+```
+
+The script verifies the download's SHA-256 and never uses sudo; pass
+`sh -s -- --version X --dir DIR` to pin a release or install elsewhere. Every
+option is on [dispatche.rs/install](https://dispatche.rs/install).
+
+**macOS, the app and the CLI** (Dispatcher.app, with `dispatch` on your PATH):
+
+```sh
+brew install --cask keanuharrell/tap/dispatcher
+```
+
+**The CLI with Homebrew** (macOS and Linux):
+
+```sh
+brew install keanuharrell/tap/dispatch
+```
+
+**Without Homebrew:** download `Dispatcher-<version>-universal.dmg` (signed and
+notarized; macOS 10.15.7 or later) or a `dispatch-<version>-<target>.tar.gz`
+from [GitHub Releases](https://github.com/keanuharrell/dispatcher/releases)
+and check it against `SHA256SUMS`. The app runs the `dispatch` inside its
+bundle; to use it from a terminal, link
+`/Applications/Dispatcher.app/Contents/MacOS/dispatch` onto your PATH.
+
+The cask and the formula both provide `dispatch`, so install one or the
+other. Releasing is described in [docs/releasing.md](docs/releasing.md).
+
 ## Quickstart
 
-**Install from source.** You need [rustup](https://rustup.rs); the toolchain is
+**Install from source** (or use a release, above). You need [rustup](https://rustup.rs); the toolchain is
 pinned in `rust-toolchain.toml` (Rust 1.100.0) and installed automatically.
 You also need cmake, which builds BoringSSL for the impersonated send mode
 (`brew install cmake` on macOS; build with `--no-default-features` to leave

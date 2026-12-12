@@ -12,6 +12,7 @@
     "build": "pnpm gen && astro build",
     "preview": "astro preview",
     "typecheck": "pnpm gen && astro check && tsc --noEmit",
+    "test": "node --test \"worker/**/*.test.ts\"",
     "deploy": "wrangler deploy"
   },
   "dependencies": {

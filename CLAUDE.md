@@ -33,6 +33,7 @@ cargo run -p dispatcher-cli -- browser status|install     # browser bridge (also
 cargo run -p dispatcher-cli -- completions zsh|bash|fish   # also: open [WORKSPACE] (desktop app), setup (guided first run)
 cargo run -p dispatcher-app                                # desktop app (uses or starts the daemon)
 DISPATCHER_NO_DAEMON=1 cargo run -p dispatcher-app         # ... embedded host, interactive approvals
+scripts/bundle-mac.sh --native-only                        # Dispatcher.app + DMG in target/bundle (ad-hoc signed; docs/releasing.md)
 ./scripts/docs-export.sh                                   # regenerate site/generated/ (CI fails if stale)
 cd site && pnpm install && pnpm dev                        # website (dispatche.rs) at localhost:4321
 cd site && pnpm typecheck && pnpm build                    # site checks; run before committing site changes
@@ -101,6 +102,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 crates/dispatcher-{core,http,host,protocol,daemon,mcp,agent,browser,cli,app}/
 extension/                 Chrome MV3 extension (TypeScript)
 tests/fixtures/            shared fixture workspaces
+scripts/, packaging/       macOS bundle, CLI tarballs, Homebrew cask and formula templates
 site/                      dispatche.rs (Astro + Starlight); reference pages generated from site/generated/
 scripts/docs-export.sh     dispatch docs export into site/generated/
 ARCHITECTURE.md            decisions and reasons

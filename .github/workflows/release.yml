@@ -1,0 +1,342 @@
+name: Release
+
+# Builds and publishes a release (docs/releasing.md):
+# - macOS: Dispatcher.app in a signed, notarized universal DMG, plus
+#   `dispatch` tarballs for both architectures (scripts/bundle-mac.sh).
+# - Linux: `dispatch` tarballs for x86_64 and aarch64 (gnu).
+# - A GitHub Release with every asset and SHA256SUMS.
+# - The Homebrew cask and formula in keanuharrell/homebrew-tap.
+#
+# Publishing rules:
+# - vX.Y.Z, signed: a published release, and the tap is updated.
+# - vX.Y.Z-suffix (rc, beta...): a published prerelease; the tap is not updated.
+# - No signing secrets: the build is ad-hoc signed, the release stays a draft
+#   with a warning, and the tap is not updated (Gatekeeper blocks the app).
+# - workflow_dispatch with dry_run (the default): build everything, upload
+#   the artifacts to the run, publish nothing.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build only; don't create a release or touch the tap
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the tag against the workspace version
+        id: v
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          version="$(awk '
+            /^\[workspace\.package\]/ { in_pkg = 1; next }
+            /^\[/ { in_pkg = 0 }
+            in_pkg && $1 == "version" { gsub(/"/, "", $3); print $3; exit }
+          ' Cargo.toml)"
+          if [ -z "$version" ]; then
+            echo "::error::no version in [workspace.package] of Cargo.toml"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag="$GITHUB_REF_NAME"
+            if [ "$tag" != "v$version" ]; then
+              echo "::error::tag $tag does not match the workspace version $version (expected v$version)"
+              exit 1
+            fi
+          else
+            tag="v$version"
+          fi
+          case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+          # A manual run publishes only with dry_run off, and only from a tag.
+          if [ "$DRY_RUN" = true ]; then
+            publish=false
+          elif [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "::error::publishing needs a v* tag; run on a tag or keep dry_run on"
+            exit 1
+          else
+            publish=true
+          fi
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+            echo "publish=$publish"
+          } >>"$GITHUB_OUTPUT"
+          echo "Dispatcher $version ($tag), prerelease=$prerelease, publish=$publish" >>"$GITHUB_STEP_SUMMARY"
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Check build tools
+        run: cmake --version
+      - name: Import the signing certificate
+        id: signing
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE_P12" ]; then
+            echo "::warning::No APPLE_CERTIFICATE_P12 secret: building an AD-HOC SIGNED, NOT NOTARIZED app. Gatekeeper blocks it after a download."
+            echo "signed=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password="$(openssl rand -base64 32)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE_P12" | base64 --decode >"$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
+            -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # Let codesign use the key without a UI prompt.
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain" >/dev/null
+          # Put it on the search list, ahead of the login keychain.
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$APPLE_SIGNING_IDENTITY"
+          if [ -z "$identity" ]; then
+            identity="$(security find-identity -v -p codesigning "$keychain" \
+              | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)"
+          fi
+          if [ -z "$identity" ]; then
+            echo "::error::no Developer ID Application identity in APPLE_CERTIFICATE_P12"
+            exit 1
+          fi
+          echo "APPLE_SIGNING_IDENTITY=$identity" >>"$GITHUB_ENV"
+          echo "KEYCHAIN_PATH=$keychain" >>"$GITHUB_ENV"
+          if [ -n "$APPLE_API_KEY_P8" ]; then
+            key="$RUNNER_TEMP/AuthKey.p8"
+            printf '%s\n' "$APPLE_API_KEY_P8" >"$key"
+            echo "APPLE_API_KEY_PATH=$key" >>"$GITHUB_ENV"
+          fi
+          echo "signed=true" >>"$GITHUB_OUTPUT"
+      - name: Build, sign and notarize
+        env:
+          # The API key (APPLE_API_KEY_PATH, set above) is preferred; the
+          # Apple ID trio is the fallback. Either is optional.
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ "${{ steps.signing.outputs.signed }}" = true ] \
+            && [ -z "$APPLE_API_KEY_ID" ] && [ -z "$APPLE_ID" ]; then
+            echo "::warning::Signed but no notarization secrets: the DMG is not notarized."
+          fi
+          scripts/bundle-mac.sh
+      - name: Check the bundle
+        run: |
+          codesign --verify --deep --strict --verbose=2 target/bundle/Dispatcher.app
+          lipo -archs target/bundle/Dispatcher.app/Contents/MacOS/dispatcher-app
+          target/bundle/Dispatcher.app/Contents/MacOS/dispatch --version
+          if [ "${{ steps.signing.outputs.signed }}" = true ]; then
+            spctl --assess --type execute --verbose=2 target/bundle/Dispatcher.app || \
+              echo "::warning::spctl rejected the app (not notarized?)"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            target/bundle/*.dmg
+            target/bundle/*.tar.gz
+            target/bundle/*.sha256
+          if-no-files-found: error
+      - name: Delete the signing keychain
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ]; then security delete-keychain "$KEYCHAIN_PATH" || true; fi
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+
+  linux:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 (glibc 2.35) rather than 24.04, so the binaries run on
+          # older distributions too.
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      # cmake and libclang for BoringSSL (the `impersonate` feature). The CLI
+      # doesn't link GPUI, so none of its packages are needed.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake clang libclang-dev
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: |
+          # The arm runner image may not ship rustup.
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build dispatch
+        run: cargo build --release --locked -p dispatcher-cli
+      - name: Package
+        run: |
+          target/release/dispatch --version
+          scripts/package-cli.sh "${{ needs.version.outputs.version }}" "${{ matrix.target }}" \
+            target/release/dispatch dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [version, macos, linux]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          cat ./*.sha256 | sort -k 2 >SHA256SUMS
+          sha256sum --check SHA256SUMS
+          cat SHA256SUMS
+      - name: Release notes
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          SIGNED: ${{ needs.macos.outputs.signed }}
+        run: |
+          # The CHANGELOG.md section headed "## [VERSION]", if there is one.
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md >notes.md
+          if [ ! -s notes.md ]; then
+            echo "See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/v$VERSION/CHANGELOG.md)." >notes.md
+          fi
+          {
+            echo
+            echo "## Install"
+            echo
+            echo '```sh'
+            echo "brew install --cask keanuharrell/tap/dispatcher   # Dispatcher.app and the dispatch CLI"
+            echo "brew install keanuharrell/tap/dispatch            # the CLI only (macOS, Linux)"
+            echo '```'
+            echo
+            echo "Or download \`Dispatcher-$VERSION-universal.dmg\` below. Checksums are in \`SHA256SUMS\`."
+          } >>notes.md
+          if [ "$SIGNED" != true ]; then
+            printf '> [!WARNING]\n> This build is ad-hoc signed and not notarized: macOS blocks the app after a download.\n\n' \
+              | cat - notes.md >notes.tmp && mv notes.tmp notes.md
+          fi
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+          SIGNED: ${{ needs.macos.outputs.signed }}
+        run: |
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          if [ "$SIGNED" != true ]; then flags+=(--draft); fi
+          gh release create "$TAG" dist/*.dmg dist/*.tar.gz dist/SHA256SUMS \
+            --verify-tag --title "Dispatcher $VERSION" --notes-file notes.md "${flags[@]}"
+
+  tap:
+    needs: [version, macos, release]
+    if: >-
+      needs.version.outputs.publish == 'true' &&
+      needs.version.outputs.prerelease == 'false' &&
+      needs.macos.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for the tap token
+        id: token
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::notice::No HOMEBREW_TAP_TOKEN secret: skipping the Homebrew tap update."
+            echo "present=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
+      - uses: actions/checkout@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          repository: keanuharrell/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap
+      - uses: actions/download-artifact@v4
+        if: steps.token.outputs.present == 'true'
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Render and push the cask and formula
+        if: steps.token.outputs.present == 'true'
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          packaging/homebrew/render.sh "$VERSION" dist tap
+          cd tap
+          if [ -z "$(git status --porcelain -- Casks Formula)" ]; then
+            echo "The tap already has $VERSION."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/dispatcher.rb Formula/dispatch.rb
+          git commit -m "dispatcher, dispatch $VERSION"
+          git push

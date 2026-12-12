@@ -99,6 +99,9 @@ jobs:
       - name: Typecheck
         working-directory: site
         run: pnpm typecheck
+      - name: Test the Worker
+        working-directory: site
+        run: pnpm test
       - name: Build
         working-directory: site
         run: pnpm build

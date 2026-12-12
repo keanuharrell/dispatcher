@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for both binaries in Dispatcher.app (dispatcher-app and
+  dispatch), signed with the hardened runtime (`codesign -o runtime`), which
+  notarization requires. Not sandboxed: Dispatcher reads workspaces anywhere
+  on disk, listens on a Unix socket, spawns `dispatch daemon` and Chrome, and
+  writes browser native-messaging manifests.
+
+  Deliberately empty. Each exception we considered and left out:
+  - com.apple.security.cs.allow-jit / allow-unsigned-executable-memory: no
+    JIT in our process. GPUI's runtime_shaders compiles Metal source through
+    the Metal framework, whose compiler runs out of process; that needs no
+    entitlement.
+  - com.apple.security.cs.disable-library-validation: we load only system
+    frameworks; every Rust dependency (BoringSSL included) is linked in.
+  - com.apple.security.network.client / server: sandbox-only entitlements,
+    meaningless without com.apple.security.app-sandbox.
+  - keychain-access-groups: the keyring store uses the login keychain, which
+    needs no entitlement.
+  - com.apple.security.automation.apple-events: Chrome is launched as a
+    process (CDP), never scripted with Apple Events.
+  Add one only with a comment saying which feature needs it.
+-->
+<plist version="1.0">
+<dict>
+</dict>
+</plist>

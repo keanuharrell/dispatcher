@@ -8,3 +8,10 @@
 /schema/*
   Cache-Control: public, max-age=300
   Access-Control-Allow-Origin: *
+
+# The install script (curl -fsSL https://dispatche.rs/install | sh): readable
+# in a browser, and picked up within minutes after a change. /install itself
+# is negotiated by worker/index.ts.
+/install.sh
+  Content-Type: text/plain; charset=utf-8
+  Cache-Control: public, max-age=300
