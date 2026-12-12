@@ -320,12 +320,20 @@
     "title": "Change Agent Settings"
   },
   {
-    "description": "Where each provider's credential would come from for the built-in agent (keychain, environment, `ant auth login`, or none), checked in the process that runs the agent. Never includes the value.",
+    "description": "Where each provider's credential would come from for the built-in agent (keychain, environment, `ant auth login`, or none), checked in the process that runs the agent. Presence only: no key is read, and `ant` is only asked with check_ant. Never includes a value.",
     "id": "agent.credential_status",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
-      "title": "EmptyInput",
+      "description": "Input of `agent.credential_status`.",
+      "properties": {
+        "check_ant": {
+          "default": false,
+          "description": "Also run `ant auth print-credentials` to confirm an `ant auth login`\nworks (it may take a few seconds). Default: only look for `ant` on\nPATH.",
+          "type": "boolean"
+        }
+      },
+      "title": "CredentialStatusInput",
       "type": "object"
     },
     "long_running": false,
@@ -416,6 +424,11 @@
                     "type": "string"
                   }
                 ]
+              },
+              "verified": {
+                "default": false,
+                "description": "For `ant_cli`: whether `ant` was asked for a token (`check_ant`);\notherwise it was only found on PATH.",
+                "type": "boolean"
               }
             },
             "required": [
@@ -423,6 +436,7 @@
               "model",
               "configured",
               "source",
+              "verified",
               "env_var",
               "secret",
               "ready"
@@ -3207,6 +3221,13 @@
               "description": "The published extension's id (always allowed).",
               "type": "string"
             },
+            "install_problem": {
+              "description": "Why installing from here is refused (the app runs from its disk\nimage or a translocated copy).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "supported": {
               "description": "This platform has per-user manifest directories (macOS, Linux).",
               "type": "boolean"
@@ -3343,6 +3364,13 @@
         "extension_id": {
           "description": "The published extension's id (always allowed).",
           "type": "string"
+        },
+        "install_problem": {
+          "description": "Why installing from here is refused (the app runs from its disk\nimage or a translocated copy).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "supported": {
           "description": "This platform has per-user manifest directories (macOS, Linux).",
@@ -3487,6 +3515,13 @@
             "extension_id": {
               "description": "The published extension's id (always allowed).",
               "type": "string"
+            },
+            "install_problem": {
+              "description": "Why installing from here is refused (the app runs from its disk\nimage or a translocated copy).",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "supported": {
               "description": "This platform has per-user manifest directories (macOS, Linux).",
