@@ -122,6 +122,7 @@ Or save a request while sending it: `dispatch get :3000/users --save users/list-
 dispatch run users/list-users                                  # one request, by id (default env: dev)
 dispatch run users --var base_url=http://localhost:8080        # a folder, in path order, overriding a variable
 dispatch run . --env dev --output json --fail-on-status 500    # everything; JSON for CI
+dispatch run users --watch                                     # re-run on every change (uses the daemon)
 ```
 
 ```

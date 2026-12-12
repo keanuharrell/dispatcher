@@ -250,3 +250,150 @@ fn test_secret_daemon_has_the_full_daemon_host() {
         "approvals need the interactive broker: {status:?}"
     );
 }
+
+/// Kills a spawned `dispatch` on drop, so a failing test leaves nothing
+/// running.
+struct ChildGuard(std::process::Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// `run --watch` starts the daemon, runs once, re-runs after a request file
+/// changes on disk, and exits on Ctrl-C with the last run's code.
+#[test]
+fn run_watch_reruns_on_change_and_exits_with_the_last_code() {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use assert_cmd::cargo::CommandCargoExt;
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let sb = Sandbox::new();
+    let ws = sb.dir.path().join("ws");
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic"),
+        &ws,
+    );
+    let home = sb.dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = runtime.block_on(MockServer::start());
+    runtime.block_on(async {
+        Mock::given(path("/health"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        Mock::given(path("/broken"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+    });
+
+    let mut cmd = std::process::Command::cargo_bin("dispatch").unwrap();
+    cmd.env_remove("DISPATCHER_SOCKET")
+        .env_remove("RUST_LOG")
+        .env("DISPATCHER_MCP_CONFIG", sb.dir.path().join("mcp.toml"))
+        .env("DISPATCHER_SECRETS", "env")
+        .env("HOME", &home)
+        .env("NO_COLOR", "1")
+        .args(["run", "health", "--watch", "--var"])
+        .arg(format!("base_url={}", server.uri()))
+        .arg("--workspace")
+        .arg(&ws)
+        .arg("--socket")
+        .arg(&sb.socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = ChildGuard(cmd.spawn().unwrap());
+    let output = Arc::new(Mutex::new(String::new()));
+    let reader = {
+        let output = Arc::clone(&output);
+        let mut stdout = child.0.stdout.take().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stdout.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                output
+                    .lock()
+                    .unwrap()
+                    .push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        })
+    };
+    let wait_for = |needle: &str, timeout: Duration| {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if output.lock().unwrap().contains(needle) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    };
+
+    assert!(
+        wait_for("✓ 200 GET", Duration::from_secs(30)),
+        "first run: {}",
+        output.lock().unwrap()
+    );
+    // Edit until the daemon's watcher (set up as the workspace opens) sees it.
+    let file = ws.join("requests/health.toml");
+    let mut rerun = false;
+    for attempt in 0..10 {
+        std::fs::write(
+            &file,
+            format!(
+                "name = \"Health\"\nmethod = \"GET\"\nurl = \"{{{{base_url}}}}/broken?n={attempt}\"\n"
+            ),
+        )
+        .unwrap();
+        if wait_for("✗ 500 GET", Duration::from_secs(3)) {
+            rerun = true;
+            break;
+        }
+    }
+    let text = output.lock().unwrap().clone();
+    assert!(rerun, "no re-run after the edit: {text}");
+    assert!(text.contains("── changed: health ──"), "{text}");
+
+    let interrupted = std::process::Command::new("kill")
+        .args(["-INT", &child.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(interrupted.success());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "Ctrl-C didn't stop the watch");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    reader.join().unwrap();
+    let mut stderr = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    // The last run got a 500: exit 1.
+    assert_eq!(status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("watching for changes"), "{stderr}");
+    assert!(sb.lock_pid().is_some(), "--watch should start the daemon");
+}
