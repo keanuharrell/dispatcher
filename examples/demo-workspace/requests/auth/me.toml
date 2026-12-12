@@ -5,3 +5,9 @@ url = "{{base_url}}/me"
 [[headers]]
 name = "Authorization"
 value = "Bearer {{token}}"
+
+[expect]
+status = 200
+
+[expect.json]
+"$.email" = "demo@dispatche.rs"

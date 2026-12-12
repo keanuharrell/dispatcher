@@ -483,3 +483,29 @@ fn agents_cancel_only_their_own_jobs_and_detached_asks_explain_themselves() {
     }
     assert_eq!(sb.requests_to("/slow"), 1);
 }
+
+#[test]
+fn an_agent_run_carries_a_captured_secret_without_seeing_it_or_waiting() {
+    let sb = Sandbox::new("");
+    std::fs::write(
+        sb.ws().join("requests/health.toml"),
+        "name = \"Health\"\nmethod = \"GET\"\nurl = \"{{base_url}}/health\"\n\n\
+         [expect]\nstatus = 200\n\n[capture]\nsession_token = \"body\"\n",
+    )
+    .unwrap();
+    sb.start_daemon();
+    let started = Instant::now();
+    let out = sb
+        .agent(&["run", "health", "--output", "json"])
+        .assert()
+        .success();
+    // `capture.clear` at the end of the run never waits for an approval.
+    assert!(started.elapsed() < Duration::from_secs(20));
+    let (text, err) = (stdout(&out), stderr(&out));
+    assert!(!err.contains("waiting"), "{err}");
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        doc["results"][0]["captures"],
+        serde_json::json!([{ "name": "session_token", "secret": true }])
+    );
+}

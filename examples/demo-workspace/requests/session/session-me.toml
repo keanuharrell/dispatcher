@@ -5,3 +5,9 @@ url = "{{base_url}}/session/me"
 [[headers]]
 name = "Cookie"
 value = "demo_session={{session}}"
+
+[expect]
+status = 200
+
+[expect.json]
+"$.authenticated_by" = "cookie"

@@ -525,7 +525,25 @@ impl Workspace {
         let path = id.to_workspace_path();
         let existing = self.read_optional(&path)?;
         self.check_revision(id, existing.as_deref(), expected)?;
-        let content = render(existing.as_deref(), request, "request")?;
+        let content = toml_merge::render_styled(
+            existing.as_deref(),
+            request,
+            &toml_merge::KnownKeys::of::<Request>(),
+            &[
+                toml_merge::InlineEntries {
+                    path: "expect.json",
+                    order: request.expect.json.keys().map(String::as_str).collect(),
+                },
+                toml_merge::InlineEntries {
+                    path: "capture",
+                    order: request.capture.keys().map(String::as_str).collect(),
+                },
+            ],
+        )
+        .map_err(|e| WorkspaceError::Serialize {
+            what: "request".to_owned(),
+            message: e.to_string(),
+        })?;
         self.store.write_atomic(&path, &content)?;
         let revision = Revision::of(&content);
         self.diagnostics.retain(|d| d.path != path);

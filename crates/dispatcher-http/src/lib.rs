@@ -13,10 +13,13 @@
 //! `request.send` then picks the transport from the [`Transports`] service
 //! by mode.
 
+mod diagnose;
 mod direct;
 mod engine;
 #[cfg(feature = "impersonate")]
 mod impersonate;
+mod network;
+mod tls;
 mod trace;
 
 use std::sync::Arc;

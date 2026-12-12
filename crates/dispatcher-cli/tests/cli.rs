@@ -479,20 +479,32 @@ fn init_example_creates_the_demo_workspace() {
         .stdout(predicate::str::contains("users/list-users"))
         .stdout(predicate::str::contains("auth/log-in"));
 
-    // The requests send: the bearer token comes from the manifest's vars.
+    // No token in the manifest: auth/log-in captures it, auth/me uses it.
+    assert!(!manifest.contains("token ="), "{manifest}");
+    env.mock(
+        Mock::given(method("POST"))
+            .and(path("/auth/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                r#"{"token":"demo-T0ken-value-123","token_type":"Bearer","user":{"email":"demo@dispatche.rs"}}"#,
+                "application/json",
+            )),
+    );
     env.mock(
         Mock::given(method("GET"))
             .and(path("/me"))
-            .and(header(
-                "authorization",
-                format!("Bearer {}", demo_token(&manifest)).as_str(),
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_string("{}")),
+            .and(header("authorization", "Bearer demo-T0ken-value-123"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(r#"{"email":"demo@dispatche.rs"}"#, "application/json"),
+            ),
     );
-    let mut cmd = env.dispatch(&["run", "auth/me", "--var"]);
+    let mut cmd = env.dispatch(&["run", "auth", "--var"]);
     cmd.arg(format!("base_url={}", env.server.uri()))
         .current_dir(&root);
-    cmd.assert().success();
+    let out = cmd.assert().success();
+    let text = stdout(&out);
+    assert!(text.contains("captured token"), "{text}");
+    assert!(!text.contains("demo-T0ken-value-123"), "{text}");
 
     // Into a named directory, with another name; a second time is exit 2.
     let mut cmd = env.dispatch(&["init", "--example", "other", "--name", "Mine"]);
@@ -505,15 +517,6 @@ fn init_example_creates_the_demo_workspace() {
     cmd.assert()
         .code(2)
         .stderr(predicate::str::contains("already a Dispatcher workspace"));
-}
-
-/// The `token` variable of a manifest.
-fn demo_token(manifest: &str) -> String {
-    let line = manifest
-        .lines()
-        .find(|l| l.starts_with("token = "))
-        .unwrap();
-    line["token = ".len()..].trim_matches('"').to_owned()
 }
 
 #[test]
@@ -627,5 +630,185 @@ fn run_browser_cookies_need_cookie_consent() {
     assert!(
         text.contains("dispatch browser cookies allow 127.0.0.1"),
         "{text}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// [expect] and [capture]
+
+const JWT: &str = "jwt-S3cret-value-123";
+
+/// `flow/`: a login that captures a token (and a plain id), then a request
+/// that uses both, ordered by folder.toml (`b-login` before `a-me`).
+fn flow(env: &Env, me_expect: &str) {
+    let dir = env.ws().join("requests/flow");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("folder.toml"), "order = [\"b-login\", \"a-me\"]\n").unwrap();
+    std::fs::write(
+        dir.join("b-login.toml"),
+        r#"name = "Log in"
+method = "POST"
+url = "{{base_url}}/login"
+
+[expect]
+status = 201
+json = { "$.token" = { type = "string" } }
+
+[capture]
+token = "$.token"
+user_id = "$.id"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("a-me.toml"),
+        format!(
+            r#"name = "Me"
+method = "GET"
+url = "{{{{base_url}}}}/users/{{{{user_id}}}}"
+
+[[headers]]
+name = "Authorization"
+value = "Bearer {{{{token}}}}"
+
+[expect]
+{me_expect}
+"#
+        ),
+    )
+    .unwrap();
+    env.mock(
+        Mock::given(method("POST"))
+            .and(path("/login"))
+            .respond_with(ResponseTemplate::new(201).set_body_raw(
+                format!("{{\"token\":\"{JWT}\",\"id\":5}}"),
+                "application/json",
+            )),
+    );
+    env.mock(
+        Mock::given(method("GET"))
+            .and(path("/users/5"))
+            .and(header("authorization", format!("Bearer {JWT}").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(
+                format!("{{\"name\":\"ada\",\"echo\":\"{JWT}\"}}"),
+                "application/json",
+            )),
+    );
+}
+
+#[test]
+fn run_checks_and_carries_captures_in_folder_order() {
+    let env = Env::new();
+    flow(&env, "status = 200\njson = { \"$.name\" = \"ada\" }");
+    let out = env.run(&["flow"]).assert().success();
+    let text = stdout(&out);
+    let login = text.find("✓ 201 POST flow/b-login").expect(&text);
+    let me = text.find("✓ 200 GET  flow/a-me").expect(&text);
+    assert!(login < me, "{text}");
+    assert!(
+        text.contains("2 assertions · captured token, user_id"),
+        "{text}"
+    );
+    assert!(
+        text.contains("2 requests: 2 passed, 6 checks passed"),
+        "{text}"
+    );
+    assert!(!text.contains(JWT), "{text}");
+
+    let out = env.run(&["flow", "--output", "json"]).assert().success();
+    let doc = json(&out);
+    assert!(!doc.to_string().contains(JWT), "{doc:#}");
+    assert_eq!(doc["results"][0]["assertions"]["passed"], 4);
+    assert_eq!(
+        doc["results"][0]["captures"],
+        serde_json::json!([{ "name": "token", "secret": true }, { "name": "user_id", "value": "5" }])
+    );
+    assert_eq!(
+        doc["results"][1]["assertions"]["results"][1],
+        serde_json::json!({ "check": "json", "target": "$.name", "expected": "\"ada\"", "ok": true })
+    );
+    assert_eq!(
+        doc["summary"]["assertions"],
+        serde_json::json!({ "passed": 6, "failed": 0 })
+    );
+
+    // Run alone, the second request has no user_id: a missing variable
+    // (`token` comes from the environment's secret, which the captured
+    // value overrode above).
+    let out = env.run(&["flow/a-me"]).assert().code(2);
+    assert!(stdout(&out).contains("missing variables: user_id"));
+}
+
+#[test]
+fn a_failed_check_fails_the_run_and_lands_in_the_junit_report() {
+    let env = Env::new();
+    flow(&env, "json = { \"$.name\" = \"bob\", \"$.echo\" = \"x\" }");
+    let report = env.dir.path().join("report.xml");
+    let out = env
+        .run(&["flow", "--report", &format!("junit={}", report.display())])
+        .assert()
+        .code(1);
+    let text = stdout(&out);
+    assert!(text.contains("✗ 200 GET  flow/a-me"), "{text}");
+    assert!(
+        text.contains("✗ $.name: expected \"bob\", got \"ada\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("✗ $.echo: expected \"x\", got \"••••\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 passed, 1 failed, 2 of 6 checks failed"),
+        "{text}"
+    );
+    assert!(!text.contains(JWT));
+
+    let xml = std::fs::read_to_string(&report).unwrap();
+    assert!(
+        xml.contains("<testsuite name=\"Basic API\" tests=\"2\" failures=\"1\" errors=\"0\""),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<testcase classname=\"flow\" name=\"POST flow/b-login\""),
+        "{xml}"
+    );
+    assert!(
+        xml.contains("<failure message=\"$.name: expected &quot;bob&quot;, got &quot;ada&quot;\" type=\"assertion\">"),
+        "{xml}"
+    );
+    assert!(!xml.contains(JWT), "{xml}");
+
+    env.dispatch(&["run", "health", "--report", "xml=x"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("expected junit=PATH"));
+}
+
+#[test]
+fn an_expected_status_replaces_fail_on_status() {
+    let env = Env::new();
+    env.mock(
+        Mock::given(path("/health")).respond_with(ResponseTemplate::new(404).set_body_string("no")),
+    );
+    let file = env.ws().join("requests/health.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        format!("{text}\n[expect]\nstatus = \"4xx\"\nbody_contains = \"no\"\n"),
+    )
+    .unwrap();
+    let out = env.run(&["health"]).assert().success();
+    assert!(
+        stdout(&out).contains("✓ 404 GET health"),
+        "{}",
+        stdout(&out)
+    );
+    std::fs::write(&file, format!("{text}\n[expect]\nbody_contains = \"no\"\n")).unwrap();
+    let out = env.run(&["health"]).assert().code(1);
+    assert!(
+        stdout(&out).contains("✗ status 404 is at or above --fail-on-status 400"),
+        "{}",
+        stdout(&out)
     );
 }

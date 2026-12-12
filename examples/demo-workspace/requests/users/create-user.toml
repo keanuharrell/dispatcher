@@ -15,3 +15,12 @@ content = '''
   "role": "member"
 }
 '''
+
+[expect]
+status = 201
+
+[expect.headers]
+location = '~/users/\d+$'
+
+[expect.json]
+"$.name" = "Ada Lovelace"

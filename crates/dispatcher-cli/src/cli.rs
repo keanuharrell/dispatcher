@@ -20,6 +20,7 @@ use crate::commands::call::CallArgs;
 use crate::commands::completions::CompletionsArgs;
 use crate::commands::daemon::DaemonArgs;
 use crate::commands::docs::DocsArgs;
+use crate::commands::doctor::{DOCTOR_ABOUT, DoctorArgs};
 use crate::commands::export::ExportArgs;
 use crate::commands::help::HelpArgs;
 use crate::commands::import::ImportArgs;
@@ -188,6 +189,16 @@ pub enum Command {
     Approvals(ApprovalsArgs),
     /// Workspace, daemon and browser status (same as bare `dispatch`).
     Status(StatusArgs),
+    /// Check why a URL can't be reached: proxy, DNS, TLS, certificates.
+    #[command(
+        long_about = DOCTOR_ABOUT,
+        after_help = "Examples:\n  \
+        dispatch doctor https://api.internal.example.com/health\n  \
+        dispatch doctor '{{base_url}}/health' --env staging\n  \
+        dispatch doctor --env work\n  \
+        dispatch doctor https://api.example.com --json"
+    )]
+    Doctor(DoctorArgs),
     /// Guided first-run setup: workspace, browser host, MCP config and skill.
     Setup(SetupArgs),
     /// Open the desktop app.
@@ -270,6 +281,7 @@ pub const GROUPS: &[(&str, &[GroupEntry])] = &[
         &[
             ("status", None),
             ("setup", None),
+            ("doctor", None),
             ("open", None),
             ("help", None),
         ],

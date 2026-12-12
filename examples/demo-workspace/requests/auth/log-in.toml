@@ -10,3 +10,13 @@ content = '''
   "password": "{{password}}"
 }
 '''
+
+[expect]
+status = 200
+
+[expect.json]
+"$.token_type" = "Bearer"
+"$.user.email" = "demo@dispatche.rs"
+
+[capture]
+token = "$.token"

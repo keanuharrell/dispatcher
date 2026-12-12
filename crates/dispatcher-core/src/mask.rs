@@ -513,6 +513,7 @@ mod tests {
             profile: None,
             secret_values: secrets.iter().map(|s| (*s).to_owned()).collect(),
             redirect_guard: None,
+            network: Default::default(),
         }
     }
 

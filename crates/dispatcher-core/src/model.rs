@@ -12,6 +12,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::MethodError;
+use crate::expect::{Capture, Expect};
 
 /// The workspace file-format version this build reads and writes.
 pub const FORMAT_VERSION: u32 = 1;
@@ -52,6 +53,15 @@ pub struct Request {
     /// Per-request transport settings.
     #[serde(default, skip_serializing_if = "RequestSettings::is_default")]
     pub settings: RequestSettings,
+    /// What the response must look like (`[expect]`): status, max_ms,
+    /// body_contains, headers, json. A failed check fails the request in
+    /// `dispatch run`.
+    #[serde(default, skip_serializing_if = "Expect::is_empty")]
+    pub expect: Expect,
+    /// Values to take from the response (`[capture]`), by variable name:
+    /// later requests of the same run use them as `{{name}}`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub capture: IndexMap<String, Capture>,
 }
 
 impl Request {
@@ -68,6 +78,8 @@ impl Request {
             headers: Vec::new(),
             body: Body::None,
             settings: RequestSettings::default(),
+            expect: Expect::default(),
+            capture: IndexMap::new(),
         }
     }
 }
@@ -86,6 +98,11 @@ impl Method {
     /// `POST`
     pub fn post() -> Self {
         Self("POST".to_owned())
+    }
+
+    /// `HEAD`
+    pub fn head() -> Self {
+        Self("HEAD".to_owned())
     }
 
     /// Validates an HTTP token (RFC 9110 `tchar`s) and uppercases it.
@@ -317,6 +334,61 @@ pub struct Environment {
     /// workspace files; they live in the OS keychain.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub secrets: IndexMap<String, SecretSpec>,
+    /// How direct-mode requests reach the network in this environment:
+    /// proxy, extra trusted CAs, client certificate (`[network]`).
+    #[serde(default, skip_serializing_if = "NetworkSettings::is_empty")]
+    pub network: NetworkSettings,
+}
+
+/// An environment's `[network]` table: what corporate networks need
+/// (ARCHITECTURE.md §6, "Networks at work"). Every key is optional; an
+/// empty table changes nothing. Applies to direct mode (and its trace
+/// path); impersonated and in-page sends ignore it.
+///
+/// Values may contain `{{variables}}`. Paths are relative to the workspace
+/// root (`~/` is your home directory).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NetworkSettings {
+    /// `"system"` (the default: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and
+    /// `NO_PROXY`, else the macOS/Windows proxy settings), `"none"` (always
+    /// connect directly, ignoring both), or a proxy URL such as
+    /// `"http://proxy.corp.example.com:8080"`. A password in the URL must be
+    /// a secret: `"http://me:{{proxy_password}}@proxy.corp.example.com:8080"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<String>,
+    /// Hosts that bypass `proxy` (a proxy URL only), like `NO_PROXY`: a
+    /// domain also matches its subdomains (`corp.example.com`,
+    /// `.corp.example.com`), IP addresses and CIDR ranges
+    /// (`10.0.0.0/8`), and `*` for everything.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_proxy: Vec<String>,
+    /// A PEM file of extra root certificates to trust, on top of the
+    /// system's (a TLS-inspecting proxy's or an internal CA's root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_file: Option<String>,
+    /// Client certificate for mTLS: a PEM file (the certificate, then any
+    /// intermediates). Needs `client_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_cert: Option<String>,
+    /// The client certificate's private key: an unencrypted PEM file
+    /// (PKCS#8, PKCS#1 or SEC1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_key: Option<String>,
+    /// Client certificate and key as one PKCS#12 file (`.p12`, `.pfx`),
+    /// instead of `client_cert` + `client_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_pkcs12: Option<String>,
+    /// The PKCS#12 file's password. Must be a secret, such as
+    /// `"{{p12_password}}"`; omit it for a file without a password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_pkcs12_password: Option<String>,
+}
+
+impl NetworkSettings {
+    /// Whether no key is set.
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
 }
 
 /// Declaration of a secret. Holds no value.

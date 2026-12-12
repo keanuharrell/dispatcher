@@ -17,6 +17,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use indexmap::IndexMap;
+
+use crate::expect::{Capture, Expect};
 use crate::model::{Body, CookieSource, KeyValue, Method, Request, SendMode};
 
 /// A change to a request. Every field is optional; omitted fields are left as
@@ -68,6 +71,12 @@ pub struct RequestPatch {
     /// Settings to change; unmentioned settings are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsPatch>,
+    /// Replaces the whole `[expect]` table ({} removes it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<Expect>,
+    /// Replaces the whole `[capture]` table ({} removes it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<IndexMap<String, Capture>>,
 }
 
 /// One operation on a list of headers or query params.
@@ -201,6 +210,12 @@ impl RequestPatch {
             if let Some(trace) = settings.trace {
                 request.settings.trace = trace;
             }
+        }
+        if let Some(expect) = &self.expect {
+            request.expect = expect.clone();
+        }
+        if let Some(capture) = &self.capture {
+            request.capture = capture.clone();
         }
     }
 }

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{Caller, CancellationToken};
 use crate::model::{Method, SendMode};
+use crate::network::{Diagnosis, NetworkConfig};
 use crate::secrets::Secret;
 
 /// One header or form field after interpolation. Order and duplicates are kept.
@@ -55,6 +56,10 @@ pub struct PreparedRequest {
     /// agents and MCP clients, so a redirect can't take a request somewhere
     /// the approval policy wouldn't let it go.
     pub redirect_guard: Option<RedirectGuard>,
+    /// The environment's `[network]` settings (proxy, extra roots, client
+    /// certificate), resolved. The direct transport applies them; others
+    /// ignore them.
+    pub network: NetworkConfig,
 }
 
 /// Decides whether a redirect may be followed: called with the next hop's
@@ -113,6 +118,7 @@ impl fmt::Debug for PreparedRequest {
             .field("body_len", &self.body.len())
             .field("mode", &self.mode)
             .field("profile", &self.profile)
+            .field("network", &self.network)
             .finish_non_exhaustive()
     }
 }
@@ -143,16 +149,17 @@ impl PreparedBody {
 /// Every transport fills `total`, `ttfb` and `download`. A traced direct
 /// send (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,
 /// `connect` and `tls` (`tls` only for https), plus `redirect` after
-/// redirects; then `redirect + dns + connect + tls + ttfb + download` adds up
-/// to `total` (minus a little bookkeeping).
+/// redirects; then each phase starts where the previous one ended, so
+/// `redirect + dns + connect + tls + ttfb + download` equals `total`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Timing {
     /// From sending the request to the end of the body.
     pub total_ms: f64,
     /// Time to first byte: until the response headers arrived. Without
     /// connection phases it runs from the start of the send (connecting and
-    /// any redirect hops included); in a trace it runs from writing the
-    /// final request on its ready connection.
+    /// any redirect hops included); in a trace it runs from the end of the
+    /// final hop's connection setup (TCP, or TLS for https), so it includes
+    /// the HTTP handshake (the HTTP/2 preface) and writing the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttfb_ms: Option<f64>,
     /// Reading the body, after the headers.
@@ -300,6 +307,25 @@ pub trait Transport: Send + Sync + 'static {
         let _ = caller;
         self.send(request, cancel)
     }
+
+    /// Checks the way to `request.url` step by step (proxy, DNS, TCP, TLS,
+    /// HTTP) with `request.network`, explaining failures (`network.diagnose`,
+    /// `dispatch doctor`). An empty URL checks only the configuration.
+    /// Only the direct transport implements it.
+    fn diagnose(
+        &self,
+        request: PreparedRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<Diagnosis, TransportError>> {
+        let _ = (request, cancel);
+        let mode = self.mode();
+        Box::pin(async move {
+            Err(TransportError::new(
+                TransportErrorKind::UnsupportedMode,
+                format!("the {mode:?} transport has no diagnosis"),
+            ))
+        })
+    }
 }
 
 /// Registry service: the installed transports, by mode.
@@ -394,6 +420,7 @@ mod tests {
             profile: None,
             secret_values: vec!["s3cret".into()],
             redirect_guard: None,
+            network: Default::default(),
         };
         let dbg = format!("{req:?}");
         assert!(!dbg.contains("s3cret"), "{dbg}");

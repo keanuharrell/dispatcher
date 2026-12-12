@@ -7,6 +7,7 @@ mod app;
 mod approvals;
 mod browser_status;
 mod config;
+mod expect_rows;
 mod palette;
 mod present;
 mod request_editor;

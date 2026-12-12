@@ -248,6 +248,18 @@ in-process ("embedded"); the CLI never starts a daemon unless you pass
 `--daemon`, and in CI (`$CI` set) it always runs embedded. See
 [ARCHITECTURE.md §2b](ARCHITECTURE.md#2b-process-model-one-daemon-many-clients).
 
+## Use at work
+
+Corporate proxies, TLS inspection with a company root CA, client
+certificates (mTLS) and VPN-only hosts are supported. Dispatcher follows
+`HTTPS_PROXY`/`NO_PROXY` and the macOS proxy settings, and trusts roots
+installed in the system keychain; an environment can also set its own
+`proxy`, `ca_file` and client certificate in a `[network]` table. When a
+request doesn't connect, `dispatch doctor URL` checks the proxy, DNS, TCP,
+TLS (with the server's certificate chain) and HTTP one step at a time and
+says what to fix. See
+[Using Dispatcher at work](https://dispatche.rs/guides/work/).
+
 ## Use in CI
 
 In CI there is no keychain, so secrets come from `DISPATCHER_SECRET_<NAME>`
@@ -367,8 +379,10 @@ Saved requests (a workspace is a folder with dispatcher.toml, TOML files in git)
   dispatch init                                          # create one in the current directory
   dispatch get :3000/users --save users/list             # save a request while sending it
   dispatch ls [FOLDER] [--json]                          # list saved request ids
-  dispatch run users/list [--env dev] [--var k=v]        # send by id, file or folder (`run .` = all)
-{{variables}} come from --var, the environment (--env) and, for secrets, the user's keychain.
+  dispatch run auth users/list [--env dev] [--var k=v]   # ids, files or folders, in order (`.` = all)
+{{variables}} come from --var, earlier [capture]s of the run, the environment (--env) and, for
+secrets, the user's keychain. Request files may also hold [expect] checks (failures exit 1;
+--report junit=r.xml for CI) and [capture] values (token = "$.token", kept secret).
 
 Secrets: never put a real credential in a command, file, --var or your reply, and never ask
 the user to paste one to you. Write {{token}} (inside a workspace) and ask the user to run

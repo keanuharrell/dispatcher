@@ -663,7 +663,8 @@ form fields are included.";
                 let mut ws = handle.write();
                 let (request, _) = refresh(&cx, &handle, &mut ws, &input.id)?;
                 let scope = Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &*secrets)
-                    .map_err(scope_error)?;
+                    .map_err(scope_error)?
+                    .with_root(handle.root());
                 (request, scope)
             };
             let prepared = prepare(&request, &scope).map_err(prepare_error)?;

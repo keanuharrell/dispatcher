@@ -30,6 +30,7 @@ pub fn req_in(mode: SendMode, m: &str, url: impl Into<String>) -> PreparedReques
         profile: None,
         secret_values: Vec::new(),
         redirect_guard: None,
+        network: Default::default(),
     }
 }
 

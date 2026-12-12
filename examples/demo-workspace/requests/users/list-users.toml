@@ -14,3 +14,13 @@ value = "10"
 name = "role"
 value = "admin"
 enabled = false
+
+[expect]
+status = 200
+
+[expect.headers]
+content-type = "~json"
+
+[expect.json]
+"$.data" = { type = "array", length = 10 }
+"$.page" = 1

@@ -1843,6 +1843,32 @@
                 }
               ]
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Values to take from the response (`[capture]`), by variable name:\nlater requests of the same run use them as `{{name}}`.",
+              "type": "object"
+            },
             "cookies": {
               "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
               "oneOf": [
@@ -1857,6 +1883,115 @@
                   "type": "string"
                 }
               ]
+            },
+            "expect": {
+              "description": "What the response must look like (`[expect]`): status, max_ms,\nbody_contains, headers, json. A failed check fails the request in\n`dispatch run`.",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": "object"
             },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
@@ -3938,6 +4073,112 @@
     "title": "Browser: Status"
   },
   {
+    "description": "Forget every value request.send's [capture] kept for a `run` (dispatch run clears its own run when it ends; the app clears its run when the environment changes).",
+    "id": "capture.clear",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `capture.list` and `capture.clear`.",
+      "properties": {
+        "run": {
+          "description": "The run name given to request.send.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "title": "CaptureRunInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `capture.clear`.",
+      "properties": {
+        "cleared": {
+          "description": "How many values were forgotten.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cleared"
+      ],
+      "title": "ClearCapturesOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Clear Captured Values"
+  },
+  {
+    "description": "List the values request.send's [capture] kept for a `run`: their names, and the values of those that aren't secrets (credentials are never returned).",
+    "id": "capture.list",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `capture.list` and `capture.clear`.",
+      "properties": {
+        "run": {
+          "description": "The run name given to request.send.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "title": "CaptureRunInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `capture.list`.",
+      "properties": {
+        "captures": {
+          "description": "The run's values, oldest first. Secret ones have no `value`.",
+          "items": {
+            "description": "One captured value in `request.send`'s output.",
+            "properties": {
+              "name": {
+                "description": "The variable name.",
+                "type": "string"
+              },
+              "secret": {
+                "description": "A credential: kept for the run, never returned.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The value (masked, cut at 200 characters); absent for secrets.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "captures"
+      ],
+      "title": "ListCapturesOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "List Captured Values"
+  },
+  {
     "description": "Read an environment (environments/<env>.toml): its name, its vars with their values, and the names of the secrets it declares. Secret values are never returned. Errors: invalid_input with details.available for an unknown environment.",
     "id": "environment.get",
     "input_schema": {
@@ -3982,6 +4223,61 @@
                 "string",
                 "null"
               ]
+            },
+            "network": {
+              "description": "How direct-mode requests reach the network in this environment:\nproxy, extra trusted CAs, client certificate (`[network]`).",
+              "properties": {
+                "ca_file": {
+                  "description": "A PEM file of extra root certificates to trust, on top of the\nsystem's (a TLS-inspecting proxy's or an internal CA's root).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_cert": {
+                  "description": "Client certificate for mTLS: a PEM file (the certificate, then any\nintermediates). Needs `client_key`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_key": {
+                  "description": "The client certificate's private key: an unencrypted PEM file\n(PKCS#8, PKCS#1 or SEC1).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_pkcs12": {
+                  "description": "Client certificate and key as one PKCS#12 file (`.p12`, `.pfx`),\ninstead of `client_cert` + `client_key`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_pkcs12_password": {
+                  "description": "The PKCS#12 file's password. Must be a secret, such as\n`\"{{p12_password}}\"`; omit it for a file without a password.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "description": "Hosts that bypass `proxy` (a proxy URL only), like `NO_PROXY`: a\ndomain also matches its subdomains (`corp.example.com`,\n`.corp.example.com`), IP addresses and CIDR ranges\n(`10.0.0.0/8`), and `*` for everything.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "proxy": {
+                  "description": "`\"system\"` (the default: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and\n`NO_PROXY`, else the macOS/Windows proxy settings), `\"none\"` (always\nconnect directly, ignoring both), or a proxy URL such as\n`\"http://proxy.corp.example.com:8080\"`. A password in the URL must be\na secret: `\"http://me:{{proxy_password}}@proxy.corp.example.com:8080\"`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
             },
             "secrets": {
               "additionalProperties": {
@@ -4114,6 +4410,61 @@
                 "string",
                 "null"
               ]
+            },
+            "network": {
+              "description": "How direct-mode requests reach the network in this environment:\nproxy, extra trusted CAs, client certificate (`[network]`).",
+              "properties": {
+                "ca_file": {
+                  "description": "A PEM file of extra root certificates to trust, on top of the\nsystem's (a TLS-inspecting proxy's or an internal CA's root).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_cert": {
+                  "description": "Client certificate for mTLS: a PEM file (the certificate, then any\nintermediates). Needs `client_key`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_key": {
+                  "description": "The client certificate's private key: an unencrypted PEM file\n(PKCS#8, PKCS#1 or SEC1).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_pkcs12": {
+                  "description": "Client certificate and key as one PKCS#12 file (`.p12`, `.pfx`),\ninstead of `client_cert` + `client_key`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_pkcs12_password": {
+                  "description": "The PKCS#12 file's password. Must be a secret, such as\n`\"{{p12_password}}\"`; omit it for a file without a password.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "description": "Hosts that bypass `proxy` (a proxy URL only), like `NO_PROXY`: a\ndomain also matches its subdomains (`corp.example.com`,\n`.corp.example.com`), IP addresses and CIDR ranges\n(`10.0.0.0/8`), and `*` for everything.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "proxy": {
+                  "description": "`\"system\"` (the default: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and\n`NO_PROXY`, else the macOS/Windows proxy settings), `\"none\"` (always\nconnect directly, ignoring both), or a proxy URL such as\n`\"http://proxy.corp.example.com:8080\"`. A password in the URL must be\na secret: `\"http://me:{{proxy_password}}@proxy.corp.example.com:8080\"`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
             },
             "secrets": {
               "additionalProperties": {
@@ -4440,6 +4791,32 @@
                 }
               ]
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Values to take from the response (`[capture]`), by variable name:\nlater requests of the same run use them as `{{name}}`.",
+              "type": "object"
+            },
             "cookies": {
               "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
               "oneOf": [
@@ -4454,6 +4831,115 @@
                   "type": "string"
                 }
               ]
+            },
+            "expect": {
+              "description": "What the response must look like (`[expect]`): status, max_ms,\nbody_contains, headers, json. A failed check fails the request in\n`dispatch run`.",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": "object"
             },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
@@ -5182,6 +5668,201 @@
     },
     "side_effect": "write",
     "title": "Import .http File"
+  },
+  {
+    "description": "Check why a URL can't be reached from Dispatcher, step by step: which proxy applies (HTTPS_PROXY/HTTP_PROXY/NO_PROXY, OS proxy settings, the environment's [network] proxy), DNS, TCP connect (or the proxy's CONNECT), the TLS handshake with the server's certificate chain, then a HEAD request. Also checks the environment's ca_file and client certificate. Each check is ok, warn, fail or skipped, with a plain-words hint on failures (an unknown certificate authority, a refused connection, a proxy asking for credentials, a server wanting a client certificate). Without `url`, only the configuration is checked. Secret values are masked.",
+    "id": "network.diagnose",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `network.diagnose`.",
+      "properties": {
+        "env": {
+          "description": "Environment key whose [network] settings and variables are used.\nDefaults to the workspace's default_environment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "description": "Time limit for each step, in milliseconds. Default 10000.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The URL to check, e.g. \"https://api.internal.example.com/health\". May\ncontain {{variables}}. Omit it to check only the configuration\n(proxy variables, the environment's [network] files).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables for {{placeholders}} in `url`, over the environment's.",
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path, for its environments. Optional when\nexactly one workspace is open and `env` is given; without both, no\nenvironment is used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "DiagnoseNetworkInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The report of `network.diagnose`: each step towards a URL (proxy, DNS,\nTCP, TLS, HTTP), or only the configuration when there is no URL, with a\nplain-words hint on failures.",
+      "properties": {
+        "chain": {
+          "description": "The server's certificate chain, as sent (leaf first), when the TLS\nhandshake got that far.",
+          "items": {
+            "description": "One certificate of a chain, for display.",
+            "properties": {
+              "issuer": {
+                "description": "Who signed it.",
+                "type": "string"
+              },
+              "not_after": {
+                "description": "Validity end (RFC 3339, UTC).",
+                "type": "string"
+              },
+              "not_before": {
+                "description": "Validity start (RFC 3339, UTC).",
+                "type": "string"
+              },
+              "subject": {
+                "description": "The subject, e.g. `CN=api.example.com, O=Example`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "subject",
+              "issuer",
+              "not_before",
+              "not_after"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "checks": {
+          "description": "The checks, in the order they ran.",
+          "items": {
+            "description": "One step of a [`Diagnosis`].",
+            "properties": {
+              "hint": {
+                "description": "On a warning or failure: the likely cause and what to do, in plain\nwords.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ms": {
+                "description": "How long the step took.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "What was checked: `proxy`, `system_proxy`, `ca_file`,\n`client_cert`, `dns`, `tcp`, `proxy_connect`, `tls` or `http`.",
+                "type": "string"
+              },
+              "status": {
+                "description": "How a check went.",
+                "oneOf": [
+                  {
+                    "enum": [
+                      "ok",
+                      "fail"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "const": "warn",
+                    "description": "Works, but worth knowing (a setting that is ignored, a certificate\nabout to expire).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "skipped",
+                    "description": "Not run, because an earlier step failed or it doesn't apply.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "summary": {
+                "description": "What was found, in one line.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "status",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "environment": {
+          "description": "The environment whose `[network]` settings were used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "description": "False when any check failed.",
+          "type": "boolean"
+        },
+        "proxy_env": {
+          "description": "The proxy environment variables the sending process sees (the\ndaemon's when one runs), passwords masked.",
+          "items": {
+            "description": "A proxy environment variable and its value, password masked.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "The URL checked, secrets masked. None: only the configuration was\nchecked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "checks"
+      ],
+      "title": "Diagnosis",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Diagnose Network"
   },
   {
     "description": "Add a rule to the user's policy.toml (keeping its comments). Only the user can run this; agents and MCP clients are always denied.",
@@ -6423,6 +7104,32 @@
                 }
               ]
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Values to take from the response (`[capture]`), by variable name:\nlater requests of the same run use them as `{{name}}`.",
+              "type": "object"
+            },
             "cookies": {
               "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
               "oneOf": [
@@ -6437,6 +7144,115 @@
                   "type": "string"
                 }
               ]
+            },
+            "expect": {
+              "description": "What the response must look like (`[expect]`): status, max_ms,\nbody_contains, headers, json. A failed check fails the request in\n`dispatch run`.",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": "object"
             },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
@@ -6888,6 +7704,32 @@
                 }
               ]
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Values to take from the response (`[capture]`), by variable name:\nlater requests of the same run use them as `{{name}}`.",
+              "type": "object"
+            },
             "cookies": {
               "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
               "oneOf": [
@@ -6902,6 +7744,115 @@
                   "type": "string"
                 }
               ]
+            },
+            "expect": {
+              "description": "What the response must look like (`[expect]`): status, max_ms,\nbody_contains, headers, json. A failed check fails the request in\n`dispatch run`.",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": "object"
             },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
@@ -7227,6 +8178,32 @@
                 }
               ]
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Values to take from the response for later sends with the same\n`run`: {\"token\": \"$.token\"}, as a request file's [capture].",
+              "type": "object"
+            },
             "cookies": {
               "description": "\"none\" (default) or \"browser\" (the cookies synced from the user's\nbrowser, for domains with cookie consent).",
               "oneOf": [
@@ -7241,6 +8218,115 @@
                   "type": "string"
                 }
               ]
+            },
+            "expect": {
+              "description": "Checks on the response, reported in `assertions`: {\"status\": 201,\n\"json\": {\"$.id\": {\"exists\": true}}}, as a request file's [expect].",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": "object"
             },
             "headers": {
               "description": "Headers, in order: [{\"name\": \"Accept\", \"value\": \"application/json\"}].",
@@ -7577,6 +8663,32 @@
                 }
               ]
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Values to take from the response (`[capture]`), by variable name:\nlater requests of the same run use them as `{{name}}`.",
+              "type": "object"
+            },
             "cookies": {
               "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
               "oneOf": [
@@ -7591,6 +8703,115 @@
                   "type": "string"
                 }
               ]
+            },
+            "expect": {
+              "description": "What the response must look like (`[expect]`): status, max_ms,\nbody_contains, headers, json. A failed check fails the request in\n`dispatch run`.",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": "object"
             },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
@@ -7902,6 +9123,32 @@
                 }
               ]
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Values to take from the response (`[capture]`), by variable name:\nlater requests of the same run use them as `{{name}}`.",
+              "type": "object"
+            },
             "cookies": {
               "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
               "oneOf": [
@@ -7916,6 +9163,115 @@
                   "type": "string"
                 }
               ]
+            },
+            "expect": {
+              "description": "What the response must look like (`[expect]`): status, max_ms,\nbody_contains, headers, json. A failed check fails the request in\n`dispatch run`.",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": "object"
             },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
@@ -8219,6 +9575,35 @@
               ],
               "description": "Replaces the whole body. Use {\"type\": \"none\"} to remove it."
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Replaces the whole `[capture]` table ({} removes it).",
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "cookies": {
               "anyOf": [
                 {
@@ -8241,6 +9626,118 @@
                 }
               ],
               "description": "Where cookies come from: \"browser\" adds the cookies synced from your\nbrowser for the URL's domain (needs cookie consent for it), \"none\"\nturns that off."
+            },
+            "expect": {
+              "description": "Replaces the whole `[expect]` table ({} removes it).",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "headers": {
               "description": "Operations on the headers, applied in order. Header names match\ncase-insensitively.",
@@ -8656,6 +10153,32 @@
                 }
               ]
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Values to take from the response for later sends with the same\n`run`: {\"token\": \"$.token\"}, as a request file's [capture].",
+              "type": "object"
+            },
             "cookies": {
               "description": "\"none\" (default) or \"browser\" (the cookies synced from the user's\nbrowser, for domains with cookie consent).",
               "oneOf": [
@@ -8670,6 +10193,115 @@
                   "type": "string"
                 }
               ]
+            },
+            "expect": {
+              "description": "Checks on the response, reported in `assertions`: {\"status\": 201,\n\"json\": {\"$.id\": {\"exists\": true}}}, as a request file's [expect].",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": "object"
             },
             "headers": {
               "description": "Headers, in order: [{\"name\": \"Accept\", \"value\": \"application/json\"}].",
@@ -8816,6 +10448,15 @@
             "null"
           ]
         },
+        "run": {
+          "description": "A run name of your choice: values the request's [capture] takes are\nkept under it, and later sends with the same `run` can use them as\n{{variables}} (a captured token is used without being returned).",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "vars": {
           "additionalProperties": {
             "type": "string"
@@ -8839,6 +10480,86 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "Output of `request.send`: a summary of the response, plus its headers\nand the start of its body unless `max_body_bytes` is 0. The full\nresponse is kept for response.get.",
       "properties": {
+        "assertions": {
+          "description": "The results of the request's [expect] checks and [capture]s\n(absent when it has none). `failed` > 0 means the response isn't\nwhat the request expects.",
+          "properties": {
+            "failed": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "passed": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "results": {
+              "description": "Every check, in file order (status, max_ms, body_contains, headers,\njson, then captures).",
+              "items": {
+                "description": "One check's outcome. `actual` is given for failures only, masked and cut\nto 120 characters.",
+                "properties": {
+                  "actual": {
+                    "description": "What the response had instead.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "check": {
+                    "description": "What a check looked at.",
+                    "oneOf": [
+                      {
+                        "enum": [
+                          "status",
+                          "max_ms",
+                          "body_contains",
+                          "header",
+                          "json"
+                        ],
+                        "type": "string"
+                      },
+                      {
+                        "const": "capture",
+                        "description": "A `[capture]` entry: failed when its source has no value.",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "expected": {
+                    "description": "What was expected, e.g. \"201\", \"to exist\", \"matching /json/\".",
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "target": {
+                    "description": "The header name, JSONPath or capture name.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "check",
+                  "expected",
+                  "ok"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "passed",
+            "failed",
+            "results"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
         "body": {
           "description": "The body as text, at most `max_body_bytes` of it. Absent with\n`max_body_bytes` 0, for an empty body, and for a binary (not UTF-8)\nbody: read that with response.get, body \"base64\".",
           "type": [
@@ -8855,6 +10576,34 @@
         "body_truncated": {
           "description": "The body was cut at `max_body_bytes`: page through the rest with\nresponse.get (`response_id`, `offset`).",
           "type": "boolean"
+        },
+        "captures": {
+          "description": "Values the request's [capture] took. Secret ones (credentials) have\nno `value`: later sends with the same `run` use them as\n{{variables}}.",
+          "items": {
+            "description": "One captured value in `request.send`'s output.",
+            "properties": {
+              "name": {
+                "description": "The variable name.",
+                "type": "string"
+              },
+              "secret": {
+                "description": "A credential: kept for the run, never returned.",
+                "type": "boolean"
+              },
+              "value": {
+                "description": "The value (masked, cut at 200 characters); absent for secrets.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "type": "object"
+          },
+          "type": "array"
         },
         "duration_ms": {
           "description": "Wall time of the send, in milliseconds.",
@@ -8914,7 +10663,7 @@
           "type": "integer"
         },
         "timing": {
-          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then `redirect + dns + connect + tls + ttfb + download` adds up\nto `total` (minus a little bookkeeping).",
+          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then each phase starts where the previous one ended, so\n`redirect + dns + connect + tls + ttfb + download` equals `total`.",
           "properties": {
             "connect_ms": {
               "description": "TCP connect of the final hop. Trace only.",
@@ -8962,7 +10711,7 @@
               "type": "number"
             },
             "ttfb_ms": {
-              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from writing the\nfinal request on its ready connection.",
+              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from the end of the\nfinal hop's connection setup (TCP, or TLS for https), so it includes\nthe HTTP handshake (the HTTP/2 preface) and writing the request.",
               "format": "double",
               "type": [
                 "number",
@@ -9215,6 +10964,35 @@
               ],
               "description": "Replaces the whole body. Use {\"type\": \"none\"} to remove it."
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Replaces the whole `[capture]` table ({} removes it).",
+              "type": [
+                "object",
+                "null"
+              ]
+            },
             "cookies": {
               "anyOf": [
                 {
@@ -9237,6 +11015,118 @@
                 }
               ],
               "description": "Where cookies come from: \"browser\" adds the cookies synced from your\nbrowser for the URL's domain (needs cookie consent for it), \"none\"\nturns that off."
+            },
+            "expect": {
+              "description": "Replaces the whole `[expect]` table ({} removes it).",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
             },
             "headers": {
               "description": "Operations on the headers, applied in order. Header names match\ncase-insensitively.",
@@ -9668,6 +11558,32 @@
                 }
               ]
             },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ],
+                "description": "Where the value comes from: \"$.json.path\", \"header.<Name>\", \"cookie.<name>\" or \"body\"; or { from, secret } to say whether it is a secret (guessed from the name otherwise)."
+              },
+              "description": "Values to take from the response (`[capture]`), by variable name:\nlater requests of the same run use them as `{{name}}`.",
+              "type": "object"
+            },
             "cookies": {
               "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
               "oneOf": [
@@ -9682,6 +11598,115 @@
                   "type": "string"
                 }
               ]
+            },
+            "expect": {
+              "description": "What the response must look like (`[expect]`): status, max_ms,\nbody_contains, headers, json. A failed check fails the request in\n`dispatch run`.",
+              "properties": {
+                "body_contains": {
+                  "description": "The body (as text) must contain this string.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "description": "The exact value, or \"~regex\" to search for a pattern.",
+                    "type": "string"
+                  },
+                  "description": "Response headers by name (case-insensitive): the exact value, or\n\"~regex\" to search for a pattern (\"~json\").",
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ],
+                    "description": "A value to equal, or a table of checks: { exists: bool, equals: any, type: \"string\"|\"number\"|\"integer\"|\"boolean\"|\"array\"|\"object\"|\"null\", matches: regex, length: int }."
+                  },
+                  "description": "Checks on the JSON body, by JSONPath (\"$.id\", \"$.items[0].name\"):\na value to equal, or a table of checks: exists, equals, type,\nmatches, length.",
+                  "type": "object"
+                },
+                "max_ms": {
+                  "description": "The response must arrive within this many milliseconds.",
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "maximum": 599,
+                          "minimum": 100,
+                          "type": "integer"
+                        },
+                        {
+                          "pattern": "^[1-5]([0-9][0-9xX]|[xX][xX])$",
+                          "type": "string"
+                        },
+                        {
+                          "items": {
+                            "type": [
+                              "integer",
+                              "string"
+                            ]
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      ],
+                      "description": "A status code (201), a class (\"2xx\", \"20x\") or a list of them."
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Expected status: a code (201), a list of codes ([200, 201]) or a\nclass such as \"2xx\". Without it, `dispatch run` fails statuses of\n400 and above (`--fail-on-status`)."
+                }
+              },
+              "type": "object"
             },
             "headers": {
               "description": "Request headers, in order. Duplicates are allowed.",
@@ -10067,7 +12092,7 @@
           "type": "integer"
         },
         "timing": {
-          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then `redirect + dns + connect + tls + ttfb + download` adds up\nto `total` (minus a little bookkeeping).",
+          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then each phase starts where the previous one ended, so\n`redirect + dns + connect + tls + ttfb + download` equals `total`.",
           "properties": {
             "connect_ms": {
               "description": "TCP connect of the final hop. Trace only.",
@@ -10115,7 +12140,7 @@
               "type": "number"
             },
             "ttfb_ms": {
-              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from writing the\nfinal request on its ready connection.",
+              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from the end of the\nfinal hop's connection setup (TCP, or TLS for https), so it includes\nthe HTTP handshake (the HTTP/2 preface) and writing the request.",
               "format": "double",
               "type": [
                 "number",
@@ -10462,6 +12487,61 @@
                   "string",
                   "null"
                 ]
+              },
+              "network": {
+                "description": "How direct-mode requests reach the network in this environment:\nproxy, extra trusted CAs, client certificate (`[network]`).",
+                "properties": {
+                  "ca_file": {
+                    "description": "A PEM file of extra root certificates to trust, on top of the\nsystem's (a TLS-inspecting proxy's or an internal CA's root).",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_cert": {
+                    "description": "Client certificate for mTLS: a PEM file (the certificate, then any\nintermediates). Needs `client_key`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_key": {
+                    "description": "The client certificate's private key: an unencrypted PEM file\n(PKCS#8, PKCS#1 or SEC1).",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_pkcs12": {
+                    "description": "Client certificate and key as one PKCS#12 file (`.p12`, `.pfx`),\ninstead of `client_cert` + `client_key`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_pkcs12_password": {
+                    "description": "The PKCS#12 file's password. Must be a secret, such as\n`\"{{p12_password}}\"`; omit it for a file without a password.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "no_proxy": {
+                    "description": "Hosts that bypass `proxy` (a proxy URL only), like `NO_PROXY`: a\ndomain also matches its subdomains (`corp.example.com`,\n`.corp.example.com`), IP addresses and CIDR ranges\n(`10.0.0.0/8`), and `*` for everything.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "proxy": {
+                    "description": "`\"system\"` (the default: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and\n`NO_PROXY`, else the macOS/Windows proxy settings), `\"none\"` (always\nconnect directly, ignoring both), or a proxy URL such as\n`\"http://proxy.corp.example.com:8080\"`. A password in the URL must be\na secret: `\"http://me:{{proxy_password}}@proxy.corp.example.com:8080\"`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
               },
               "secrets": {
                 "additionalProperties": {

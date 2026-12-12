@@ -653,3 +653,50 @@ fn follows_a_new_backend(cx: &mut TestAppContext) {
 }
 
 mod agent;
+
+#[gpui::test]
+fn expect_rows_load_and_checks_show_in_the_viewer(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.select("health");
+    let path = h.file("health");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!("{text}\n[expect]\nstatus = 200\njson = {{ \"$.ok\" = true }}\n\n[capture]\ntoken = \"$.token\"\n"),
+    )
+    .unwrap();
+    h.emit_changed("health");
+    let app = h.app.clone();
+    wait_until(h.cx, |cx| {
+        app.read_with(cx, |app, cx| {
+            app.request_editor
+                .read(cx)
+                .draft(cx)
+                .is_some_and(|r| !r.capture.is_empty())
+        })
+    });
+    // The rows read back to exactly what the file says: nothing to save.
+    let (label, patch, status) = h.editor(|e, cx| {
+        let draft = e.draft(cx).unwrap();
+        (
+            e.tab_label(crate::request_editor::RequestTab::Expect, cx),
+            e.unsaved_patch(cx),
+            draft.expect.status.map(|s| s.describe()),
+        )
+    });
+    assert_eq!(label.as_ref(), "Expect (3)");
+    assert!(patch.is_none(), "{patch:?}");
+    assert_eq!(status.as_deref(), Some("200"));
+
+    let report: dispatcher_core::expect::ExpectReport = serde_json::from_value(json!({
+        "passed": 1, "failed": 1, "results": [
+            { "check": "status", "expected": "200", "ok": true },
+            { "check": "json", "target": "$.ok", "expected": "true", "ok": false, "actual": "missing" },
+        ]
+    }))
+    .unwrap();
+    let viewer = h.app.read_with(h.cx, |app, _| app.response_viewer.clone());
+    viewer.update(h.cx, |v, cx| v.set_checks(Some(report), cx));
+    let failed = viewer.read_with(h.cx, |v, _| v.checks().map(|c| c.failed));
+    assert_eq!(failed, Some(1));
+}

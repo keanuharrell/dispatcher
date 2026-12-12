@@ -310,6 +310,8 @@ impl RequestArgs {
                 follow_redirects: self.no_follow.then_some(false),
                 trace: self.trace.then_some(true),
             },
+            expect: dispatcher_core::expect::Expect::default(),
+            capture: Default::default(),
         })
     }
 }

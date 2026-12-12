@@ -29,11 +29,17 @@ serde_json = "1"
 tempfile = "3.27"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
-toml = "1.2"
+# `preserve_order`: maps such as `[expect.json]` and `[capture]` keep file
+# order (checks run and report in the order they are written).
+toml = { version = "1.2", features = ["preserve_order"] }
 toml_edit = "0.25"
 # Diffs shown before `dispatch mcp config --apply` writes (already in the tree).
 similar = "2.7"
 url = "2.5"
+# `[expect]` checks (dispatcher-core): `~regex` header values and `matches`
+# (already in the tree), and RFC 9535 JSONPath for `json` checks and captures.
+regex = "1.12"
+serde_json_path = "0.7"
 # Decoding captured request bodies sent with `Content-Encoding`
 # (dispatcher-browser). Both are already in the tree through reqwest's
 # gzip/deflate/brotli features; brotli-decompressor is only the decoder.
@@ -61,6 +67,16 @@ tokio-rustls = { version = "0.26", default-features = false }
 rustls = { version = "0.23", default-features = false }
 rustls-platform-verifier = "0.7"
 tower-http = { version = "0.6.8", default-features = false }
+# Environments' client certificates as PKCS#12 (dispatcher-http, ARCHITECTURE.md
+# §6 "Networks at work"); pure Rust. Its default `pbes1` feature reads the
+# legacy 3DES/RC2 encryption macOS Keychain exports still use.
+p12-keystore = "0.4.2"
+# Certificate subjects, issuers and validity in `network.diagnose` (already
+# in the tree through p12-keystore).
+x509-parser = "0.18"
+# macOS proxy settings reqwest doesn't read (PAC, bypass list), for
+# `network.diagnose`; the copy hyper-util already uses.
+system-configuration = "0.8"
 tower-service = "0.3"
 # Test-only: a throwaway CA and server certificate for the local TLS
 # server in dispatcher-http's trace tests.

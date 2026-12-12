@@ -183,6 +183,12 @@ fn patch_for(request: &Request) -> Result<Map<String, Value>, ActionError> {
     if !request.settings.is_default() {
         patch.insert("settings".into(), to_json(&request.settings)?);
     }
+    if !request.expect.is_empty() {
+        patch.insert("expect".into(), to_json(&request.expect)?);
+    }
+    if !request.capture.is_empty() {
+        patch.insert("capture".into(), to_json(&request.capture)?);
+    }
     Ok(patch)
 }
 

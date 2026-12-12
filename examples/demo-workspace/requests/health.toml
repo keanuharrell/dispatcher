@@ -1,3 +1,9 @@
 name = "Health"
 method = "GET"
 url = "{{base_url}}/health"
+
+[expect]
+status = 200
+
+[expect.json]
+"$.status" = "ok"

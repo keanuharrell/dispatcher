@@ -631,7 +631,9 @@ an empty `MemorySecretStore` is used (headless, tests).
 | `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
 | `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
 | `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
-| `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch, max_body_bytes? }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms, headers?, body?, body_truncated?, secrets_masked }` |
+| `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch, max_body_bytes?, run? }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms, headers?, body?, body_truncated?, secrets_masked, assertions?: { passed, failed, results }, captures?: [{ name, secret?, value? }] }` |
+| `capture.list`    | read     | `{ run }`                                     | `{ captures: [{ name, secret?, value? }] }` (no value for secrets) |
+| `capture.clear`   | read     | `{ run }`                                     | `{ cleared }` (`read`: it only forgets in-memory values, so an agent's `dispatch run` never waits on it) |
 | `transport.list`  | read     | `{}`                                          | `{ transports: [{ mode, default_profile?, profiles?: [{ name, alias_of? }] }] }` (M4) |
 | `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes?, offset?, reveal_secrets? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated`, `secrets_masked` |
 
@@ -854,7 +856,7 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
 
 | id                   | effect | input | output |
 |----------------------|--------|-------|--------|
-| `environment.get`    | read   | `{ workspace?, env }` | `{ workspace_id, env, environment: { name?, vars, secrets } }` (secret names and descriptions only) |
+| `environment.get`    | read   | `{ workspace?, env }` | `{ workspace_id, env, environment: { name?, vars, secrets, network? } }` (secret names and descriptions only) |
 | `environment.update` | write  | `{ workspace?, env, create?, name?, vars?: {name: value \| null}, secrets?: {name: { description? } \| null} }` | as `environment.get` |
 | `secret.set`         | write  | `{ workspace_id, environment, name, value }` | `{ stored: true }` |
 | `secret.delete`      | write  | `{ workspace_id, environment, name }` | `{ deleted: true }` |
@@ -999,6 +1001,12 @@ content = '''
 timeout_ms = 30000
 follow_redirects = true
 trace = false                     # time DNS/TCP/TLS on a fresh connection (direct mode, §6)
+
+[expect]                          # checks on the response (see below)
+status = 201
+
+[capture]                         # values for later requests of the same run
+user_id = "$.id"
 ```
 
 **Headers and query params are arrays, not maps.** Order matters, duplicate
@@ -1009,6 +1017,104 @@ formatting and key order, keeps `null` (which TOML can't express) and diffs like
 the JSON people paste.
 
 `form` bodies use `[[body.fields]]` entries with `name`, `value` and `enabled`.
+
+### Assertions and captures (`[expect]`, `[capture]`)
+
+Issue #56. A request file says what its response must look like and what
+to take from it, in two small tables meant to be written by hand or by an
+agent:
+
+```toml
+[expect]
+status = 201                  # or [200, 201], or "2xx" / "20x"
+max_ms = 500                  # wall time of the send
+body_contains = "ok"
+
+[expect.headers]              # by name, case-insensitive
+content-type = "~json"        # exact value, or "~regex" (searched, not anchored)
+
+[expect.json]                 # by JSONPath (RFC 9535)
+"$.id" = { exists = true }
+"$.name" = "ada"              # shorthand for { equals = "ada" }
+"$.items" = { type = "array", length = 3 }
+"$.email" = { matches = "@" }
+
+[capture]
+token = "$.token"             # JSONPath into the JSON body
+location = "header.Location"
+session = "cookie.session"    # from Set-Cookie
+id = { from = "$.id", secret = false }   # say whether it is a secret
+```
+
+- **JSON checks.** A table with any of `exists`, `equals`, `type`
+  (`string`, `number`, `integer`, `boolean`, `array`, `object`, `null`),
+  `matches` or `length` is a table of checks (every key must be one, so a
+  typo is an error, and each key is its own result); any other value is
+  compared with `equals` (to compare an object holding those keys, write
+  `{ equals = { ... } }`). Numbers compare by value (`1` = `1.0`). A
+  singular path (names and indexes only) compares the one value it
+  selects; any other path (wildcards, filters, slices, `..`) compares the
+  array of every node, so `"$.items[*].id" = [1, 2]` works. `null` can't
+  be written in TOML: `type = "null"`. Expected values are literal (no
+  `{{variables}}` yet).
+- **Validation on load.** Bad status patterns, regexes, JSONPaths and
+  capture sources fail the file's parse, so they show as diagnostics with
+  a line and column (and as `invalid_input` from `request.update` or an
+  inline send), never at send time.
+- **Format.** New entries are written as `[expect.headers]` /
+  `[expect.json]` / `[capture]` tables with inline values
+  (`toml_merge::render_styled`, `InlineEntries`); hand-written inline
+  tables (`json = { ... }`) keep their style through saves, like every
+  other key. The `toml` crate has `preserve_order`, so checks run and
+  report in file order. Maps that cross a JSON boundary (protocol,
+  `request.update`) are ordered by key, since `serde_json` doesn't
+  preserve order: that only affects where new entries land in a file.
+- **Evaluation** (`dispatcher_core::expect::evaluate`) runs in
+  `request.send` on the response as received (before masking, so a
+  capture gets the real value), and its results are masked with the send's
+  masker plus every secret capture of the run before they leave the
+  action. `assertions` lists every check in file order (status, max_ms,
+  body_contains, headers, json, then captures) as
+  `{ check, target?, expected, ok, actual? }`; `actual` is only on
+  failures, cut at 120 characters. A capture whose source has no value is a
+  failed `capture` result. HTTP statuses stay successful sends: the action
+  never errors on a failed check; callers decide (`dispatch run` exits 1).
+- **Runs.** `request.send { run }` names a run (any string): the
+  `CaptureStore` service keeps each run's captures in memory (64 runs at
+  most, least recently used dropped; never on disk), and a send with the
+  same `run` resolves them as `{{name}}`, just below invocation vars.
+  `dispatch run` uses a fresh `dispatch-run-<uuid>` per run and calls
+  `capture.clear` at the end; the app keeps one run per window until the
+  environment changes. Without `run`, captures are reported but not kept.
+- **Secrets.** A capture is a secret when `secret = true`, or, without
+  `secret`, when its name or source looks like a credential
+  (`action::is_sensitive_key` plus `session`, `jwt`, `auth` (not
+  `author`), `credential`, `bearer`, `apikey`, `refresh`, ...), and every
+  cookie. A secret capture resolves as `Resolved::Secret` (so it is in
+  `PreparedRequest.secret_values`, redacted in messages), is added to the
+  masker of every later send of the run whether used or not, and is masked
+  in the very response it came from (the login's `"token": "••••"`).
+  Outputs (`captures`, `capture.list`) never carry its value. An agent can
+  therefore log in and use the token without seeing it. Same limits as
+  §5 "Secret masking" (values under 6 characters are masked only in
+  sensitive headers). A run's captures are usable by any caller that
+  knows its name, like keychain secrets are usable by any send the policy
+  allows. The approval policy resolves a send's target without run vars,
+  so a URL whose host comes from a capture is an unresolved host to it
+  (no host rule matches it, not even `*`).
+- **App.** The request editor's Expect tab shows both tables as
+  `check / expected` rows (`status`, `max_ms`, `body_contains`,
+  `header.<Name>`, `$.json.path` with a JSON value or plain text,
+  `capture.<name>` with a source; `expect_rows.rs`), saved through
+  `request.update`'s `expect` and `capture` (rows that don't parse aren't
+  saved, and the tab says why). The response viewer shows the last send's
+  results in its status line and a Checks tab; responses loaded from
+  history have none (results aren't stored with responses).
+- **JSONPath library: `serde_json_path`** (MIT, RFC 9535 compliant,
+  maintained; nom + regex, both small, regex already in the tree). Nothing
+  JSONPath-shaped was in `Cargo.lock`. `jsonpath-rust` pulls pest and
+  predates the RFC's semantics; a hand-written subset would surprise
+  agents writing filters such as `$.items[?@.id == 1]`.
 
 ### Environment file (`environments/dev.toml`)
 
@@ -1022,6 +1128,13 @@ base_url = "https://api.dev.example.com"
 # Names only. Values live in the OS keychain under
 #   service = "dispatcher:<workspace id>", account = "<env>/<name>"
 token = { description = "API token for dev" }
+
+[network]                          # optional; direct mode only (§6, "Networks at work")
+# proxy = "http://me:{{proxy_password}}@proxy.corp.example.com:8080"   # or "system" (default) | "none"
+# no_proxy = ["localhost", ".internal.example.com", "10.0.0.0/8"]
+# ca_file = "certs/corp-root.pem"   # relative to the workspace root; ~/ allowed
+# client_cert = "certs/me.pem"      # + client_key = "certs/me-key.pem"
+# client_pkcs12 = "~/certs/me.p12"  # + client_pkcs12_password = "{{p12_password}}"
 ```
 
 ### Saving and concurrent edits
@@ -1077,10 +1190,11 @@ every missing name, never a request sent with `{{token}}` in it.
 
 **Precedence, highest first:**
 1. Invocation vars: CLI `--var k=v`, `request.send.vars`, agent overrides.
-2. `.dispatcher/local.toml` `[vars]`: per-developer, gitignored.
-3. Environment secrets: keychain, or env var `DISPATCHER_SECRET_<NAME>` for CI.
-4. Environment `[vars]`.
-5. Workspace `[vars]`.
+2. Run vars: values `[capture]` took earlier in the same run (`request.send.run`).
+3. `.dispatcher/local.toml` `[vars]`: per-developer, gitignored.
+4. Environment secrets: keychain, or env var `DISPATCHER_SECRET_<NAME>` for CI.
+5. Environment `[vars]`.
+6. Workspace `[vars]`.
 
 The environment is the one passed in, else the manifest's
 `default_environment`, else none; an unknown environment name is an error.
@@ -1342,17 +1456,26 @@ pub trait Transport: Send + Sync {
       Messages read like reqwest's (`error sending request for url (…)`).
     - **Proxies:** each hop's URL is checked with hyper-util's system
       `Matcher` (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY`, macOS/Windows
-      system proxies), the same one reqwest uses. A proxied hop goes through
-      the pooled reqwest client instead and the send reports no phases (the
-      CLI says so).
+      system proxies), the same one reqwest uses, or with the environment's
+      `[network]` proxy (below). A proxied hop goes through the pooled
+      reqwest client of the same configuration instead and the send reports
+      no phases (the CLI says so). `proxy = "none"` is never proxied, so it
+      is always traced.
     - Only direct mode is traced. Impersonated (wreq) and in-page/browser
       sends ignore the setting. Traced sends never reuse connections, so
       they measure a cold connection every time.
   - With a trace, `dns`, `connect` and `tls` (https only) are the final
-    hop's, `ttfb` runs from writing the final request on its ready
-    connection to its headers, and `redirect_ms` covers every earlier hop.
-    The phases follow each other, so
-    `redirect + dns + connect + tls + ttfb + download ≈ total`.
+    hop's, `ttfb` runs from the end of its connection setup (TCP, or TLS)
+    to its headers, and `redirect_ms` covers every earlier hop.
+    - The trace path records instants (hop start, resolved, connected,
+      secured) and the engine turns them into back-to-back durations, so
+      `redirect + dns + connect + tls + ttfb + download = total` exactly (up
+      to float rounding). No time falls between phases, however loaded the
+      machine: hyper's HTTP handshake (the HTTP/2 preface and SETTINGS
+      write, spawning the connection task) and writing the request count
+      toward `ttfb`, as curl's `starttransfer − appconnect` does; the hop
+      setup before the lookup (proxy check, URL parse) counts toward
+      `dns`, or toward `redirect` after redirects.
   - `dispatch … --trace` prints `dns 3 ms · connect 12 ms · tls 25 ms ·
     ttfb 40 ms · download 2 ms · total 82 ms` on stderr (after the summary
     for one-off requests, one line per request for `run`); `--json` /
@@ -1460,10 +1583,142 @@ pub trait Transport: Send + Sync {
   - Each cookie use is audited as `browser.cookies.use` with the real
     caller, the host and the count (never names or values), and agents
     are asked first (§8c, "Policy and audit").
+- **Networks at work** (#57): see the subsection below.
 - **In-page** (M3) is implemented by `dispatcher-browser`, which registers a
   transport. It sends `PreparedRequest` to the extension and runs `fetch`
   inside a tab of the target site (§8c); without an extension tab on the
   origin it falls back to a CDP session's tab (M4, §8d).
+
+### Networks at work: proxies, custom CAs, client certificates, `doctor`
+
+Corporate networks put a proxy (often configured by a PAC file), TLS
+inspection with an internal root CA, mTLS services and VPN-only hosts
+between Dispatcher and the API. The default path has to work there
+unchanged; anything else is an environment's `[network]` table, and
+`dispatch doctor` explains failures.
+
+- **What reqwest does by default** (reqwest 0.13.5, hyper-util 0.1.22's
+  `Matcher::from_system`, checked December 2026). Proxy settings are read
+  **once, when a client is built**: the daemon keeps what it saw at start.
+  - Variables, uppercase first: `HTTPS_PROXY`/`https_proxy` for https URLs,
+    `HTTP_PROXY`/`http_proxy` for http, `ALL_PROXY`/`all_proxy` as the
+    fallback for both; `NO_PROXY`/`no_proxy` lists bypasses (comma-separated;
+    a domain matches itself and its subdomains, a leading dot is the same;
+    IPs and CIDR ranges; `*` for everything). A proxy value without a scheme
+    means `http://`; userinfo becomes `Proxy-Authorization: Basic`. `socks*`
+    schemes are parsed but reqwest is built without its `socks` feature, so
+    they fail. With `REQUEST_METHOD` set (CGI, "httpoxy") all variables are
+    ignored.
+  - macOS (`client-proxy-system`, on by default): the System Settings HTTP
+    and HTTPS proxies (`SCDynamicStore`), each only when its variable is
+    unset; `NO_PROXY` still applies to them. **Not read:** PAC files
+    (`ProxyAutoConfigURLString`), automatic discovery (WPAD), the "Bypass
+    proxy settings for these hosts" list and SOCKS proxies. Windows reads
+    the registry's `ProxyServer`/`ProxyOverride`. Linux: variables only.
+  - Kerberos/NTLM proxy authentication is not supported (Basic only); a
+    local helper (cntlm, px) is the workaround, as for curl.
+  - Trust: `rustls-platform-verifier`, so on macOS the keychains' roots and
+    trust settings are used. **Installing the company root CA in Keychain
+    Access (System keychain, "Always Trust") is enough**; nothing else
+    needs configuring. On Linux the system bundle (`update-ca-certificates`),
+    on Windows the certificate store.
+- **`[network]`** (`model::NetworkSettings`, additive: every key optional,
+  skipped when empty; impersonated and in-page sends ignore it, in-page
+  because the browser has its own network settings):
+  - `proxy`: `"system"` (default, the behaviour above), `"none"` (never a
+    proxy, whatever the variables or the OS say) or an `http(s)://` URL
+    (`host:port` gets `http://`). A password in it must come from a secret:
+    `prepare` checks that the URL's password equals a value it resolved from
+    the secret store, else `invalid_input` naming `{{proxy_password}}` (the
+    value is never echoed). `no_proxy` (a list, `NO_PROXY` syntax) needs a
+    proxy URL: with the system proxy, `NO_PROXY` is the place.
+  - `ca_file`: a PEM bundle added to the platform roots (and to
+    `DirectConfig.extra_root_certs`) for the pooled client and the trace
+    path. No PEM block is an error that says how to convert a DER file.
+  - `client_cert` + `client_key` (PEM; PKCS#8, PKCS#1 or SEC1; an encrypted
+    key is refused with the `openssl pkey` command to decrypt it), or
+    `client_pkcs12` with `client_pkcs12_password`, which must be a secret
+    (`{{p12_password}}`). PKCS#12 is read by `p12-keystore` (pure Rust;
+    its `pbes1` feature reads the 3DES/RC2 files macOS Keychain exports).
+    The key must match the certificate (`CertifiedKey::from_der`).
+  - Values may use `{{variables}}` (missing ones are reported with the
+    request's). Relative paths are resolved against the workspace root
+    (`Scope::with_root`; without a root, a relative path is an error), `~/`
+    against `HOME`. The rendered table travels as
+    `PreparedRequest.network` (`core::network::NetworkConfig`, whose `Debug`
+    hides the proxy password and the PKCS#12 password; both are in
+    `secret_values`, so every message and response is masked for them).
+  - No action edits `[network]`: changing the proxy or the trusted roots
+    can redirect or intercept traffic, so for now it is a hand edit, like
+    the policy file. `environment.update` keeps it as is.
+  - `request.to_curl --resolve` adds `--proxy`/`--noproxy`, `--cacert` (with
+    a warning: curl then trusts only that file) and `--cert`/`--key` or
+    `--cert-type P12`.
+- **How the direct transport applies it** (`dispatcher-http`'s `network`
+  and `tls` modules). A request with the default config uses the shared
+  client, unchanged. Otherwise `NetClients` keeps one reqwest client and
+  one trace config per configuration, keyed by a hash of the proxy, the
+  paths and each file's size and modification time (editing a certificate
+  takes effect on the next send; at most 16 are kept). Both share one
+  `rustls::ClientConfig` built like reqwest's default (provider, versions,
+  ALPN `h2, http/1.1`, platform verifier with the extra roots) plus a
+  client-certificate resolver, handed to reqwest with
+  `tls_backend_preconfigured`. The proxy is reqwest's `Proxy::all(url)`
+  with `NoProxy`, or `no_proxy()` for `"none"`; the trace path's matcher is
+  built from the same settings. File and key errors are
+  `invalid_request` naming the key and path, never key material.
+- **Errors explain themselves.** A TLS error whose cause is an unknown
+  issuer, or a server refusing the client certificate, gets a hint
+  appended (`(hint: certificate signed by an unknown authority: is your
+  company's root CA installed …? `dispatch doctor URL` checks the
+  connection, see https://dispatche.rs/guides/work/)`), on both paths.
+- **`network.diagnose`** (core action, `External`; hidden from MCP's core
+  tools) resolves the workspace, environment and URL like `request.send`
+  (`{ url?, workspace?, env?, vars?, timeout_ms? }`, 10 s per step) and calls
+  `Transport::diagnose` (default: unsupported; the direct transport
+  implements it in `diagnose.rs`). Secret values are masked in every string
+  of the report (`Diagnosis`: `ok`, `checks[] { name, status:
+  ok|warn|fail|skipped, summary, hint?, ms? }`, `proxy_env` (the sending
+  process's variables, passwords masked), `chain[] { subject, issuer,
+  not_before, not_after }`). Steps:
+  1. Configuration: `system_proxy` (macOS only, when a PAC file or WPAD is
+     on and `HTTPS_PROXY` isn't set: a warning that Dispatcher doesn't run
+     them; an HTTPS system proxy with a bypass list and no `NO_PROXY`: a
+     warning that the list isn't used), `ca_file` (count and subjects,
+     expired ones), `client_cert` (subject, expiry: fail when expired, warn
+     within 14 days). Without a URL it stops here, with a `proxy` summary.
+  2. `proxy`: which proxy applies to the URL and where it comes from
+     (variables, the OS settings, `[network]`).
+  3. `dns` and `tcp` to the server, or to the proxy; refused, unreachable
+     and silent (timeout) connections get different hints (wrong port,
+     VPN, firewall; "HTTPS_PROXY is not set" when no proxy is involved).
+  4. `proxy_connect`: our own `CONNECT host:port` with the intercept's
+     `Proxy-Authorization`; 407 (with or without credentials), 403 and
+     other answers are explained. `https://` proxies skip to step 6.
+  5. `tls`: a handshake with the same roots and client certificate, through
+     a verifier that records the chain before delegating, so the chain is
+     shown even when it is rejected (issuer of a TLS-inspecting proxy:
+     "certificate signed by an unknown authority (issued by …)"). It
+     records whether the server asked for a client certificate and, when
+     it did, reads briefly so a TLS 1.3 server's post-handshake refusal
+     shows up here; asked without one configured is a warning.
+  6. `http`: a `HEAD` through `DirectTransport::send` itself (no redirects),
+     so the real path is checked end to end.
+  `dispatch doctor [URL] [--env E] [--var k=v]... [--timeout SECS]
+  [--json]` prints one line per check with its hint and the chain; exit 0
+  when nothing failed. Through a daemon, it compares the daemon's
+  `proxy_env` with its own variables and, when they differ, says to restart
+  the daemon (`dispatch daemon stop`) or use `[network]`.
+- **Not done:** PAC evaluation and WPAD, Kerberos/NTLM proxies, SOCKS,
+  `[network]` at the workspace level, applying it to impersonated sends, an
+  app editor for it, using it from the status screen.
+- Dependencies: `p12-keystore` 0.4 (MIT/Apache-2.0, RustCrypto), whose
+  `x509-parser` 0.18 we also use for certificate summaries, and on macOS
+  `system-configuration` 0.8 (already in the tree through hyper-util) for
+  the PAC/bypass settings; read by key name, as reading the exported
+  constants would need `unsafe`. Tests use a local CONNECT proxy, a rustls
+  server under an `rcgen` CA, an mTLS server and a `p12-keystore`-written
+  PKCS#12 (`dispatcher-http/tests/network.rs`), no external network.
 
 ## 7. Desktop app (GPUI)
 
@@ -1766,12 +2021,16 @@ dispatch get|post|put|patch|delete|head URL [ITEM]... | send METHOD URL [ITEM]..
          # ITEM: Header:value | name==value (query) | field=value | field:=json (JSON body)
 dispatch ls [FOLDER] [--json] [--workspace DIR]   # saved requests, tree order
 dispatch status [--json] | setup [--print|--yes] | open [WORKSPACE] | completions SHELL
+dispatch doctor [URL] [--env E] [--var k=v]... [--timeout SECS] [--json] [--workspace DIR]   # network.diagnose
 dispatch help [COMMAND...|agents]            # `help agents`: the guide for coding agents
 dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--fail-on-status 400] [--output human|json | --json] [--parallel N] [--show-body]
              [--mode direct|impersonated|in-page] [--profile NAME] [--browser-cookies]   # M4: overrides for every target
              [--watch]                       # re-run on workspace changes until Ctrl-C
              [--trace]                       # settings.trace for every target: phase line on stderr
+             [--report junit=PATH]           # JUnit XML: a test case per request, failed checks as failures
+             # [expect] failures fail a request (exit 1; an expected status replaces --fail-on-status);
+             # human output lists each failed check, --output json carries `assertions` and `captures`
 dispatch init [DIR] [--name NAME] [--example]   # workspace.create (or the demo workspace), then next steps
 dispatch actions list [--json]               # id, side effect, title; --json: full specs
 dispatch call <ACTION_ID> [--input JSON|-] [--detach] [--workspace DIR]

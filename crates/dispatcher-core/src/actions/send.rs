@@ -27,15 +27,17 @@ use crate::action::{
     SideEffect,
 };
 use crate::events::Event;
+use crate::expect::{Capture, CheckResult, Expect, ExpectReport, ResponseFacts, evaluate};
 use crate::id::RequestId;
 use crate::interpolate::{PrepareError, Scope, ScopeError, prepare};
-use crate::mask::{MaskedResponse, SecretMasker};
+use crate::mask::{MaskedResponse, SecretMasker, redact_message};
 use crate::model::{Body, CookieSource, KeyValue, Method, Request, RequestSettings, SendMode};
 use crate::policy::{
     PolicyService, RequestTarget, RuleDecision, Subject, TargetCheck, resolve_request,
 };
+use crate::secrets::Secret;
 use crate::session::{BrowserSession, DomainUse, SessionCookie, SessionError, cookie_header};
-use crate::state::{ResponseId, ResponseStore, WorkspaceHandle};
+use crate::state::{CaptureStore, ResponseId, ResponseStore, RunVar, WorkspaceHandle};
 use crate::transport::{
     Header, PreparedRequest, RedirectGuard, Timing, TransportError, TransportErrorKind,
     TransportProfile, TransportResponse, Transports,
@@ -78,6 +80,12 @@ pub struct SendRequestInput {
     /// inline (default 32768; 0 for the summary only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_body_bytes: Option<u64>,
+    /// A run name of your choice: values the request's [capture] takes are
+    /// kept under it, and later sends with the same `run` can use them as
+    /// {{variables}} (a captured token is used without being returned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 200))]
+    pub run: Option<String>,
 }
 
 /// Default `max_body_bytes` of `request.send`: 32 KiB.
@@ -159,6 +167,14 @@ pub struct InlineRequest {
     /// Transport settings (timeout_ms, follow_redirects, ...).
     #[serde(default, skip_serializing_if = "RequestSettings::is_default")]
     pub settings: RequestSettings,
+    /// Checks on the response, reported in `assertions`: {"status": 201,
+    /// "json": {"$.id": {"exists": true}}}, as a request file's [expect].
+    #[serde(default, skip_serializing_if = "Expect::is_empty")]
+    pub expect: Expect,
+    /// Values to take from the response for later sends with the same
+    /// `run`: {"token": "$.token"}, as a request file's [capture].
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub capture: IndexMap<String, Capture>,
 }
 
 impl From<InlineRequest> for Request {
@@ -174,6 +190,8 @@ impl From<InlineRequest> for Request {
             headers: inline.headers,
             body: inline.body,
             settings: inline.settings,
+            expect: inline.expect,
+            capture: inline.capture,
         }
     }
 }
@@ -216,6 +234,29 @@ pub struct SendRequestOutput {
     /// with "••••" in the URL, headers or body.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secrets_masked: bool,
+    /// The results of the request's [expect] checks and [capture]s
+    /// (absent when it has none). `failed` > 0 means the response isn't
+    /// what the request expects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertions: Option<ExpectReport>,
+    /// Values the request's [capture] took. Secret ones (credentials) have
+    /// no `value`: later sends with the same `run` use them as
+    /// {{variables}}.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captures: Vec<CaptureOutput>,
+}
+
+/// One captured value in `request.send`'s output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureOutput {
+    /// The variable name.
+    pub name: String,
+    /// A credential: kept for the run, never returned.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+    /// The value (masked, cut at 200 characters); absent for secrets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 /// `request.send`.
@@ -254,6 +295,12 @@ Secret values and cookies are masked as •••• in everything returned.";
             let secrets = cx.secret_store()?;
             let transports = cx.service::<Transports>()?;
             let responses = cx.service::<ResponseStore>()?;
+            let run = input.run.clone();
+            let run_vars = match (&run, cx.service::<CaptureStore>()) {
+                (Some(run), Ok(store)) => store.vars(run),
+                _ => IndexMap::new(),
+            };
+            let scoped_run_vars = run_vars.clone();
 
             // Read under the lock; the guard is dropped at the end of each
             // branch, before any `.await`. Secrets are looked up lazily by
@@ -286,7 +333,9 @@ Secret values and cookies are masked as •••• in everything returned.";
                     );
                     let scope =
                         Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &*secrets)
-                            .map_err(scope_error)?;
+                            .map_err(scope_error)?
+                            .with_root(handle.root())
+                            .with_run_vars(scoped_run_vars);
                     (request, scope, handle.id().to_owned(), Some(id))
                 }
                 (None, Some(inline)) => {
@@ -315,7 +364,9 @@ Secret values and cookies are masked as •••• in everything returned.";
                                 input.vars,
                                 &*secrets,
                             )
-                            .map_err(scope_error)?;
+                            .map_err(scope_error)?
+                            .with_root(handle.root())
+                            .with_run_vars(scoped_run_vars);
                             (request, scope, handle.id().to_owned(), None)
                         }
                         None => {
@@ -329,7 +380,9 @@ Secret values and cookies are masked as •••• in everything returned.";
                                 resolve_request(None, &request, true, None, &input.vars),
                                 None,
                             );
-                            (request, Scope::from_vars(input.vars), String::new(), None)
+                            let scope =
+                                Scope::from_vars(input.vars).with_run_vars(scoped_run_vars);
+                            (request, scope, String::new(), None)
                         }
                     }
                 }
@@ -388,7 +441,79 @@ Secret values and cookies are masked as •••• in everything returned.";
             // Secrets the server echoes back are masked before the response
             // is stored, so every reader of the store gets the masked form.
             let response = redact_response(&prepared, response);
-            let masker = SecretMasker::for_send(&prepared, &cookie_values);
+
+            // [expect] and [capture] look at the unmasked response; what
+            // they report is masked below. Secret captures (and every
+            // secret captured earlier in the run) join the masker, so the
+            // token a login returns is masked in its own response too.
+            let checked = (!request.expect.is_empty() || !request.capture.is_empty()).then(|| {
+                evaluate(
+                    &request.expect,
+                    &request.capture,
+                    &ResponseFacts {
+                        status: response.status,
+                        headers: &response.headers,
+                        body: &response.body,
+                        duration_ms,
+                    },
+                )
+            });
+            let mut secret_texts: Vec<String> = prepared.secret_values.clone();
+            secret_texts.extend(response.secret_values.iter().map(|s| s.expose().to_owned()));
+            secret_texts.extend(
+                run_vars
+                    .values()
+                    .filter(|v| v.secret)
+                    .map(|v| v.value.expose().to_owned()),
+            );
+            if let Some(checked) = &checked {
+                secret_texts.extend(
+                    checked
+                        .captured
+                        .iter()
+                        .filter(|c| c.secret)
+                        .map(|c| c.value.clone()),
+                );
+            }
+            let run_secrets = secret_texts[prepared.secret_values.len()..].to_vec();
+            let masker =
+                SecretMasker::for_send(&prepared, &cookie_values).with_secrets(&run_secrets);
+            let mask = |text: &str| redact_message(&secret_texts, &masker.mask_str(text));
+            let (assertions, captures) = match checked {
+                Some(checked) => {
+                    let results: Vec<CheckResult> = checked
+                        .results
+                        .into_iter()
+                        .map(|mut r| {
+                            r.map_text(mask);
+                            r
+                        })
+                        .collect();
+                    let captures = checked
+                        .captured
+                        .iter()
+                        .map(|c| CaptureOutput {
+                            name: c.name.clone(),
+                            secret: c.secret,
+                            value: (!c.secret).then(|| cut_value(&mask(&c.value))),
+                        })
+                        .collect();
+                    if let (Some(run), Ok(store)) = (&run, cx.service::<CaptureStore>()) {
+                        for c in checked.captured {
+                            store.set(
+                                run,
+                                &c.name,
+                                RunVar {
+                                    value: Secret::new(c.value),
+                                    secret: c.secret,
+                                },
+                            );
+                        }
+                    }
+                    (Some(ExpectReport::new(results)), captures)
+                }
+                None => (None, Vec::new()),
+            };
             let masked = MaskedResponse::new_off_thread(masker, response)
                 .await
                 .ok_or_else(|| ActionError::internal("masking the response failed"))?;
@@ -432,9 +557,19 @@ Secret values and cookies are masked as •••• in everything returned.";
                 body,
                 body_truncated,
                 secrets_masked,
+                assertions,
+                captures,
             })
         }
         .boxed()
+    }
+}
+
+/// A captured value for output: at most 200 characters.
+fn cut_value(value: &str) -> String {
+    match value.char_indices().nth(200) {
+        Some((at, _)) => format!("{}…", &value[..at]),
+        None => value.to_owned(),
     }
 }
 
@@ -554,7 +689,7 @@ fn inline_body(
 /// default) and the local config under the caller's lock, so edits made
 /// outside the app are picked up before a send, and emits
 /// `WorkspaceChanged` for each file that changed.
-fn reload_scope_files(
+pub(super) fn reload_scope_files(
     cx: &ActionContext,
     handle: &WorkspaceHandle,
     ws: &mut Workspace,
@@ -755,6 +890,8 @@ pub(super) fn prepare_error(err: PrepareError) -> ActionError {
         PrepareError::InvalidUrl { url, reason } => ActionError::invalid_input(message)
             .with_details(json!({ "field": "url", "url": url, "reason": reason })),
         PrepareError::ProcessEnvNotAllowed(_) => ActionError::invalid_input(message),
+        PrepareError::Network { field, .. } => ActionError::invalid_input(message)
+            .with_details(json!({ "field": format!("network.{field}") })),
         PrepareError::UnsupportedDynamic(_) => ActionError::unsupported(message),
         PrepareError::Secret(_) => ActionError::failed(message),
     }
