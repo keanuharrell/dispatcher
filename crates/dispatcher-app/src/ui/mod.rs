@@ -295,8 +295,9 @@ pub fn text_tooltip(text: SharedString, window: &mut Window, cx: &mut App) -> An
 /// Called with the secret dialog's value when the user presses Save.
 pub type OnSave = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
-/// A dialog with one masked input and Save / Cancel. The value goes to
-/// `on_save` and is never shown; the input is cleared on close.
+/// A dialog with one masked input and Save / Cancel; Enter saves too. The
+/// value goes to `on_save` and is never shown; the input is cleared on
+/// close.
 pub fn open_secret_dialog(
     title: SharedString,
     hint: SharedString,
@@ -312,12 +313,21 @@ pub fn open_secret_dialog(
             window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
         let save_input = input.clone();
+        let enter_input = input.clone();
         let cancel_input = input.clone();
         let close_input = input.clone();
+        let on_enter = on_save.clone();
         let on_save = on_save.clone();
         dialog
             .title(title.clone())
             .w(px(480.))
+            // Enter in the field confirms the dialog: save, as the button does.
+            .on_ok(move |_, window, cx| {
+                let value = enter_input.read(cx).value().to_string();
+                enter_input.update(cx, |s, cx| s.set_value("", window, cx));
+                on_enter(value, window, cx);
+                true
+            })
             // Esc and a backdrop click close it too: never keep the key.
             .on_close(move |_, window, cx| {
                 close_input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -352,6 +362,53 @@ pub fn open_secret_dialog(
                             on_save(value, window, cx);
                         },
                     )),
+            )
+    });
+}
+
+/// Called when the user confirms a destructive dialog.
+pub type OnConfirm = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A dialog asking to confirm a destructive step: Cancel / `confirm` (red).
+/// Esc or a backdrop click cancels.
+pub fn open_confirm_dialog(
+    title: SharedString,
+    message: SharedString,
+    confirm: SharedString,
+    on_confirm: OnConfirm,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let on_confirm = on_confirm.clone();
+        dialog
+            .title(title.clone())
+            .w(px(420.))
+            .child(
+                gpui::div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(message.clone()),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("confirm-cancel")
+                            .label("Cancel")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("confirm-ok")
+                            .danger()
+                            .label(confirm.clone())
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                on_confirm(window, cx);
+                            }),
+                    ),
             )
     });
 }
