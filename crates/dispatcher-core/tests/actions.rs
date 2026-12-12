@@ -738,6 +738,32 @@ fn response_get_truncates() {
 }
 
 #[test]
+fn response_get_pages_with_offset() {
+    let (_dir, root) = scratch();
+    let registry = registry();
+    open(&registry, &root);
+    let id = store(&registry).insert(FIXTURE_ID, None, fake_response(200, b"abcdef"));
+    let page = |offset: u64| {
+        ok(
+            &registry,
+            "response.get",
+            json!({"response_id": id, "offset": offset, "max_bytes": 4}),
+        )
+    };
+    assert_eq!(page(0)["body"], "abcd");
+    assert_eq!(page(0)["body_truncated"], true);
+    assert_eq!(page(4)["body"], "ef");
+    assert_eq!(page(4)["body_truncated"], false);
+    assert_eq!(page(99)["body"], "");
+    let b64 = ok(
+        &registry,
+        "response.get",
+        json!({"response_id": id, "offset": 4, "body": "base64"}),
+    );
+    assert_eq!(b64["body"], "ZWY=");
+}
+
+#[test]
 fn response_eviction() {
     let (_dir, root) = scratch();
     let registry = registry();

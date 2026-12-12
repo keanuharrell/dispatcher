@@ -479,6 +479,90 @@ async fn error_status_is_a_successful_send() {
 }
 
 #[tokio::test]
+async fn returns_headers_and_body_inline() {
+    let server = MockServer::start().await;
+    let long = "x".repeat(40 * 1024);
+    mock(
+        &server,
+        "GET",
+        "/users",
+        ResponseTemplate::new(200)
+            .set_body_json(json!([{ "id": 1 }]))
+            .insert_header("x-request-id", "abc")
+            .insert_header("strict-transport-security", "max-age=1"),
+    )
+    .await;
+    mock(
+        &server,
+        "GET",
+        "/long",
+        ResponseTemplate::new(200).set_body_string(long.clone()),
+    )
+    .await;
+    mock(
+        &server,
+        "GET",
+        "/bin",
+        ResponseTemplate::new(200).set_body_bytes(vec![0xff, 0xfe, 0x00]),
+    )
+    .await;
+    let mut h = Harness::new(true).await;
+
+    let out = h
+        .send_ok(json!({ "id": "users/list-users", "vars": vars(&server) }))
+        .await;
+    assert_eq!(out["body"], r#"[{"id":1}]"#);
+    assert!(out.get("body_truncated").is_none(), "{out}");
+    let names: Vec<&str> = out["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"x-request-id"), "{names:?}");
+    assert!(names.contains(&"content-type"), "{names:?}");
+    assert!(!names.contains(&"strict-transport-security"), "{names:?}");
+    assert!(!names.contains(&"date"), "{names:?}");
+
+    // Over the default 32 KiB: cut, and response.get pages on.
+    let url = format!("{}/long", server.uri());
+    let out = h.send_ok(json!({ "request": { "url": url } })).await;
+    assert_eq!(out["body"].as_str().unwrap().len(), 32 * 1024);
+    assert_eq!(out["body_truncated"], true);
+    assert_eq!(out["body_size"], 40 * 1024);
+    let rest = h
+        .ok(
+            "response.get",
+            json!({ "response_id": out["response_id"], "offset": 32 * 1024 }),
+        )
+        .await;
+    assert_eq!(rest["body"].as_str().unwrap().len(), 8 * 1024);
+    assert_eq!(rest["body_truncated"], false);
+
+    let out = h
+        .send_ok(json!({ "request": { "url": url }, "max_body_bytes": 10 }))
+        .await;
+    assert_eq!(out["body"], "xxxxxxxxxx");
+    assert_eq!(out["body_truncated"], true);
+
+    // 0: the summary only.
+    let out = h
+        .send_ok(json!({ "request": { "url": url }, "max_body_bytes": 0 }))
+        .await;
+    assert!(
+        out.get("body").is_none() && out.get("headers").is_none(),
+        "{out}"
+    );
+
+    // Binary bodies are left to response.get (base64).
+    let url = format!("{}/bin", server.uri());
+    let out = h.send_ok(json!({ "request": { "url": url } })).await;
+    assert!(out.get("body").is_none(), "{out}");
+    assert_eq!(out["body_size"], 3);
+    h.assert_no_leak();
+}
+
+#[tokio::test]
 async fn sends_inline_requests_with_and_without_a_workspace() {
     let server = MockServer::start().await;
     mock(
