@@ -528,10 +528,11 @@ fn busy_probe(host: Host, role: Role) -> BusyProbe {
     BusyProbe::new(move || busy_reasons(&host, role))
 }
 
-/// Nothing at all uses the daemon: no connection, no queued or running job,
-/// no [`busy_reasons`].
+/// Nothing uses the daemon: no connection that pins it (an idle `dispatch
+/// mcp` proxy, which reconnects by itself, doesn't), no queued or running
+/// job, no [`busy_reasons`].
 fn idle(host: &Host, stats: &ServerStats, role: Role) -> bool {
-    stats.clients() == 0
+    stats.pinning_clients() == 0
         && !host
             .jobs()
             .iter()

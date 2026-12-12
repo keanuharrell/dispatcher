@@ -40,8 +40,13 @@ pub enum ClientError {
     Connect { path: PathBuf, source: io::Error },
     #[error("cannot start the daemon: {0}")]
     Spawn(io::Error),
+    /// The connection was already closed: the request was never sent.
     #[error("the connection to the daemon is closed")]
     Closed,
+    /// The connection closed after the request was sent and before its
+    /// reply: the daemon may or may not have handled it.
+    #[error("the connection to the daemon was lost before the reply")]
+    Lost,
     /// The action (or the backend behind the daemon) failed.
     #[error(transparent)]
     Action(ActionError),
@@ -60,9 +65,17 @@ pub enum ClientError {
 impl ClientError {
     /// The error as an [`ActionError`], for the [`Backend`] impl: action
     /// errors pass through, anything else becomes `transport`.
+    ///
+    /// When the request certainly didn't reach a daemon ([`Closed`](Self::Closed),
+    /// [`Connect`](Self::Connect)), the error's details are
+    /// `{ "daemon": "unreachable" }`: safe to retry on a new connection.
     pub fn into_action_error(self) -> ActionError {
         match self {
             Self::Action(e) => e,
+            other @ (Self::Closed | Self::Connect { .. }) => {
+                ActionError::transport(format!("daemon: {other}"))
+                    .with_details(json!({ "daemon": wire::DAEMON_UNREACHABLE }))
+            }
             other => ActionError::transport(format!("daemon: {other}")),
         }
     }
@@ -453,7 +466,7 @@ impl Client {
         match reply {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => Err(error.into()),
-            Err(_) => Err(ClientError::Closed),
+            Err(_) => Err(ClientError::Lost),
         }
     }
 }

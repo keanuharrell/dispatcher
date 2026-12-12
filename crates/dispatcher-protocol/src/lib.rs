@@ -37,7 +37,7 @@ pub use backend::{Backend, EventStream, RegistryBackend, event_stream};
 pub use build_info::{BuildInfo, Freshness};
 pub use wire::{
     Capabilities, ClientInfo, ClientKind, DEFAULT_MAX_MESSAGE_BYTES, DaemonStatus, IdleShutdown,
-    InitializeResult, Lagged, PROTOCOL_VERSION, RpcError, ServerInfo,
+    InitializeResult, Lagged, PROTOCOL_VERSION, RpcError, ServerInfo, is_retryable,
 };
 
 #[cfg(unix)]

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -63,8 +63,26 @@ pub struct ServerConfig {
 /// clones share the counters.
 #[derive(Debug, Clone, Default)]
 pub struct ServerStats {
-    clients: Arc<AtomicUsize>,
+    connections: Arc<Mutex<HashMap<u64, Arc<ConnFlags>>>>,
+    next_id: Arc<AtomicU64>,
     draining: Arc<AtomicBool>,
+}
+
+/// What the stats know about one connection.
+#[derive(Debug, Default)]
+struct ConnFlags {
+    /// The client declared [`ClientInfo::reconnects`](crate::ClientInfo::reconnects).
+    reconnects: AtomicBool,
+    /// Requests being handled.
+    active: AtomicUsize,
+}
+
+impl ConnFlags {
+    /// Whether this connection keeps the server from being replaced: any
+    /// connection does, except a reconnecting one with nothing in flight.
+    fn pins(&self) -> bool {
+        !self.reconnects.load(Ordering::SeqCst) || self.active.load(Ordering::SeqCst) > 0
+    }
 }
 
 impl ServerStats {
@@ -74,7 +92,39 @@ impl ServerStats {
 
     /// Open connections, as `daemon.status` reports them.
     pub fn clients(&self) -> usize {
-        self.clients.load(Ordering::SeqCst)
+        self.lock().len()
+    }
+
+    /// Connections that keep the server from being replaced: all of them
+    /// except those of clients that [reconnect](crate::ClientInfo::reconnects)
+    /// and have no request in flight.
+    pub fn pinning_clients(&self) -> usize {
+        self.pinning_except(None)
+    }
+
+    fn pinning_except(&self, except: Option<u64>) -> usize {
+        self.lock()
+            .iter()
+            .filter(|(id, flags)| Some(**id) != except && flags.pins())
+            .count()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Arc<ConnFlags>>> {
+        // Every mutation is a single insert/remove.
+        self.connections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn register(&self) -> (u64, Arc<ConnFlags>) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let flags = Arc::new(ConnFlags::default());
+        self.lock().insert(id, Arc::clone(&flags));
+        (id, flags)
+    }
+
+    fn unregister(&self, id: u64) {
+        self.lock().remove(&id);
     }
 
     /// While set, `actions.invoke` (plain or detached) fails at once with a
@@ -205,26 +255,26 @@ impl Shared {
 
     /// Starts draining, then checks [`busy`](Self::busy); stops draining
     /// again unless idle (see [`ServerStats::set_draining`]).
-    async fn drain_if_idle(&self) -> Result<Vec<String>, RpcError> {
+    async fn drain_if_idle(&self, own: u64) -> Result<Vec<String>, RpcError> {
         let stats = &self.config.stats;
         stats.set_draining(true);
-        let busy = self.busy().await;
+        let busy = self.busy(own).await;
         if !matches!(&busy, Ok(b) if b.is_empty()) {
             stats.set_draining(false);
         }
         busy
     }
 
-    /// Why the daemon can't exit now, as seen from one connection (which
+    /// Why the daemon can't exit now, as seen from connection `own` (which
     /// doesn't count itself).
-    async fn busy(&self) -> Result<Vec<String>, RpcError> {
+    async fn busy(&self, own: u64) -> Result<Vec<String>, RpcError> {
         let jobs = self.backend.jobs().await.map_err(action)?;
         let mut busy = Vec::new();
         let live = jobs.iter().filter(|j| is_live(j)).count();
         if live > 0 {
             busy.push(count(live, "running job", "running jobs"));
         }
-        let others = self.config.stats.clients().saturating_sub(1);
+        let others = self.config.stats.pinning_except(Some(own));
         if others > 0 {
             busy.push(count(others, "other client", "other clients"));
         }
@@ -238,6 +288,9 @@ impl Shared {
 /// Per-connection state shared with request tasks.
 struct Conn {
     shared: Arc<Shared>,
+    /// This connection in [`ServerStats`].
+    id: u64,
+    flags: Arc<ConnFlags>,
     out: mpsc::Sender<Vec<u8>>,
     /// Cancel tokens of in-flight requests, keyed by the request id's JSON.
     inflight: Mutex<HashMap<String, CancellationToken>>,
@@ -294,12 +347,14 @@ impl Conn {
 }
 
 async fn connection(stream: UnixStream, shared: Arc<Shared>) {
-    shared.config.stats.clients.fetch_add(1, Ordering::SeqCst);
+    let (id, flags) = shared.config.stats.register();
     let (read, write) = stream.into_split();
     let (out, out_rx) = mpsc::channel(shared.config.write_queue.max(1));
     let writer = tokio::spawn(write_loop(write, out_rx));
     let conn = Arc::new(Conn {
         shared: Arc::clone(&shared),
+        id,
+        flags: Arc::clone(&flags),
         out,
         inflight: Mutex::default(),
         subscription: Mutex::default(),
@@ -368,7 +423,7 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
         // `initialize` runs inline so the caller is fixed before the next
         // message is read.
         if method == methods::INITIALIZE {
-            let result = initialize(&shared, &mut caller, params);
+            let result = initialize(&shared, &mut caller, &flags, params);
             conn.respond(&id, result).await;
             continue;
         }
@@ -387,9 +442,12 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key.clone(), token.clone());
         let conn = Arc::clone(&conn);
+        // Counted before the task starts, so a busy check can't miss it.
+        conn.flags.active.fetch_add(1, Ordering::SeqCst);
         requests.spawn(async move {
             let result = dispatch(&conn, caller, &method, params, token).await;
             conn.take_inflight(&key);
+            conn.flags.active.fetch_sub(1, Ordering::SeqCst);
             match result {
                 Dispatched::Reply(result) => conn.respond(&id, result).await,
                 Dispatched::Shutdown(reply) => {
@@ -422,7 +480,7 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
     if tokio::time::timeout(DRAIN_TIMEOUT, writer).await.is_err() {
         // Peer isn't reading; dropping the task closes the socket.
     }
-    shared.config.stats.clients.fetch_sub(1, Ordering::SeqCst);
+    shared.config.stats.unregister(id);
 }
 
 async fn write_loop(mut write: OwnedWriteHalf, mut rx: mpsc::Receiver<Vec<u8>>) {
@@ -438,6 +496,7 @@ async fn write_loop(mut write: OwnedWriteHalf, mut rx: mpsc::Receiver<Vec<u8>>) 
 fn initialize(
     shared: &Shared,
     caller: &mut Option<Caller>,
+    flags: &ConnFlags,
     params: Option<Value>,
 ) -> Result<Value, RpcError> {
     if caller.is_some() {
@@ -459,6 +518,9 @@ fn initialize(
     }
     let derived = params.client.caller();
     *caller = Some(derived.clone());
+    flags
+        .reconnects
+        .store(params.client.reconnects, Ordering::SeqCst);
     to_value(InitializeResult {
         protocol_version: PROTOCOL_VERSION,
         server: shared.server_info(),
@@ -490,9 +552,10 @@ async fn dispatch(
         methods::ACTIONS_LIST => backend.specs().await.map_err(action).and_then(to_value),
         methods::ACTIONS_INVOKE => match parse_params::<InvokeParams>(params) {
             Err(e) => Err(e),
-            Ok(_) if conn.shared.config.stats.draining() => Err(action(ActionError::transport(
-                "the daemon is shutting down to restart; retry",
-            ))),
+            Ok(_) if conn.shared.config.stats.draining() => Err(action(
+                ActionError::transport("the daemon is shutting down to restart; retry")
+                    .with_details(json!({ "daemon": wire::DAEMON_RESTARTING })),
+            )),
             Ok(p) if p.detach => {
                 // A fresh token: the job outlives this connection.
                 let invocation = Invocation::new(p.action, p.input, caller);
@@ -558,7 +621,7 @@ async fn dispatch(
         // Decided and acted on without yielding to other requests on this
         // connection; a client that connects in between sees the daemon go
         // away, as with `daemon.shutdown`.
-        methods::DAEMON_SHUTDOWN_IF_IDLE => match conn.shared.drain_if_idle().await {
+        methods::DAEMON_SHUTDOWN_IF_IDLE => match conn.shared.drain_if_idle(conn.id).await {
             Err(e) => Err(e),
             Ok(busy) if busy.is_empty() => {
                 return match to_value(IdleShutdown {
