@@ -805,7 +805,9 @@ mask them as `••••` (`PreparedRequest::redact`).
 Core defines `trait SecretStore { get, set, delete }` (plus `is_writable`),
 keyed by `SecretKey { workspace_id, environment, name }`. Core ships
 `MemorySecretStore`, `EnvSecretStore` (read-only; `DISPATCHER_SECRET_<NAME>`
-with the name uppercased and non-alphanumerics replaced by `_`) and
+with the name uppercased and non-alphanumerics replaced by `_`; a variable
+that is set but empty counts as unset, so an unconfigured CI secret is
+reported as a missing variable instead of sent as an empty credential) and
 `ChainSecretStore` (first hit wins; writes go to the first writable store).
 Listing is left out: keychains can't enumerate reliably, and the environment
 file already declares the names. The host installs

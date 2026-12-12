@@ -227,7 +227,9 @@ impl SecretStore for EnvSecretStore {
             Some(vars) => vars.get(&var).cloned(),
             None => std::env::var(&var).ok(),
         };
-        Ok(value.map(Secret::from))
+        // An empty variable usually means an unconfigured CI secret: report
+        // it missing rather than send an empty credential.
+        Ok(value.filter(|v| !v.is_empty()).map(Secret::from))
     }
 
     fn set(&self, _: &SecretKey, _: &Secret) -> Result<(), SecretError> {
@@ -336,6 +338,8 @@ mod tests {
         assert_eq!(store.get(&key("api_key")).unwrap(), Some(Secret::new("k")));
         assert_eq!(store.get(&key("api-key")).unwrap(), Some(Secret::new("k")));
         assert_eq!(store.get(&key("other")).unwrap(), None);
+        let empty = EnvSecretStore::from_vars([("DISPATCHER_SECRET_TOKEN", "")]);
+        assert_eq!(empty.get(&key("token")).unwrap(), None);
         assert!(matches!(
             store.set(&key("x"), &Secret::new("v")),
             Err(SecretError::ReadOnly { .. })

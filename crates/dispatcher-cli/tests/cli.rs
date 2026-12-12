@@ -201,6 +201,18 @@ fn exit_2_on_missing_variable_and_names_it() {
 }
 
 #[test]
+fn exit_2_when_secret_variable_is_empty() {
+    let env = Env::new();
+    let out = env
+        .dispatch(&["run", "users/list-users", "--var", "base_url=http://x"])
+        .env("DISPATCHER_SECRET_TOKEN", "")
+        .assert()
+        .code(2);
+    let text = stdout(&out);
+    assert!(text.contains("missing variables: token"), "{text}");
+}
+
+#[test]
 fn exit_2_on_unknown_target_with_suggestions() {
     let env = Env::new();
     env.run(&["users/creat-user"])
