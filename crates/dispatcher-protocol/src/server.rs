@@ -2,8 +2,10 @@
 //! protocol from a [`Backend`].
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::io;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,12 +20,13 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
 
-use crate::backend::{Backend, EventStream, is_running};
+use crate::backend::{Backend, EventStream, is_live, is_running};
+use crate::build_info::BuildInfo;
 use crate::frame::{Frame, read_frame};
 use crate::wire::{
     self, CancelJobResult, CancelRequestParams, Capabilities, DaemonStatus, DetachedResult, Empty,
-    InitializeParams, InitializeResult, InvokeParams, JobParams, PROTOCOL_VERSION, RpcError,
-    ServerInfo, SubscribeParams, error_codes, methods, notifications,
+    IdleShutdown, InitializeParams, InitializeResult, InvokeParams, JobParams, PROTOCOL_VERSION,
+    RpcError, ServerInfo, SubscribeParams, error_codes, methods, notifications,
 };
 
 /// How long connections get to finish (flush responses, let cancelled work
@@ -43,6 +46,14 @@ pub struct ServerConfig {
     /// Reported in `initialize` and `daemon.status`.
     pub server_name: String,
     pub server_version: String,
+    /// Reported in `initialize` and `daemon.status`. Default: this process's
+    /// [`BuildInfo`].
+    pub build_id: Option<String>,
+    /// Reported likewise. Default: the current executable.
+    pub exe: Option<PathBuf>,
+    /// What else keeps the daemon busy, beyond the server's own view (other
+    /// connections, queued or running jobs), for `daemon.shutdown_if_idle`.
+    pub busy: Option<BusyProbe>,
     /// Live counters the owner can read while the server runs (the daemon's
     /// idle timer uses the client count). Clone it before passing the config.
     pub stats: ServerStats,
@@ -53,6 +64,7 @@ pub struct ServerConfig {
 #[derive(Debug, Clone, Default)]
 pub struct ServerStats {
     clients: Arc<AtomicUsize>,
+    draining: Arc<AtomicBool>,
 }
 
 impl ServerStats {
@@ -64,18 +76,62 @@ impl ServerStats {
     pub fn clients(&self) -> usize {
         self.clients.load(Ordering::SeqCst)
     }
+
+    /// While set, `actions.invoke` (plain or detached) fails at once with a
+    /// `transport` error saying the daemon is restarting. Whoever decides
+    /// to stop an idle server sets it *before* checking that it is idle, so
+    /// no work can start between the check and the shutdown; it clears it
+    /// again if the server turned out busy.
+    pub fn set_draining(&self, draining: bool) {
+        self.draining.store(draining, Ordering::SeqCst);
+    }
+
+    pub fn draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+}
+
+/// Reasons the owner's state keeps the server busy (pending approvals, an
+/// HTTP endpoint, ...), each a short phrase such as `"1 pending approval"`.
+/// Empty when idle.
+#[derive(Clone)]
+pub struct BusyProbe(Arc<dyn Fn() -> Vec<String> + Send + Sync>);
+
+impl BusyProbe {
+    pub fn new(probe: impl Fn() -> Vec<String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(probe))
+    }
+
+    pub fn reasons(&self) -> Vec<String> {
+        (self.0)()
+    }
+}
+
+impl fmt::Debug for BusyProbe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BusyProbe")
+    }
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
+        let build = BuildInfo::current();
         Self {
             max_message_bytes: wire::DEFAULT_MAX_MESSAGE_BYTES,
             write_queue: 256,
             server_name: "dispatcher".into(),
-            server_version: env!("CARGO_PKG_VERSION").into(),
+            server_version: build.version,
+            build_id: Some(build.build_id),
+            exe: build.exe,
+            busy: None,
             stats: ServerStats::default(),
         }
     }
+}
+
+/// `"1 thing"` / `"2 things"`.
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Serves the protocol on `listener` until `shutdown` is cancelled (by the
@@ -142,7 +198,40 @@ impl Shared {
             name: self.config.server_name.clone(),
             version: self.config.server_version.clone(),
             pid: std::process::id(),
+            build_id: self.config.build_id.clone(),
+            exe: self.config.exe.clone(),
         }
+    }
+
+    /// Starts draining, then checks [`busy`](Self::busy); stops draining
+    /// again unless idle (see [`ServerStats::set_draining`]).
+    async fn drain_if_idle(&self) -> Result<Vec<String>, RpcError> {
+        let stats = &self.config.stats;
+        stats.set_draining(true);
+        let busy = self.busy().await;
+        if !matches!(&busy, Ok(b) if b.is_empty()) {
+            stats.set_draining(false);
+        }
+        busy
+    }
+
+    /// Why the daemon can't exit now, as seen from one connection (which
+    /// doesn't count itself).
+    async fn busy(&self) -> Result<Vec<String>, RpcError> {
+        let jobs = self.backend.jobs().await.map_err(action)?;
+        let mut busy = Vec::new();
+        let live = jobs.iter().filter(|j| is_live(j)).count();
+        if live > 0 {
+            busy.push(count(live, "running job", "running jobs"));
+        }
+        let others = self.config.stats.clients().saturating_sub(1);
+        if others > 0 {
+            busy.push(count(others, "other client", "other clients"));
+        }
+        if let Some(probe) = &self.config.busy {
+            busy.extend(probe.reasons());
+        }
+        Ok(busy)
     }
 }
 
@@ -303,8 +392,8 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
             conn.take_inflight(&key);
             match result {
                 Dispatched::Reply(result) => conn.respond(&id, result).await,
-                Dispatched::Shutdown => {
-                    conn.respond(&id, Ok(json!({}))).await;
+                Dispatched::Shutdown(reply) => {
+                    conn.respond(&id, Ok(reply)).await;
                     conn.shared.shutdown.cancel();
                 }
             }
@@ -385,8 +474,8 @@ fn initialize(
 
 enum Dispatched {
     Reply(Result<Value, RpcError>),
-    /// Reply `{}`, then stop the server.
-    Shutdown,
+    /// Reply with this, then stop the server.
+    Shutdown(Value),
 }
 
 async fn dispatch(
@@ -401,6 +490,9 @@ async fn dispatch(
         methods::ACTIONS_LIST => backend.specs().await.map_err(action).and_then(to_value),
         methods::ACTIONS_INVOKE => match parse_params::<InvokeParams>(params) {
             Err(e) => Err(e),
+            Ok(_) if conn.shared.config.stats.draining() => Err(action(ActionError::transport(
+                "the daemon is shutting down to restart; retry",
+            ))),
             Ok(p) if p.detach => {
                 // A fresh token: the job outlives this connection.
                 let invocation = Invocation::new(p.action, p.input, caller);
@@ -462,7 +554,26 @@ async fn dispatch(
                 })
             }
         },
-        methods::DAEMON_SHUTDOWN => return Dispatched::Shutdown,
+        methods::DAEMON_SHUTDOWN => return Dispatched::Shutdown(json!({})),
+        // Decided and acted on without yielding to other requests on this
+        // connection; a client that connects in between sees the daemon go
+        // away, as with `daemon.shutdown`.
+        methods::DAEMON_SHUTDOWN_IF_IDLE => match conn.shared.drain_if_idle().await {
+            Err(e) => Err(e),
+            Ok(busy) if busy.is_empty() => {
+                return match to_value(IdleShutdown {
+                    shutdown: true,
+                    busy,
+                }) {
+                    Ok(reply) => Dispatched::Shutdown(reply),
+                    Err(e) => Dispatched::Reply(Err(e)),
+                };
+            }
+            Ok(busy) => to_value(IdleShutdown {
+                shutdown: false,
+                busy,
+            }),
+        },
         other => Err(RpcError::new(
             error_codes::METHOD_NOT_FOUND,
             format!("unknown method {other:?}"),

@@ -188,6 +188,11 @@ pub enum Command {
     /// Export reference data for the website (hidden).
     #[command(hide = true)]
     Docs(DocsArgs),
+    /// Print this build's identity as JSON: `version`, `build_id`, `exe`
+    /// (hidden; the app asks its bundled `dispatch` before replacing a
+    /// daemon).
+    #[command(hide = true)]
+    BuildId,
 }
 
 const DAEMON_ABOUT: &str = "Manage the background daemon.

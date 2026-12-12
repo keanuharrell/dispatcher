@@ -110,6 +110,15 @@ async fn serve(global: &GlobalArgs) -> anyhow::Result<Code> {
                 let connected = connect_or_start_as(&socket, &spawn, info)
                     .await
                     .map_err(|e| ActionError::transport(format!("daemon: {e:#}")))?;
+                if let Some(message) = crate::backend::outcome_message(
+                    &connected.outcome,
+                    &connected.init,
+                    &crate::daemon_spawn::local_build(),
+                    false,
+                ) {
+                    // stderr: stdout is the MCP channel.
+                    eprintln!("{message}");
+                }
                 tracing::info!(
                     pid = connected.init.server.pid,
                     caller = ?connected.init.caller,

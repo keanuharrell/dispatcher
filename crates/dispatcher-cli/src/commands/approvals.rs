@@ -91,12 +91,25 @@ fn fail(e: &ActionError) -> Code {
 
 async fn approvals(global: &GlobalArgs, args: &ApprovalsArgs) -> anyhow::Result<Code> {
     let socket = global.socket_path()?;
-    let Some((client, _)) = connect(&socket).await? else {
+    let Some((client, init)) = connect(&socket).await? else {
         println!(
             "not running (approvals live in the daemon; start it with `dispatch daemon start`, or run the agent, which starts it)"
         );
         return Ok(Code::NOT_RUNNING);
     };
+    // Approvals live in this daemon: never restart it, but say when it is
+    // another build.
+    let local = crate::daemon_spawn::local_build();
+    let fresh = dispatcher_protocol::build_info::freshness(&local, &init.server);
+    if fresh != dispatcher_protocol::Freshness::Current {
+        eprintln!(
+            "warning: the daemon (pid {}) is another build ({}) than this dispatch ({}); \
+             `dispatch daemon status` shows more",
+            init.server.pid,
+            init.server.label(),
+            local.label()
+        );
+    }
     let backend: &dyn Backend = &client;
     match &args.command {
         None => list(backend, false).await,

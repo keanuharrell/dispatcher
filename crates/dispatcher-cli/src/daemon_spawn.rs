@@ -1,6 +1,7 @@
 //! Finding, starting and connecting to the daemon. `dispatch daemon start`
 //! uses this, and so does any command that auto-starts the daemon
-//! ([`connect_or_start`]).
+//! ([`connect_or_start`]). [`check_build`] replaces a daemon started by
+//! another (older) build when it is idle (ARCHITECTURE.md §2b, "Upgrades").
 //!
 //! The daemon is this same binary: `dispatch daemon run --detached`, in its
 //! own process group (so a Ctrl-C in the terminal doesn't reach it), with
@@ -18,18 +19,24 @@ use std::time::Duration;
 
 use anyhow::Context;
 use dispatcher_protocol::{
-    Client, ClientError, ClientInfo, ClientKind, InitializeResult, connect_or_spawn_with,
-    prepare_socket_dir,
+    BuildInfo, Client, ClientError, ClientInfo, ClientKind, InitializeResult, Outcome,
+    connect_or_spawn_with, prepare_socket_dir, replace_if_outdated,
 };
 
 /// How long [`connect_or_start`] waits for a freshly spawned daemon.
 pub const START_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long each step of replacing an outdated daemon may take: the old one
+/// may take several seconds to wind down (jobs, MCP servers, browsers)
+/// before its replacement can take the lock and answer.
+pub const RESTART_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// How the daemon is spawned.
 #[derive(Debug, Clone, Default)]
 pub struct SpawnOptions {
-    /// The binary to run; defaults to the current executable. The app sets
-    /// this to the bundled `dispatch`.
+    /// The binary to run; defaults to the current executable, through
+    /// [`stabilize`](crate::stable_exe::stabilize) so a Homebrew install
+    /// starts `<prefix>/bin/dispatch` rather than a versioned Cellar path.
     pub exe: Option<PathBuf>,
     /// Passed as `--idle-timeout` (seconds or `never`); `None` keeps the
     /// daemon's default.
@@ -52,12 +59,17 @@ pub fn cli_client_info() -> ClientInfo {
     ClientInfo::new("dispatch-cli", ClientKind::Cli, env!("CARGO_PKG_VERSION"))
 }
 
+/// This build, as the daemon it would start sees itself.
+pub fn local_build() -> BuildInfo {
+    BuildInfo::current()
+}
+
 /// Starts `dispatch daemon run --detached --socket <socket>` in the
 /// background and returns at once (it does not wait for the socket).
 pub fn spawn_daemon(socket: &Path, options: &SpawnOptions) -> io::Result<SpawnedDaemon> {
     let exe = match &options.exe {
         Some(exe) => exe.clone(),
-        None => std::env::current_exe()?,
+        None => crate::stable_exe::stabilize(&std::env::current_exe()?),
     };
     prepare_socket_dir(socket)?;
     let log = dispatcher_daemon::log_path(socket);
@@ -116,8 +128,12 @@ pub async fn connect(socket: &Path) -> anyhow::Result<Option<(Client, Initialize
 pub struct Connected {
     pub client: Client,
     pub init: InitializeResult,
-    /// The daemon this call started, if it wasn't already running.
+    /// The daemon this call started, if it wasn't already running (or
+    /// replaced an outdated one).
     pub spawned: Option<SpawnedDaemon>,
+    /// What [`check_build`] found; [`Outcome::Current`] for a daemon this
+    /// call started.
+    pub outcome: Outcome,
 }
 
 /// Connects to the daemon on `socket`, starting it first if nothing answers,
@@ -165,12 +181,54 @@ pub async fn connect_or_start_as(
         }
     };
     let init = connection
-        .initialize(client)
+        .initialize(client.clone())
         .await
         .context("the daemon refused the handshake")?;
-    Ok(Connected {
-        client: connection,
+    if spawned.is_some() {
+        return Ok(Connected {
+            client: connection,
+            init,
+            spawned,
+            outcome: Outcome::Current,
+        });
+    }
+    check_build(connection, init, socket, options, client).await
+}
+
+/// Replaces the daemon behind `client` if it is an older build and idle,
+/// starting this build in its place ([`replace_if_outdated`]); otherwise
+/// keeps the connection. Reporting the [`Outcome`] is the caller's job.
+pub async fn check_build(
+    client: Client,
+    init: InitializeResult,
+    socket: &Path,
+    options: &SpawnOptions,
+    info: ClientInfo,
+) -> anyhow::Result<Connected> {
+    let mut spawned = None;
+    let checked = replace_if_outdated(
+        client,
         init,
+        socket,
+        &local_build(),
+        info,
+        || {
+            spawned = Some(spawn_daemon(socket, options)?);
+            Ok(())
+        },
+        RESTART_TIMEOUT,
+    )
+    .await
+    .with_context(|| {
+        format!(
+            "cannot restart the outdated daemon; see {}",
+            dispatcher_daemon::log_path(socket).display()
+        )
+    })?;
+    Ok(Connected {
+        client: checked.client,
+        init: checked.init,
         spawned,
+        outcome: checked.outcome,
     })
 }

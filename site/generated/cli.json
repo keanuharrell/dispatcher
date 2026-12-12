@@ -6509,7 +6509,7 @@
               "defaults": [],
               "env": null,
               "global": false,
-              "help": "Print the raw `daemon.status` result as JSON",
+              "help": "Print the raw `daemon.status` result as JSON, plus a `cli` object: this dispatch's `version`, `build_id` and `exe`, and how the daemon compares (`freshness`: current, outdated, newer or unordered)",
               "id": "json",
               "long": "json",
               "long_help": null,

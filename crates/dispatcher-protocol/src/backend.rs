@@ -180,6 +180,11 @@ impl Backend for RegistryBackend {
     }
 }
 
+/// Whether a job is queued or running.
+pub(crate) fn is_live(job: &Job) -> bool {
+    matches!(job.state, JobState::Queued | JobState::Running)
+}
+
 /// Whether a job is in the `running` state.
 pub(crate) fn is_running(job: &Job) -> bool {
     matches!(job.state, JobState::Running)

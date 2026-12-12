@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::cli::GlobalArgs;
 use crate::commands::browser::{call, call_print};
 use crate::commands::{
-    block_on, invoke, open, open_workspace, stdout_is_tty, to_json, workspace_root,
+    block_on, invoke, open_daemon_state, open_workspace, stdout_is_tty, to_json, workspace_root,
 };
 use crate::exit::{Code, Exit};
 
@@ -114,7 +114,7 @@ pub fn run(global: &GlobalArgs, command: &CaptureCommand) -> anyhow::Result<Code
 async fn save(global: &GlobalArgs, args: &SaveArgs) -> anyhow::Result<Code> {
     let cwd = std::env::current_dir()?;
     let root = workspace_root(args.workspace.as_deref(), &cwd)?;
-    let opened = open(global).await?;
+    let opened = open_daemon_state(global).await?;
     open_workspace(&*opened.backend, &root).await?;
     let mut input = json!({ "capture_id": args.id, "workspace": root });
     if let Some(folder) = &args.folder {

@@ -149,6 +149,13 @@ pub fn init(cx: &mut App) {
 }
 
 fn open_main_window(api: Api, preloaded: Option<Preloaded>, agent: AgentPreload, cx: &mut App) {
+    let startup_notice = api.startup_notice().map(|(kind, message)| {
+        let kind = match kind {
+            crate::api::Notice::Info => NoticeKind::Info,
+            crate::api::Notice::Warning => NoticeKind::Warning,
+        };
+        (kind, message.to_owned())
+    });
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -172,6 +179,13 @@ fn open_main_window(api: Api, preloaded: Option<Preloaded>, agent: AgentPreload,
             app.restore_agent_panel(agent, window, cx);
             app
         });
+        if let Some((kind, message)) = startup_notice {
+            let app = app.clone();
+            // After this frame, once `Root` (which hosts notifications) exists.
+            window.defer(cx, move |window, cx| {
+                app.update(cx, |app, cx| app.notify(kind, message, window, cx));
+            });
+        }
         let focus = app.read(cx).focus_handle.clone();
         focus.focus(window, cx);
         ui::root(app, window, cx)

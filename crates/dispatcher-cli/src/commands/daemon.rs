@@ -10,13 +10,14 @@ use anyhow::Context;
 use clap::{Args, Subcommand};
 use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging, run_blocking};
 use dispatcher_host::SecretStoreChoice;
-use dispatcher_protocol::{DaemonStatus, prepare_socket_dir};
+use dispatcher_protocol::build_info::freshness;
+use dispatcher_protocol::{BuildInfo, DaemonStatus, Freshness, Outcome, prepare_socket_dir};
 use tracing::level_filters::LevelFilter;
 
-use crate::backend::secrets_from_env;
+use crate::backend::{outcome_message, secrets_from_env};
 use crate::cli::GlobalArgs;
 use crate::commands::block_on;
-use crate::daemon_spawn::{SpawnOptions, connect, connect_or_start};
+use crate::daemon_spawn::{SpawnOptions, connect, connect_or_start, local_build};
 use crate::exit::Code;
 
 /// How long `daemon stop` waits for the socket to disappear.
@@ -75,7 +76,9 @@ pub struct StartArgs {
 
 #[derive(Debug, Args)]
 pub struct StatusArgs {
-    /// Print the raw `daemon.status` result as JSON.
+    /// Print the raw `daemon.status` result as JSON, plus a `cli` object:
+    /// this dispatch's `version`, `build_id` and `exe`, and how the daemon
+    /// compares (`freshness`: current, outdated, newer or unordered).
     #[arg(long)]
     pub json: bool,
 }
@@ -127,6 +130,10 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     if let Some(idle) = args.idle_timeout {
         config.idle_timeout = idle.0;
     }
+    // Only a daemon started on demand with default settings may be replaced
+    // by a client of another build: its replacement has the same settings.
+    config.replaceable = args.detached && args.mcp_http.is_none() && args.idle_timeout.is_none();
+    config.exit_delay = test_exit_delay();
     let level = global.log_level(LevelFilter::INFO);
     if args.detached {
         prepare_socket_dir(socket)
@@ -143,6 +150,21 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
         Some(secrets) => run_with_secrets(config, secrets)?,
     }
     Ok(Code::OK)
+}
+
+/// Debug builds only: `DISPATCHER_TEST_EXIT_DELAY_MS` simulates a daemon that
+/// is slow to wind down (tests of the upgrade path).
+#[cfg(debug_assertions)]
+fn test_exit_delay() -> Duration {
+    std::env::var("DISPATCHER_TEST_EXIT_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(Duration::ZERO, Duration::from_millis)
+}
+
+#[cfg(not(debug_assertions))]
+fn test_exit_delay() -> Duration {
+    Duration::ZERO
 }
 
 /// `run_blocking` with another secret store (`DISPATCHER_SECRETS=env` or
@@ -166,7 +188,12 @@ async fn start_daemon(
     };
     let connected = connect_or_start(socket, &options).await?;
     let pid = connected.init.server.pid;
-    if connected.spawned.is_some() {
+    if let Some(message) =
+        outcome_message(&connected.outcome, &connected.init, &local_build(), false)
+    {
+        eprintln!("{message}");
+    }
+    if connected.spawned.is_some() || matches!(connected.outcome, Outcome::Restarted { .. }) {
         println!("started daemon (pid {pid}) on {}", socket.display());
     } else {
         println!("daemon already running (pid {pid}) on {}", socket.display());
@@ -184,7 +211,8 @@ async fn stop_daemon(socket: &Path) -> anyhow::Result<Code> {
     let _ = client.shutdown().await;
     drop(client);
     let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
-    while socket.exists() {
+    // The socket goes first; the lock once the daemon has wound down.
+    while socket.exists() || dispatcher_daemon::lock_holder(socket).is_some() {
         if tokio::time::Instant::now() >= deadline {
             return Err(anyhow::anyhow!(
                 "the daemon (pid {pid}) did not stop within {}s",
@@ -203,28 +231,86 @@ async fn show_status(socket: &Path, args: &StatusArgs) -> anyhow::Result<Code> {
         return Ok(Code::NOT_RUNNING);
     };
     let status = client.status().await?;
+    let local = local_build();
+    let fresh = freshness(&local, &status.server);
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&status)?);
+        let mut doc = serde_json::to_value(&status)?;
+        doc["cli"] = serde_json::json!({
+            "version": local.version,
+            "build_id": local.build_id,
+            "exe": local.exe,
+            "freshness": freshness_name(fresh),
+        });
+        println!("{}", serde_json::to_string_pretty(&doc)?);
     } else {
-        print!("{}", human_status(socket, &status));
+        print!("{}", human_status(socket, &status, &local, fresh));
     }
     Ok(Code::OK)
 }
 
-fn human_status(socket: &Path, status: &DaemonStatus) -> String {
+/// `dispatch build-id`.
+pub fn print_build_id() -> anyhow::Result<Code> {
+    println!("{}", serde_json::to_string(&local_build())?);
+    Ok(Code::OK)
+}
+
+fn freshness_name(f: Freshness) -> &'static str {
+    match f {
+        Freshness::Current => "current",
+        Freshness::Outdated => "outdated",
+        Freshness::Newer => "newer",
+        Freshness::Unordered => "unordered",
+    }
+}
+
+fn human_status(
+    socket: &Path,
+    status: &DaemonStatus,
+    local: &BuildInfo,
+    fresh: Freshness,
+) -> String {
     let workspaces = status
         .open_workspaces
         .map_or_else(|| "unknown".to_owned(), |n| n.to_string());
-    format!(
-        "running\n  pid         {}\n  version     {}\n  uptime      {}\n  socket      {}\n  clients     {} (including this one)\n  workspaces  {}\n  jobs        {} running\n",
-        status.server.pid,
-        status.server.version,
+    let server = &status.server;
+    let build = server.build_id.as_deref().unwrap_or("unknown");
+    let exe = server
+        .exe
+        .as_ref()
+        .map_or_else(|| "unknown".to_owned(), |p| p.display().to_string());
+    let mut out = format!(
+        "running\n  pid         {}\n  version     {}\n  build       {build}\n  exe         {exe}\n  uptime      {}\n  socket      {}\n  clients     {} (including this one)\n  workspaces  {}\n  jobs        {} running\n",
+        server.pid,
+        server.version,
         uptime(Duration::from_millis(status.uptime_ms)),
         socket.display(),
         status.clients,
         workspaces,
         status.jobs_running,
-    )
+    );
+    let mismatch = match fresh {
+        Freshness::Current => None,
+        Freshness::Outdated => {
+            Some("the daemon is outdated; the next command restarts it once it is idle")
+        }
+        Freshness::Newer => {
+            Some("the daemon is newer than this dispatch; check which dispatch is on PATH")
+        }
+        Freshness::Unordered => {
+            Some("the daemon runs another build; `dispatch daemon stop` to switch to this one")
+        }
+    };
+    if let Some(mismatch) = mismatch {
+        let ours = local
+            .exe
+            .as_ref()
+            .map_or_else(|| "unknown".to_owned(), |p| p.display().to_string());
+        out.push_str(&format!(
+            "  mismatch    this dispatch is {} ({ours}): {mismatch}\n",
+            local.label()
+        ));
+    }
+    out
 }
 
 /// `1h 2m 3s`, `4m 5s`, `6s`.

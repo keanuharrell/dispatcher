@@ -534,3 +534,202 @@ async fn mcp_write_is_approved_by_a_ui_client() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn handshake_reports_the_configured_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("dispatch");
+    fs::write(&exe, b"v1").unwrap();
+    let path = exe.clone();
+    let daemon = Daemon::start_with(move |c| c.exe = Some(path)).await;
+    let (client, _) = daemon.client().await;
+    let server = client.server().unwrap().server;
+    assert_eq!(server.exe.as_deref(), Some(exe.as_path()));
+    assert!(server.build_id.is_some());
+}
+
+/// A daemon started by hand (not replaceable) never exits for a client of
+/// another build; a pending approval keeps a replaceable one too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_if_idle_reports_why_the_daemon_stays() {
+    use dispatcher_core::action::InteractivePolicy;
+    use dispatcher_host::ApprovalMode;
+
+    let manual = Daemon::start().await;
+    let (client, _) = manual.client().await;
+    let idle = client.shutdown_if_idle().await.unwrap();
+    assert!(!idle.shutdown);
+    assert_eq!(
+        idle.busy,
+        ["it was started by hand (foreground or custom options)"]
+    );
+    client.shutdown().await.unwrap();
+    manual.stopped().await.unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let host = Host::builder()
+        .memory_secrets()
+        .with_handle(tokio::runtime::Handle::current())
+        .policy(InteractivePolicy::new())
+        .approvals(ApprovalMode::Interactive)
+        .build()
+        .unwrap();
+    let task = tokio::spawn(run(config(&socket, |c| c.replaceable = true), host));
+    wait_ready(&socket).await;
+    let ws = workspace_copy();
+    let mcp = Client::connect(&socket).await.unwrap();
+    mcp.initialize(ClientInfo::new("claude", ClientKind::Mcp, "0"))
+        .await
+        .unwrap();
+    open(&mcp, ws.path()).await;
+    // A write from MCP waits for approval, as a job that outlives the
+    // connection.
+    mcp.invoke_detached("request.create", json!({ "name": "From MCP" }))
+        .await
+        .unwrap();
+    drop(mcp);
+
+    let cli = Client::connect(&socket).await.unwrap();
+    cli.initialize(ClientInfo::new("cli", ClientKind::Cli, "0"))
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    let idle = loop {
+        let idle = cli.shutdown_if_idle().await.unwrap();
+        if idle.busy.iter().any(|b| b == "1 pending approval")
+            || tokio::time::Instant::now() > deadline
+        {
+            break idle;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(!idle.shutdown);
+    assert!(
+        idle.busy.contains(&"1 pending approval".to_owned()),
+        "{:?}",
+        idle.busy
+    );
+    assert!(
+        idle.busy.contains(&"1 running job".to_owned()),
+        "{:?}",
+        idle.busy
+    );
+    cli.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+/// A replaceable daemon exits by itself once its executable changes on
+/// disk and nobody uses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replaceable_daemon_exits_after_its_executable_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("dispatch");
+    fs::write(&exe, b"v1").unwrap();
+    let path = exe.clone();
+    let daemon = Daemon::start_with(move |c| {
+        c.replaceable = true;
+        c.exe = Some(path);
+        c.exe_poll = Duration::from_millis(50);
+    })
+    .await;
+    let (client, _) = daemon.client().await;
+    // An upgrade replaces the binary while a client is connected.
+    fs::remove_file(&exe).unwrap();
+    fs::write(&exe, b"version two").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!daemon.task.is_finished(), "a connected client keeps it");
+    drop(client);
+    let socket = daemon.socket.clone();
+    daemon.stopped().await.unwrap();
+    assert!(!socket.exists());
+}
+
+/// A daemon that isn't replaceable ignores changes to its executable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn manual_daemon_ignores_executable_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("dispatch");
+    fs::write(&exe, b"v1").unwrap();
+    let path = exe.clone();
+    let daemon = Daemon::start_with(move |c| {
+        c.exe = Some(path);
+        c.exe_poll = Duration::from_millis(50);
+    })
+    .await;
+    fs::remove_file(&exe).unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(!daemon.task.is_finished());
+    let (client, _) = daemon.client().await;
+    client.shutdown().await.unwrap();
+    daemon.stopped().await.unwrap();
+}
+
+/// A daemon that is slow to wind down after `shutdown_if_idle` (its socket
+/// is gone, its lock still held) is still replaced: the new daemon waits for
+/// the lock instead of failing with `AlreadyRunning`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_shutdown_is_waited_out_by_the_replacement() {
+    use dispatcher_protocol::{BuildInfo, Outcome, replace_if_outdated};
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("dispatch");
+    fs::write(&exe, b"v1").unwrap();
+    let path = exe.clone();
+    let old = Daemon::start_with(move |c| {
+        c.replaceable = true;
+        c.exe = Some(path);
+        c.exit_delay = Duration::from_secs(3);
+    })
+    .await;
+    let client = Client::connect(&old.socket).await.unwrap();
+    let init = client
+        .initialize(ClientInfo::new("cli", ClientKind::Cli, "0"))
+        .await
+        .unwrap();
+
+    let socket = old.socket.clone();
+    let mut replacement = None;
+    let local = BuildInfo {
+        version: init.server.version.clone(),
+        build_id: "newer-build".into(),
+        exe: Some(exe.clone()),
+    };
+    let started = tokio::time::Instant::now();
+    let checked = replace_if_outdated(
+        client,
+        init,
+        &socket,
+        &local,
+        ClientInfo::new("cli", ClientKind::Cli, "0"),
+        || {
+            replacement = Some(spawn_daemon(config(&socket, |c| c.replaceable = true)));
+            Ok(())
+        },
+        Duration::from_secs(15),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(checked.outcome, Outcome::Restarted { .. }),
+        "{:?}",
+        checked.outcome
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "it waited for the old lock"
+    );
+    assert_ne!(checked.init.server.pid, 0);
+    old.stopped().await.unwrap();
+
+    checked.client.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), replacement.unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}

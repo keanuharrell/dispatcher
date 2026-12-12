@@ -9,6 +9,11 @@
 //! 4. Fall back to an embedded host with interactive approvals: the app is a
 //!    UI and answers them itself.
 //!
+//! A daemon started by another build is checked right after the handshake
+//! (ARCHITECTURE.md §2b, "Upgrades"): an outdated, idle one is replaced by
+//! the bundled `dispatch`; a busy one is kept and the window shows
+//! [`Api::startup_notice`].
+//!
 //! The daemon comes first because every client (CLI, MCP clients, other
 //! windows) shares it: approvals an MCP client raises reach this window,
 //! the CLI's sends show up live, and agent runs outlive the window.
@@ -34,6 +39,9 @@ const DAEMON_CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
 /// How long the app waits for a daemon it started.
 const DAEMON_START_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// How long each step of replacing an outdated daemon may take.
+const DAEMON_RESTART_TIMEOUT: Duration = Duration::from_secs(6);
+
 /// Set (to anything but `0`) to skip the daemon and run embedded.
 pub const NO_DAEMON_ENV: &str = "DISPATCHER_NO_DAEMON";
 
@@ -53,6 +61,13 @@ impl BackendMode {
             BackendMode::Embedded => "embedded",
         }
     }
+}
+
+/// How serious a [`Api::startup_notice`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Info,
+    Warning,
 }
 
 /// Shuts down the tokio runtime that drives the daemon client without
@@ -75,6 +90,9 @@ pub struct Api {
     mode: BackendMode,
     /// How startup chose the backend (status bar tooltip).
     note: String,
+    /// Something to tell the user once the window opens (an outdated daemon
+    /// that couldn't be restarted).
+    startup_notice: Option<(Notice, String)>,
     caller: Caller,
     /// Keeps the daemon client's runtime alive (daemon mode only).
     _runtime: Option<Arc<RuntimeGuard>>,
@@ -96,6 +114,7 @@ impl Api {
             backend,
             mode: BackendMode::Embedded,
             note: "embedded host".to_owned(),
+            startup_notice: None,
             caller: Caller::Ui {
                 client: client.into(),
             },
@@ -138,6 +157,13 @@ impl Api {
     /// Why this backend was chosen.
     pub fn note(&self) -> &str {
         &self.note
+    }
+
+    /// A message for the user from startup, shown once the window opens.
+    pub fn startup_notice(&self) -> Option<(Notice, &str)> {
+        self.startup_notice
+            .as_ref()
+            .map(|(kind, message)| (*kind, message.as_str()))
     }
 
     /// Every registry action, sorted by id.
@@ -239,6 +265,7 @@ fn find_dispatch() -> Option<std::path::PathBuf> {
 fn connect_daemon(client_name: &str, start: bool) -> Result<Api, String> {
     use dispatcher_protocol::{
         Client, ClientInfo, ClientKind, connect_or_spawn_with, default_socket_path,
+        replace_if_outdated,
     };
 
     let path = default_socket_path().map_err(|e| format!("no daemon socket path: {e}"))?;
@@ -272,16 +299,47 @@ fn connect_daemon(client_name: &str, start: bool) -> Result<Api, String> {
                     .map_err(|e| e.to_string())?,
                 None => Client::connect(&path).await.map_err(|e| e.to_string())?,
             };
-            client.initialize(info).await.map_err(|e| e.to_string())?;
-            Ok::<_, String>(client)
+            let init = client
+                .initialize(info.clone())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>((client, init))
         })
         .await
     });
     let what = if start { "started daemon" } else { "daemon" };
-    let client = match connected {
-        Ok(Ok(client)) => client,
+    let (client, init) = match connected {
+        Ok(Ok(connected)) => connected,
         Ok(Err(e)) => return Err(format!("{what} at {} unreachable: {e}", path.display())),
         Err(_) => return Err(format!("{what} at {} did not answer", path.display())),
+    };
+    // Replacing a daemon needs the binary to start, and its identity as that
+    // binary reports it (so a restart lands on the build we compare with and
+    // can't loop); without them, keep the daemon.
+    let sibling = find_dispatch().and_then(|exe| sibling_build(&exe).map(|build| (exe, build)));
+    let (client, startup_notice) = match sibling {
+        Some((exe, local)) => {
+            let checked = runtime.block_on(replace_if_outdated(
+                client,
+                init,
+                &path,
+                &local,
+                info,
+                || spawn_daemon(&exe, &path),
+                DAEMON_RESTART_TIMEOUT,
+            ));
+            match checked {
+                Ok(checked) => {
+                    let notice = upgrade_notice(&checked.outcome, &checked.init, &local);
+                    if let Some((_, message)) = &notice {
+                        eprintln!("dispatcher: {message}");
+                    }
+                    (checked.client, notice)
+                }
+                Err(e) => return Err(format!("cannot restart the outdated daemon: {e}")),
+            }
+        }
+        None => (client, None),
     };
     // The daemon fixes the caller from the handshake; this copy is only for
     // display, the daemon ignores what an invocation claims.
@@ -300,9 +358,74 @@ fn connect_daemon(client_name: &str, start: bool) -> Result<Api, String> {
         backend: Arc::new(client),
         mode: BackendMode::Daemon,
         note,
+        startup_notice,
         caller,
         _runtime: Some(Arc::new(RuntimeGuard(Some(runtime)))),
     })
+}
+
+/// `dispatch build-id`: the bundled binary's own build identity. `None` if it
+/// can't say (an older `dispatch` without the command).
+#[cfg(unix)]
+fn sibling_build(exe: &std::path::Path) -> Option<dispatcher_protocol::BuildInfo> {
+    let output = std::process::Command::new(exe)
+        .arg("build-id")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+/// What to tell the user about the daemon's build, if anything.
+#[cfg(unix)]
+fn upgrade_notice(
+    outcome: &dispatcher_protocol::Outcome,
+    init: &dispatcher_protocol::InitializeResult,
+    local: &dispatcher_protocol::BuildInfo,
+) -> Option<(Notice, String)> {
+    use dispatcher_protocol::{Freshness, Outcome};
+    let daemon = &init.server;
+    match outcome {
+        Outcome::Current => None,
+        Outcome::Restarted { was } => Some((
+            Notice::Info,
+            format!(
+                "Restarted the daemon after an update (was {}, now {})",
+                was.label(),
+                daemon.label()
+            ),
+        )),
+        Outcome::Busy { busy } => Some((
+            Notice::Warning,
+            format!(
+                "Restart the daemon to finish updating: it runs {} (this app ships {}) and is \
+                 busy ({}). Once it is idle, run `dispatch daemon stop` and reopen the app.",
+                daemon.label(),
+                local.label(),
+                busy.join(", ")
+            ),
+        )),
+        Outcome::NotOlder(Freshness::Newer) => Some((
+            Notice::Warning,
+            format!(
+                "The daemon ({}) is newer than this app ({}); update the app.",
+                daemon.label(),
+                local.label()
+            ),
+        )),
+        Outcome::NotOlder(_) => Some((
+            Notice::Warning,
+            format!(
+                "The daemon runs another build ({}) than this app ({}).",
+                daemon.label(),
+                local.label()
+            ),
+        )),
+    }
 }
 
 /// Runs `dispatch --socket <socket> daemon start` without waiting for it;

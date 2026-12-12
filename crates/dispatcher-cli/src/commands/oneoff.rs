@@ -541,6 +541,7 @@ async fn run_async(
         }
     }
     let opened = open(global).await?;
+    let daemon = opened.kind.is_daemon();
     let backend = opened.backend;
     let workspace = match &root {
         Some(root) => {
@@ -590,7 +591,7 @@ async fn run_async(
     let sent = match invoke(&*backend, "request.send", input).await {
         Ok(out) => serde_json::from_value::<SendRequestOutput>(out)
             .context("unexpected request.send output")?,
-        Err(e) => return Ok(report_error(args, &request.url, &e)),
+        Err(e) => return Ok(report_error(args, &request.url, &e, daemon)),
     };
     let view = invoke(
         &*backend,
@@ -733,9 +734,9 @@ const DIM: Style = Style::new().dimmed();
 
 /// A `request.send` error on stderr (and as JSON on stdout with --json),
 /// with a hint for the common ones. Returns the exit code.
-fn report_error(args: &RequestArgs, url: &str, e: &ActionError) -> Code {
+fn report_error(args: &RequestArgs, url: &str, e: &ActionError, daemon: bool) -> Code {
     let code = code_for(e.code);
-    let hint = error_hint(url, e);
+    let hint = error_hint(url, e, daemon);
     if args.json() {
         let mut doc = json!({ "ok": false, "error": e, "exit_code": code.0 });
         if let Some(hint) = &hint {
@@ -751,7 +752,8 @@ fn report_error(args: &RequestArgs, url: &str, e: &ActionError) -> Code {
     code
 }
 
-fn error_hint(url: &str, e: &ActionError) -> Option<String> {
+/// `daemon`: the request went through the daemon.
+fn error_hint(url: &str, e: &ActionError, daemon: bool) -> Option<String> {
     let details = e.details.as_ref();
     match e.code {
         ErrorCode::InvalidInput => {
@@ -766,10 +768,13 @@ fn error_hint(url: &str, e: &ActionError) -> Option<String> {
                      (outside one, only --var values are known)"
                 ));
             }
-            if details.is_some_and(|d| d.to_string().contains("'request' was unexpected")) {
+            // An outdated daemon is normally restarted before the command
+            // runs; one that was kept (busy, with --daemon) may not know
+            // this input.
+            if daemon && e.message.contains("does not match its schema") {
                 return Some(
-                    "the running daemon is older than this dispatch and can't send inline \
-                     requests; restart it (`dispatch daemon stop`), or pass --no-daemon"
+                    "the daemon may be another build of dispatch (see `dispatch daemon \
+                     status`); restart it with `dispatch daemon stop`, or pass --no-daemon"
                         .into(),
                 );
             }

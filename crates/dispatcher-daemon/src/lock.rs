@@ -61,3 +61,22 @@ impl InstanceLock {
         &self.path
     }
 }
+
+/// Whether some process holds the lock at `path`, and which (if it wrote
+/// its pid). Checked by briefly taking a shared lock, which never creates
+/// the file or disturbs a holder.
+pub(crate) fn holder(path: &Path) -> Option<Option<u32>> {
+    let mut file = File::open(path).ok()?;
+    match file.try_lock_shared() {
+        Ok(()) => None,
+        Err(TryLockError::WouldBlock) => {
+            let mut contents = String::new();
+            Some(
+                file.read_to_string(&mut contents)
+                    .ok()
+                    .and_then(|_| contents.trim().parse().ok()),
+            )
+        }
+        Err(TryLockError::Error(_)) => None,
+    }
+}
