@@ -1832,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dirs",
  "dispatcher-core",
@@ -1854,7 +1854,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dirs",
  "dispatcher-agent",
@@ -1877,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-browser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "brotli 9.1.5",
@@ -1901,7 +1901,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anstream",
  "anstyle",
@@ -1938,7 +1938,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1961,7 +1961,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dispatcher-browser",
  "dispatcher-core",
@@ -1981,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "apple-native-keyring-store",
  "dirs",
@@ -2009,7 +2009,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-http"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "btls",
  "bytes",
@@ -2038,7 +2038,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "dirs",
@@ -2064,7 +2064,7 @@ dependencies = [
 
 [[package]]
 name = "dispatcher-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dispatcher-core",
  "futures",
