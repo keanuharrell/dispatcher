@@ -89,10 +89,115 @@ const EXTRA_SENSITIVE_HEADERS: &[&str] = &[
     "x-goog-api-key",
 ];
 
+/// Field, parameter and header names that are credentials beyond
+/// [`is_sensitive_key`]'s fragments, matched whole (after lowercasing and
+/// `-` → `_`): short words that would match too much as fragments.
+const EXTRA_SENSITIVE_NAMES: &[&str] = &[
+    "pwd",
+    "passwd",
+    "pass",
+    "otp",
+    "code",
+    "pin",
+    "sid",
+    "sig",
+    "signature",
+    "csrf",
+    "xsrf",
+    "mfa_code",
+    "totp",
+    "x_csrf",
+    "x_xsrf",
+];
+
+/// Fragments that make a name a credential wherever they appear.
+const EXTRA_SENSITIVE_FRAGMENTS: &[&str] = &[
+    "session",
+    "csrf",
+    "xsrf",
+    "refresh_token",
+    "client_secret",
+    "signature",
+    "passcode",
+    "passwd",
+];
+
+/// Whether a captured field, query parameter or header named `name` holds
+/// a credential: [`is_sensitive_key`], plus capture's own names (`pwd`,
+/// `otp`, `code`, `pin`, `sid`, `sig`, …) and fragments (`session`,
+/// `csrf`, `xsrf`, `client_secret`, …). Captures see whatever a page
+/// sends, so they mask more than Dispatcher's own redaction.
+pub fn is_capture_sensitive_key(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase().replace('-', "_");
+    is_sensitive_key(&lower)
+        || EXTRA_SENSITIVE_NAMES.contains(&lower.as_str())
+        || EXTRA_SENSITIVE_FRAGMENTS.iter().any(|f| lower.contains(f))
+}
+
 /// Whether a header's value must be masked.
 pub fn is_sensitive_header(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    is_sensitive_key(&lower) || EXTRA_SENSITIVE_HEADERS.contains(&lower.as_str())
+    is_capture_sensitive_key(&lower) || EXTRA_SENSITIVE_HEADERS.contains(&lower.as_str())
+}
+
+/// Query parameters and fields that hold JSON (GraphQL's `variables` and
+/// `extensions`): masked inside with the same key rules.
+const JSON_PARAMS: &[&str] = &["variables", "extensions"];
+
+/// Masks credential values in a JSON value, in place: [`redact`]'s rules,
+/// plus [`is_capture_sensitive_key`] for any scalar (`"pin": 1234`) or
+/// nested value under such a key, and name/value pairs with such a name.
+/// GraphQL `variables` given as a JSON string are parsed and masked too.
+fn mask_json(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    *value = redact(value);
+    fn walk(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                let pair_name = map
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_capture_sensitive_key);
+                for (key, v) in map.iter_mut() {
+                    let sensitive = is_capture_sensitive_key(key) || (pair_name && key == "value");
+                    if sensitive && !v.is_null() && v.as_str() != Some(REDACTED) {
+                        *v = Value::String(REDACTED.to_owned());
+                    } else if JSON_PARAMS.contains(&key.as_str())
+                        && let Value::String(text) = v
+                        && let Ok(mut inner) = serde_json::from_str::<Value>(text)
+                    {
+                        walk(&mut inner);
+                        if let Ok(masked) = serde_json::to_string(&inner) {
+                            *text = masked;
+                        }
+                    } else {
+                        walk(v);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(value);
+}
+
+/// A query or form value: masked whole when its name is sensitive, masked
+/// inside when it is GraphQL JSON.
+fn mask_param(name: &str, value: String) -> String {
+    if is_capture_sensitive_key(name) {
+        return REDACTED.to_owned();
+    }
+    if JSON_PARAMS.contains(&name)
+        && let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&value)
+    {
+        let before = json.clone();
+        mask_json(&mut json);
+        if json != before {
+            return serde_json::to_string(&json).unwrap_or(value);
+        }
+    }
+    value
 }
 
 /// The masked value of a sensitive header: `••••`, keeping the scheme of
@@ -135,21 +240,18 @@ fn mask_url(raw: &str) -> String {
     let Ok(mut url) = url::Url::parse(raw) else {
         return raw.to_owned();
     };
-    if url.query().is_none() || !url.query_pairs().any(|(k, _)| is_sensitive_key(&k)) {
+    if url.query().is_none() {
         return raw.to_owned();
     }
-    let pairs: Vec<(String, String)> = url
-        .query_pairs()
-        .map(|(k, v)| {
-            let v = if is_sensitive_key(&k) {
-                REDACTED.to_owned()
-            } else {
-                v.into_owned()
-            };
-            (k.into_owned(), v)
-        })
+    let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+    let masked: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(k, v)| (k.clone(), mask_param(k, v.clone())))
         .collect();
-    url.query_pairs_mut().clear().extend_pairs(pairs);
+    if masked == pairs {
+        return raw.to_owned();
+    }
+    url.query_pairs_mut().clear().extend_pairs(masked);
     url.into()
 }
 
@@ -160,12 +262,17 @@ fn header<'a>(headers: &'a [NameValue], name: &str) -> Option<&'a str> {
         .map(|h| h.value.as_str())
 }
 
+/// Masks credentials in a body: JSON whatever its content type says
+/// (pages send JSON as `text/plain` to skip CORS preflights), form fields,
+/// GraphQL variables included.
 fn mask_body(body: String, content_type: Option<&str>) -> String {
     let ct = content_type.unwrap_or("").to_ascii_lowercase();
-    if ct.contains("json")
+    let trimmed = body.trim_start();
+    if (ct.contains("json") || trimmed.starts_with('{') || trimmed.starts_with('['))
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(&body)
     {
-        let masked = redact(&value);
+        let mut masked = value.clone();
+        mask_json(&mut masked);
         if masked != value {
             return serde_json::to_string(&masked).unwrap_or(body);
         }
@@ -175,16 +282,13 @@ fn mask_body(body: String, content_type: Option<&str>) -> String {
         let pairs: Vec<(String, String)> = form_urlencoded::parse(body.as_bytes())
             .into_owned()
             .collect();
-        if pairs.iter().any(|(k, _)| is_sensitive_key(k)) {
+        let masked: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| (k.clone(), mask_param(k, v.clone())))
+            .collect();
+        if masked != pairs {
             return form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(pairs.into_iter().map(|(k, v)| {
-                    let v = if is_sensitive_key(&k) {
-                        REDACTED.to_owned()
-                    } else {
-                        v
-                    };
-                    (k, v)
-                }))
+                .extend_pairs(masked)
                 .finish();
         }
     }
@@ -605,6 +709,63 @@ mod tests {
         assert_eq!(c.source, "cdp:s1");
         let c = Capture::from_raw("c2".into(), raw("https://api.example.com/")).unwrap();
         assert_eq!(c.source, "extension");
+    }
+
+    #[test]
+    fn capture_masks_more_names_graphql_variables_and_plain_text_json() {
+        for key in [
+            "pwd",
+            "passwd",
+            "otp",
+            "code",
+            "pin",
+            "session_id",
+            "sid",
+            "csrf",
+            "xsrf",
+            "refresh_token",
+            "client_secret",
+            "signature",
+            "sig",
+            "X-CSRF-Token",
+            "X-Session",
+        ] {
+            assert!(is_capture_sensitive_key(key), "{key}");
+        }
+        for key in ["page", "country_code", "name", "pinned_at", "signed"] {
+            assert!(!is_capture_sensitive_key(key), "{key}");
+        }
+        // GraphQL over POST, JSON sent as text/plain, numbers masked too.
+        let body = mask_body(
+            r#"{"query":"mutation L($otp:Int){x}","variables":{"user":"ada","otp":123456,"input":{"pwd":"s3cret"}}}"#.into(),
+            Some("text/plain;charset=UTF-8"),
+        );
+        assert!(
+            !body.contains("123456") && !body.contains("s3cret"),
+            "{body}"
+        );
+        assert!(body.contains("ada") && body.contains("mutation"), "{body}");
+        // GraphQL over GET: `variables` is JSON in the query string.
+        let url = mask_url(
+            "https://app.test/graphql?query=q&variables=%7B%22code%22%3A%22s3cret%22%2C%22id%22%3A7%7D&sig=s3cret",
+        );
+        assert!(!url.contains("s3cret"), "{url}");
+        let variables = url::Url::parse(&url)
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "variables")
+            .unwrap()
+            .1
+            .into_owned();
+        assert_eq!(variables, r#"{"code":"••••","id":7}"#);
+        // Form fields and name/value pairs.
+        let form = mask_body(
+            "user=ada&csrf_token=s3cret&pin=1234".into(),
+            Some("application/x-www-form-urlencoded"),
+        );
+        assert!(!form.contains("s3cret") && !form.contains("1234"), "{form}");
+        let pairs = mask_body(r#"[{"name":"X-Session","value":"s3cret"}]"#.into(), None);
+        assert!(!pairs.contains("s3cret"), "{pairs}");
     }
 
     #[test]

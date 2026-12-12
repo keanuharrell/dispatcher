@@ -26,8 +26,26 @@ fn is_id_segment(segment: &str) -> bool {
     if segment.is_empty() {
         return false;
     }
-    let decoded = segment.replace("%40", "@");
-    if decoded.contains('@') {
+    // Emails, and anything percent-encoded or with `~` (encoded values,
+    // signed paths): never part of an endpoint's shape.
+    if segment.contains(['@', '%', '~']) {
+        return true;
+    }
+    // JWT-like: dotted base64url of some length (`aaa.bbb.ccc`).
+    if segment.len() >= 20
+        && segment.contains('.')
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && segment.split('.').filter(|p| !p.is_empty()).count() >= 2
+        && !segment
+            .split('.')
+            .next_back()
+            .is_some_and(|ext| ext.len() <= 4 && ext.bytes().all(|b| b.is_ascii_lowercase()))
+    {
+        return true;
+    }
+    if looks_random(segment) {
         return true;
     }
     if segment.bytes().all(|b| b.is_ascii_digit()) {
@@ -53,6 +71,39 @@ fn is_id_segment(segment: &str) -> bool {
         && segment
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Whether a long alphanumeric segment looks random rather than like a
+/// word: its characters are spread out (Shannon entropy at least 85% of
+/// the most its length allows) and it has few vowels, so `organizationmemberships`
+/// stays and `qzxkvbnmplkjhgfdsawe` or a base64 token goes.
+fn looks_random(segment: &str) -> bool {
+    let len = segment.len();
+    if len < 16 || !segment.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let mut counts = [0usize; 128];
+    for b in segment.bytes() {
+        counts[usize::from(b)] += 1;
+    }
+    #[allow(clippy::cast_precision_loss)] // lengths are small
+    let n = len as f64;
+    let entropy: f64 = counts
+        .iter()
+        .filter(|c| **c > 0)
+        .map(|c| {
+            #[allow(clippy::cast_precision_loss)]
+            let p = *c as f64 / n;
+            -p * p.log2()
+        })
+        .sum();
+    let vowels = segment
+        .bytes()
+        .filter(|b| b"aeiouAEIOU".contains(b))
+        .count();
+    #[allow(clippy::cast_precision_loss)]
+    let vowel_ratio = vowels as f64 / n;
+    entropy / n.log2() >= 0.85 && vowel_ratio < 0.3
 }
 
 /// The path with identifier segments replaced by `{id}`:
@@ -567,6 +618,23 @@ mod tests {
             ("/runs/01HV6Y8Q3ZK7M2N4P5R6S7T8V9", "/runs/{id}"),
             ("/users/ada%40box.com/files", "/users/{id}/files"),
             ("/api/v2/settings", "/api/v2/settings"),
+            (
+                "/share/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl/view",
+                "/share/{id}/view",
+            ),
+            ("/files/my%20report", "/files/{id}"),
+            ("/~ada/home", "/{id}/home"),
+            ("/t/qzxkvbnmplkjhgfdsawe", "/t/{id}"),
+            ("/t/ZmFrZXRva2VuZm9yZGVtbw", "/t/{id}"),
+            (
+                "/api/organizationmemberships",
+                "/api/organizationmemberships",
+            ),
+            (
+                "/api/getAllActiveSubscriptionsForAccount",
+                "/api/getAllActiveSubscriptionsForAccount",
+            ),
+            ("/static/app.bundle.min.js", "/static/app.bundle.min.js"),
             ("/deadbeef", "/deadbeef"),
             ("/", "/"),
             ("", "/"),

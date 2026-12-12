@@ -1311,9 +1311,20 @@ async fn captured_site_becomes_requests_an_agent_replays_with_the_browser_sessio
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Denied);
-    let groups = fx
+    // The endpoint list is asked per site (the no-responder broker denies).
+    let err = fx
         .call(
             agent(),
+            "browser.capture.groups",
+            json!({"site": "app.test"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(err.message.contains("approve"), "{}", err.message);
+    let groups = fx
+        .call(
+            popup.clone(),
             "browser.capture.groups",
             json!({"site": "app.test"}),
         )
@@ -1488,6 +1499,62 @@ async fn captured_site_becomes_requests_an_agent_replays_with_the_browser_sessio
         .unwrap();
     assert!(!response.to_string().contains("s3cret"), "{response}");
     assert!(response.to_string().contains("sid="), "{response}");
+
+    // An agent saving a capture (allowed on the site) doesn't get what the
+    // page sent back: no `request` in the output.
+    let me_capture = groups["groups"][0]["capture_id"].clone();
+    let saved = fx
+        .call(
+            agent(),
+            "browser.capture.save",
+            json!({"capture_id": me_capture, "folder": "agent"}),
+        )
+        .await
+        .unwrap();
+    assert!(saved.get("request").is_none(), "{saved}");
+    assert_eq!(saved["environment"]["name"], "app-test");
+
+    // An agent can't pick a new environment name an allow rule might
+    // vouch for (`dev`): the site's own key is used, and writing it goes
+    // through environment.update, which asks (nobody answers here).
+    fx.call(
+        popup.clone(),
+        "browser.capture.start",
+        json!({"domains": ["other.test"]}),
+    )
+    .await
+    .unwrap();
+    peer.send(json!({"type": "captured", "requests": [
+        get(8, "https://other.test/api/x", json!([]))
+    ]}))
+    .await;
+    captures(&fx, 8).await;
+    fx.call(
+        cli(),
+        "browser.agents.allow",
+        json!({"domain": "other.test"}),
+    )
+    .await
+    .unwrap();
+    let err = fx
+        .call(
+            agent(),
+            "browser.capture.import",
+            json!({"site": "other.test", "environment": "dev", "folder": "agent2"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied, "{err:?}");
+    let prompt = err.details.as_ref().unwrap()["prompt"].to_string();
+    assert!(
+        prompt.contains("other-test") && !prompt.contains("\\\"dev\\\""),
+        "{prompt}"
+    );
+    assert!(!fx.workspace.join("environments/dev.toml").exists());
+    assert!(
+        !fx.workspace.join("requests/agent2").exists(),
+        "nothing saved"
+    );
 
     let audit = serde_json::to_string(&*fx.audit.0.lock().unwrap()).unwrap();
     assert!(!audit.contains("s3cret"), "{audit}");

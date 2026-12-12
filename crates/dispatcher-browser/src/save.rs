@@ -12,7 +12,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dispatcher_core::action::{Action, ActionContext, ActionError, REDACTED, SideEffect};
+use dispatcher_core::action::{
+    Action, ActionContext, ActionError, Invocation, REDACTED, SideEffect,
+};
 use dispatcher_core::actions::{
     FromInline, FromInlineInput, InlineRequest, SecretDeclaration, UpdateEnvironment,
     UpdateEnvironmentInput,
@@ -290,6 +292,10 @@ fn choose_environment(
             .get(BASE_URL)
             .map(|b| b.trim_end_matches('/').to_owned())
     };
+    // An agent naming an environment that doesn't exist yet gets the
+    // generated one instead: a name like `dev` or `local` could match an
+    // environment allow rule and vouch for the captured host.
+    let requested = requested.filter(|key| !agent || ws.environment(key).is_some());
     if let Some(key) = requested {
         return match ws.environment(key) {
             None => Ok((key.to_owned(), true, true)),
@@ -328,6 +334,35 @@ fn choose_environment(
         key = format!("{base}-{n}");
     }
     Ok((key, true, true))
+}
+
+/// Runs `environment.update` as the caller, through the registry, so its
+/// policy applies as if the caller had asked: for agents, changing where an
+/// environment sends requests or which secrets it declares is asked every
+/// time (`always_ask`), and the change is audited on its own. In-process
+/// only when no registry is bound (tests of the bare module).
+async fn update_environment(
+    cx: &ActionContext,
+    bridge: &BrowserBridge,
+    input: UpdateEnvironmentInput,
+) -> Result<(), ActionError> {
+    match bridge.registry() {
+        Some(registry) => {
+            let input = serde_json::to_value(&input)
+                .map_err(|e| ActionError::internal(format!("environment.update input: {e}")))?;
+            registry
+                .invoke(Invocation::new(
+                    UpdateEnvironment::ID,
+                    input,
+                    cx.caller().clone(),
+                ))
+                .await?;
+        }
+        None => {
+            UpdateEnvironment.run(cx.clone(), input).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn save(
@@ -492,19 +527,19 @@ async fn save(
             .collect();
         let declare = new_secrets(&secrets);
         if created || !added.is_empty() || !declare.is_empty() {
-            UpdateEnvironment
-                .run(
-                    cx.clone(),
-                    UpdateEnvironmentInput {
-                        workspace: workspace_sel.clone(),
-                        env: env_key.clone(),
-                        create: true,
-                        name: None,
-                        vars: added,
-                        secrets: declare,
-                    },
-                )
-                .await?;
+            update_environment(
+                cx,
+                bridge,
+                UpdateEnvironmentInput {
+                    workspace: workspace_sel.clone(),
+                    env: env_key.clone(),
+                    create: true,
+                    name: None,
+                    vars: added,
+                    secrets: declare,
+                },
+            )
+            .await?;
         }
     }
 
@@ -579,19 +614,19 @@ async fn save(
         requests.push(out.request);
     }
     if !opts.dry_run && !extra.is_empty() {
-        UpdateEnvironment
-            .run(
-                cx.clone(),
-                UpdateEnvironmentInput {
-                    workspace: workspace_sel.clone(),
-                    env: env_key.clone(),
-                    create: true,
-                    name: None,
-                    vars: IndexMap::new(),
-                    secrets: new_secrets(&extra),
-                },
-            )
-            .await?;
+        update_environment(
+            cx,
+            bridge,
+            UpdateEnvironmentInput {
+                workspace: workspace_sel.clone(),
+                env: env_key.clone(),
+                create: true,
+                name: None,
+                vars: IndexMap::new(),
+                secrets: new_secrets(&extra),
+            },
+        )
+        .await?;
     }
     secrets.extend(extra);
 
@@ -864,7 +899,11 @@ pub struct SaveCaptureInput {
 pub struct SaveCaptureOutput {
     /// The new request's id.
     pub id: RequestId,
-    pub request: Request,
+    /// The request as saved. Left out for agents and MCP clients: it holds
+    /// what the page sent (bodies, query values, custom headers); they can
+    /// read it with request.get, which the user's policy governs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Request>,
     pub revision: Revision,
     /// The `Content-Encoding` the captured body was decoded from, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -949,7 +988,7 @@ request.create's, plus `warnings` (e.g. a body that was not captured), `environm
             };
             Ok(SaveCaptureOutput {
                 id,
-                request,
+                request: (!cx.caller().is_agent()).then_some(request),
                 revision,
                 body_decoded_from,
                 warnings: saved.warnings,
