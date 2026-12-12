@@ -29,7 +29,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dispatcher_core::action::{
-    ActionError, ActionSpec, ApprovalOutcome, Caller, ErrorCode, Invocation, Job, JobId,
+    ActionError, ActionSpec, ApprovalOutcome, Caller, ErrorCode, Invocation, Job, JobId, JobState,
     NO_RESPONDER_MESSAGE,
 };
 use dispatcher_core::events::Event;
@@ -256,6 +256,16 @@ fn unanswerable(error: ActionError, embedded: bool) -> ActionError {
     out
 }
 
+/// A job whose approval nobody could answer gets the actionable message.
+fn map_job(mut job: Job, embedded: bool) -> Job {
+    if let JobState::Failed(error) = &job.state
+        && is_unanswerable(error)
+    {
+        job.state = JobState::Failed(unanswerable(error.clone(), embedded));
+    }
+    job
+}
+
 /// The backend an agent-driven CLI call uses: prints one line on stderr
 /// when a call waits for the user's approval, and turns "nobody can
 /// answer" denials into an actionable message (and exit code 3).
@@ -363,24 +373,63 @@ impl Backend for AgentCliBackend {
         self.wrap(action, call)
     }
 
+    /// Like [`invoke`](Backend::invoke): the waiting line is printed for as
+    /// long as this process follows the job, and [`job`](Backend::job)
+    /// rewrites an unanswerable approval in its result.
     fn spawn_job(
         &self,
         mut invocation: Invocation,
     ) -> BoxFuture<'static, Result<JobId, ActionError>> {
         invocation.caller = self.caller.clone();
-        self.inner.spawn_job(invocation)
+        let action = invocation.action.clone();
+        let watch = (!self.embedded).then(|| (self.inner.subscribe(), self.caller.clone()));
+        let spawn = self.inner.spawn_job(invocation);
+        Box::pin(async move {
+            if let Some((subscribe, caller)) = watch
+                && let Ok(stream) = subscribe.await
+            {
+                // Detached: it ends with the process.
+                drop(tokio::spawn(print_waits(stream, caller, action)));
+            }
+            spawn.await
+        })
     }
 
     fn jobs(&self) -> BoxFuture<'static, Result<Vec<Job>, ActionError>> {
-        self.inner.jobs()
+        let embedded = self.embedded;
+        let jobs = self.inner.jobs();
+        Box::pin(async move {
+            Ok(jobs
+                .await?
+                .into_iter()
+                .map(|j| map_job(j, embedded))
+                .collect())
+        })
     }
 
     fn job(&self, id: JobId) -> BoxFuture<'static, Result<Option<Job>, ActionError>> {
-        self.inner.job(id)
+        let embedded = self.embedded;
+        let job = self.inner.job(id);
+        Box::pin(async move { Ok(job.await?.map(|j| map_job(j, embedded))) })
     }
 
+    /// Only jobs this harness started: an agent must not stop the user's
+    /// (or another client's) work.
     fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>> {
-        self.inner.cancel_job(id)
+        let job = self.inner.job(id.clone());
+        let cancel = self.inner.cancel_job(id.clone());
+        let caller = self.caller.clone();
+        Box::pin(async move {
+            match job.await? {
+                Some(job) if job.caller == caller => cancel.await,
+                Some(_) => Err(ActionError::denied(format!(
+                    "job {id} wasn't started by {}; only the user can cancel it (ask them \
+                     to run `dispatch jobs cancel {id}`)",
+                    dispatcher_core::policy::caller_label(&caller)
+                ))),
+                None => Ok(false),
+            }
+        })
     }
 
     fn subscribe(&self) -> BoxFuture<'static, Result<EventStream, ActionError>> {

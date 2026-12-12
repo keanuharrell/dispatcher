@@ -84,9 +84,10 @@ pub struct AddArgs {
     /// A name for the rule (default: made from its conditions).
     #[arg(long)]
     pub id: Option<String>,
-    /// agent, agent:<session>, mcp, mcp:<client>, agent-cli or
-    /// agent-cli:<harness> (a coding agent running dispatch, e.g.
-    /// agent-cli:claude-code) (default: any). A label
+    /// any-agent (the default), agent, agent:<session>, mcp, mcp:<client>,
+    /// agent-cli or agent-cli:<harness> (a coding agent running dispatch,
+    /// e.g. agent-cli:claude-code). Prefer any-agent: an agent with a shell
+    /// can connect as any kind and name (`mcp:<name>` is self-chosen). A label
     /// the client declares, not authentication: don't rely on it to trust
     /// one client over another.
     #[arg(long)]

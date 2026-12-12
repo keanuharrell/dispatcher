@@ -147,6 +147,7 @@ fn user_only(command: &Command) -> Option<String> {
                 "dispatch browser page-auth allow DOMAIN".to_owned()
             }
             BrowserCommand::Install(_) => "dispatch browser install".to_owned(),
+            BrowserCommand::Uninstall(_) => "dispatch browser uninstall".to_owned(),
             _ => return None,
         },
         Command::Agent(args) => match &args.command {
@@ -155,6 +156,14 @@ fn user_only(command: &Command) -> Option<String> {
             _ => return None,
         },
         Command::Setup(args) if !args.print => "dispatch setup".to_owned(),
+        // The app would open (and remember as known) a workspace the agent
+        // picked; without a path it opens the app's last one.
+        Command::Open(args) if args.workspace.is_some() => "dispatch open DIR".to_owned(),
+        Command::Daemon(args) => match &args.command {
+            commands::daemon::DaemonCommand::Stop => "dispatch daemon stop".to_owned(),
+            commands::daemon::DaemonCommand::Restart(_) => "dispatch daemon restart".to_owned(),
+            _ => return None,
+        },
         _ => return None,
     })
 }

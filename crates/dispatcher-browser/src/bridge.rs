@@ -91,6 +91,11 @@ pub struct PeerInfo {
     pub native_host_version: String,
     /// When it connected, in Unix milliseconds.
     pub connected_ms: u64,
+    /// Its native host ran in what looked like a coding agent's shell
+    /// (`native_hello`'s `agent_env`): popup actions through it are
+    /// refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_relay: bool,
 }
 
 /// What `browser.cookies.list` reports for a synced domain: no names, no
@@ -661,7 +666,7 @@ impl BrowserBridge {
             code: code.to_owned(),
             message,
         };
-        let mut native: Option<(String, String)> = None;
+        let mut native: Option<(String, String, bool)> = None;
         loop {
             let line = read_line(reader, MAX_FROM_EXTENSION_BYTES)
                 .await
@@ -675,21 +680,24 @@ impl BrowserBridge {
                         protocol,
                         origin,
                         native_host,
+                        agent_env,
                     },
                     None,
                 ) => {
                     check_protocol(protocol)?;
-                    native = Some((origin, native_host.version));
+                    native = Some((origin, native_host.version, agent_env));
                 }
                 (
                     ToDaemon::Hello {
                         protocol,
                         extension,
                     },
-                    Some((origin, host_version)),
+                    Some((origin, host_version, agent_env)),
                 ) => {
                     check_protocol(protocol)?;
-                    return self.trust(origin, host_version, extension);
+                    let mut info = self.trust(origin, host_version, extension)?;
+                    info.agent_relay = *agent_env;
+                    return Ok(info);
                 }
                 (_, None) => {
                     return Err(refuse(
@@ -741,6 +749,7 @@ impl BrowserBridge {
             user_agent: extension.user_agent,
             native_host_version: host_version.to_owned(),
             connected_ms: now_ms(),
+            agent_relay: false,
         })
     }
 
@@ -811,12 +820,12 @@ impl BrowserBridge {
                 }
             }
             ToDaemon::Action { id, action, input } => {
-                let extension = self
+                let (extension, agent_relay) = self
                     .lock()
                     .peers
                     .iter()
                     .find(|p| p.id == peer)
-                    .map(|p| p.info.extension_id.clone())
+                    .map(|p| (p.info.extension_id.clone(), p.info.agent_relay))
                     .unwrap_or_default();
                 let registry = self.registry.get().and_then(Weak::upgrade);
                 let tx = tx.clone();
@@ -826,6 +835,16 @@ impl BrowserBridge {
                         _ if !POPUP_ACTIONS.contains(&action.as_str()) => Err(WireError {
                             code: "not_allowed".into(),
                             message: format!("the extension may not run {action}"),
+                        }),
+                        // Popup actions run as the user: not through a relay
+                        // a coding agent may have started (and be feeding).
+                        _ if agent_relay => Err(WireError {
+                            code: "not_allowed".into(),
+                            message: format!(
+                                "{action} refused: this browser connection's native host ran in a \
+                                 coding agent's shell. Start the browser yourself, or use \
+                                 `dispatch browser ...` in your own terminal"
+                            ),
                         }),
                         None => Err(WireError {
                             code: "failed".into(),

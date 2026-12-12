@@ -63,6 +63,12 @@ impl Sandbox {
         );
         runtime.block_on(
             Mock::given(method("GET"))
+                .and(path("/slow"))
+                .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(20)))
+                .mount(&server),
+        );
+        runtime.block_on(
+            Mock::given(method("GET"))
                 .and(path("/health"))
                 .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
                 .mount(&server),
@@ -383,6 +389,10 @@ fn user_only_commands_are_refused_to_agents() {
             &["browser", "agents", "allow", "example.com"],
             "dispatch browser agents allow DOMAIN",
         ),
+        (&["browser", "uninstall"], "dispatch browser uninstall"),
+        (&["daemon", "stop"], "dispatch daemon stop"),
+        (&["daemon", "restart"], "dispatch daemon restart"),
+        (&["open", "."], "dispatch open DIR"),
     ];
     for (args, command) in refused {
         let out = sb
@@ -420,4 +430,56 @@ fn user_only_commands_are_refused_to_agents() {
     sb.agent(&["--no-daemon", "approvals", "rules", "list"])
         .assert()
         .success();
+}
+
+#[test]
+fn agents_list_secrets_but_never_see_values() {
+    let sb = Sandbox::new("");
+    sb.start_daemon();
+    let out = sb.agent(&["secret", "list"]).assert().success();
+    let text = stdout(&out);
+    assert!(text.contains("token"), "{text}");
+    assert!(text.contains("DISPATCHER_SECRET_TOKEN"), "{text}");
+    assert!(!text.contains(TOKEN) && !stderr(&out).contains(TOKEN));
+}
+
+#[test]
+fn agents_cancel_only_their_own_jobs_and_detached_asks_explain_themselves() {
+    let sb = Sandbox::new(ASK_LOOPBACK);
+    sb.start_daemon();
+    let slow = format!(r#"{{"request": {{"url": "{}/slow"}}}}"#, sb.server.uri());
+
+    // The user's job: the agent can't stop it.
+    let out = sb
+        .user(&["call", "request.send", "--input", &slow, "--detach"])
+        .assert()
+        .success();
+    let job = stdout(&out).trim().to_owned();
+    let out = sb.agent(&["jobs", "cancel", &job]).assert().code(1);
+    assert!(
+        stderr(&out).contains("only the user can cancel it"),
+        "{}",
+        stderr(&out)
+    );
+    sb.user(&["jobs", "cancel", &job]).assert().success();
+
+    // The agent's own detached send needs an approval nobody answers: its
+    // result says what to ask the user.
+    let out = sb
+        .agent(&["call", "request.send", "--input", &slow, "--detach"])
+        .assert()
+        .success();
+    let job = stdout(&out).trim().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let out = sb.agent(&["jobs", "get", &job]).assert().success();
+        let text = stdout(&out);
+        if text.contains("\"failed\"") {
+            assert!(text.contains("The user must approve it"), "{text}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "{text}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert_eq!(sb.requests_to("/slow"), 1);
 }

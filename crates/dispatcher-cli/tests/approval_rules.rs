@@ -112,7 +112,7 @@ fn add_list_test_and_remove() {
         .map(|r| r["rule"].as_str().unwrap())
         .collect();
     assert_eq!(
-        &refs[4..6],
+        &refs[5..7],
         ["user:ask-prod", "user:allow-api-staging-example-com"]
     );
     let human = stdout(&env.dispatch(&cwd, &[]).success());
