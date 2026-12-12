@@ -62,7 +62,8 @@ pub fn run() {
     };
     // Opening the startup workspace before the event loop starts lets the
     // first frame show it; GPUI's foreground executor isn't running yet, so
-    // nothing is blocked.
+    // nothing is blocked. A window opened behind others draws that first
+    // frame and then nothing until it is uncovered, when it catches up (#16).
     let preloaded = initial_workspace().map(|path| preload(&api, path));
     let agent = preload_agent(&api);
     gpui_platform::application()
