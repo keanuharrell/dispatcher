@@ -25,7 +25,9 @@ pub use gpui_component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     command::{Command, CommandItem, CommandState},
-    input::{Editor, EditorState, Escape, Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{
+        Editor, EditorState, Escape, Input, InputEvent, InputState, Search, Textarea, TextareaState,
+    },
     list::ListItem,
     notification::Notification,
     select::{Select, SelectEvent, SelectState},
@@ -367,6 +369,27 @@ pub fn json_editor<V: 'static>(
             .line_number(true)
             .folding(true)
             .default_value(value)
+    })
+}
+
+/// A read-only body viewer (the response): JSON highlighted or plain text
+/// with soft wrap. Its built-in search panel is off, so ⌘F reaches the
+/// viewer's own search bar, which drives the editor's search engine
+/// (`set_search_query`, `next_search_match`, ...).
+pub fn body_viewer<V: 'static>(
+    json: bool,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<EditorState> {
+    cx.new(|cx| {
+        let state = EditorState::new(window, cx)
+            .line_number(true)
+            .searchable(false);
+        if json {
+            state.language("json").folding(true)
+        } else {
+            state.soft_wrap(true)
+        }
     })
 }
 

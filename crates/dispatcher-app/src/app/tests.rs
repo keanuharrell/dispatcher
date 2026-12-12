@@ -406,6 +406,104 @@ fn url_variables_are_highlighted_and_unknown_ones_flagged(cx: &mut TestAppContex
     assert!(hint.is_some_and(|h| h.starts_with("Invalid template")));
 }
 
+/// A JSON response with `body`, as `response.get` returns it.
+fn json_response(body: &str) -> ResponseView {
+    serde_json::from_value(json!({
+        "id": "r1",
+        "workspace_id": WORKSPACE_ID,
+        "received_at_ms": 0,
+        "status": 200,
+        "http_version": "HTTP/1.1",
+        "url": "http://localhost/users",
+        "headers": [{ "name": "content-type", "value": "application/json" }],
+        "timing": { "total_ms": 1.0 },
+        "redirects": [],
+        "body_size": body.len(),
+        "body": body,
+        "body_truncated": false,
+    }))
+    .unwrap()
+}
+
+#[gpui::test]
+fn cmd_f_searches_the_response_body(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let viewer = h.app.read_with(h.cx, |app, _| app.response_viewer.clone());
+    // About 2 MiB of JSON, the most the viewer loads.
+    let users: Vec<_> = (0..20_000)
+        .map(|i| json!({ "id": i, "name": format!("User {i}"), "email": format!("u{i}@example.com"), "bio": "x".repeat(40) }))
+        .collect();
+    let body = serde_json::to_string(&json!({ "users": users, "next": "Needle" })).unwrap();
+    assert!(body.len() > 1_500_000, "{}", body.len());
+    h.cx.update(|window, cx| {
+        viewer.update(cx, |v, cx| v.set_response(json_response(&body), window, cx));
+    });
+    let v = viewer.clone();
+    wait_until(h.cx, |cx| {
+        v.read_with(cx, |v, cx| v.body_focus(cx).is_some())
+    });
+    let focus = viewer.read_with(h.cx, |v, cx| v.body_focus(cx)).unwrap();
+    h.cx.update(|window, cx| focus.focus(window, cx));
+
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+    h.cx.simulate_keystrokes(find);
+    assert!(viewer.read_with(h.cx, |v, _| v.search_is_open()));
+    h.cx.simulate_input("needle");
+    // Case-insensitive by default.
+    assert_eq!(viewer.read_with(h.cx, |v, cx| v.search_label(cx)), "1 of 1");
+
+    h.cx.simulate_keystrokes("cmd-a");
+    h.cx.simulate_input("user 1999");
+    // "User 1999" and "User 19990".."User 19999"; the first one shown is
+    // the one nearest the view (the last search scrolled to the end).
+    let label = viewer.read_with(h.cx, |v, cx| v.search_label(cx));
+    let (n, total) = label.split_once(" of ").unwrap();
+    assert_eq!(total, "11");
+    let n: usize = n.parse().unwrap();
+    let at = |k: usize| format!("{} of 11", (k + 10) % 11 + 1);
+    h.cx.simulate_keystrokes("enter");
+    assert_eq!(
+        viewer.read_with(h.cx, |v, cx| v.search_label(cx)),
+        at(n + 1)
+    );
+    h.cx.simulate_keystrokes("shift-enter shift-enter");
+    assert_eq!(
+        viewer.read_with(h.cx, |v, cx| v.search_label(cx)),
+        at(n + 10)
+    );
+
+    h.cx.simulate_keystrokes("escape");
+    assert!(!viewer.read_with(h.cx, |v, _| v.search_is_open()));
+    let back = viewer.read_with(h.cx, |v, cx| v.body_focus(cx)).unwrap();
+    assert!(
+        h.cx.update(|window, _| back.is_focused(window)),
+        "focus returns to the body"
+    );
+}
+
+#[gpui::test]
+fn cmd_f_in_the_request_editor_is_not_the_response_search(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let viewer = h.app.read_with(h.cx, |app, _| app.response_viewer.clone());
+    h.cx.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.set_response(json_response(r#"{"a":1}"#), window, cx)
+        });
+    });
+    h.type_in_url("");
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+    h.cx.simulate_keystrokes(find);
+    assert!(!viewer.read_with(h.cx, |v, _| v.search_is_open()));
+}
+
 #[gpui::test]
 fn toggle_sidebar_flips_visibility(cx: &mut TestAppContext) {
     let h = open(cx);

@@ -419,6 +419,16 @@ pub fn is_json_content_type(headers: &[Header]) -> bool {
         })
 }
 
+/// The response search bar's count: `3 of 12`, `No matches`, or nothing
+/// before a query is typed.
+pub fn match_label(query: &str, current: Option<usize>, total: usize) -> String {
+    match current {
+        _ if query.is_empty() => String::new(),
+        Some(ix) if total > 0 => format!("{} of {total}", ix + 1),
+        _ => "No matches".to_owned(),
+    }
+}
+
 /// Pretty-prints `text` if it is JSON. Slow for big bodies: run it on the
 /// background executor.
 pub fn pretty_json(text: &str) -> Option<String> {
@@ -496,6 +506,14 @@ mod tests {
         for (i, a) in tones.iter().enumerate() {
             assert!(!tones[i + 1..].contains(a), "{a:?} used twice");
         }
+    }
+
+    #[test]
+    fn match_labels() {
+        assert_eq!(match_label("", None, 0), "");
+        assert_eq!(match_label("id", None, 0), "No matches");
+        assert_eq!(match_label("id", Some(0), 12), "1 of 12");
+        assert_eq!(match_label("id", Some(11), 12), "12 of 12");
     }
 
     #[test]

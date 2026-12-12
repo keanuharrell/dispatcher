@@ -22,6 +22,9 @@ pub const AGENT_CONTEXT: &str = "AgentPanel";
 /// The key context of the Settings window.
 pub const SETTINGS_CONTEXT: &str = "Settings";
 
+/// The key context of the response viewer.
+pub const RESPONSE_CONTEXT: &str = "ResponseViewer";
+
 /// Runs the registry action `id`. Without `input`, the app fills it from the
 /// current context (workspace, selected request, environment) and asks for
 /// whatever it can't infer.
@@ -73,6 +76,8 @@ actions!(
         OpenSettings,
         /// Quits the app.
         Quit,
+        /// Opens the search bar of the response viewer.
+        FindInResponse,
     ]
 );
 
@@ -102,6 +107,10 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("backspace"), DenyApproval, card),
         // In the agent panel ⌘↵ sends the prompt, not the selected request.
         KeyBinding::new(primary!("enter"), SendPrompt, Some(AGENT_CONTEXT)),
+        // ⌘F searches the response body. The body editors leave their own
+        // search shortcut to the viewer (they are not `searchable`), which
+        // handles it the same way; the request editor keeps its own.
+        KeyBinding::new(primary!("f"), FindInResponse, Some(RESPONSE_CONTEXT)),
         KeyBinding::new(primary!("i"), ToggleAgentPanel, ctx),
         KeyBinding::new(primary!("enter"), Invoke::send(), ctx),
         KeyBinding::new(primary!("."), CancelSend, ctx),
