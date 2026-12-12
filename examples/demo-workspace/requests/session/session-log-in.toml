@@ -12,3 +12,9 @@ value = "{{email}}"
 [[body.fields]]
 name = "password"
 value = "{{password}}"
+
+[expect]
+status = 200
+
+[capture]
+session = "cookie.demo_session"

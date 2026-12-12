@@ -8,3 +8,10 @@ value = "1500"
 
 [settings]
 timeout_ms = 10000
+
+[expect]
+status = 200
+max_ms = 5000
+
+[expect.json]
+"$.waited_ms" = 1500

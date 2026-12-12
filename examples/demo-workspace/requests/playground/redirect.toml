@@ -4,3 +4,7 @@ url = "{{base_url}}/redirect/3"
 
 [settings]
 follow_redirects = true
+
+[expect]
+status = 200
+body_contains = "You followed every redirect."
