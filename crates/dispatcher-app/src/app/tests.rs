@@ -274,6 +274,39 @@ fn new_request_creates_a_file_and_selects_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn collapsed_folders_stay_collapsed_across_refreshes(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let sidebar = h.app.read_with(h.cx, |app, _| app.sidebar.clone());
+    h.cx.update(|window, cx| {
+        sidebar.update(cx, |s, cx| s.focus_folder("dir:users", window, cx));
+    });
+    h.cx.simulate_keystrokes("left");
+    let expanded =
+        |h: &mut Harness, id: &str| sidebar.read_with(h.cx, |s, cx| s.folder_expanded(id, cx));
+    assert_eq!(expanded(&mut h, "dir:users"), Some(false));
+    assert_eq!(
+        sidebar.read_with(h.cx, |s, _| s.collapsed_folders()),
+        ["dir:users"]
+    );
+
+    h.select("health");
+    // Something changed elsewhere: the tree is read again.
+    h.app
+        .update_in(h.cx, |app, window, cx| app.refresh_tree(window, cx));
+    let app = h.app.clone();
+    wait_until(h.cx, |cx| app.read_with(cx, |app, _| !app.refreshing));
+    assert_eq!(
+        expanded(&mut h, "dir:users"),
+        Some(false),
+        "still collapsed"
+    );
+    assert_eq!(expanded(&mut h, "dir:forms"), Some(true));
+    let selected = sidebar.read_with(h.cx, |s, cx| s.selected_row(cx));
+    assert_eq!(selected.as_deref(), Some("health"), "selection is kept");
+    assert_eq!(h.selected().as_deref(), Some("health"));
+}
+
+#[gpui::test]
 fn toggle_sidebar_flips_visibility(cx: &mut TestAppContext) {
     let h = open(cx);
     h.app.update_in(h.cx, |app, window, cx| {

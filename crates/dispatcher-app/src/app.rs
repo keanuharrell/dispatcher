@@ -664,8 +664,9 @@ impl DispatcherApp {
             .and_then(|d| summary.environments.iter().position(|e| &e.key == d))
             .or(if envs.is_empty() { None } else { Some(0) });
         self.env = ui::string_select(envs, selected, window, cx);
-        self.sidebar
-            .update(cx, |s, cx| s.set_tree(&summary.name, &out.tree, cx));
+        self.sidebar.update(cx, |s, cx| {
+            s.set_tree(&summary.id, &summary.name, &out.tree, cx)
+        });
         let workspace_id = summary.id.clone();
         self.agent_panel
             .update(cx, |p, _| p.set_workspace(Some(workspace_id)));
@@ -709,8 +710,9 @@ impl DispatcherApp {
             this.update_in(cx, |this, window, cx| {
                 this.refreshing = false;
                 if let Ok(out) = result {
+                    let ws = &out.workspace;
                     this.sidebar
-                        .update(cx, |s, cx| s.set_tree(&out.workspace.name, &out.tree, cx));
+                        .update(cx, |s, cx| s.set_tree(&ws.id, &ws.name, &out.tree, cx));
                 }
                 if std::mem::take(&mut this.refresh_again) {
                     this.refresh_tree(window, cx);
@@ -893,7 +895,7 @@ impl DispatcherApp {
             if let Ok(out) = open.await {
                 this.update_in(cx, |this, window, cx| {
                     this.sidebar.update(cx, |s, cx| {
-                        s.set_tree(&out.workspace.name, &out.tree, cx);
+                        s.set_tree(&out.workspace.id, &out.workspace.name, &out.tree, cx);
                         s.select(&id, cx);
                     });
                     this.request_editor

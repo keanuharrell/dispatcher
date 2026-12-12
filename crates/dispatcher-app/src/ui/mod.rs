@@ -30,7 +30,7 @@ pub use gpui_component::{
     notification::Notification,
     select::{Select, SelectEvent, SelectState},
     tab::{Tab, TabBar},
-    tree::{TreeItem, TreeState, tree},
+    tree::{TreeEvent, TreeItem, TreeState, tree},
 };
 
 /// The asset source that provides gpui-component's icons.
