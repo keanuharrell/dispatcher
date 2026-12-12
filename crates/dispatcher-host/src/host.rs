@@ -275,6 +275,25 @@ impl HostBuilder {
         self
     }
 
+    /// Lets `browser.host.install` write a native-messaging host that runs
+    /// `dispatch_exe --socket daemon_socket browser native-host` (default:
+    /// install is `unsupported`, status still works). The daemon passes its
+    /// own executable, the app its bundled `dispatch`.
+    #[must_use]
+    pub fn native_host(
+        mut self,
+        dispatch_exe: impl Into<std::path::PathBuf>,
+        daemon_socket: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        let mut options = self.browser.take().unwrap_or_default();
+        options.native_host = dispatcher_browser::NativeHostSetup::with_exe(
+            dispatch_exe.into(),
+            daemon_socket.into(),
+        );
+        self.browser = Some(options);
+        self
+    }
+
     /// Whether to connect to the external MCP servers in `mcp.toml` and
     /// register their tools as `mcp.<server>.<tool>` actions, plus
     /// `mcp.servers`, `mcp.reload` and `mcp.server_tools` (default: `false`;
