@@ -2652,6 +2652,28 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
 Releases are built by `.github/workflows/release.yml` from a `v*` tag; the
 checklist and every secret are in `docs/releasing.md`.
 
+- **Versioning: release-plz, squash merges, PR-title lint.** PRs are
+  squash-merged, so each PR is one commit on `main` whose message is the PR
+  title, and `pr-title.yml` requires that title to be a Conventional Commit.
+  release-plz (`release-plz.toml`, `release-plz.yml`) reads those commits,
+  keeps one `chore: release vX.Y.Z` PR open with the bumped
+  `[workspace.package] version` and a new root `CHANGELOG.md` section, and
+  pushes the `v<version>` tag when it is merged. A release is therefore a
+  reviewed PR, the version and changelog can't drift from the history, and
+  branch commits stay free-form. Linting only the title (not every commit)
+  is what squash merging makes possible.
+  - Nothing is published to crates.io, so release-plz runs `git_only`
+    (the last version is the last `v*` tag) with semver checks off. All
+    crates share one version (one group), one tag and one changelog, written
+    for `dispatcher-cli` with every crate's commits included.
+  - release-plz creates no GitHub Release; release.yml does, with the
+    assets and the changelog section as notes. The tag is pushed with a
+    token (`RELEASE_PLZ_TOKEN`), because a tag pushed with `GITHUB_TOKEN`
+    starts no workflow.
+  - It replaces bumping, editing the changelog and tagging by hand, which
+    made every release a manual chore and let `CHANGELOG.md` drift from the
+    history. The hand-written milestone notes stay, under 0.1.0.
+
 - **What ships.**
   - macOS: one universal (arm64 + x86_64) `Dispatcher.app` in a signed,
     notarized DMG, and `dispatch` tarballs per architecture.

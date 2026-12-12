@@ -1,6 +1,8 @@
 # Releasing Dispatcher
 
-A release is a `v*` tag. `.github/workflows/release.yml` then builds, signs,
+A release is a `v*` tag, and you don't push it yourself: you merge the
+release PR that release-plz keeps open (below), and release-plz tags the
+merge. The tag starts `.github/workflows/release.yml`, which builds, signs,
 notarizes and publishes everything:
 
 | Asset | Built by |
@@ -34,32 +36,90 @@ Stable releases are published, not drafted, because the cask and formula point
 at the release's download URLs, which 404 while a release is a draft. A
 manual run with `dry_run` off publishes only when started on a tag.
 
+## How a release happens
+
+1. **PR titles are Conventional Commits.** PRs are squash-merged and the PR
+   title becomes the commit on `main`, so `.github/workflows/pr-title.yml`
+   checks it: `feat: …`, `fix(browser): …`, `feat!: …` (breaking), or
+   `perf`, `refactor`, `revert`, `docs`, `test`, `ci`, `build`, `chore`,
+   `style`. Any scope is allowed. Commits inside the branch aren't checked.
+2. **release-plz keeps one release PR open.** On every push to `main`,
+   `.github/workflows/release-plz.yml` opens or updates `chore: release
+   vX.Y.Z` (config: `release-plz.toml`). It bumps `version` in
+   `[workspace.package]` of the root `Cargo.toml` (every crate inherits it)
+   and `Cargo.lock`, and adds a `## [X.Y.Z](compare link) - YYYY-MM-DD`
+   section to the root `CHANGELOG.md` under `## [Unreleased]`, built from the
+   commits since the last `v*` tag. No crate gets a changelog of its own.
+3. **Merging it releases.** release-plz pushes the tag `vX.Y.Z` with
+   `RELEASE_PLZ_TOKEN`, which starts `release.yml`; its release notes are
+   that changelog section. release-plz publishes nothing to crates.io and
+   creates no GitHub Release (release.yml does, with the assets).
+
+What counts:
+
+- A commit belongs to a crate when it changes files under `crates/<name>/`.
+  All crates are one version group: a change in any of them bumps the shared
+  version, and the changelog lists commits from all of them.
+- Only `feat`, `fix`, `perf`, `refactor` and `revert` commits (or any `!`
+  breaking one of those) open a release PR. `docs`, `chore`, `ci`, `test`,
+  `build` and `style` don't, and only `docs` commits that touch a crate
+  are listed in the changelog (when a release happens anyway). Changes
+  outside `crates/` (docs, the site, the extension, CI) never release on
+  their own and aren't listed.
+
+### Version bumps while we're at 0.x
+
+release-plz follows Cargo's reading of semver, where the first non-zero
+number is the major one:
+
+| Commits since the last tag | 0.x (now) | from 1.0 |
+| --- | --- | --- |
+| a breaking change (`feat!:`, `fix!:`, a `BREAKING CHANGE:` footer) | minor: 0.1.3 → 0.2.0 | major |
+| `feat` | patch: 0.1.3 → 0.1.4 | minor |
+| `fix`, `perf`, `refactor`, `revert` | patch | patch |
+
+To pick a version yourself (1.0.0, a minor bump for a big feature, or a
+prerelease such as `0.2.0-rc.1`), merge a PR that sets `version` in
+`[workspace.package]` (and `Cargo.lock`, via `cargo check`), titled e.g.
+`chore: set version 0.2.0`. release-plz keeps a version set by hand when it
+is higher than the last tag, and the release PR follows it. release.yml
+publishes a `-suffix` version as a prerelease.
+
+### First release (v0.1.0)
+
+release-plz takes the last version from `v*` tags, and there is none yet, so
+the first one is tagged by hand; until then the release-PR job only prints a
+notice. `CHANGELOG.md` already has a `## [0.1.0]` section above the
+milestone notes, and release.yml's notes for 0.1.0 are everything down to
+the end of the file.
+
+1. Add the date to the heading (`## [0.1.0] - YYYY-MM-DD`) in a PR titled
+   `chore: release v0.1.0` and merge it.
+2. Tag the merge and push the tag:
+   ```sh
+   git switch main && git pull
+   git tag -a v0.1.0 -m "Dispatcher 0.1.0"
+   git push origin v0.1.0
+   ```
+3. Watch and verify as below. From then on release-plz proposes every
+   release.
+
 ## Checklist
 
-1. **Version.** Bump `version` in `[workspace.package]` of the root
-   `Cargo.toml` (every crate inherits it) and run `cargo check` so
-   `Cargo.lock` follows. The workflow fails early if the tag isn't
-   `v<that version>`.
-2. **Changelog.** Rename the `## [Unreleased]` section(s) of `CHANGELOG.md`
-   to `## [<version>] - YYYY-MM-DD`. The release notes are that section
-   (the heading must start with `## [<version>]`); without one they link to
-   the changelog.
-3. **Checks.** `cargo fmt --all`, `cargo clippy --workspace --all-targets --
-   -D warnings`, `cargo test --workspace`; the extension's `pnpm typecheck`
-   and `pnpm test` if it changed.
-4. **Local bundle (optional).** `scripts/bundle-mac.sh --native-only` builds
+1. **Before merging the release PR.** Check the version and read the
+   changelog section; reword entries on the PR's branch if needed (the
+   section is regenerated if another PR lands on `main` before you merge,
+   so edit just before merging). CI runs on the release PR too.
+2. **Local bundle (optional).** `scripts/bundle-mac.sh --native-only` builds
    an ad-hoc signed app and DMG in `target/bundle/` in a few minutes.
-5. **Dry run (optional).** Actions, Release, Run workflow, on `main` with
+3. **Dry run (optional).** Actions, Release, Run workflow, on `main` with
    `dry_run` checked; download the artifacts and try the DMG.
-6. **Commit, tag, push.**
-   ```sh
-   git commit -am "Release 0.2.0"
-   git tag -a v0.2.0 -m "Dispatcher 0.2.0"
-   git push origin main v0.2.0
-   ```
-7. **Watch the run.** Notarization usually takes a few minutes, sometimes
-   much longer (the script waits up to 30 minutes).
-8. **Verify.**
+4. **Merge** the release PR (squash, like every PR). The Release-plz run on
+   the merge pushes the tag; it fails loudly if `RELEASE_PLZ_TOKEN` is
+   missing.
+5. **Watch the Release run.** Notarization usually takes a few minutes,
+   sometimes much longer (the script waits up to 30 minutes).
+6. **Verify.**
    ```sh
    brew update && brew upgrade --cask dispatcher || brew install --cask keanuharrell/tap/dispatcher
    dispatch --version
@@ -68,13 +128,17 @@ manual run with `dry_run` off publishes only when started on a tag.
    On Linux: `brew install keanuharrell/tap/dispatch && dispatch --version`.
 
 A failed release: delete the release and the tag (`gh release delete v0.2.0
---cleanup-tag`), fix, and tag again. If the tap was already updated, the next
-successful run overwrites it.
+--cleanup-tag`), merge the fix, then tag the new `main` by hand (`git tag -a
+v0.2.0 -m "Dispatcher 0.2.0" && git push origin v0.2.0`); release-plz only
+tags when its own release PR is merged. If it opened a release PR for the
+same version in the meantime, close it. If the tap was already updated, the
+next successful run overwrites it.
 
 ## Secrets
 
 Add them in GitHub: `keanuharrell/dispatcher`, Settings, Secrets and variables,
-Actions, New repository secret. Every one is optional; what's missing is
+Actions, New repository secret. `RELEASE_PLZ_TOKEN` is required for
+automated releases; every other one is optional, and what's missing is
 skipped with a warning.
 
 | Secret | Used for |
@@ -84,6 +148,7 @@ skipped with a warning.
 | `APPLE_SIGNING_IDENTITY` | optional: the identity name, e.g. `Developer ID Application: Your Name (TEAMID)`; found in the `.p12` when unset |
 | `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | notarization with an App Store Connect API key (preferred) |
 | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | notarization with an Apple ID instead |
+| `RELEASE_PLZ_TOKEN` | release-plz: opening the release PR and pushing the `v*` tag so that release.yml runs |
 | `HOMEBREW_TAP_TOKEN` | pushing to `keanuharrell/homebrew-tap` |
 
 ### Developer ID Application certificate
@@ -139,6 +204,33 @@ because the signatures carry a secure timestamp.
    ```
 
 If both are set, the API key wins.
+
+### Release-plz token
+
+A tag or PR created with the workflow's own `GITHUB_TOKEN` starts no other
+workflow, so release.yml would never run on the tag (and CI not on the
+release PR). release-plz uses this token instead, and the Release-plz
+workflow fails if it is missing rather than push a tag nothing builds.
+
+A fine-grained personal access token:
+
+1. GitHub, Settings, Developer settings, Personal access tokens,
+   Fine-grained tokens, Generate new token. Resource owner `keanuharrell`,
+   Repository access "Only select repositories": `keanuharrell/dispatcher`.
+2. Repository permissions: **Contents: Read and write** and **Pull
+   requests: Read and write** (Metadata: Read is added automatically).
+   Pick an expiry and put a reminder in your calendar; an expired token
+   shows up as a failed Release-plz run.
+3. `gh secret set RELEASE_PLZ_TOKEN` and paste it.
+
+The release PR and the tag are authored by the token's owner. To keep them
+apart from your account, use a GitHub App instead: create one with Contents
+and Pull requests read and write (no webhook), install it on
+`keanuharrell/dispatcher`, store its id and private key as secrets, and in
+`release-plz.yml` mint the token with `actions/create-github-app-token`
+and pass its output as `GITHUB_TOKEN` (and change the token check to look
+for the app's secrets). The repository setting "Allow GitHub Actions to
+create and approve pull requests" isn't needed either way.
 
 ### Homebrew tap token
 
