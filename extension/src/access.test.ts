@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ALL_SITES, missingSites, originForHost, originsFor, originsForSites, wantedSites } from "./access.ts";
+import { ALL_SITES, missingSites, originForUrl, originsFor, originsForSites, wantedSites } from "./access.ts";
 import type { PeerConfig } from "./protocol.ts";
 
 function config(over: Partial<PeerConfig> = {}): PeerConfig {
@@ -20,7 +20,9 @@ test("a domain's patterns cover its subdomains, an IP's don't", () => {
   assert.deepEqual(originsFor("Example.com."), ["*://example.com/*", "*://*.example.com/*"]);
   assert.deepEqual(originsFor("127.0.0.1"), ["*://127.0.0.1/*"]);
   assert.deepEqual(originsFor("[::1]"), ["*://[::1]/*"]);
-  assert.equal(originForHost("API.example.com"), "*://api.example.com/*");
+  assert.equal(originForUrl("https://API.example.com:8443/v1?x"), "https://api.example.com/*");
+  assert.equal(originForUrl("http://[::1]:8080/"), "http://[::1]/*");
+  assert.equal(originForUrl("file:///etc/passwd"), undefined);
 });
 
 test("wanted sites: enabled domains and the capture filter", () => {

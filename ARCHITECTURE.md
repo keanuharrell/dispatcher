@@ -2142,7 +2142,7 @@ deferred with the Windows named pipe.
 | extension not connected | `browser.status` `connected: false`; in-page sends: `transport`, `kind: connect`; `capture.start`/`cookies.sync`: `failed`, "the browser extension is not connected" |
 | untrusted extension id | the bridge closes the connection and logs the id; `dispatch browser install --extension-id ID` trusts it |
 | protocol mismatch | the popup shows the versions; update the extension or `dispatch` |
-| no site access for a domain | the popup: "Grant access" with the domains; in-page sends and `cookies.sync`: `no_host_access` ("open its popup on that site and click Grant access"); capture records nothing there |
+| no site access for a domain | the popup: "Grant access" with the domains; in-page sends and `cookies.sync`: `no_host_access` ("open its popup on that site and click Grant access"), tried on the next Chrome profile first; capture records nothing there |
 | no tab for an in-page origin | `transport`, `kind: connect`, "open a tab on https://… first" |
 | service worker restarts | the extension reconnects with backoff; the daemon drops the old peer when its native host exits |
 
@@ -2192,13 +2192,24 @@ The extension is installed with no host access. Chrome grants it per
 site, when the user asks:
 
 - **Requested from the popup.** Turning on cookie sync or in-page requests,
-  or clicking **Capture this site**, first calls
-  `chrome.permissions.request` for that domain (`*://d/*` and
-  `*://*.d/*`, matching how a `browser.toml` entry covers subdomains; an IP
-  address gets only the first), straight from the click (Chrome requires a
-  user gesture), then runs the `browser.*` action. Refusing the prompt
-  leaves the setting off. `activeTab` lets the popup read the current tab's
-  URL before any access is granted.
+  or clicking **Capture this site**, starts `chrome.permissions.request`
+  for that domain (`*://d/*` and `*://*.d/*`, matching how a
+  `browser.toml` entry covers subdomains; an IP address gets only the
+  first) straight from the click (Chrome requires a user gesture), and
+  runs the `browser.*` action at once, without waiting for the answer.
+  If the popup closes during Chrome's prompt, the setting is already on
+  and a grant takes effect when given (`permissions.onAdded` re-syncs). A
+  refusal runs the matching revoke or `capture.stop`. `activeTab` lets the
+  popup read the current tab's URL before any access is granted.
+- **Given back when unused.** The popup records (in its `localStorage`)
+  the domains it asked access for. After a revoke or `capture.stop` it
+  removes the access of recorded domains that no setting or capture
+  filter covers any more. Access granted through Chrome's own menus is
+  never removed, and nothing is removed while all sites are granted.
+- **Which grant counts.** Cookie reads need both patterns of the domain
+  (cookies are shared across schemes and subdomains). An in-page fetch
+  needs only its URL's own scheme and host (`https://h/*`), so a grant
+  from Chrome's site-access menu is enough there.
 - **Settings made elsewhere.** A domain allowed from the CLI or the app, or a
   capture an approved agent started, can't prompt (no gesture in the
   browser). The popup compares the configuration (domains with `cookies` or
@@ -2228,9 +2239,8 @@ site, when the user asks:
   site, which covers the site's own and its subdomains' APIs; a request to
   another site's API (from `app.example.com` to `api.other.io`) is seen
   only once that site is granted too (capture it as well, or grant all
-  sites). Untested in a real browser so far: whether the popup stays open
-  across Chrome's permission prompt on every platform; if it closes, the
-  grant is kept and the user toggles again.
+  sites). Not yet tried in a real browser: the prompt flow above, on
+  every platform.
 
 ### Deferred
 

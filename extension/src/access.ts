@@ -27,9 +27,19 @@ export function originsFor(domain: string): string[] {
   return isIpLiteral(d) ? [`*://${d}/*`] : [`*://${d}/*`, `*://*.${d}/*`];
 }
 
-/** The pattern a request to `host` needs. */
-export function originForHost(host: string): string {
-  return `*://${host.toLowerCase()}/*`;
+/**
+ * The pattern a request to `url` needs: its own scheme and host, so a grant
+ * made in Chrome's site-access menu (`https://host/*`) is enough too.
+ * Undefined for anything but http(s).
+ */
+export function originForUrl(url: string): string | undefined {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
+    return `${u.protocol}//${u.hostname.toLowerCase()}/*`;
+  } catch {
+    return undefined;
+  }
 }
 
 /**

@@ -2,7 +2,7 @@
 // from the native host and the daemon. Chrome APIs are injected (Deps), so
 // this runs under node:test.
 
-import { originForHost, originsFor, type HasAccess } from "./access.ts";
+import { originForUrl, originsFor, type HasAccess } from "./access.ts";
 import { covers, entryFor, hostOf } from "./domains.ts";
 import {
   PROTOCOL_VERSION,
@@ -63,8 +63,7 @@ const EMPTY_CONFIG: PeerConfig = {
 export function noHostAccess(site: string): BridgeFailure {
   return new BridgeFailure(
     "no_host_access",
-    `the Dispatcher extension has no access to ${site}: open its popup on that site and click ` +
-      `"Grant access" (or allow the site in chrome://extensions)`,
+    `the Dispatcher extension has no access to ${site}: open its popup on that site and click "Grant access"`,
   );
 }
 
@@ -202,7 +201,8 @@ export class BridgeClient {
     if (!host || !entryFor(this.config.domains, host)?.in_page) {
       throw new BridgeFailure("not_allowed", `in-page requests are not enabled for ${host ?? command.url}`);
     }
-    if (!(await this.canRead([originForHost(host)]))) throw noHostAccess(host);
+    const origin = originForUrl(command.url);
+    if (!origin || !(await this.canRead([origin]))) throw noHostAccess(host);
     return this.deps.runFetch(command);
   }
 
@@ -236,7 +236,11 @@ export class BridgeClient {
     // list would wipe the stored ones. Wait for the user to grant access.
     if (!(await this.canRead(originsFor(domain)))) return;
     try {
-      this.deps.post({ type: "cookies", domain, cookies: await this.cookiesFor(domain) });
+      const cookies = await this.cookiesFor(domain);
+      // Access may have been removed while reading: then the list is
+      // empty or partial, so drop it rather than replace the stored jar.
+      if (!(await this.canRead(originsFor(domain)))) return;
+      this.deps.post({ type: "cookies", domain, cookies });
     } catch (e) {
       console.warn("dispatcher: cookie sync failed", domain, e);
     }

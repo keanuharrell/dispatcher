@@ -188,11 +188,32 @@ test("without site access, nothing is read and the empty jar isn't synced", asyn
   assert.equal(f.fetches.length, 0);
 
   // The user grants access in the popup: the allowed domain syncs at once.
-  for (const o of ["*://example.com/*", "*://*.example.com/*", "*://app.test/*"]) granted.add(o);
+  for (const o of ["*://example.com/*", "*://*.example.com/*", "https://app.test/*"]) granted.add(o);
   f.client.accessChanged();
   await new Promise((r) => setImmediate(r));
   const sync = f.posted.find((m) => m.type === "cookies");
   assert.ok(sync && sync.type === "cookies" && sync.domain === "example.com");
   await f.client.handle({ type: "fetch", id: "g", url: "https://app.test/api", method: "GET", headers: [], redirect: "follow" });
   assert.equal(f.fetches.length, 1);
+});
+
+test("access removed while reading cookies drops the snapshot", async () => {
+  let checks = 0;
+  // Granted for the check before reading, gone for the one after.
+  const f = fake({ hasAccess: async () => ++checks === 1 });
+  await welcome(f);
+  assert.equal(checks, 2);
+  assert.equal(f.posted.find((m) => m.type === "cookies"), undefined);
+});
+
+test("in-page access accepts a scheme-specific grant (Chrome's site menu)", async () => {
+  const f = fake({ hasAccess: async (origins) => origins.every((o) => o === "https://app.test/*") });
+  await welcome(f);
+  await f.client.handle({ type: "fetch", id: "s", url: "https://app.test/api", method: "GET", headers: [], redirect: "follow" });
+  await f.client.handle({ type: "fetch", id: "p", url: "http://app.test/api", method: "GET", headers: [], redirect: "follow" });
+  const results = f.posted.filter((m) => m.type === "result");
+  assert.deepEqual(
+    results.map((r) => (r.type === "result" && !r.ok ? r.error.code : "ok")),
+    ["ok", "no_host_access"],
+  );
 });
