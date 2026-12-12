@@ -6,6 +6,7 @@
 //! console, e.g. next to Claude Code using Dispatcher over MCP.
 
 use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anstream::{eprintln, println};
@@ -24,6 +25,7 @@ use crate::cli::GlobalArgs;
 use crate::commands::console::{
     StdinLines, caller_label, dim, parse_answer, print_approval_prompt, respond, short_json, style,
 };
+use crate::commands::harness::find_program;
 use crate::commands::{block_on, code_for, invoke, stdout_is_tty, to_json};
 use crate::daemon_spawn::connect;
 use crate::exit::Code;
@@ -39,7 +41,10 @@ pub enum ApprovalsCommand {
     /// List pending approvals (the default).
     List(JsonArg),
     /// Prompt for each pending and new approval until Ctrl-C.
-    Watch,
+    #[command(after_help = "Examples:\n  \
+        dispatch approvals watch\n  \
+        dispatch approvals watch --rex   # inside Rex: in a split beside this pane")]
+    Watch(WatchArgs),
     /// Allow a pending approval.
     Allow {
         /// The approval id (from `list`).
@@ -67,6 +72,15 @@ pub enum ApprovalsCommand {
 }
 
 #[derive(Debug, Args)]
+pub struct WatchArgs {
+    /// Inside Rex ($REX_SESSION set), open the watcher in a split to the
+    /// right of the current pane and return. Outside Rex, or without the
+    /// `rex` CLI, it says so and watches here.
+    #[arg(long)]
+    pub rex: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct JsonArg {
     /// Print JSON.
     #[arg(long)]
@@ -74,8 +88,126 @@ pub struct JsonArg {
 }
 
 pub fn run(global: &GlobalArgs, args: &ApprovalsArgs) -> anyhow::Result<Code> {
+    if let Some(ApprovalsCommand::Watch(WatchArgs { rex: true })) = &args.command {
+        let rex = RexEnv::from_process();
+        return block_on(global, watch_in_rex(global, &rex));
+    }
     block_on(global, approvals(global, args))
 }
+
+/// What `watch --rex` needs from the environment.
+#[derive(Debug, Clone, Default)]
+pub struct RexEnv {
+    /// `$REX_SESSION`: set by Rex in its terminals.
+    pub session: Option<String>,
+    /// `$REX_BLOCK`: the pane this command runs in.
+    pub block: Option<String>,
+    /// The `rex` CLI on `$PATH`.
+    pub program: Option<PathBuf>,
+}
+
+impl RexEnv {
+    fn from_process() -> Self {
+        let var = |name| std::env::var(name).ok().filter(|v| !v.is_empty());
+        Self {
+            session: var("REX_SESSION"),
+            block: var("REX_BLOCK"),
+            program: find_program(std::env::var_os("PATH").as_deref(), "rex"),
+        }
+    }
+}
+
+/// `rex split` arguments that run `watch` (`exe`, `global_args`) beside
+/// the current pane, or why it can't.
+pub fn rex_split_args(
+    rex: &RexEnv,
+    exe: &str,
+    global_args: &[String],
+) -> Result<(PathBuf, Vec<String>), &'static str> {
+    let Some(session) = &rex.session else {
+        return Err("not inside Rex ($REX_SESSION is unset)");
+    };
+    let Some(program) = &rex.program else {
+        return Err("the rex CLI is not on PATH");
+    };
+    let mut args: Vec<String> = vec!["split".into(), "-s".into(), session.clone()];
+    if let Some(block) = &rex.block {
+        args.extend(["-b".into(), block.clone()]);
+    }
+    args.extend([
+        "--split=right".into(),
+        "--label".into(),
+        "approvals".into(),
+        // Keep typing in the agent's pane; click over to answer.
+        "--focus=false".into(),
+        "--".into(),
+        exe.to_owned(),
+    ]);
+    args.extend(global_args.iter().cloned());
+    args.extend(["approvals".into(), "watch".into()]);
+    Ok((program.clone(), args))
+}
+
+/// `watch --rex`: a Rex split running `dispatch approvals watch`, or, when
+/// that isn't possible, the watcher right here.
+async fn watch_in_rex(global: &GlobalArgs, rex: &RexEnv) -> anyhow::Result<Code> {
+    let socket = global.socket_path()?;
+    let Some((client, init)) = connect(&socket).await? else {
+        println!("{NOT_RUNNING}");
+        return Ok(Code::NOT_RUNNING);
+    };
+    warn_if_other_build(&init);
+    let exe = crate::commands::mcp_config::stdio_command()?;
+    let mut global_args = Vec::new();
+    if let Some(socket) = &global.socket {
+        global_args.extend(["--socket".to_owned(), socket.display().to_string()]);
+    }
+    match rex_split_args(rex, &exe, &global_args) {
+        Ok((program, args)) => {
+            // `rex split` returns once the pane exists.
+            let out = std::process::Command::new(&program)
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .output();
+            match out {
+                Ok(out) if out.status.success() => {
+                    eprintln!("opened `dispatch approvals watch` in a Rex split to the right");
+                    return Ok(Code::OK);
+                }
+                Ok(out) => eprintln!(
+                    "`rex split` failed ({}): {}; watching here instead",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+                Err(e) => eprintln!(
+                    "cannot run {}: {e}; watching here instead",
+                    program.display()
+                ),
+            }
+        }
+        Err(why) => eprintln!("{why}: watching here instead"),
+    }
+    watch(&client).await
+}
+
+/// Approvals live in this daemon: never restart it, but say when it is
+/// another build.
+fn warn_if_other_build(init: &dispatcher_protocol::InitializeResult) {
+    let local = crate::daemon_spawn::local_build();
+    let fresh = dispatcher_protocol::build_info::freshness(&local, &init.server);
+    if fresh != dispatcher_protocol::Freshness::Current {
+        eprintln!(
+            "warning: the daemon (pid {}) is another build ({}) than this dispatch ({}); \
+             `dispatch daemon status` shows more",
+            init.server.pid,
+            init.server.label(),
+            local.label()
+        );
+    }
+}
+
+const NOT_RUNNING: &str = "not running (approvals live in the daemon; start it with \
+`dispatch daemon start`, or run the agent, which starts it)";
 
 fn fail(e: &ActionError) -> Code {
     if e.code == ErrorCode::NotFound {
@@ -92,29 +224,15 @@ fn fail(e: &ActionError) -> Code {
 async fn approvals(global: &GlobalArgs, args: &ApprovalsArgs) -> anyhow::Result<Code> {
     let socket = global.socket_path()?;
     let Some((client, init)) = connect(&socket).await? else {
-        println!(
-            "not running (approvals live in the daemon; start it with `dispatch daemon start`, or run the agent, which starts it)"
-        );
+        println!("{NOT_RUNNING}");
         return Ok(Code::NOT_RUNNING);
     };
-    // Approvals live in this daemon: never restart it, but say when it is
-    // another build.
-    let local = crate::daemon_spawn::local_build();
-    let fresh = dispatcher_protocol::build_info::freshness(&local, &init.server);
-    if fresh != dispatcher_protocol::Freshness::Current {
-        eprintln!(
-            "warning: the daemon (pid {}) is another build ({}) than this dispatch ({}); \
-             `dispatch daemon status` shows more",
-            init.server.pid,
-            init.server.label(),
-            local.label()
-        );
-    }
+    warn_if_other_build(&init);
     let backend: &dyn Backend = &client;
     match &args.command {
         None => list(backend, false).await,
         Some(ApprovalsCommand::List(a)) => list(backend, a.json).await,
-        Some(ApprovalsCommand::Watch) => watch(&client).await,
+        Some(ApprovalsCommand::Watch(_)) => watch(&client).await,
         Some(ApprovalsCommand::Allow { id, session }) => {
             let decision = if *session {
                 ApprovalDecision::AllowSession
@@ -387,6 +505,41 @@ fn remaining(now: u64, deadline_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rex_split_beside_the_current_block() {
+        let rex = RexEnv {
+            session: Some("session:1".into()),
+            block: Some("block:2".into()),
+            program: Some(PathBuf::from("/bin/rex")),
+        };
+        let (program, args) =
+            rex_split_args(&rex, "/x/dispatch", &["--socket".into(), "/s".into()]).unwrap();
+        assert_eq!(program, PathBuf::from("/bin/rex"));
+        assert_eq!(
+            args.join(" "),
+            "split -s session:1 -b block:2 --split=right --label approvals --focus=false \
+             -- /x/dispatch --socket /s approvals watch"
+        );
+        let outside = RexEnv {
+            session: None,
+            ..rex.clone()
+        };
+        assert!(
+            rex_split_args(&outside, "d", &[])
+                .unwrap_err()
+                .contains("REX_SESSION")
+        );
+        let no_cli = RexEnv {
+            program: None,
+            ..rex
+        };
+        assert!(
+            rex_split_args(&no_cli, "d", &[])
+                .unwrap_err()
+                .contains("rex CLI")
+        );
+    }
 
     #[test]
     fn remaining_time() {
