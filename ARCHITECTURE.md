@@ -1099,9 +1099,11 @@ id = { from = "$.id", secret = false }   # say whether it is a secret
   §5 "Secret masking" (values under 6 characters are masked only in
   sensitive headers). A run's captures are usable by any caller that
   knows its name, like keychain secrets are usable by any send the policy
-  allows. The approval policy resolves a send's target without run vars,
-  so a URL whose host comes from a capture is an unresolved host to it
-  (no host rule matches it, not even `*`).
+  allows. The approval policy resolves a send's target with the run's
+  captures, exactly as the send does (§8b "Matching a request"): a host
+  that comes from a capture is the caller's, so environment `allow` rules
+  don't vouch for it (host rules match its parsed host; a secret capture
+  in the host makes it unknown).
 - **App.** The request editor's Expect tab shows both tables as
   `check / expected` rows (`status`, `max_ms`, `body_contains`,
   `header.<Name>`, `$.json.path` with a JSON value or plain text,
@@ -2610,10 +2612,15 @@ still run `dispatch approvals rules add` as the user, or edit the file.
 (`policy::resolve_send`, no secret is read and the keychain is never
 asked). It first re-reads what the send will re-read (the manifest, the
 environment, `local.toml`, the saved request), then takes the request plus
-`overrides`, the environment (`env`, else the default), and the plain
-variable layers (invocation `vars`, `local.toml`, environment and workspace
-`[vars]`). Declared secrets, `{{$dynamic}}` values and undefined variables
-stay `{{name}}`.
+`overrides`, the environment (`env`, else the default), and the variable
+layers the send itself uses, in the same order (invocation `vars`, the
+`run`'s captured values from the `CaptureStore`, `local.toml`, environment
+and workspace `[vars]`). The policy and `Scope::resolve` look names up
+through one function, `VarLayers::candidates`, so they can't disagree on
+which layer a name comes from (they did: the policy once ignored run vars,
+so a capture shadowing `base_url` was sent to its own host while an
+environment rule vouched for the environment's). Declared secrets, secret
+captures, `{{$dynamic}}` values and undefined variables stay `{{name}}`.
 
 - **The host is the one the HTTP client contacts**: `url::Url::parse` of
   the rendered URL, as `prepare` parses it (WHATWG: `\` is a path
@@ -2627,13 +2634,19 @@ stay `{{name}}`.
 - **Origins.** Each rendered byte remembers where it came from: the
   environment's own `[vars]`, the workspace's other files (request
   literals, `local.toml`, workspace `[vars]`), the caller (inline URL,
-  `vars`, `overrides.url`) or unknown. `host_from_caller` is set when any
+  `vars`, `overrides.url`, and **run vars**: captures come from responses,
+  which an agent may control, e.g. from a local server it runs) or unknown
+  (a secret capture is unknown *and* the caller's). `host_from_caller` is
+  set when any
   scheme or authority byte is the caller's, even if the host is unknown.
   **An environment `allow` rule matches only when the host is known and
   every byte of it came from that environment's `[vars]`**
   (`host_from_environment`, e.g. its `base_url`), so `env = "dev"` doesn't
   allow an agent's inline `https://api.example.com`, a `{{secret}}.evil.com`
-  host, or a request file's literal URL. `ask` and `deny` env rules match
+  host, a request file's literal URL, or a captured `{{base_url}}` (a
+  host rule still matches its parsed host). A capture used only in the
+  path, query, headers or body leaves the host the environment's.
+  `ask` and `deny` env rules match
   regardless (tightening is always safe). Other actions have no request:
   rules with `host`, `env` or `method` don't match them.
 - **Checked again at send time.** What the policy found out reaches the

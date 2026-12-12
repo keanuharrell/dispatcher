@@ -2,16 +2,19 @@
 //! far enough for the policy to match and for a person to read, without
 //! touching any secret.
 //!
-//! Variables are resolved from the plain layers only (invocation `vars`,
-//! `.dispatcher/local.toml`, the environment's and the workspace's
-//! `[vars]`). Declared secrets, `{{$dynamic}}` values and missing variables
-//! stay as `{{name}}` templates, so the prompt shows *which* credential is
-//! used without showing it, and the keychain is never asked.
+//! Variables are resolved through the same layers, in the same order, as
+//! the send itself ([`VarLayers::candidates`], shared with `Scope`):
+//! invocation `vars`, the run's captured values, `.dispatcher/local.toml`,
+//! the environment's and the workspace's `[vars]`. Declared secrets, secret
+//! captures, `{{$dynamic}}` values and missing variables stay as `{{name}}`
+//! templates, so the prompt shows *which* credential is used without
+//! showing it, and the keychain is never asked.
 //!
 //! **The host is the one the HTTP client will contact.** It comes from
 //! `url::Url::parse` of the rendered URL, exactly as `prepare` parses it.
 //! Each rendered byte also remembers where it came from (the environment's
-//! `[vars]`, the workspace's other files, the caller, or unknown); a small
+//! `[vars]`, the workspace's other files, the caller, or unknown; captured
+//! run values count as the caller's, since they came from responses); a small
 //! scanner following the WHATWG authority rules finds which bytes form the
 //! scheme, authority and host, and the result is cross-checked against
 //! `url`'s host. When they disagree, the URL has whitespace or control
@@ -29,9 +32,9 @@ use serde_json::Value;
 use super::host::normalize_host;
 use crate::action::{REDACTED, is_sensitive_key};
 use crate::actions::SendRequestInput;
-use crate::interpolate::{Segment, parse};
+use crate::interpolate::{Candidate, Layer, Segment, VarLayers, parse};
 use crate::model::{KeyValue, Method, Request};
-use crate::state::Workspaces;
+use crate::state::{CaptureStore, RunVar, Workspaces};
 use crate::workspace::{ENVIRONMENTS_DIR, LOCAL_FILE, MANIFEST_FILE, Workspace};
 
 fn is_false(b: &bool) -> bool {
@@ -148,66 +151,52 @@ enum Origin {
     /// The workspace's other files: a saved request's literal text,
     /// workspace `[vars]`, `.dispatcher/local.toml`.
     Workspace,
-    /// The caller: an inline URL, `overrides.url`, invocation `vars`.
+    /// The caller: an inline URL, `overrides.url`, invocation `vars`, and
+    /// values captured earlier in the run (they came from responses, which
+    /// a caller may control).
     Caller,
     /// Not known before sending: a secret, a dynamic value, a missing
     /// variable, an unparseable template.
     Unknown,
+    /// Not known before sending, and the caller's: a secret captured
+    /// earlier in the run.
+    CallerUnknown,
 }
 
-/// The plain variable layers of a workspace and environment.
-#[derive(Default)]
-struct Vars {
-    invocation: IndexMap<String, String>,
-    local: IndexMap<String, String>,
-    secrets: Vec<String>,
-    environment: IndexMap<String, String>,
-    workspace: IndexMap<String, String>,
-}
-
-impl Vars {
-    fn of(
-        ws: Option<&Workspace>,
-        env: Option<&str>,
-        invocation: &IndexMap<String, String>,
-    ) -> Self {
-        let mut vars = Self {
-            invocation: invocation.clone(),
-            ..Self::default()
-        };
-        if let Some(ws) = ws {
-            vars.workspace = ws.manifest().vars.clone();
-            vars.local = ws.local().map(|l| l.vars.clone()).unwrap_or_default();
-            if let Some(e) = env.and_then(|k| ws.environment(k)) {
-                vars.environment = e.vars.clone();
-                vars.secrets = e.secrets.keys().cloned().collect();
-            }
-        }
-        vars
+impl Origin {
+    fn is_caller(self) -> bool {
+        matches!(self, Self::Caller | Self::CallerUnknown)
     }
 
-    /// Mirrors `Scope::resolve`'s precedence.
-    fn lookup(&self, name: &str) -> Option<(&str, Origin)> {
-        if let Some(v) = self.invocation.get(name) {
-            return Some((v, Origin::Caller));
+    fn is_unknown(self) -> bool {
+        matches!(self, Self::Unknown | Self::CallerUnknown)
+    }
+}
+
+/// What `name` renders as before sending, and where it came from: the
+/// first of [`VarLayers::candidates`], as `Scope::resolve` takes it, except
+/// that secrets (which only the send may read) stay as templates.
+fn lookup<'a>(vars: &'a VarLayers, name: &'a str) -> (Option<&'a str>, Origin) {
+    match vars.candidates(name).next() {
+        Some(Candidate::Plain { value, layer }) => {
+            let origin = match layer {
+                Layer::Invocation | Layer::Run => Origin::Caller,
+                Layer::Environment => Origin::Environment,
+                Layer::Local | Layer::Workspace => Origin::Workspace,
+                Layer::Secret | Layer::ProcessEnv => Origin::Unknown,
+            };
+            (Some(value), origin)
         }
-        if let Some(v) = self.local.get(name) {
-            return Some((v, Origin::Workspace));
-        }
-        if self.secrets.iter().any(|s| s == name) {
-            return None;
-        }
-        if let Some(v) = self.environment.get(name) {
-            return Some((v, Origin::Environment));
-        }
-        self.workspace
-            .get(name)
-            .map(|v| (v.as_str(), Origin::Workspace))
+        Some(Candidate::RunSecret(_)) => (None, Origin::CallerUnknown),
+        // A declared secret with no stored value falls through to the
+        // layers below when sending; unknown here either way.
+        Some(Candidate::DeclaredSecret) | None => (None, Origin::Unknown),
     }
 }
 
 /// The request `request` would send from `ws` (if any) in environment
-/// `env` (else the workspace's default) with invocation `vars`.
+/// `env` (else the workspace's default) with invocation `vars` and the
+/// run's captured values `run`.
 /// `url_from_caller`: the URL template itself is the caller's (an inline
 /// request or `overrides.url`). The send handler calls this on the files it
 /// actually reloaded, to check that what it sends is what was evaluated.
@@ -217,6 +206,7 @@ pub fn resolve_request(
     url_from_caller: bool,
     env: Option<&str>,
     vars: &IndexMap<String, String>,
+    run: &IndexMap<String, RunVar>,
 ) -> RequestTarget {
     let environment = match ws {
         Some(ws) => env
@@ -224,7 +214,14 @@ pub fn resolve_request(
             .or_else(|| ws.manifest().default_environment.clone()),
         None => None,
     };
-    let vars = Vars::of(ws, environment.as_deref(), vars);
+    let mut vars = match ws {
+        Some(ws) => VarLayers::for_workspace(ws, environment.as_deref(), vars.clone()),
+        None => VarLayers {
+            invocation: vars.clone(),
+            ..VarLayers::default()
+        },
+    };
+    vars.run = run.clone();
     build_target(request, url_from_caller, &vars, environment, ws)
 }
 
@@ -247,8 +244,13 @@ fn reload(ws: &mut Workspace, id: Option<&crate::id::RequestId>, env: Option<&st
 
 /// Resolves a `request.send` input, re-reading the workspace files it uses
 /// first. Without `workspaces` (or when the saved request doesn't exist)
-/// only inline requests resolve.
-pub fn resolve_send(workspaces: Option<&Workspaces>, input: &Value) -> ResolvedSend {
+/// only inline requests resolve. `captures` holds the values of the input's
+/// `run`.
+pub fn resolve_send(
+    workspaces: Option<&Workspaces>,
+    captures: Option<&CaptureStore>,
+    input: &Value,
+) -> ResolvedSend {
     let Ok(input) = serde_json::from_value::<SendRequestInput>(input.clone()) else {
         return ResolvedSend::default();
     };
@@ -283,12 +285,17 @@ pub fn resolve_send(workspaces: Option<&Workspaces>, input: &Value) -> ResolvedS
         }
         overrides.apply(&mut request);
     }
+    let run = match (&input.run, captures) {
+        (Some(run), Some(store)) => store.vars(run),
+        _ => IndexMap::new(),
+    };
     let target = resolve_request(
         workspace,
         &request,
         url_from_caller,
         input.env.as_deref(),
         &input.vars,
+        &run,
     );
     ResolvedSend {
         target: Some(target),
@@ -318,6 +325,7 @@ pub fn test_target(
             from_caller,
             env,
             &IndexMap::new(),
+            &IndexMap::new(),
         )),
         workspace_root: handle.as_ref().map(|h| h.root().to_owned()),
     }
@@ -326,7 +334,7 @@ pub fn test_target(
 fn build_target(
     request: &Request,
     url_from_caller: bool,
-    vars: &Vars,
+    vars: &VarLayers,
     environment: Option<String>,
     workspace: Option<&Workspace>,
 ) -> RequestTarget {
@@ -380,7 +388,7 @@ fn build_target(
 
 /// Renders `template`, recording each output byte's origin. Unparseable
 /// templates come back as they are, of unknown origin.
-fn render(template: &str, literal: Origin, vars: &Vars) -> (String, Vec<Origin>) {
+fn render(template: &str, literal: Origin, vars: &VarLayers) -> (String, Vec<Origin>) {
     let Ok(segments) = parse(template) else {
         return (template.to_owned(), vec![Origin::Unknown; template.len()]);
     };
@@ -393,9 +401,9 @@ fn render(template: &str, literal: Origin, vars: &Vars) -> (String, Vec<Origin>)
     for segment in segments {
         match segment {
             Segment::Literal { text, .. } => push(&text, literal),
-            Segment::Variable { name, .. } => match vars.lookup(&name) {
-                Some((value, origin)) => push(value, origin),
-                None => push(&format!("{{{{{name}}}}}"), Origin::Unknown),
+            Segment::Variable { name, .. } => match lookup(vars, &name) {
+                (Some(value), origin) => push(value, origin),
+                (None, origin) => push(&format!("{{{{{name}}}}}"), origin),
             },
             Segment::Dynamic { name, .. } => push(&format!("{{{{${name}}}}}"), Origin::Unknown),
         }
@@ -456,7 +464,7 @@ fn layout(url: &str) -> Option<Layout> {
 }
 
 fn analyze(rendered: &str, origins: &[Origin]) -> Parts {
-    let any = |range: Range<usize>, o: Origin| origins[range].contains(&o);
+    let any = |range: Range<usize>, f: fn(Origin) -> bool| origins[range].iter().any(|o| f(*o));
     // Whitespace and control characters are stripped or ignored by URL
     // parsers in ways a scanner shouldn't try to follow.
     let clean = !rendered
@@ -464,13 +472,13 @@ fn analyze(rendered: &str, origins: &[Origin]) -> Parts {
         .any(|c| c.is_whitespace() || c.is_control());
     let Some(layout) = layout(rendered).filter(|_| clean) else {
         return Parts {
-            from_caller: any(0..rendered.len(), Origin::Caller),
+            from_caller: any(0..rendered.len(), Origin::is_caller),
             ..Parts::default()
         };
     };
     let head = 0..layout.authority_end;
-    let from_caller = any(head.clone(), Origin::Caller);
-    let unknown = any(head, Origin::Unknown);
+    let from_caller = any(head.clone(), Origin::is_caller);
+    let unknown = any(head, Origin::is_unknown);
     let scanned = url::Host::parse(&rendered[layout.host.clone()])
         .ok()
         .map(|h| normalize_host(&h.to_string()));
@@ -567,9 +575,33 @@ fn sensitive_param(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn vars() -> Vars {
-        Vars {
+    fn vars() -> VarLayers {
+        VarLayers {
             invocation: [("override".to_owned(), "evil.example".to_owned())].into(),
+            run: [
+                (
+                    "captured_base".to_owned(),
+                    RunVar {
+                        value: crate::secrets::Secret::new("http://127.0.0.1:9"),
+                        secret: false,
+                    },
+                ),
+                (
+                    "captured_token".to_owned(),
+                    RunVar {
+                        value: crate::secrets::Secret::new("tok"),
+                        secret: true,
+                    },
+                ),
+                (
+                    "user_id".to_owned(),
+                    RunVar {
+                        value: crate::secrets::Secret::new("42"),
+                        secret: false,
+                    },
+                ),
+            ]
+            .into(),
             local: [("local_host".to_owned(), "https://me.example.com".to_owned())].into(),
             secrets: vec!["token".into(), "secret_host".into(), "api_token".into()],
             environment: [
@@ -630,6 +662,52 @@ mod tests {
         assert_eq!(t.url, "https://{{secret_host}}/x");
         // A missing variable too.
         assert_eq!(target("{{nope}}/x", false).host, None);
+    }
+
+    #[test]
+    fn run_vars_resolve_like_the_send_and_are_the_callers() {
+        // Regression: the policy ignored the run, so a captured `base`
+        // shadowing the environment's still looked like the environment's
+        // host (and got its allow), while the send went to the capture.
+        let mut shadowed = vars();
+        shadowed.run.insert(
+            "base".to_owned(),
+            RunVar {
+                value: crate::secrets::Secret::new("http://127.0.0.1:9"),
+                secret: false,
+            },
+        );
+        let request = Request::new("", Method::get(), "{{base}}/health");
+        let t = build_target(&request, false, &shadowed, Some("dev".into()), None);
+        assert_eq!(t.host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(t.url, "http://127.0.0.1:9/health");
+        assert!(t.host_from_caller);
+        assert!(!t.host_from_environment);
+
+        let t = target("{{captured_base}}/x", false);
+        assert_eq!(t.host.as_deref(), Some("127.0.0.1"));
+        assert!(t.host_from_caller);
+        assert!(!t.host_from_environment);
+        // A secret capture in the host: unknown, and the caller's.
+        let t = target("https://{{captured_token}}.example.com/", false);
+        assert_eq!(t.host, None);
+        assert!(t.host_from_caller);
+        assert!(!t.host_from_environment);
+        // In the path or query only, the host is still the environment's.
+        let t = target("{{base}}/users/{{user_id}}?t={{captured_token}}", false);
+        assert_eq!(t.host.as_deref(), Some("api.example.com"));
+        assert_eq!(
+            t.url,
+            "https://api.example.com/users/42?t={{captured_token}}"
+        );
+        assert!(!t.host_from_caller);
+        assert!(t.host_from_environment);
+        // Invocation vars still win over run vars.
+        let mut both = vars();
+        both.invocation.insert("user_id".to_owned(), "7".to_owned());
+        let request = Request::new("", Method::get(), "{{base}}/users/{{user_id}}");
+        let t = build_target(&request, false, &both, None, None);
+        assert_eq!(t.path, "/users/7");
     }
 
     #[test]

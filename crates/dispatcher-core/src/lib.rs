@@ -23,7 +23,9 @@ pub mod workspace;
 
 pub use error::{MethodError, RequestIdError, StoreError, WorkspaceError};
 pub use id::{FOLDER_FILE, RequestId};
-pub use interpolate::{Layer, PrepareError, Scope, ScopeError, Segment, TemplateError, prepare};
+pub use interpolate::{
+    Layer, PrepareError, Scope, ScopeError, Segment, TemplateError, VarLayers, prepare,
+};
 pub use model::{
     Body, CookieSource, Environment, FORMAT_VERSION, Folder, KeyValue, LocalConfig, Manifest,
     Method, NetworkSettings, Request, RequestSettings, SecretSpec, SendMode,

@@ -52,7 +52,7 @@ pub use target::{
 };
 
 use crate::action::{ActionSpec, Caller, SideEffect};
-use crate::state::Workspaces;
+use crate::state::{CaptureStore, Workspaces};
 
 /// The workspace policy file, relative to the workspace root: committed and
 /// shared with the team, and only able to make decisions stricter.
@@ -220,6 +220,7 @@ pub struct PolicyService {
     workspace: Mutex<HashMap<PathBuf, Loaded>>,
     workspaces: OnceLock<Arc<Workspaces>>,
     known: OnceLock<Arc<KnownWorkspaces>>,
+    captures: OnceLock<Arc<CaptureStore>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -293,6 +294,12 @@ impl PolicyService {
     /// Lets the policy look up saved requests and workspace policy files.
     pub fn bind_workspaces(&self, workspaces: Arc<Workspaces>) {
         let _ = self.workspaces.set(workspaces);
+    }
+
+    /// Lets the policy resolve `{{variables}}` captured earlier in a run,
+    /// as the send will (ARCHITECTURE.md §8b).
+    pub fn bind_captures(&self, captures: Arc<CaptureStore>) {
+        let _ = self.captures.set(captures);
     }
 
     /// Lets the policy check which workspace roots the user has opened.
@@ -510,7 +517,7 @@ impl PolicyService {
     /// `request.send`, and the workspace whose policy applies.
     pub fn resolve(&self, spec: &ActionSpec, input: &Value) -> ResolvedSend {
         if spec.id.as_str() == "request.send" {
-            return resolve_send(self.workspaces(), input);
+            return resolve_send(self.workspaces(), self.captures.get().map(|c| &**c), input);
         }
         let selector = input.get("workspace").and_then(Value::as_str);
         let root = self

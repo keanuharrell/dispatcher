@@ -127,6 +127,12 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
     ) {
         policy.bind_workspaces(workspaces);
     }
+    if let (Some(policy), Some(captures)) = (
+        builder.get_service::<PolicyService>(),
+        builder.get_service::<CaptureStore>(),
+    ) {
+        policy.bind_captures(captures);
+    }
     if let (Some(policy), Some(known)) = (
         builder.get_service::<PolicyService>(),
         builder.get_service::<KnownWorkspaces>(),

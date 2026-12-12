@@ -328,6 +328,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                             url_overridden,
                             input.env.as_deref(),
                             &input.vars,
+                            &run_vars,
                         ),
                         Some(handle.root().to_owned()),
                     );
@@ -355,6 +356,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                                     true,
                                     input.env.as_deref(),
                                     &input.vars,
+                                    &run_vars,
                                 ),
                                 Some(handle.root().to_owned()),
                             );
@@ -377,7 +379,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                                 .with_details(json!([{ "path": "/env", "message": "needs `workspace`" }])));
                             }
                             sending = (
-                                resolve_request(None, &request, true, None, &input.vars),
+                                resolve_request(None, &request, true, None, &input.vars, &run_vars),
                                 None,
                             );
                             let scope =
@@ -625,6 +627,7 @@ fn recheck_policy(
             &Request::new("", method, url),
             true,
             None,
+            &IndexMap::new(),
             &IndexMap::new(),
         );
         hop.environment.clone_from(&environment);
