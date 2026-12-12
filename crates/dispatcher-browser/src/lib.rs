@@ -24,6 +24,7 @@ pub mod capture;
 pub mod cdp;
 pub mod config;
 pub mod framing;
+pub mod host_setup;
 pub mod install;
 pub mod native_host;
 pub mod policy;
@@ -49,6 +50,7 @@ pub use bridge::{
     BridgeError, BridgeServer, BrowserBridge, PeerInfo, bridge_socket_path, cookie_key,
 };
 pub use config::{AgentAccess, BrowserConfig, ConfigStore, DomainSettings, default_config_path};
+pub use host_setup::NativeHostSetup;
 pub use policy::BrowserPolicy;
 pub use session::SyncedSession;
 pub use transport::InPageTransport;
@@ -61,6 +63,9 @@ pub struct BrowserOptions {
     pub config_path: Option<PathBuf>,
     /// Where in-page fetches are audited (the host's audit sink).
     pub audit: Option<Arc<dyn AuditSink>>,
+    /// Where `browser.host.*` installs the native-messaging host, and what
+    /// it runs (default: this user's directories, install unsupported).
+    pub native_host: NativeHostSetup,
 }
 
 impl Default for BrowserOptions {
@@ -68,6 +73,7 @@ impl Default for BrowserOptions {
         Self {
             config_path: default_config_path(),
             audit: None,
+            native_host: NativeHostSetup::detect(),
         }
     }
 }
@@ -77,6 +83,7 @@ impl fmt::Debug for BrowserOptions {
         f.debug_struct("BrowserOptions")
             .field("config_path", &self.config_path)
             .field("audit", &self.audit.is_some())
+            .field("native_host", &self.native_host)
             .finish()
     }
 }
@@ -90,6 +97,7 @@ pub fn register(
 ) -> Result<Arc<BrowserBridge>, RegistryError> {
     let bridge = BrowserBridge::new(Arc::new(ConfigStore::open(options.config_path)));
     builder.insert_service::<Arc<BrowserBridge>>(Arc::clone(&bridge));
+    builder.insert_service::<Arc<NativeHostSetup>>(Arc::new(options.native_host));
     builder.insert_service::<Arc<dyn BrowserSession>>(Arc::new(SyncedSession::new(
         Arc::clone(&bridge),
         options.audit.clone(),
@@ -122,6 +130,10 @@ pub fn register(
         .register(Captures)?
         .register(SaveCapture)?
         .register(ClearCaptures)?;
+    builder
+        .register(host_setup::HostStatus)?
+        .register(host_setup::HostInstall)?
+        .register(host_setup::HostUninstall)?;
     use browse::*;
     builder
         .register(StartSession)?

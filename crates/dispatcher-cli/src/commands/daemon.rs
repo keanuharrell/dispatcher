@@ -8,13 +8,12 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Args, Subcommand};
-use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging, run_blocking};
-use dispatcher_host::SecretStoreChoice;
+use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging};
 use dispatcher_protocol::build_info::freshness;
 use dispatcher_protocol::{BuildInfo, DaemonStatus, Freshness, Outcome, prepare_socket_dir};
 use tracing::level_filters::LevelFilter;
 
-use crate::backend::{outcome_message, secrets_from_env};
+use crate::backend::{native_host_exe, outcome_message, secrets_from_env};
 use crate::cli::GlobalArgs;
 use crate::commands::block_on;
 use crate::daemon_spawn::{SpawnOptions, connect, connect_or_start, local_build};
@@ -145,10 +144,19 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     }
     // Errors are printed by `crate::run`; a detached daemon's stderr is its
     // log file, so they land there too.
-    match secrets_from_env()? {
-        None => run_blocking(config)?,
-        Some(secrets) => run_with_secrets(config, secrets)?,
-    }
+    let secrets = secrets_from_env()?;
+    let native_host = native_host_exe().map(|exe| (exe, socket.to_owned()));
+    dispatcher_daemon::run_blocking_with(config, |mut builder| {
+        // `DISPATCHER_SECRETS=env` or `memory`: tests and CI daemons never
+        // touch the keychain.
+        if let Some(secrets) = secrets {
+            builder = builder.secrets(secrets);
+        }
+        if let Some((exe, socket)) = native_host {
+            builder = builder.native_host(exe, socket);
+        }
+        builder
+    })?;
     Ok(Code::OK)
 }
 
@@ -165,15 +173,6 @@ fn test_exit_delay() -> Duration {
 #[cfg(not(debug_assertions))]
 fn test_exit_delay() -> Duration {
     Duration::ZERO
-}
-
-/// `run_blocking` with another secret store (`DISPATCHER_SECRETS=env` or
-/// `memory`), so tests and CI daemons never touch the keychain. Everything
-/// else comes from `dispatcher_daemon::daemon_host_builder`.
-fn run_with_secrets(config: DaemonConfig, secrets: SecretStoreChoice) -> anyhow::Result<()> {
-    Ok(dispatcher_daemon::run_blocking_with(config, |builder| {
-        builder.secrets(secrets)
-    })?)
 }
 
 async fn start_daemon(

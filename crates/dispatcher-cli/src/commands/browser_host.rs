@@ -84,8 +84,7 @@ fn wrapper() -> anyhow::Result<PathBuf> {
 }
 
 pub fn install(global: &GlobalArgs, args: &InstallArgs) -> anyhow::Result<Code> {
-    let exe = std::env::current_exe().context("cannot find the dispatch executable")?;
-    let exe = crate::stable_exe::stabilize(&exe.canonicalize().unwrap_or(exe));
+    let exe = crate::backend::native_host_exe().context("cannot find the dispatch executable")?;
     let options = InstallOptions {
         home: home()?,
         os: os()?,
