@@ -131,8 +131,7 @@ pub fn run(
     let spawned = std::thread::Builder::new()
         .name("dispatcher-settings".into())
         .spawn(move || {
-            let result = command
-                .output()
+            let result = output_retrying_busy(&mut command)
                 .map(|o| Output {
                     code: o.status.code(),
                     stdout: o.stdout,
@@ -146,6 +145,22 @@ pub fn run(
         rx.await.map_err(|_| "dispatch did not answer".to_owned())?
     }
     .boxed()
+}
+
+/// `command.output()`, retried a few times on `ETXTBSY`: on Linux, an
+/// executable written moments ago (an update, a test's stand-in) can still
+/// be open for writing in a child another thread is forking.
+fn output_retrying_busy(command: &mut Command) -> std::io::Result<std::process::Output> {
+    let mut attempt = 0;
+    loop {
+        match command.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 20 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            other => return other,
+        }
+    }
 }
 
 /// `daemon status --json`.

@@ -56,8 +56,12 @@ esac
     path
 }
 
+/// Runs the executor until `done` holds. Work happens on other threads
+/// (host runtime, `dispatch` processes), so this waits in real time, with
+/// room for a slow, loaded CI runner.
 fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    for _ in 0..500 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         cx.run_until_parked();
         if done(cx) {
             return;
@@ -140,6 +144,16 @@ impl Harness<'_> {
         wait_until(self.cx, |cx| settings.read_with(cx, |s, _| done(s)));
     }
 
+    /// The snippet once its load settled (Ready or Failed), so a failure
+    /// shows its message instead of a timeout.
+    fn snippet(&mut self) -> String {
+        self.wait(|s| !matches!(s.snippet, Load::Loading));
+        match self.read(|s| s.snippet.clone()) {
+            Load::Ready((_, text)) => text,
+            other => panic!("the snippet failed to load: {other:?}"),
+        }
+    }
+
     fn call(&self, caller: Caller, action: &str, input: serde_json::Value) -> serde_json::Value {
         futures::executor::block_on(self.host.invoke(Invocation::new(action, input, caller)))
             .unwrap()
@@ -201,15 +215,14 @@ fn an_outdated_daemon_offers_a_restart(cx: &mut TestAppContext) {
 #[gpui::test]
 fn mcp_snippets_mask_the_token(cx: &mut TestAppContext) {
     let mut h = open(cx, false);
-    h.wait(|s| s.snippet.ready().is_some());
-    let text = h.read(|s| s.snippet.ready().map(|(_, t)| t.clone()).unwrap());
+    let text = h.snippet();
     assert!(text.contains(r#""client":"claude-code""#), "{text}");
 
     h.update(|s, window, cx| {
         s.http = true;
         s.load_snippet(window, cx);
     });
-    h.wait(|s| matches!(&s.snippet, Load::Ready((_, t)) if t.contains("Bearer")));
+    assert!(h.snippet().contains("Bearer"));
     let (hint, text) = h.read(|s| s.snippet.ready().cloned().unwrap());
     assert_eq!(
         hint.as_deref(),
@@ -224,7 +237,8 @@ fn mcp_snippets_mask_the_token(cx: &mut TestAppContext) {
         s.harness_ix = 3;
         s.load_snippet(window, cx);
     });
-    h.wait(|s| matches!(&s.snippet, Load::Ready((_, t)) if t.contains(r#""client":"cursor""#)));
+    let text = h.snippet();
+    assert!(text.contains(r#""client":"cursor""#), "{text}");
 }
 
 #[gpui::test]
@@ -408,7 +422,8 @@ fn every_harness_has_a_snippet(cx: &mut TestAppContext) {
             s.load_snippet(window, cx);
         });
         let want = format!(r#""client":"{client}""#);
-        h.wait(|s| matches!(&s.snippet, Load::Ready((_, t)) if t.contains(&want)));
+        let text = h.snippet();
+        assert!(text.contains(&want), "{text}");
     }
 }
 

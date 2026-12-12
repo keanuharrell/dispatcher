@@ -764,6 +764,8 @@ impl Settings {
             return;
         };
         self.reveal = false;
+        // Loading until this snippet answers: never the previous agent's.
+        self.snippet = Load::Loading;
         let client = HARNESSES[self.harness_ix.min(HARNESSES.len() - 1)].1;
         let run = daemon::mcp_config(&exe, self.socket.as_deref(), client, self.http);
         let task = cx.spawn_in(window, async move |this, cx| {
