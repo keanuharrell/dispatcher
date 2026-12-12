@@ -440,6 +440,11 @@ Brave and Edge on macOS and Linux):
 - **In-page requests**: `mode = "in_page"` sends a request with `fetch` from
   inside an open tab of the site, with that tab's session.
 
+Install it from the
+[Chrome Web Store](https://chromewebstore.google.com/detail/cjggagjjhddnbcmflnhbbcfefbmchclf)
+(the listing goes live once the store's review passes), or build it and load
+it unpacked:
+
 ```sh
 cd extension && pnpm install && pnpm build   # then chrome://extensions → Developer mode → Load unpacked → extension/dist
 dispatch browser install                     # register the native-messaging host
