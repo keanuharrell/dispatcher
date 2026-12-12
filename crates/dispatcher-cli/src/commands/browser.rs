@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 
 use crate::cli::GlobalArgs;
 use crate::commands::{
-    block_on, browser_capture, browser_host, browser_page, browser_session, code_for, invoke, open,
-    stdout_is_tty, to_json,
+    block_on, browser_capture, browser_host, browser_page, browser_session, code_for, invoke,
+    open_daemon_state, stdout_is_tty, to_json,
 };
 use crate::exit::{Code, Exit};
 
@@ -201,7 +201,7 @@ pub(crate) async fn call_print(
 /// Invokes `action` on the default backend; an action error becomes the
 /// matching exit code, with the error's message.
 pub(crate) async fn call(global: &GlobalArgs, action: &str, input: Value) -> anyhow::Result<Value> {
-    let opened = open(global).await?;
+    let opened = open_daemon_state(global).await?;
     invoke(&*opened.backend, action, input).await.map_err(|e| {
         let kind = e
             .details

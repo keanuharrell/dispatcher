@@ -1,0 +1,279 @@
+//! Replacing a daemon of another build (ARCHITECTURE.md §2b, "Upgrades"):
+//! two fake builds of the same binary, told apart with the debug-only
+//! `DISPATCHER_TEST_BUILD_ID` / `DISPATCHER_TEST_VERSION`, on a private
+//! socket with a temp HOME, an empty PATH and `DISPATCHER_SECRETS=env`.
+//! Every daemon is stopped (or killed) on drop.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use assert_cmd::Command;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+struct Sandbox {
+    dir: TempDir,
+    socket: PathBuf,
+    server: MockServer,
+    /// Runs the mock server.
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("home")).unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let server = runtime.block_on(MockServer::start());
+        runtime.block_on(
+            Mock::given(method("GET"))
+                .and(path("/fast"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("fast"))
+                .mount(&server),
+        );
+        runtime.block_on(
+            Mock::given(method("GET"))
+                .and(path("/slow"))
+                .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+                .mount(&server),
+        );
+        Self {
+            socket: dir.path().join("daemon.sock"),
+            dir,
+            server,
+            _runtime: runtime,
+        }
+    }
+
+    fn url(&self, route: &str) -> String {
+        format!("{}{route}", self.server.uri())
+    }
+
+    /// `dispatch --socket <private> <args>` as build `build` (and version
+    /// `version`, if given).
+    fn dispatch(&self, build: &str, version: Option<&str>, args: &[&str]) -> Command {
+        let mut cmd = Command::cargo_bin("dispatch").unwrap();
+        cmd.current_dir(self.dir.path())
+            .env_remove("DISPATCHER_SOCKET")
+            .env_remove("RUST_LOG")
+            .env_remove("CI")
+            .env_remove("DISPATCHER_TEST_VERSION")
+            .env("DISPATCHER_TEST_BUILD_ID", build)
+            .env("HOME", self.dir.path().join("home"))
+            .env("XDG_CONFIG_HOME", self.dir.path().join("home/.config"))
+            .env("PATH", "")
+            .env("NO_COLOR", "1")
+            .env("DISPATCHER_SECRETS", "env")
+            .env("DISPATCHER_MCP_CONFIG", self.dir.path().join("mcp.toml"))
+            .arg("--socket")
+            .arg(&self.socket)
+            .args(args)
+            .timeout(Duration::from_secs(60));
+        if let Some(version) = version {
+            cmd.env("DISPATCHER_TEST_VERSION", version);
+        }
+        cmd
+    }
+
+    /// `daemon status --json`, as build `build`.
+    fn status(&self, build: &str) -> Value {
+        let out = self
+            .dispatch(build, None, &["daemon", "status", "--json"])
+            .assert()
+            .success();
+        serde_json::from_slice(&out.get_output().stdout).unwrap()
+    }
+
+    fn lock_pid(&self) -> Option<u32> {
+        std::fs::read_to_string(self.dir.path().join("daemon.lock"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = self.dispatch("cleanup", None, &["daemon", "stop"]).output();
+        if let Some(pid) = self.lock_pid() {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .output();
+        }
+    }
+}
+
+fn stderr(out: &assert_cmd::assert::Assert) -> String {
+    String::from_utf8_lossy(&out.get_output().stderr).into_owned()
+}
+
+fn stdout(out: &assert_cmd::assert::Assert) -> String {
+    String::from_utf8_lossy(&out.get_output().stdout).into_owned()
+}
+
+fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[test]
+fn outdated_idle_daemon_is_restarted() {
+    let sb = Sandbox::new();
+    sb.dispatch("old", None, &["daemon", "start"])
+        .assert()
+        .success();
+    let before = sb.status("old");
+    assert_eq!(before["server"]["build_id"], "old");
+
+    let out = sb
+        .dispatch("new", None, &["get", &sb.url("/fast")])
+        .assert()
+        .success();
+    let err = stderr(&out);
+    let v = version();
+    assert!(
+        err.contains(&format!("restarted the daemon (was {v}+old, now {v}+new)")),
+        "{err}"
+    );
+    assert!(stdout(&out).contains("fast"), "{}", stdout(&out));
+
+    let after = sb.status("new");
+    assert_eq!(after["server"]["build_id"], "new");
+    assert_ne!(after["server"]["pid"], before["server"]["pid"]);
+    assert_eq!(after["cli"]["freshness"], "current");
+
+    // The next command finds the current daemon: no restart, no notice.
+    let out = sb
+        .dispatch("new", None, &["get", &sb.url("/fast")])
+        .assert()
+        .success();
+    assert!(!stderr(&out).contains("daemon"), "{}", stderr(&out));
+    assert_eq!(sb.status("new")["server"]["pid"], after["server"]["pid"]);
+}
+
+#[test]
+fn busy_daemon_is_kept_and_the_command_runs_in_process() {
+    let sb = Sandbox::new();
+    sb.dispatch("old", None, &["daemon", "start"])
+        .assert()
+        .success();
+    // A long send, as a job in the daemon.
+    let input = json!({ "request": { "url": sb.url("/slow") } }).to_string();
+    sb.dispatch(
+        "old",
+        None,
+        &[
+            "call",
+            "request.send",
+            "--detach",
+            "--daemon",
+            "--input",
+            &input,
+        ],
+    )
+    .assert()
+    .success();
+    let before = sb.status("old");
+    assert_eq!(before["jobs_running"], 1);
+
+    let out = sb
+        .dispatch("new", None, &["get", &sb.url("/fast"), "-v"])
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert!(err.contains("notice: the daemon (pid "), "{err}");
+    assert!(err.contains("but busy (1 running job)"), "{err}");
+    assert!(err.contains("running this command in-process"), "{err}");
+    assert!(
+        err.contains("backend: embedded (the daemon is outdated and busy)"),
+        "{err}"
+    );
+    assert!(stdout(&out).contains("fast"));
+
+    // Untouched: same daemon, job still running.
+    let after = sb.status("new");
+    assert_eq!(after["server"]["pid"], before["server"]["pid"]);
+    assert_eq!(after["server"]["build_id"], "old");
+    assert_eq!(after["jobs_running"], 1);
+    assert_eq!(after["cli"]["freshness"], "outdated");
+
+    // Commands whose state lives in the daemon keep using it.
+    let out = sb
+        .dispatch("new", None, &["jobs", "list", "--json"])
+        .assert()
+        .success();
+    assert!(stderr(&out).contains("using it anyway"), "{}", stderr(&out));
+    let jobs: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(jobs.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn newer_daemon_is_never_restarted() {
+    let sb = Sandbox::new();
+    sb.dispatch("future", Some("99.0.0"), &["daemon", "start"])
+        .assert()
+        .success();
+    let before = sb.status("future");
+
+    let out = sb
+        .dispatch("new", None, &["get", &sb.url("/fast"), "-v"])
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert!(err.contains("warning: the daemon (99.0.0+future"), "{err}");
+    assert!(err.contains("is newer than this dispatch"), "{err}");
+    assert!(err.contains("First dispatch on PATH: none"), "{err}");
+    assert!(err.contains("backend: daemon (pid "), "{err}");
+
+    let after = sb.status("new");
+    assert_eq!(after["server"]["pid"], before["server"]["pid"]);
+    assert_eq!(after["cli"]["freshness"], "newer");
+}
+
+#[test]
+fn daemon_status_shows_the_build_and_a_mismatch() {
+    let sb = Sandbox::new();
+    sb.dispatch("old", None, &["daemon", "start"])
+        .assert()
+        .success();
+
+    let out = sb
+        .dispatch("old", None, &["daemon", "status"])
+        .assert()
+        .success();
+    let human = stdout(&out);
+    assert!(human.contains("build       old\n"), "{human}");
+    assert!(human.contains("  exe         /"), "{human}");
+    assert!(!human.contains("mismatch"), "{human}");
+
+    // Status never restarts; it says what the next command will do.
+    let out = sb
+        .dispatch("new", None, &["daemon", "status"])
+        .assert()
+        .success();
+    let human = stdout(&out);
+    assert!(
+        human.contains(&format!("mismatch    this dispatch is {}+new", version())),
+        "{human}"
+    );
+    assert!(human.contains("the daemon is outdated"), "{human}");
+
+    let status = sb.status("new");
+    assert_eq!(status["server"]["build_id"], "old");
+    assert!(
+        status["server"]["exe"]
+            .as_str()
+            .unwrap()
+            .ends_with("dispatch")
+    );
+    assert_eq!(status["cli"]["build_id"], "new");
+    assert_eq!(status["cli"]["freshness"], "outdated");
+}

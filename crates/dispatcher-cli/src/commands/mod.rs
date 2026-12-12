@@ -40,7 +40,7 @@ use dispatcher_protocol::Backend;
 use serde_json::{Value, json};
 use tracing::level_filters::LevelFilter;
 
-use crate::backend::{OpenedBackend, open_backend};
+use crate::backend::{BusyDaemon, OpenedBackend, open_backend, open_backend_full};
 use crate::cli::GlobalArgs;
 use crate::daemon_spawn::SpawnOptions;
 use crate::exit::{Code, Exit};
@@ -67,6 +67,25 @@ pub async fn open(global: &GlobalArgs) -> anyhow::Result<OpenedBackend> {
         ..SpawnOptions::default()
     };
     open_backend(global.backend_mode(), &socket, &spawn).await
+}
+
+/// [`open`] for commands that read state living in the daemon (jobs,
+/// browser, MCP servers): an outdated daemon that is busy is kept, with a
+/// warning, instead of being bypassed.
+pub async fn open_daemon_state(global: &GlobalArgs) -> anyhow::Result<OpenedBackend> {
+    let socket = global.socket_path()?;
+    let spawn = SpawnOptions {
+        verbose: global.verbose,
+        ..SpawnOptions::default()
+    };
+    open_backend_full(
+        global.backend_mode(),
+        &socket,
+        &spawn,
+        dispatcher_host::ApprovalMode::default(),
+        BusyDaemon::Keep,
+    )
+    .await
 }
 
 /// The caller for in-process invocations. Over the socket the daemon uses

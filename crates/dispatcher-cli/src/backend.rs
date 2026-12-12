@@ -8,9 +8,11 @@ use std::sync::Arc;
 
 use dispatcher_core::EnvSecretStore;
 use dispatcher_host::{ApprovalMode, Host, SecretStoreChoice};
-use dispatcher_protocol::Backend;
+use dispatcher_protocol::{Backend, BuildInfo, Freshness, InitializeResult, Outcome, ServerInfo};
 
-use crate::daemon_spawn::{SpawnOptions, connect, connect_or_start};
+use crate::daemon_spawn::{
+    Connected, SpawnOptions, check_build, cli_client_info, connect, connect_or_start, local_build,
+};
 
 /// Selects the secret store of an embedded host, and of a daemon started by
 /// `dispatch daemon run` (including auto-started ones, which inherit the
@@ -46,6 +48,18 @@ impl BackendMode {
     }
 }
 
+/// What Auto mode does with a daemon that is an older build but busy
+/// (Daemon mode always keeps it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BusyDaemon {
+    /// Run the command in-process, like `--no-daemon`.
+    #[default]
+    RunInProcess,
+    /// Keep using it, with a warning: the command reads state that lives in
+    /// the daemon (jobs, browser sessions, MCP servers).
+    Keep,
+}
+
 /// Which backend [`open_backend`] picked, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendKind {
@@ -78,6 +92,9 @@ pub enum EmbeddedReason {
     Ci,
     /// Auto mode and no daemon answered.
     NoDaemon,
+    /// Auto mode, and the daemon is an older build but busy, so it wasn't
+    /// restarted.
+    OutdatedDaemon,
 }
 
 impl fmt::Display for BackendKind {
@@ -87,6 +104,9 @@ impl fmt::Display for BackendKind {
             Self::Embedded(EmbeddedReason::Ci) => f.write_str("embedded ($CI is set)"),
             Self::Embedded(EmbeddedReason::NoDaemon) => {
                 f.write_str("embedded (no daemon running; not starting one)")
+            }
+            Self::Embedded(EmbeddedReason::OutdatedDaemon) => {
+                f.write_str("embedded (the daemon is outdated and busy)")
             }
             Self::Daemon { pid, started: true } => write!(f, "daemon (pid {pid}, just started)"),
             Self::Daemon {
@@ -124,6 +144,11 @@ fn ci() -> bool {
 /// - Auto: embedded if `$CI` is set; else [`connect`] on `socket`, falling
 ///   back to embedded if nothing answers.
 ///
+/// A daemon of another build goes through [`check_build`]: restarted when
+/// outdated and idle; when outdated and busy, Auto runs embedded and Daemon
+/// keeps it; a newer daemon is kept. Each case prints one line on stderr
+/// ([`outcome_message`]).
+///
 /// Remote connections are already initialized as the `cli` caller. The
 /// choice is logged at info level (`-v`).
 pub async fn open_backend(
@@ -143,6 +168,18 @@ pub async fn open_backend_with(
     spawn: &SpawnOptions,
     approvals: ApprovalMode,
 ) -> anyhow::Result<OpenedBackend> {
+    open_backend_full(mode, socket, spawn, approvals, BusyDaemon::default()).await
+}
+
+/// [`open_backend_with`], choosing what Auto mode does with an outdated but
+/// busy daemon.
+pub async fn open_backend_full(
+    mode: BackendMode,
+    socket: &Path,
+    spawn: &SpawnOptions,
+    approvals: ApprovalMode,
+    busy: BusyDaemon,
+) -> anyhow::Result<OpenedBackend> {
     let embedded = |reason| -> anyhow::Result<OpenedBackend> {
         Ok(OpenedBackend {
             backend: Arc::new(embedded_host_with(approvals)?),
@@ -153,13 +190,26 @@ pub async fn open_backend_with(
         BackendMode::Embedded => embedded(EmbeddedReason::Requested)?,
         BackendMode::Auto if ci() => embedded(EmbeddedReason::Ci)?,
         BackendMode::Auto => match connect(socket).await {
-            Ok(Some((client, init))) => OpenedBackend {
-                backend: Arc::new(client),
-                kind: BackendKind::Daemon {
-                    pid: init.server.pid,
-                    started: false,
-                },
-            },
+            Ok(Some((client, init))) => {
+                let connected =
+                    match check_build(client, init, socket, spawn, cli_client_info()).await {
+                        Ok(connected) => connected,
+                        // The old daemon may be gone already: carry on
+                        // without one rather than fail the command.
+                        Err(error) => {
+                            eprintln!("warning: {error:#}; running this command in-process");
+                            return finish(socket, embedded(EmbeddedReason::NoDaemon)?);
+                        }
+                    };
+                let bypass = busy == BusyDaemon::RunInProcess
+                    && matches!(connected.outcome, Outcome::Busy { .. });
+                report(&connected, bypass);
+                if bypass {
+                    embedded(EmbeddedReason::OutdatedDaemon)?
+                } else {
+                    daemon(connected)
+                }
+            }
             Ok(None) => embedded(EmbeddedReason::NoDaemon)?,
             Err(error) => {
                 tracing::warn!(%error, socket = %socket.display(), "the daemon socket answered but the handshake failed; running embedded");
@@ -168,17 +218,110 @@ pub async fn open_backend_with(
         },
         BackendMode::Daemon => {
             let connected = connect_or_start(socket, spawn).await?;
-            OpenedBackend {
-                kind: BackendKind::Daemon {
-                    pid: connected.init.server.pid,
-                    started: connected.spawned.is_some(),
-                },
-                backend: Arc::new(connected.client),
-            }
+            report(&connected, false);
+            daemon(connected)
         }
     };
+    finish(socket, opened)
+}
+
+fn finish(socket: &Path, opened: OpenedBackend) -> anyhow::Result<OpenedBackend> {
     tracing::info!(socket = %socket.display(), "backend: {}", opened.kind);
     Ok(opened)
+}
+
+fn daemon(connected: Connected) -> OpenedBackend {
+    OpenedBackend {
+        kind: BackendKind::Daemon {
+            pid: connected.init.server.pid,
+            started: connected.spawned.is_some(),
+        },
+        backend: Arc::new(connected.client),
+    }
+}
+
+fn report(connected: &Connected, bypassed: bool) {
+    let local = local_build();
+    if let Some(message) = outcome_message(&connected.outcome, &connected.init, &local, bypassed) {
+        eprintln!("{message}");
+    }
+}
+
+/// The one stderr line for what [`check_build`] found, if any. `init` is
+/// the connection it returned (the new daemon after a restart); `bypassed`
+/// says whether a busy daemon is bypassed (the command runs in-process) or
+/// kept.
+pub fn outcome_message(
+    outcome: &Outcome,
+    init: &InitializeResult,
+    local: &BuildInfo,
+    bypassed: bool,
+) -> Option<String> {
+    let daemon = &init.server;
+    match outcome {
+        Outcome::Current => None,
+        Outcome::Restarted { was } => Some(format!(
+            "restarted the daemon (was {}, now {})",
+            was.label(),
+            daemon.label()
+        )),
+        Outcome::Busy { busy } => {
+            let what = format!(
+                "the daemon (pid {}) is outdated ({}; this dispatch is {}) but busy ({})",
+                daemon.pid,
+                daemon.label(),
+                local.label(),
+                busy.join(", ")
+            );
+            Some(if bypassed {
+                format!(
+                    "notice: {what}; running this command in-process. Restart it once it is \
+                     idle with `dispatch daemon stop`"
+                )
+            } else {
+                format!(
+                    "warning: {what}; using it anyway. Restart it later with `dispatch daemon stop`"
+                )
+            })
+        }
+        Outcome::NotOlder(freshness) => Some(not_older_message(*freshness, daemon, local)),
+    }
+}
+
+fn not_older_message(freshness: Freshness, daemon: &ServerInfo, local: &BuildInfo) -> String {
+    let ours = local
+        .exe
+        .as_ref()
+        .map_or_else(|| "?".to_owned(), |p| p.display().to_string());
+    let theirs = daemon
+        .exe
+        .as_ref()
+        .map_or_else(|| "?".to_owned(), |p| p.display().to_string());
+    if freshness == Freshness::Newer {
+        let on_path = first_on_path("dispatch")
+            .map_or_else(|| "none".to_owned(), |p| p.display().to_string());
+        format!(
+            "warning: the daemon ({}, {theirs}) is newer than this dispatch ({}, {ours}); \
+             not restarting it. First dispatch on PATH: {on_path}",
+            daemon.label(),
+            local.label(),
+        )
+    } else {
+        format!(
+            "warning: the daemon runs another build ({}, {theirs}) than this dispatch ({}, \
+             {ours}) and it isn't older; not restarting it (`dispatch daemon stop` would)",
+            daemon.label(),
+            local.label(),
+        )
+    }
+}
+
+/// The first `name` on `$PATH`.
+fn first_on_path(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|p| p.is_file())
 }
 
 /// The in-process host: the default one, except for the secret store

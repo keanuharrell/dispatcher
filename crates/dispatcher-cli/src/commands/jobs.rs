@@ -9,7 +9,7 @@ use dispatcher_core::action::{ActionError, Job, JobId};
 
 use crate::backend::{BackendKind, EmbeddedReason, OpenedBackend};
 use crate::cli::GlobalArgs;
-use crate::commands::{block_on, code_for, open, stdout_is_tty, to_json};
+use crate::commands::{block_on, code_for, open_daemon_state, stdout_is_tty, to_json};
 use crate::exit::Code;
 
 #[derive(Debug, Args)]
@@ -51,7 +51,7 @@ fn fail(error: &ActionError) -> anyhow::Result<Code> {
 }
 
 async fn jobs(global: &GlobalArgs, args: &JobsArgs) -> anyhow::Result<Code> {
-    let OpenedBackend { backend, kind } = open(global).await?;
+    let OpenedBackend { backend, kind } = open_daemon_state(global).await?;
     if matches!(
         kind,
         BackendKind::Embedded(EmbeddedReason::NoDaemon | EmbeddedReason::Ci)

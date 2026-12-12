@@ -18,7 +18,7 @@ use dispatcher_mcp::client::{McpConfig, ServerConfig, add_server, default_config
 use serde_json::{Value, json};
 
 use crate::cli::GlobalArgs;
-use crate::commands::{block_on, code_for, invoke, open, stdout_is_tty, to_json};
+use crate::commands::{block_on, code_for, invoke, open_daemon_state, stdout_is_tty, to_json};
 use crate::exit::{Code, Exit};
 
 #[derive(Debug, Args)]
@@ -68,7 +68,7 @@ pub struct AddArgs {
 
 pub fn servers(global: &GlobalArgs, args: &ServersArgs) -> anyhow::Result<Code> {
     block_on(global, async {
-        let opened = open(global).await?;
+        let opened = open_daemon_state(global).await?;
         let output = match invoke(&*opened.backend, "mcp.servers", json!({})).await {
             Ok(output) => output,
             // An embedded host has no MCP clients: show the config.
@@ -82,7 +82,7 @@ pub fn servers(global: &GlobalArgs, args: &ServersArgs) -> anyhow::Result<Code> 
 
 pub fn reload(global: &GlobalArgs, args: &ReloadArgs) -> anyhow::Result<Code> {
     block_on(global, async {
-        let opened = open(global).await?;
+        let opened = open_daemon_state(global).await?;
         let output = invoke(
             &*opened.backend,
             "mcp.reload",
