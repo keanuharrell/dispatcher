@@ -7,8 +7,8 @@ import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
 Dispatcher works with the coding agent you already use. It gives that agent two ways in:
 
-- **MCP tools.** `dispatch mcp` serves every action (`request.send`, `request.get`,
-  `workspace.open`, ...) to any MCP client. Writes and sends wait for your approval.
+- **MCP tools.** `dispatch mcp` serves a small set of tools (`workspace.open`,
+  `request.send`, ...) to any MCP client. Writes and sends wait for your approval.
 - **The CLI.** `dispatch get :3000/users --json` works like curl, never prompts, and has
   stable exit codes. A skill (or an `AGENTS.md` section) tells the agent how to use it.
 
@@ -138,6 +138,32 @@ Dispatcher won't replace or remove it unless you pass `--force`.
 Config files that are symbolic links (stow, chezmoi, home-manager) are written through to
 their target. If a file changes while Dispatcher waits for your answer, it re-reads it and
 applies its entry to the new content instead of overwriting it.
+
+## Which tools the agent gets
+
+Every tool definition costs your agent context on every turn, so `dispatch mcp` offers
+8 core tools by default (about 12 KB): `workspace.list`, `workspace.open`, `request.get`,
+`request.create`, `request.update`, `request.from_curl`, `request.send` and
+`response.get`. `request.send` returns the status, the useful headers and the body (first
+32 KiB) in one call; a longer body is paged with `response.get` and `offset`.
+
+More tools are opt-in, as groups:
+
+| Group | Tools |
+| --- | --- |
+| `core` | the 8 above (the default) |
+| `extra` | `workspace.create`, `request.delete`, `request.to_curl`, imports and exports, `transport.list` |
+| `browser` | the browser bridge: status, captures, cookies, in-page sends |
+| `mcp-servers` | `mcp.servers`, `mcp.reload`, `mcp.server_tools` |
+| `all` | every group |
+
+```sh
+dispatch mcp config --client claude-code --tools core,browser --apply   # args: mcp --tools core,browser
+dispatch mcp config --client cursor --http --tools all                  # URL: .../mcp?tools=all
+```
+
+Tools an agent can never use (answering approvals, writing secrets, giving browser
+consent with `*.allow`, installing the native host) are never listed.
 
 ## Approvals from a terminal
 

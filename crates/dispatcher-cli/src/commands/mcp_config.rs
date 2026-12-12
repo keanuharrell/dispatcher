@@ -15,6 +15,7 @@ use anyhow::Context;
 use clap::{Args, ValueEnum};
 use dispatcher_daemon::mcp_http::read_token;
 use dispatcher_daemon::{DEFAULT_MCP_HTTP_ADDR, mcp_token_path};
+use dispatcher_mcp::ToolGroups;
 use dispatcher_mcp::http::url;
 use serde_json::{Value, json};
 
@@ -34,7 +35,8 @@ pub const SERVER_NAME: &str = "dispatcher";
     dispatch mcp config --client claude-code\n  \
     dispatch mcp config --client codex --apply\n  \
     dispatch mcp config --client vscode --apply --project --yes\n  \
-    dispatch mcp config --client cursor --http")]
+    dispatch mcp config --client cursor --http\n  \
+    dispatch mcp config --client claude-code --tools core,browser --apply")]
 pub struct ConfigArgs {
     /// The MCP client to configure.
     #[arg(long, value_enum, default_value_t = McpClient::Generic)]
@@ -43,6 +45,11 @@ pub struct ConfigArgs {
     /// `dispatch daemon run --mcp-http`) instead of stdio.
     #[arg(long)]
     pub http: bool,
+    /// Tool groups the client gets: a comma-separated list of core (the
+    /// default), extra, browser, mcp-servers, or all. Written as
+    /// `mcp --tools ...` (stdio) or `?tools=...` on the URL (--http).
+    #[arg(long, value_name = "GROUPS")]
+    pub tools: Option<ToolGroups>,
     /// The daemon's MCP HTTP address, with --http.
     #[arg(long, value_name = "ADDR", default_value_t = DEFAULT_MCP_HTTP_ADDR, requires = "http")]
     pub addr: SocketAddr,
@@ -75,8 +82,8 @@ pub enum McpClient {
 /// How the client reaches Dispatcher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transport {
-    /// Launch `<command> mcp`.
-    Stdio { command: String },
+    /// Launch `<command> <args>` (`mcp`, maybe with `--tools`).
+    Stdio { command: String, args: Vec<String> },
     /// The daemon's endpoint, with its bearer token.
     Http { url: String, token: String },
 }
@@ -84,6 +91,25 @@ pub enum Transport {
 impl Transport {
     fn auth(token: &str) -> String {
         format!("Bearer {token}")
+    }
+
+    /// `<command> mcp`, plus `--tools` unless `tools` is the default.
+    pub fn stdio(command: String, tools: Option<ToolGroups>) -> Self {
+        let mut args = vec!["mcp".to_owned()];
+        if let Some(tools) = tools.filter(|t| *t != ToolGroups::default()) {
+            args.extend(["--tools".to_owned(), tools.to_string()]);
+        }
+        Self::Stdio { command, args }
+    }
+
+    /// The endpoint at `addr`, plus `?tools=` unless `tools` is the default.
+    pub fn http(addr: SocketAddr, token: String, tools: Option<ToolGroups>) -> Self {
+        let mut url = url(addr);
+        if let Some(tools) = tools.filter(|t| *t != ToolGroups::default()) {
+            url.push_str("?tools=");
+            url.push_str(&tools.to_string());
+        }
+        Self::Http { url, token }
     }
 }
 
@@ -115,14 +141,9 @@ fn transport(global: &GlobalArgs, args: &ConfigArgs) -> anyhow::Result<Transport
                     token_file.display()
                 ))
             })?;
-        Ok(Transport::Http {
-            url: url(args.addr),
-            token,
-        })
+        Ok(Transport::http(args.addr, token, args.tools))
     } else {
-        Ok(Transport::Stdio {
-            command: stdio_command()?,
-        })
+        Ok(Transport::stdio(stdio_command()?, args.tools))
     }
 }
 
@@ -149,8 +170,8 @@ const JSON_HTTP_KEYS: &[&str] = &["url", "headers"];
 fn json_entry(client: McpClient, transport: &Transport) -> (Value, &'static [&'static str]) {
     let typed = matches!(client, McpClient::ClaudeCode | McpClient::Vscode);
     match transport {
-        Transport::Stdio { command } => {
-            let mut entry = json!({ "command": command, "args": ["mcp"] });
+        Transport::Stdio { command, args } => {
+            let mut entry = json!({ "command": command, "args": args });
             if typed {
                 entry["type"] = json!("stdio");
             }
@@ -174,12 +195,12 @@ fn toml_entry(
     transport: &Transport,
 ) -> (Vec<(&'static str, toml_edit::Value)>, Vec<&'static str>) {
     match transport {
-        Transport::Stdio { command } => (
+        Transport::Stdio { command, args } => (
             vec![
                 ("command", toml_edit::Value::from(command.as_str())),
                 (
                     "args",
-                    toml_edit::Value::Array(["mcp"].into_iter().collect()),
+                    toml_edit::Value::Array(args.iter().map(String::as_str).collect()),
                 ),
             ],
             vec!["url", "headers", "http_headers", "bearer_token_env_var"],
@@ -299,9 +320,12 @@ fn claude_add_args(transport: &Transport, scope: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect();
     match transport {
-        Transport::Stdio { command } => {
+        Transport::Stdio {
+            command,
+            args: mcp_args,
+        } => {
             args.extend([SERVER_NAME.to_owned(), "--".to_owned(), command.clone()]);
-            args.push("mcp".to_owned());
+            args.extend(mcp_args.iter().cloned());
         }
         Transport::Http { url, token } => {
             args.extend([
@@ -527,9 +551,7 @@ mod tests {
     use super::*;
 
     fn stdio(command: &str) -> Transport {
-        Transport::Stdio {
-            command: command.to_owned(),
-        }
+        Transport::stdio(command.to_owned(), None)
     }
 
     fn http() -> Transport {
@@ -537,6 +559,51 @@ mod tests {
             url: "http://127.0.0.1:7377/mcp".to_owned(),
             token: "abc".to_owned(),
         }
+    }
+
+    #[test]
+    fn tool_groups_go_into_the_args_or_the_url() {
+        let all = Some(ToolGroups::ALL);
+        let some = Some("core,browser".parse().unwrap());
+        let generic = snippet(McpClient::Generic, &Transport::stdio("/d".to_owned(), some));
+        let value: Value = serde_json::from_str(&generic.text).unwrap();
+        assert_eq!(
+            value["mcpServers"]["dispatcher"]["args"],
+            json!(["mcp", "--tools", "core,browser"])
+        );
+        let code = snippet(
+            McpClient::ClaudeCode,
+            &Transport::stdio("/d".to_owned(), all),
+        );
+        assert!(
+            code.text
+                .starts_with("claude mcp add --scope user dispatcher -- /d mcp --tools all\n"),
+            "{}",
+            code.text
+        );
+        let codex = snippet(McpClient::Codex, &Transport::stdio("/d".to_owned(), all));
+        assert!(
+            codex
+                .text
+                .contains("args = [\"mcp\", \"--tools\", \"all\"]"),
+            "{}",
+            codex.text
+        );
+        // The default writes nothing extra.
+        assert_eq!(
+            Transport::stdio("/d".to_owned(), Some(ToolGroups::CORE)),
+            stdio("/d")
+        );
+
+        let addr = "127.0.0.1:7377".parse().unwrap();
+        let Transport::Http { url, .. } = Transport::http(addr, "t".to_owned(), all) else {
+            unreachable!()
+        };
+        assert_eq!(url, "http://127.0.0.1:7377/mcp?tools=all");
+        let Transport::Http { url, .. } = Transport::http(addr, "t".to_owned(), None) else {
+            unreachable!()
+        };
+        assert_eq!(url, "http://127.0.0.1:7377/mcp");
     }
 
     #[test]

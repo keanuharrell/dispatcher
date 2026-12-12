@@ -185,8 +185,56 @@ fn stdio_embedded_writes_only_json_rpc_to_stdout() {
     let names = tool_names(&messages[1]);
     assert!(names.contains(&"workspace.open".to_owned()), "{names:?}");
     assert!(names.iter().all(|n| !n.starts_with("approval.")));
+    assert!(
+        !names.contains(&"browser.status".to_owned()),
+        "core only: {names:?}"
+    );
     // The logs went somewhere: stderr.
     assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn stdio_tools_flag_picks_the_groups() {
+    let list = |tools: &str| {
+        let input = [
+            initialize(1, "script"),
+            initialized(),
+            request(2, "tools/list", json!({})),
+        ]
+        .iter()
+        .map(|m| format!("{m}\n"))
+        .collect::<String>();
+        let out = Command::cargo_bin("dispatch")
+            .unwrap()
+            .env("DISPATCHER_SECRETS", "env")
+            .args(["mcp", "--no-daemon", "--tools", tools])
+            .write_stdin(input)
+            .timeout(Duration::from_secs(30))
+            .assert()
+            .success();
+        let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+        let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+        tool_names(&last)
+    };
+    let browser = list("core,browser");
+    assert!(
+        browser.contains(&"browser.status".to_owned()),
+        "{browser:?}"
+    );
+    assert!(
+        !browser.contains(&"request.delete".to_owned()),
+        "{browser:?}"
+    );
+    let all = list("all");
+    assert!(all.contains(&"request.delete".to_owned()), "{all:?}");
+    assert!(!all.iter().any(|n| n.ends_with(".allow")), "{all:?}");
+
+    Command::cargo_bin("dispatch")
+        .unwrap()
+        .args(["mcp", "--no-daemon", "--tools", "nope"])
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains("unknown tool group"));
 }
 
 #[test]
@@ -214,7 +262,9 @@ fn stdio_proxies_to_the_daemon_as_the_mcp_client() {
         let text = result["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("proxy-test"), "{text}");
     } else {
-        assert_eq!(result["structuredContent"]["workspaces"], json!([]));
+        let text = result["content"][0]["text"].as_str().unwrap();
+        let output: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(output["workspaces"], json!([]));
     }
 
     let unknown = mcp.call(&request(
@@ -322,6 +372,27 @@ fn daemon_serves_mcp_over_http_with_a_token() {
         let tools = client.peer().list_tools(None).await.unwrap().tools;
         assert!(tools.iter().any(|t| t.name == "workspace.open"));
         assert!(tools.iter().all(|t| !t.name.starts_with("agent.")));
+        assert!(
+            tools.iter().all(|t| !t.name.starts_with("browser.")),
+            "core only"
+        );
+        client.cancel().await.unwrap();
+
+        // `?tools=` on the URL picks the groups per client.
+        let with_groups = format!("{url}?tools=core,browser");
+        let transport = StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(with_groups.as_str())
+                .auth_header(token.clone()),
+        );
+        let client = ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("http-groups", "1.0"),
+        )
+        .serve(transport)
+        .await
+        .unwrap();
+        let tools = client.peer().list_tools(None).await.unwrap().tools;
+        assert!(tools.iter().any(|t| t.name == "browser.status"));
         client.cancel().await.unwrap();
     });
 
@@ -336,6 +407,15 @@ fn daemon_serves_mcp_over_http_with_a_token() {
     assert_eq!(
         server["headers"]["Authorization"],
         format!("Bearer {token}")
+    );
+    let out = sb
+        .dispatch(&["mcp", "config", "--http", "--addr", &addr, "--tools", "all"])
+        .assert()
+        .success();
+    let config: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(
+        config["mcpServers"]["dispatcher"]["url"],
+        format!("{url}?tools=all")
     );
 
     sb.dispatch(&["daemon", "stop"]).assert().success();

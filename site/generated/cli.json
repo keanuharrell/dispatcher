@@ -5713,14 +5713,35 @@
     {
       "about": "Serve Dispatcher's actions to MCP clients, or print client config",
       "after_help": "Examples:\n  dispatch mcp config --client claude-code\n  dispatch mcp config --client codex --apply\n  dispatch mcp add github -- npx -y @modelcontextprotocol/server-github",
-      "args": [],
+      "args": [
+        {
+          "defaults": [
+            "core"
+          ],
+          "env": null,
+          "global": false,
+          "help": "Tool groups to offer: a comma-separated list of core (the default: workspaces, requests, send), extra (other workspace actions, imports and exports), browser (the browser bridge), mcp-servers, or all",
+          "id": "tools",
+          "long": "tools",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "GROUPS"
+          ]
+        }
+      ],
       "long_about": null,
       "name": "mcp",
       "path": "dispatch mcp",
       "subcommands": [
         {
           "about": "Print an MCP client's config for Dispatcher, or write it (--apply)",
-          "after_help": "Examples:\n  dispatch mcp config --client claude-code\n  dispatch mcp config --client codex --apply\n  dispatch mcp config --client vscode --apply --project --yes\n  dispatch mcp config --client cursor --http",
+          "after_help": "Examples:\n  dispatch mcp config --client claude-code\n  dispatch mcp config --client codex --apply\n  dispatch mcp config --client vscode --apply --project --yes\n  dispatch mcp config --client cursor --http\n  dispatch mcp config --client claude-code --tools core,browser --apply",
           "args": [
             {
               "defaults": [
@@ -5786,6 +5807,24 @@
               "short": null,
               "takes_value": false,
               "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Tool groups the client gets: a comma-separated list of core (the default), extra, browser, mcp-servers, or all. Written as `mcp --tools ...` (stdio) or `?tools=...` on the URL (--http)",
+              "id": "tools",
+              "long": "tools",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "GROUPS"
+              ]
             },
             {
               "defaults": [
