@@ -22,7 +22,12 @@
 //! views await them from GPUI's `cx.spawn` (ARCHITECTURE.md §3). The UI never
 //! mutates state itself: every change is an [`Invocation`] made here.
 
-use std::{fmt, future::Future, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    future::Future,
+    sync::{Arc, RwLock},
+    time::Duration,
+};
 
 use dispatcher_core::action::{
     ActionError, ActionSpec, Caller, CancellationToken, Invocation, Job, JobId,
@@ -32,6 +37,7 @@ use dispatcher_protocol::{Backend, EventStream};
 use futures::future::{BoxFuture, FutureExt as _};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use tokio::sync::watch;
 
 /// How long the app waits for a running daemon's socket and handshake.
 const DAEMON_CONNECT_TIMEOUT: Duration = Duration::from_millis(800);
@@ -82,81 +88,116 @@ impl Drop for RuntimeGuard {
     }
 }
 
-/// A cloneable handle on the backend, plus the caller every invocation from
-/// this window runs as.
-#[derive(Clone)]
-pub struct Api {
+/// One connection: the backend and how it was chosen.
+struct Conn {
     backend: Arc<dyn Backend>,
     mode: BackendMode,
-    /// How startup chose the backend (status bar tooltip).
+    /// How the backend was chosen (status bar tooltip).
     note: String,
-    /// Something to tell the user once the window opens (an outdated daemon
-    /// that couldn't be restarted).
-    startup_notice: Option<(Notice, String)>,
     caller: Caller,
     /// Keeps the daemon client's runtime alive (daemon mode only).
     _runtime: Option<Arc<RuntimeGuard>>,
 }
 
+/// What every clone of an [`Api`] shares: the current connection, which
+/// [`Api::reconnect`] swaps (the Settings window starts, stops and restarts
+/// the daemon), and a counter that moves on every swap.
+struct Shared {
+    conn: RwLock<Arc<Conn>>,
+    generation: watch::Sender<u64>,
+}
+
+/// A cloneable handle on the backend, plus the caller every invocation from
+/// this window runs as. Clones share one connection: after
+/// [`Api::reconnect`], every view talks to the new backend.
+#[derive(Clone)]
+pub struct Api {
+    shared: Arc<Shared>,
+    /// The client name the daemon handshake uses.
+    client: String,
+    /// Something to tell the user once the window opens (an outdated daemon
+    /// that couldn't be restarted).
+    startup_notice: Option<(Notice, String)>,
+}
+
 impl fmt::Debug for Api {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let conn = self.conn();
         f.debug_struct("Api")
-            .field("mode", &self.mode)
-            .field("caller", &self.caller)
+            .field("mode", &conn.mode)
+            .field("caller", &conn.caller)
             .finish_non_exhaustive()
     }
 }
 
+/// Where [`Api::reconnect`] should go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The daemon on the default socket; with `start`, start it first.
+    Daemon { start: bool },
+    /// An embedded host, saying why.
+    Embedded { reason: String },
+}
+
 impl Api {
-    /// Wraps an in-process backend (an embedded host, or a test host).
-    pub fn embedded(backend: Arc<dyn Backend>, client: impl Into<String>) -> Self {
+    fn from_conn(conn: Conn, client: String, startup_notice: Option<(Notice, String)>) -> Self {
+        let (generation, _) = watch::channel(0);
         Self {
-            backend,
-            mode: BackendMode::Embedded,
-            note: "embedded host".to_owned(),
-            startup_notice: None,
-            caller: Caller::Ui {
-                client: client.into(),
-            },
-            _runtime: None,
+            shared: Arc::new(Shared {
+                conn: RwLock::new(Arc::new(conn)),
+                generation,
+            }),
+            client,
+            startup_notice,
         }
+    }
+
+    /// Wraps an in-process backend (a test host).
+    #[cfg(test)]
+    pub fn embedded(backend: Arc<dyn Backend>, client: impl Into<String>) -> Self {
+        let client = client.into();
+        let conn = embedded_conn(backend, &client, "embedded host".to_owned());
+        Self::from_conn(conn, client, None)
     }
 
     /// Picks the backend at startup (see the module docs for the order).
     /// Blocks for up to a few seconds while a daemon starts, so call it
     /// before the event loop runs.
     pub fn connect(client: &str) -> Result<Self, String> {
-        let no_daemon = std::env::var_os(NO_DAEMON_ENV).is_some_and(|v| !v.is_empty() && v != "0");
-        let reason = if no_daemon {
+        let reason = if no_daemon() {
             format!("{NO_DAEMON_ENV} is set")
         } else {
             match connect_daemon(client, false) {
-                Ok(api) => return Ok(api),
+                Ok((conn, notice)) => return Ok(Self::from_conn(conn, client.to_owned(), notice)),
                 Err(first) => match connect_daemon(client, true) {
-                    Ok(api) => return Ok(api),
+                    Ok((conn, notice)) => {
+                        return Ok(Self::from_conn(conn, client.to_owned(), notice));
+                    }
                     Err(started) => format!("{first}; {started}"),
                 },
             }
         };
         eprintln!("dispatcher: {reason}; running embedded");
-        // The app answers approvals itself, so agent and MCP writes park
-        // for this window instead of being denied at once.
-        let host = Host::builder()
-            .approvals(ApprovalMode::Interactive)
-            .build()
-            .map_err(|e| format!("cannot start the embedded host: {e}"))?;
-        let mut api = Self::embedded(Arc::new(host), client);
-        api.note = format!("embedded: {reason}");
-        Ok(api)
+        let conn = embedded_host_conn(client, format!("embedded: {reason}"))?;
+        Ok(Self::from_conn(conn, client.to_owned(), None))
+    }
+
+    /// The current connection.
+    fn conn(&self) -> Arc<Conn> {
+        match self.shared.conn.read() {
+            Ok(conn) => Arc::clone(&conn),
+            // A writer panicked mid-swap; the old value is still whole.
+            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
+        }
     }
 
     pub fn mode(&self) -> BackendMode {
-        self.mode
+        self.conn().mode
     }
 
     /// Why this backend was chosen.
-    pub fn note(&self) -> &str {
-        &self.note
+    pub fn note(&self) -> String {
+        self.conn().note.clone()
     }
 
     /// A message for the user from startup, shown once the window opens.
@@ -166,14 +207,64 @@ impl Api {
             .map(|(kind, message)| (*kind, message.as_str()))
     }
 
+    /// Resolves once the backend is swapped by a later [`reconnect`](Self::reconnect).
+    pub fn changed(&self) -> BoxFuture<'static, ()> {
+        let mut rx = self.shared.generation.subscribe();
+        async move {
+            // An error means the sender is gone: no swap will ever come.
+            if rx.changed().await.is_err() {
+                futures::future::pending::<()>().await;
+            }
+        }
+        .boxed()
+    }
+
+    /// Swaps in another in-process backend (tests of the reconnect path).
+    #[cfg(test)]
+    pub fn replace_backend(&self, backend: Arc<dyn Backend>, note: &str) {
+        swap(
+            &self.shared,
+            embedded_conn(backend, &self.client, note.to_owned()),
+        );
+    }
+
+    /// Connects to `target` on a background thread (connecting may block
+    /// for seconds) and swaps every clone over to it. On error the current
+    /// backend stays.
+    pub fn reconnect(&self, target: Target) -> BoxFuture<'static, Result<(), String>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let client = self.client.clone();
+        let spawned = std::thread::Builder::new()
+            .name("dispatcher-reconnect".into())
+            .spawn(move || {
+                let conn = match target {
+                    Target::Daemon { start } => connect_daemon(&client, start).map(|(c, _)| c),
+                    Target::Embedded { reason } => {
+                        embedded_host_conn(&client, format!("embedded: {reason}"))
+                    }
+                };
+                let _ = tx.send(conn);
+            });
+        let shared = Arc::clone(&self.shared);
+        async move {
+            spawned.map_err(|e| format!("cannot start a thread: {e}"))?;
+            let conn = rx
+                .await
+                .map_err(|_| "the connection attempt stopped".to_owned())??;
+            swap(&shared, conn);
+            Ok(())
+        }
+        .boxed()
+    }
+
     /// Every registry action, sorted by id.
     pub fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
-        self.backend.specs()
+        self.conn().backend.specs()
     }
 
     /// Every event from now on.
     pub fn subscribe(&self) -> BoxFuture<'static, Result<EventStream, ActionError>> {
-        self.backend.subscribe()
+        self.conn().backend.subscribe()
     }
 
     /// Runs `action` with a JSON input.
@@ -192,8 +283,9 @@ impl Api {
         input: Value,
         cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Value, ActionError>> {
-        let invocation = Invocation::new(action, input, self.caller.clone()).with_cancel(cancel);
-        self.backend.invoke(invocation)
+        let conn = self.conn();
+        let invocation = Invocation::new(action, input, conn.caller.clone()).with_cancel(cancel);
+        conn.backend.invoke(invocation)
     }
 
     /// Runs `action` with a typed input and decodes its output.
@@ -220,10 +312,11 @@ impl Api {
         dir: std::path::PathBuf,
     ) -> BoxFuture<'static, Result<dispatcher_core::actions::OpenWorkspaceOutput, ActionError>>
     {
-        let backend = self.backend.clone();
-        let caller = self.caller.clone();
+        let conn = self.conn();
         async move {
-            dispatcher_host::example::create_demo_workspace(&*backend, caller, &dir, None).await
+            let caller = conn.caller.clone();
+            dispatcher_host::example::create_demo_workspace(&*conn.backend, caller, &dir, None)
+                .await
         }
         .boxed()
     }
@@ -235,18 +328,19 @@ impl Api {
         action: &str,
         input: Value,
     ) -> BoxFuture<'static, Result<JobId, ActionError>> {
-        let invocation = Invocation::new(action, input, self.caller.clone());
-        self.backend.spawn_job(invocation)
+        let conn = self.conn();
+        let invocation = Invocation::new(action, input, conn.caller.clone());
+        conn.backend.spawn_job(invocation)
     }
 
     /// A snapshot of a job, with its result once finished.
     pub fn job(&self, id: JobId) -> BoxFuture<'static, Result<Option<Job>, ActionError>> {
-        self.backend.job(id)
+        self.conn().backend.job(id)
     }
 
     /// Asks a job to stop.
     pub fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>> {
-        self.backend.cancel_job(id)
+        self.conn().backend.cancel_job(id)
     }
 }
 
@@ -256,10 +350,53 @@ pub fn decode<T: DeserializeOwned>(value: Value) -> Result<T, ActionError> {
         .map_err(|e| ActionError::internal(format!("unexpected action output: {e}")))
 }
 
+/// Makes `conn` the current connection of every clone. The old backend
+/// (and its runtime) goes once in-flight calls holding it finish.
+fn swap(shared: &Shared, conn: Conn) {
+    let old = match shared.conn.write() {
+        Ok(mut slot) => std::mem::replace(&mut *slot, Arc::new(conn)),
+        Err(poisoned) => std::mem::replace(&mut *poisoned.into_inner(), Arc::new(conn)),
+    };
+    shared.generation.send_modify(|g| *g += 1);
+    drop(old);
+}
+
+/// Whether `DISPATCHER_NO_DAEMON` asks for an embedded host.
+pub fn no_daemon() -> bool {
+    std::env::var_os(NO_DAEMON_ENV).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+fn embedded_conn(backend: Arc<dyn Backend>, client: &str, note: String) -> Conn {
+    Conn {
+        backend,
+        mode: BackendMode::Embedded,
+        note,
+        caller: Caller::Ui {
+            client: client.to_owned(),
+        },
+        _runtime: None,
+    }
+}
+
+/// A new embedded host. The app answers approvals itself, so agent and MCP
+/// writes park for this window instead of being denied at once. It can
+/// install the browser's native host with the bundled `dispatch`.
+fn embedded_host_conn(client: &str, note: String) -> Result<Conn, String> {
+    let mut builder = Host::builder().approvals(ApprovalMode::Interactive);
+    #[cfg(unix)]
+    if let (Some(exe), Ok(socket)) = (find_dispatch(), dispatcher_protocol::default_socket_path()) {
+        builder = builder.native_host(exe, socket);
+    }
+    let host = builder
+        .build()
+        .map_err(|e| format!("cannot start the embedded host: {e}"))?;
+    Ok(embedded_conn(Arc::new(host), client, note))
+}
+
 /// The `dispatch` binary: next to the app's executable (an app bundle or a
 /// cargo target dir), else on `PATH`.
 #[cfg(unix)]
-fn find_dispatch() -> Option<std::path::PathBuf> {
+pub fn find_dispatch() -> Option<std::path::PathBuf> {
     let name = "dispatch";
     let sibling = std::env::current_exe()
         .ok()
@@ -277,7 +414,10 @@ fn find_dispatch() -> Option<std::path::PathBuf> {
 /// Connects to the daemon. With `start`, first runs `dispatch daemon start`
 /// in the background and waits for the socket.
 #[cfg(unix)]
-fn connect_daemon(client_name: &str, start: bool) -> Result<Api, String> {
+fn connect_daemon(
+    client_name: &str,
+    start: bool,
+) -> Result<(Conn, Option<(Notice, String)>), String> {
     use dispatcher_protocol::{
         Client, ClientInfo, ClientKind, connect_or_spawn_with, default_socket_path,
         replace_if_outdated,
@@ -369,14 +509,14 @@ fn connect_daemon(client_name: &str, start: bool) -> Result<Api, String> {
         ),
         None => format!("daemon at {}", path.display()),
     };
-    Ok(Api {
+    let conn = Conn {
         backend: Arc::new(client),
         mode: BackendMode::Daemon,
         note,
-        startup_notice,
         caller,
         _runtime: Some(Arc::new(RuntimeGuard(Some(runtime)))),
-    })
+    };
+    Ok((conn, startup_notice))
 }
 
 /// `dispatch build-id`: the bundled binary's own build identity. `None` if it
@@ -471,6 +611,11 @@ fn spawn_daemon(exe: &std::path::Path, socket: &std::path::Path) -> std::io::Res
 }
 
 #[cfg(not(unix))]
-fn connect_daemon(_client: &str, _start: bool) -> Result<Api, String> {
+fn connect_daemon(_client: &str, _start: bool) -> Result<(Conn, Option<(Notice, String)>), String> {
     Err("the daemon transport is unix-only for now".to_owned())
+}
+
+#[cfg(not(unix))]
+pub fn find_dispatch() -> Option<std::path::PathBuf> {
+    None
 }

@@ -23,6 +23,7 @@ pub enum UiCommand {
     SetApiKey,
     /// `request.from_curl` with the clipboard's text.
     ImportCurlFromClipboard,
+    OpenSettings,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +47,7 @@ pub struct PaletteEntry {
 pub fn entries(specs: &[ActionSpec]) -> Vec<PaletteEntry> {
     let ui = [
         ("Open Workspace…", UiCommand::OpenWorkspace),
+        ("Settings…", UiCommand::OpenSettings),
         ("Toggle Sidebar", UiCommand::ToggleSidebar),
         ("Focus URL", UiCommand::FocusUrl),
         ("Toggle Agent Panel", UiCommand::ToggleAgentPanel),
