@@ -529,7 +529,16 @@ impl Workspace {
             existing.as_deref(),
             request,
             &toml_merge::KnownKeys::of::<Request>(),
-            REQUEST_INLINE_TABLES,
+            &[
+                toml_merge::InlineEntries {
+                    path: "expect.json",
+                    order: request.expect.json.keys().map(String::as_str).collect(),
+                },
+                toml_merge::InlineEntries {
+                    path: "capture",
+                    order: request.capture.keys().map(String::as_str).collect(),
+                },
+            ],
         )
         .map_err(|e| WorkspaceError::Serialize {
             what: "request".to_owned(),
@@ -878,10 +887,6 @@ fn load_manifest(
     let warnings = Diagnostic::unknown_keys::<Manifest>(path, &content);
     Ok((manifest, warnings))
 }
-
-/// Tables of a request file whose entries are written inline:
-/// `"$.id" = { exists = true }` and `id = { from = "$.id", secret = false }`.
-const REQUEST_INLINE_TABLES: &[&str] = &["expect.json", "capture"];
 
 fn render<T: Serialize + JsonSchema>(
     existing: Option<&str>,
