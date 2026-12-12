@@ -191,12 +191,12 @@ which builds a multi-threaded runtime and a default `Host` on it with
      non-toml files are ignored; a directory event under `requests/` or
      `environments/` reloads every file loaded from or now in it.
      - An event is emitted only if the reload changed what is loaded: the
-       request's revision (`RequestChanged`), or the environment or manifest
-       value (`WorkspaceChanged { workspace_id, path }`). The daemon's own
-       saves already updated memory and emitted their event, so the watcher
-       stays silent for them: no duplicates.
-     - Not covered: `folder.toml` (folders aren't loaded yet) and
-       `.dispatcher/local.toml` (per-user, ignored on purpose).
+       request's revision (`RequestChanged`), or the environment, manifest
+       or folder.toml value (`WorkspaceChanged { workspace_id, path }`).
+       The daemon's own saves already updated memory and emitted their
+       event, so the watcher stays silent for them: no duplicates.
+     - Not covered: `.dispatcher/local.toml` (per-user, ignored on
+       purpose).
    - **Job GC.** Finished jobs are forgotten `job_retention` (default 1 h)
      after they finish (`JobManager::remove_finished_before`).
    - **Idle timer.** With no connected clients and no queued or running
@@ -617,7 +617,7 @@ an empty `MemorySecretStore` is used (headless, tests).
 
 | id                | effect   | input                                         | output                      |
 |-------------------|----------|-----------------------------------------------|-----------------------------|
-| `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name, vars?, secrets?}], vars?, diagnostics }, tree }` (variable and secret names only, never values) |
+| `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name, vars?, secrets?}], vars?, diagnostics }, tree, order? }` (variable and secret names only, never values; `order`: requests/folder.toml) |
 | `workspace.list`  | read     | `{}`                                          | `{ workspaces: [{ id, name, root, request_count }] }` |
 | `workspace.create` | write  | `{ path, name?, vars?, environments?: {key: Environment}, default_environment? }` | same as `workspace.open` |
 | `request.get`     | read     | `{ workspace?, id }`                          | `{ request, revision }`     |
@@ -830,7 +830,7 @@ my-api/
   requests/
     health.toml
     users/
-      folder.toml            # optional: folder display name, ordering, defaults (later)
+      folder.toml            # optional: folder display name and ordering (defaults later)
       list-users.toml
       create-user.toml
   .dispatcher/               # local, gitignored: response history, local overrides, audit log
@@ -842,6 +842,33 @@ my-api/
 - They are stable, readable, and easy for an agent to guess and type.
 - Renaming a request means moving its file.
 - File names are slugs; the display name lives inside the file.
+
+### `folder.toml` (`requests/users/folder.toml`)
+
+```toml
+name = "Users"                                  # display name; the directory name when absent
+order = ["list-users", "create-user", "admin"]  # children by slug, shown and run first
+```
+
+- Both keys are optional. `requests/folder.toml` orders the top level (its
+  `name` is ignored), which is how "Auth" goes before "Users".
+- `order` lists children by slug: a request's file stem or a subfolder's
+  directory name. Listed children come first, in that order (the first
+  occurrence counts); unlisted ones follow in the default order, and
+  unknown slugs are ignored.
+- The default order differs by consumer, on purpose: the tree
+  (`workspace.open`) puts folders first, then requests, each sorted by
+  display name; runs (`dispatch run <folder>`, `dispatch ls`) go in path
+  order. Both apply `order` first (`core::run_order` for runs).
+- `workspace.open` reports it: `TreeNode::Folder` has the display `name`
+  (its `path` keeps the directory) and the folder's `order`; the top-level
+  `order` is the output's `order`.
+- Like other files, unknown keys are kept on save
+  (`Workspace::save_folder`) and reported as warnings, and a broken file
+  is a diagnostic: the folder keeps its defaults. The daemon's watcher
+  reloads it and emits `WorkspaceChanged`.
+- Defaults shared by the folder's requests (headers, auth) are out of
+  scope for now.
 
 ### `dispatcher.toml`
 
@@ -1638,8 +1665,9 @@ dispatch browser uninstall [--browser B]...
   `agent.config` plus the credential resolver (source only, 2 s cap); always
   exits 0. Suggestions depend on the state (no workspace, empty, has
   requests, broken).
-- **`ls`** prints `METHOD  id  name` in path order from `workspace.open`'s
-  tree. **`completions`** is `clap_complete` over `cli::command()`.
+- **`ls`** prints `METHOD  id  name` in run order (path order, with
+  folder.toml `order` first) from `workspace.open`'s tree.
+  **`completions`** is `clap_complete` over `cli::command()`.
   **`open`** runs `$DISPATCHER_APP`, else `open -a Dispatcher --args DIR` on
   macOS, else a sibling `dispatcher-app`, detached. **`setup`** asks before
   each step and runs it through `dispatcher_cli::dispatch`: `init`,
@@ -1736,7 +1764,8 @@ dispatch browser uninstall [--browser B]...
   workspaces in the daemon never make the choice ambiguous.
 - **Targets.** A request id (`users/create-user`), a request file (any path
   to `requests/**/*.toml`) or a folder (`users`, `requests/users`, `.` for
-  the whole workspace; recursive, in path order). Paths are resolved against
+  the whole workspace; recursive, in path order, except that a folder.toml
+  `order` puts its listed children first). Paths are resolved against
   the current directory first, then the workspace root; anything else is
   tried as an id or folder. Duplicates run once. An unknown target is a
   usage error listing up to five close matches (edit distance, same last

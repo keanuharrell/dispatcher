@@ -505,6 +505,53 @@ fn cmd_f_in_the_request_editor_is_not_the_response_search(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn folder_toml_names_and_orders_the_sidebar(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let sidebar = h.app.read_with(h.cx, |app, _| app.sidebar.clone());
+    std::fs::write(
+        h.dir.path().join("requests/folder.toml"),
+        "order = [\"users\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        h.dir.path().join("requests/users/folder.toml"),
+        "name = \"People\"\norder = [\"list-users\"]\n",
+    )
+    .unwrap();
+    // What the daemon's watcher does: reload the files, then tell clients.
+    let workspaces = h
+        .host
+        .registry()
+        .services()
+        .get::<dispatcher_core::state::Workspaces>()
+        .unwrap();
+    let handle = workspaces.resolve(Some(WORKSPACE_ID)).unwrap();
+    for file in ["requests/folder.toml", "requests/users/folder.toml"] {
+        handle.write().reload_file(Path::new(file)).unwrap();
+        h.host.events().emit(Event::WorkspaceChanged {
+            workspace_id: WORKSPACE_ID.into(),
+            path: file.into(),
+        });
+    }
+    let expected = [
+        "People",
+        "List users",
+        "Create user",
+        "forms",
+        "Log in",
+        "Health",
+    ];
+    wait_until(h.cx, |cx| {
+        sidebar.read_with(cx, |s, cx| s.row_labels(cx)) == expected
+    });
+    // Folder ids keep the directory: expansion state and selection hold.
+    assert_eq!(
+        sidebar.read_with(h.cx, |s, cx| s.folder_expanded("dir:users", cx)),
+        Some(true)
+    );
+}
+
+#[gpui::test]
 fn toggle_sidebar_flips_visibility(cx: &mut TestAppContext) {
     let h = open(cx);
     h.app.update_in(h.cx, |app, window, cx| {

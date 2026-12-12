@@ -21,12 +21,14 @@ pub use error::{MethodError, RequestIdError, StoreError, WorkspaceError};
 pub use id::{FOLDER_FILE, RequestId};
 pub use interpolate::{Layer, PrepareError, Scope, ScopeError, Segment, TemplateError, prepare};
 pub use model::{
-    Body, CookieSource, Environment, FORMAT_VERSION, KeyValue, LocalConfig, Manifest, Method,
-    Request, RequestSettings, SecretSpec, SendMode,
+    Body, CookieSource, Environment, FORMAT_VERSION, Folder, KeyValue, LocalConfig, Manifest,
+    Method, Request, RequestSettings, SecretSpec, SendMode,
 };
 pub use secrets::{
     ChainSecretStore, EnvSecretStore, MemorySecretStore, Secret, SecretError, SecretKey,
     SecretStore,
 };
 pub use store::{FsStore, WorkspaceStore};
-pub use workspace::{Diagnostic, NewWorkspace, Revision, Severity, TreeNode, Workspace, find_root};
+pub use workspace::{
+    Diagnostic, NewWorkspace, Revision, Severity, TreeNode, Workspace, find_root, run_order,
+};

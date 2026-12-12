@@ -52,7 +52,15 @@ async fn run_async(global: &GlobalArgs, args: &LsArgs) -> anyhow::Result<Code> {
 
     let mut entries = Vec::new();
     collect(&ws.tree, &mut entries);
-    entries.sort_by(|a, b| a.id.segments().cmp(b.id.segments()));
+    // The order `dispatch run` uses: path order, except where a folder.toml
+    // orders a folder's children.
+    let rank: std::collections::HashMap<&dispatcher_core::RequestId, usize> =
+        dispatcher_core::run_order(&ws.tree, &ws.order)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, _))| (id, i))
+            .collect();
+    entries.sort_by_key(|e| rank.get(&e.id).copied().unwrap_or(usize::MAX));
     if let Some(folder) = &args.folder {
         let folder = normalize(folder);
         if !folder.is_empty() && folder != "." {

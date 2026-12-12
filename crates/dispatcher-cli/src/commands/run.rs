@@ -72,7 +72,8 @@ pub struct RunArgs {
     ///
     /// Request ids (`users/create-user`), request files
     /// (`requests/users/create-user.toml`) or folders (`users`,
-    /// `requests/users`; every request inside, recursively, in path order).
+    /// `requests/users`; every request inside, recursively, in path order,
+    /// or the order a folder.toml gives its children).
     /// Paths are resolved against the current directory, then the workspace.
     #[arg(required = true, value_name = "TARGET")]
     pub targets: Vec<String>,
@@ -261,7 +262,7 @@ async fn run_once(
         .into());
     }
 
-    let index = Index::new(&ws.tree);
+    let index = Index::new(&ws.tree, &ws.order);
     let plan = resolve_targets(&args.targets, cwd, &root, &index)?;
     let widths = (
         plan.iter()
@@ -497,7 +498,8 @@ fn report_diagnostics(ws: &OpenWorkspaceOutput) {
 // ---------------------------------------------------------------------------
 // Targets
 
-/// The workspace's requests in path order, and its folders.
+/// The workspace's requests in run order (path order, except where a
+/// folder.toml orders a folder's children), and its folders.
 #[derive(Debug)]
 struct Index {
     requests: Vec<(RequestId, Method)>,
@@ -505,29 +507,25 @@ struct Index {
 }
 
 impl Index {
-    fn new(tree: &[TreeNode]) -> Self {
-        fn walk(nodes: &[TreeNode], index: &mut Index) {
+    /// `root_order` is `workspace.open`'s top-level folder.toml `order`.
+    fn new(tree: &[TreeNode], root_order: &[String]) -> Self {
+        fn folders(nodes: &[TreeNode], out: &mut BTreeSet<String>) {
             for node in nodes {
-                match node {
-                    TreeNode::Folder { path, children, .. } => {
-                        index.folders.insert(path.clone());
-                        walk(children, index);
-                    }
-                    TreeNode::Request { id, method, .. } => {
-                        index.requests.push((id.clone(), method.clone()));
-                    }
+                if let TreeNode::Folder { path, children, .. } = node {
+                    out.insert(path.clone());
+                    folders(children, out);
                 }
             }
         }
         let mut index = Self {
-            requests: Vec::new(),
+            // Path order, except where a folder.toml orders its children.
+            requests: dispatcher_core::run_order(tree, root_order)
+                .into_iter()
+                .map(|(id, method)| (id.clone(), method.clone()))
+                .collect(),
             folders: BTreeSet::new(),
         };
-        walk(tree, &mut index);
-        // File order: by path, segment by segment.
-        index
-            .requests
-            .sort_by(|(a, _), (b, _)| a.segments().cmp(b.segments()));
+        folders(tree, &mut index.folders);
         index
     }
 
@@ -535,7 +533,7 @@ impl Index {
         self.requests.iter().position(|(r, _)| r.as_str() == id)
     }
 
-    /// Every request under `folder` (`""` for all), in path order.
+    /// Every request under `folder` (`""` for all), in run order.
     fn under(&self, folder: &str) -> Vec<usize> {
         let prefix = format!("{folder}/");
         (0..self.requests.len())
@@ -1107,7 +1105,7 @@ mod tests {
                 method: Method::new("GET").unwrap_or_else(|e| panic!("{e}")),
             })
             .collect();
-        let mut index = Index::new(&tree);
+        let mut index = Index::new(&tree, &[]);
         index.folders.insert("users".to_owned());
         index
     }

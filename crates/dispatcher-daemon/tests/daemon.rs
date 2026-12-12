@@ -227,6 +227,46 @@ async fn environment_edit_emits_workspace_changed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn folder_toml_edit_emits_workspace_changed() {
+    let daemon = Daemon::start().await;
+    let ws = workspace_copy();
+    let (client, mut events) = daemon.client().await;
+    open(&client, ws.path()).await;
+    let mut seen = Vec::new();
+    // Make sure the watch is live first.
+    edit_until_reported(&mut events, ws.path(), "health", &mut seen).await;
+    let file = ws.path().join("requests/users/folder.toml");
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    let mut name = String::new();
+    for attempt in 0.. {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no WorkspaceChanged"
+        );
+        name = format!("People {attempt}");
+        fs::write(&file, format!("name = \"{name}\"\n")).unwrap();
+        let hit = wait_for(&mut events, Duration::from_millis(1500), &mut seen, |e| {
+            matches!(e, Event::WorkspaceChanged { path, .. } if path == "requests/users/folder.toml")
+        })
+        .await;
+        if hit {
+            break;
+        }
+    }
+    // The daemon's tree shows the folder's display name.
+    let out = client
+        .invoke("workspace.open", json!({ "path": ws.path() }))
+        .await
+        .unwrap();
+    let tree = out["tree"].as_array().unwrap();
+    assert!(
+        tree.iter()
+            .any(|n| n["path"] == "users" && n["name"] == name.as_str()),
+        "{tree:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn own_writes_are_not_reported_twice() {
     let daemon = Daemon::start().await;
     let ws = workspace_copy();

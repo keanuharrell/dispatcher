@@ -9428,7 +9428,7 @@
               "description": "A folder under `requests/`.",
               "properties": {
                 "children": {
-                  "description": "Folders first, then requests, each sorted by name.",
+                  "description": "The children listed in `order` first, in that order; then folders,\nthen requests, each sorted by name.",
                   "items": {
                     "$ref": "#/$defs/TreeNode"
                   },
@@ -9439,8 +9439,15 @@
                   "type": "string"
                 },
                 "name": {
-                  "description": "Display name (the directory name).",
+                  "description": "Display name: `name` from its folder.toml, else the directory name.",
                   "type": "string"
+                },
+                "order": {
+                  "description": "The `order` from its folder.toml (child slugs), as written.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "path": {
                   "description": "Path relative to `requests/`, such as `users`.",
@@ -9504,8 +9511,15 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "Output of `workspace.open`.",
       "properties": {
+        "order": {
+          "description": "The top-level `order` from requests/folder.toml (child slugs), which\nthe tree's roots follow.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "tree": {
-          "description": "The request tree: folders first, then requests, each sorted by name.",
+          "description": "The request tree. In each folder, the children its folder.toml\n`order` lists come first, in that order; then folders, then\nrequests, each sorted by name. Folders show their folder.toml `name`.",
           "items": {
             "description": "A node of the request tree shown in the sidebar.",
             "oneOf": [
@@ -9513,7 +9527,7 @@
                 "description": "A folder under `requests/`.",
                 "properties": {
                   "children": {
-                    "description": "Folders first, then requests, each sorted by name.",
+                    "description": "The children listed in `order` first, in that order; then folders,\nthen requests, each sorted by name.",
                     "items": {
                       "$ref": "#/$defs/TreeNode"
                     },
@@ -9524,8 +9538,15 @@
                     "type": "string"
                   },
                   "name": {
-                    "description": "Display name (the directory name).",
+                    "description": "Display name: `name` from its folder.toml, else the directory name.",
                     "type": "string"
+                  },
+                  "order": {
+                    "description": "The `order` from its folder.toml (child slugs), as written.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   },
                   "path": {
                     "description": "Path relative to `requests/`, such as `users`.",
@@ -9820,7 +9841,7 @@
               "description": "A folder under `requests/`.",
               "properties": {
                 "children": {
-                  "description": "Folders first, then requests, each sorted by name.",
+                  "description": "The children listed in `order` first, in that order; then folders,\nthen requests, each sorted by name.",
                   "items": {
                     "$ref": "#/$defs/TreeNode"
                   },
@@ -9831,8 +9852,15 @@
                   "type": "string"
                 },
                 "name": {
-                  "description": "Display name (the directory name).",
+                  "description": "Display name: `name` from its folder.toml, else the directory name.",
                   "type": "string"
+                },
+                "order": {
+                  "description": "The `order` from its folder.toml (child slugs), as written.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "path": {
                   "description": "Path relative to `requests/`, such as `users`.",
@@ -9896,8 +9924,15 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "description": "Output of `workspace.open`.",
       "properties": {
+        "order": {
+          "description": "The top-level `order` from requests/folder.toml (child slugs), which\nthe tree's roots follow.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "tree": {
-          "description": "The request tree: folders first, then requests, each sorted by name.",
+          "description": "The request tree. In each folder, the children its folder.toml\n`order` lists come first, in that order; then folders, then\nrequests, each sorted by name. Folders show their folder.toml `name`.",
           "items": {
             "description": "A node of the request tree shown in the sidebar.",
             "oneOf": [
@@ -9905,7 +9940,7 @@
                 "description": "A folder under `requests/`.",
                 "properties": {
                   "children": {
-                    "description": "Folders first, then requests, each sorted by name.",
+                    "description": "The children listed in `order` first, in that order; then folders,\nthen requests, each sorted by name.",
                     "items": {
                       "$ref": "#/$defs/TreeNode"
                     },
@@ -9916,8 +9951,15 @@
                     "type": "string"
                   },
                   "name": {
-                    "description": "Display name (the directory name).",
+                    "description": "Display name: `name` from its folder.toml, else the directory name.",
                     "type": "string"
+                  },
+                  "order": {
+                    "description": "The `order` from its folder.toml (child slugs), as written.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   },
                   "path": {
                     "description": "Path relative to `requests/`, such as `users`.",

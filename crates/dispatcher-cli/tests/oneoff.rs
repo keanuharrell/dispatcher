@@ -566,6 +566,41 @@ fn save_creates_a_request_that_run_sends_again() {
 // ls
 
 #[test]
+fn ls_follows_folder_toml_order() {
+    let env = Env::new();
+    std::fs::write(
+        env.ws().join("requests/folder.toml"),
+        "order = [\"users\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        env.ws().join("requests/users/folder.toml"),
+        "name = \"People\"\norder = [\"list-users\"]\n",
+    )
+    .unwrap();
+    let doc = json_out(
+        &env.dispatch_in(&env.ws(), &["ls", "--json"])
+            .assert()
+            .success(),
+    );
+    let ids: Vec<&str> = doc["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "users/list-users",
+            "users/create-user",
+            "forms/login",
+            "health"
+        ]
+    );
+}
+
+#[test]
 fn ls_lists_requests_in_tree_order() {
     let env = Env::new();
     let out = env.dispatch_in(&env.ws(), &["ls"]).assert().success();

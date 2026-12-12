@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use dispatcher_core::toml_merge::render;
 use dispatcher_core::{
-    Body, Environment, FsStore, KeyValue, LocalConfig, Manifest, Method, Request, RequestId,
-    Revision, TreeNode, Workspace, WorkspaceError, find_root,
+    Body, Environment, Folder, FsStore, KeyValue, LocalConfig, Manifest, Method, Request,
+    RequestId, Revision, Severity, TreeNode, Workspace, WorkspaceError, find_root, run_order,
 };
 
 fn fixture() -> PathBuf {
@@ -123,11 +123,13 @@ fn tree_shape() {
             TreeNode::Folder {
                 name: "forms".into(),
                 path: "forms".into(),
+                order: Vec::new(),
                 children: vec![request("forms/login", "Log in", Method::post())],
             },
             TreeNode::Folder {
                 name: "users".into(),
                 path: "users".into(),
+                order: Vec::new(),
                 children: vec![
                     request("users/create-user", "Create user", Method::post()),
                     request("users/list-users", "List users", Method::get()),
@@ -169,6 +171,172 @@ fn tree_sorts_case_insensitively_and_nests() {
             "Zeta"
         ]
     );
+}
+
+/// Display names and slugs of a tree level, folders as `dir:<name>`.
+fn level(nodes: &[TreeNode]) -> Vec<String> {
+    nodes
+        .iter()
+        .map(|n| match n {
+            TreeNode::Folder { name, .. } => format!("dir:{name}"),
+            TreeNode::Request { id, .. } => id.to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn folder_toml_names_and_orders_the_tree() {
+    let (dir, mut ws) = scratch();
+    ws.save_request(
+        &id("users/admin/ban"),
+        &Request::new("Ban", Method::post(), "/"),
+        None,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("requests/folder.toml"),
+        "order = [\"users\", \"nope\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("requests/users/folder.toml"),
+        "# People first\nname = \"People\"\norder = [\"list-users\", \"admin\"]\ncolor = \"blue\"\n",
+    )
+    .unwrap();
+    let ws = Workspace::load(Arc::new(FsStore::new(dir.path()))).unwrap();
+
+    let tree = ws.tree();
+    // Listed first, in order (unknown slugs ignored); the rest as before.
+    assert_eq!(level(&tree), ["dir:People", "dir:forms", "health"]);
+    let TreeNode::Folder {
+        path,
+        order,
+        children,
+        ..
+    } = &tree[0]
+    else {
+        panic!("expected the users folder");
+    };
+    assert_eq!(path, "users", "the path keeps the directory name");
+    assert_eq!(order, &["list-users", "admin"]);
+    assert_eq!(
+        level(children),
+        ["users/list-users", "dir:admin", "users/create-user"]
+    );
+    assert_eq!(ws.root_order(), ["users", "nope"]);
+
+    // Runs follow the same order: listed first, then path order.
+    let ids: Vec<String> = run_order(&tree, ws.root_order())
+        .into_iter()
+        .map(|(id, _)| id.to_string())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "users/list-users",
+            "users/admin/ban",
+            "users/create-user",
+            "forms/login",
+            "health"
+        ]
+    );
+
+    // Unknown keys are kept and reported, like other files.
+    let warnings: Vec<_> = ws
+        .diagnostics()
+        .iter()
+        .filter(|d| d.severity == Severity::Warning)
+        .map(|d| (d.path.to_str().unwrap().to_owned(), d.message.clone()))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].0, "requests/users/folder.toml");
+    assert!(warnings[0].1.contains("color"), "{warnings:?}");
+}
+
+#[test]
+fn run_order_without_folder_toml_is_path_order() {
+    let ws = Workspace::load(Arc::new(FsStore::new(fixture()))).unwrap();
+    let ids: Vec<String> = run_order(&ws.tree(), ws.root_order())
+        .into_iter()
+        .map(|(id, _)| id.to_string())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "forms/login",
+            "health",
+            "users/create-user",
+            "users/list-users"
+        ]
+    );
+}
+
+#[test]
+fn folder_toml_reloads() {
+    let (dir, mut ws) = scratch();
+    let file = dir.path().join("requests/users/folder.toml");
+    let rel = Path::new("requests/users/folder.toml");
+    fs::write(&file, "name = \"People\"\n").unwrap();
+    ws.reload_file(rel).unwrap();
+    assert_eq!(level(&ws.tree())[1], "dir:People");
+
+    fs::write(&file, "name = [\n").unwrap();
+    ws.reload_file(rel).unwrap();
+    assert_eq!(
+        level(&ws.tree())[1],
+        "dir:users",
+        "broken: back to defaults"
+    );
+    assert!(ws.diagnostics().iter().any(|d| d.path == rel));
+
+    fs::remove_file(&file).unwrap();
+    ws.reload_file(rel).unwrap();
+    assert!(ws.folder("users").is_none());
+    assert!(ws.diagnostics().iter().all(|d| d.path != rel));
+}
+
+#[test]
+fn save_folder_keeps_comments_and_unknown_keys() {
+    let (dir, mut ws) = scratch();
+    let rel = "requests/users/folder.toml";
+    let original =
+        "# Shown first\nname = \"People\" # display\norder = [\"list-users\"]\ncolor = \"blue\"\n";
+    fs::write(dir.path().join(rel), original).unwrap();
+    assert_round_trips::<Folder>(&dir.path().join(rel));
+
+    let folder = Folder {
+        name: Some("People".into()),
+        order: vec!["create-user".into(), "list-users".into()],
+    };
+    ws.save_folder("users", &folder).unwrap();
+    let text = read(dir.path(), rel);
+    assert!(
+        text.starts_with("# Shown first\nname = \"People\" # display\n"),
+        "{text}"
+    );
+    let saved: Folder = toml::from_str(&text).unwrap();
+    assert_eq!(saved, folder, "{text}");
+    assert!(
+        text.contains(r#"color = "blue""#),
+        "unknown keys survive: {text}"
+    );
+    assert_eq!(ws.folder("users"), Some(&folder));
+
+    // The top level, created from nothing.
+    ws.save_folder(
+        "",
+        &Folder {
+            name: None,
+            order: vec!["users".into()],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        read(dir.path(), "requests/folder.toml"),
+        "order = [\"users\"]\n"
+    );
+    assert_eq!(ws.root_order(), ["users"]);
+    assert!(ws.save_folder("../x", &Folder::default()).is_err());
 }
 
 #[test]
@@ -248,7 +416,8 @@ fn broken_files_become_diagnostics() {
         "[vars]\nx = 1\n",
     )
     .unwrap();
-    // Ignored, not diagnosed: folder metadata, non-TOML files, local state.
+    // A broken folder.toml is a diagnostic too; the folder keeps its
+    // defaults. Non-TOML files are ignored.
     fs::write(dir.path().join("requests/users/folder.toml"), "name = 1\n").unwrap();
     fs::write(dir.path().join("requests/README.md"), "hi").unwrap();
 
@@ -265,14 +434,16 @@ fn broken_files_become_diagnostics() {
             "environments/staging.toml",
             "requests/bad name.toml",
             "requests/users/broken.toml",
+            "requests/users/folder.toml",
             "requests/wrong-type.toml",
         ]
     );
+    assert!(ws.folder("users").is_none());
     assert_eq!((diags[0].line, diags[0].column), (Some(2), Some(5)));
     assert_eq!(diags[2].line, Some(3));
-    assert_eq!((diags[3].line, diags[3].column), (Some(3), Some(7)));
+    assert_eq!((diags[4].line, diags[4].column), (Some(3), Some(7)));
     assert!(
-        diags[3]
+        diags[4]
             .to_string()
             .starts_with("requests/wrong-type.toml:3:7: ")
     );

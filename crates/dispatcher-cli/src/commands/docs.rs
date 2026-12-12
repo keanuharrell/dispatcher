@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use clap::{Args, CommandFactory, Subcommand};
 use dispatcher_core::action::input_schema_for;
-use dispatcher_core::model::{Environment, LocalConfig, Manifest, Request};
+use dispatcher_core::model::{Environment, Folder, LocalConfig, Manifest, Request};
 use dispatcher_host::Host;
 use serde_json::{Map, Value, json};
 
@@ -113,6 +113,12 @@ fn schemas() -> Vec<(&'static str, Value)> {
             "environments/*.toml",
             "An environment: variables and the names of the secrets it needs.",
             input_schema_for::<Environment>(),
+        ),
+        (
+            "folder",
+            "requests/**/folder.toml",
+            "Folder metadata: the display name and the order of its children.",
+            input_schema_for::<Folder>(),
         ),
         (
             "local",

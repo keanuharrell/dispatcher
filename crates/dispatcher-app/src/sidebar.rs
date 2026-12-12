@@ -158,6 +158,16 @@ impl Sidebar {
         });
     }
 
+    /// The labels of the visible rows, top to bottom.
+    #[cfg(test)]
+    pub fn row_labels(&self, cx: &App) -> Vec<String> {
+        let tree = self.tree.read(cx);
+        (0..)
+            .map_while(|ix| tree.entry(ix))
+            .map(|entry| entry.item().label.to_string())
+            .collect()
+    }
+
     /// The id of the selected tree row.
     #[cfg(test)]
     pub fn selected_row(&self, cx: &App) -> Option<SharedString> {
@@ -212,6 +222,7 @@ fn tree_items(
                 name,
                 path,
                 children,
+                ..
             } => {
                 let id = folder_id(path);
                 let expanded = !collapsed.contains(&id);
@@ -327,6 +338,7 @@ mod tests {
         TreeNode::Folder {
             name: path.rsplit('/').next().unwrap_or(path).to_owned(),
             path: path.to_owned(),
+            order: Vec::new(),
             children,
         }
     }

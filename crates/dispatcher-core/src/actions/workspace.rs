@@ -108,8 +108,14 @@ fn sorted_names<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OpenWorkspaceOutput {
     pub workspace: WorkspaceSummary,
-    /// The request tree: folders first, then requests, each sorted by name.
+    /// The request tree. In each folder, the children its folder.toml
+    /// `order` lists come first, in that order; then folders, then
+    /// requests, each sorted by name. Folders show their folder.toml `name`.
     pub tree: Vec<TreeNode>,
+    /// The top-level `order` from requests/folder.toml (child slugs), which
+    /// the tree's roots follow.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
 }
 
 /// `workspace.open`: open (or re-attach to) a workspace.
@@ -140,6 +146,7 @@ The tree lists every request id (e.g. \"users/create-user\"); read one with requ
                 OpenWorkspaceOutput {
                     workspace: WorkspaceSummary::of(&handle, &ws),
                     tree: ws.tree(),
+                    order: ws.root_order().to_vec(),
                 }
             };
             if opened {
@@ -238,6 +245,7 @@ Returns the same summary and tree as workspace.open; add requests with request.c
                 OpenWorkspaceOutput {
                     workspace: WorkspaceSummary::of(&handle, &ws),
                     tree: ws.tree(),
+                    order: ws.root_order().to_vec(),
                 }
             };
             if opened {
