@@ -71,6 +71,7 @@ export default defineConfig({
           items: [
             'guides/workspaces',
             'guides/environments-and-secrets',
+            'guides/work',
             'guides/cli-and-daemon',
             'guides/use-with-your-agent',
             'guides/contributing',

@@ -254,6 +254,18 @@ in-process ("embedded"); the CLI never starts a daemon unless you pass
 `--daemon`, and in CI (`$CI` set) it always runs embedded. See
 [ARCHITECTURE.md §2b](ARCHITECTURE.md#2b-process-model-one-daemon-many-clients).
 
+## Use at work
+
+Corporate proxies, TLS inspection with a company root CA, client
+certificates (mTLS) and VPN-only hosts are supported. Dispatcher follows
+`HTTPS_PROXY`/`NO_PROXY` and the macOS proxy settings, and trusts roots
+installed in the system keychain; an environment can also set its own
+`proxy`, `ca_file` and client certificate in a `[network]` table. When a
+request doesn't connect, `dispatch doctor URL` checks the proxy, DNS, TCP,
+TLS (with the server's certificate chain) and HTTP one step at a time and
+says what to fix. See
+[Using Dispatcher at work](https://dispatche.rs/guides/work/).
+
 ## Use in CI
 
 In CI there is no keychain, so secrets come from `DISPATCHER_SECRET_<NAME>`
