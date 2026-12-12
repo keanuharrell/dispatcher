@@ -62,6 +62,10 @@ impl Sandbox {
     fn command(&self, build: &str, version: Option<&str>) -> std::process::Command {
         use assert_cmd::cargo::CommandCargoExt;
         let mut cmd = std::process::Command::cargo_bin("dispatch").unwrap();
+        // Run as the user, whatever harness runs the tests.
+        for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+            cmd.env_remove(var);
+        }
         cmd.current_dir(self.dir.path())
             .env_remove("DISPATCHER_SOCKET")
             .env_remove("RUST_LOG")

@@ -26,6 +26,10 @@ impl Sandbox {
 
     fn dispatch(&self, args: &[&str]) -> Command {
         let mut cmd = Command::cargo_bin("dispatch").unwrap();
+        // Run as the user, whatever harness runs the tests.
+        for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+            cmd.env_remove(var);
+        }
         cmd.env_remove("DISPATCHER_SOCKET")
             // Never the user's mcp.toml: a spawned daemon would start its servers.
             .env("DISPATCHER_MCP_CONFIG", self.dir.path().join("mcp.toml"))
@@ -322,6 +326,12 @@ fn run_watch_reruns_on_change_and_exits_with_the_last_code() {
     });
 
     let mut cmd = std::process::Command::cargo_bin("dispatch").unwrap();
+
+    // Run as the user, whatever harness runs the tests.
+
+    for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+        cmd.env_remove(var);
+    }
     cmd.env_remove("DISPATCHER_SOCKET")
         .env_remove("RUST_LOG")
         .env("DISPATCHER_MCP_CONFIG", sb.dir.path().join("mcp.toml"))

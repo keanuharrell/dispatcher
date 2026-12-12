@@ -189,6 +189,13 @@ pub enum ClientKind {
     Mcp,
     /// An agent session.
     Agent,
+    /// The `dispatch` CLI run by a coding agent's shell tool (detected by
+    /// the CLI, ARCHITECTURE.md §8b): [`ClientInfo::name`] is the harness
+    /// (`claude-code`, `codex`, ...), and the connection runs as
+    /// [`Caller::AgentCli`], through the approval rules like an MCP client.
+    /// Daemons from before it refuse the handshake (an unknown kind), so an
+    /// agent's CLI call never silently runs as the user's.
+    AgentCli,
     /// Anything else. Treated as an external, untrusted client.
     Other,
 }
@@ -241,6 +248,7 @@ impl ClientInfo {
             ClientKind::Cli => Caller::Cli { client: name },
             ClientKind::Mcp => Caller::Mcp { client: name },
             ClientKind::Agent => Caller::Agent { session: name },
+            ClientKind::AgentCli => Caller::AgentCli { harness: name },
             ClientKind::Other => Caller::Mcp {
                 client: format!("other:{name}"),
             },
@@ -417,6 +425,16 @@ mod tests {
             Caller::Mcp {
                 client: "other:c".into()
             }
+        );
+        assert_eq!(
+            caller(ClientKind::AgentCli),
+            Caller::AgentCli {
+                harness: "c".into()
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(ClientKind::AgentCli).unwrap(),
+            json!("agent_cli")
         );
     }
 

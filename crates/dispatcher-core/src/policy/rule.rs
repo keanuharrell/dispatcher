@@ -124,9 +124,13 @@ pub struct PolicyRule {
     /// Why the rule exists; shown in approval prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// `agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent
-    /// or MCP client, the default). Names are labels the client declares
-    /// (an MCP client picks its own name), not authentication.
+    /// `any-agent` (or `*`, the default: every caller the rules see),
+    /// `agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or
+    /// `agent-cli:<harness>` (a coding agent running `dispatch`, e.g.
+    /// `agent-cli:claude-code`). Kinds and names are labels the client
+    /// declares (an MCP client picks its own name; an agent with a shell
+    /// can be any kind), not authentication: rules meant to hold for
+    /// agents should use `any-agent`.
     #[serde(default = "star", skip_serializing_if = "is_star")]
     pub caller: String,
     /// An action id, or a prefix ending in `*` such as `request.*`; `*`
@@ -211,7 +215,10 @@ impl PolicyRule {
 /// Why a rule is invalid.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RuleError {
-    #[error("invalid caller {0:?}: expected agent, agent:<session>, mcp, mcp:<client> or *")]
+    #[error(
+        "invalid caller {0:?}: expected any-agent, agent, agent:<session>, mcp, mcp:<client>, \
+         agent-cli, agent-cli:<harness> or *"
+    )]
     Caller(String),
     #[error("the action pattern is empty")]
     EmptyAction,
@@ -234,7 +241,7 @@ pub enum RuleError {
 #[serde(rename_all = "snake_case")]
 pub enum RuleSource {
     /// Built in and checked first; no file can change it (`approval.*`,
-    /// `secret.*`, `policy.add` / `policy.remove` are denied to agents).
+    /// `secret.*` writes, `policy.add` / `policy.remove` are denied to agents).
     Fixed,
     /// The workspace's policy file; can only make a decision stricter.
     Workspace,
@@ -538,10 +545,21 @@ pub(crate) fn wildcard_matches(pattern: &str, text: &str) -> bool {
     true
 }
 
+/// The caller kind of agent-driven CLI calls in rules and texts
+/// (`agent-cli:claude-code`).
+pub const AGENT_CLI: &str = "agent-cli";
+
+/// Every caller the rules see: the built-in agent, MCP clients and
+/// agent-driven CLI calls. The same as `*`, spelled out: an agent with a
+/// shell can be any of them (`dispatch mcp` over stdio makes it
+/// `mcp:<any name>`), so rules that must hold for agents use this rather
+/// than one kind or name.
+pub const ANY_AGENT: &str = "any-agent";
+
 pub(crate) fn valid_caller_pattern(pattern: &str) -> bool {
     match pattern.split_once(':') {
-        None => matches!(pattern, "*" | "agent" | "mcp"),
-        Some((kind, name)) => matches!(kind, "agent" | "mcp") && !name.is_empty(),
+        None => matches!(pattern, "*" | ANY_AGENT | "agent" | "mcp" | AGENT_CLI),
+        Some((kind, name)) => matches!(kind, "agent" | "mcp" | AGENT_CLI) && !name.is_empty(),
     }
 }
 
@@ -551,21 +569,24 @@ pub(crate) fn caller_matches(pattern: &str, caller: &Caller) -> bool {
     let (kind, name) = match caller {
         Caller::Agent { session } => ("agent", session),
         Caller::Mcp { client } => ("mcp", client),
+        Caller::AgentCli { harness } => (AGENT_CLI, harness),
         Caller::Ui { .. } | Caller::Cli { .. } => return false,
     };
     match pattern.split_once(':') {
-        None => pattern == "*" || pattern == kind,
+        None => pattern == "*" || pattern == ANY_AGENT || pattern == kind,
         Some((k, n)) => k == kind && n == name,
     }
 }
 
-/// `mcp:claude-code`, `agent:s1`, `ui:window`, `cli:dispatch`.
+/// `mcp:claude-code`, `agent:s1`, `ui:window`, `cli:dispatch`,
+/// `agent-cli:codex`.
 pub fn caller_text(caller: &Caller) -> String {
     match caller {
         Caller::Agent { session } => format!("agent:{session}"),
         Caller::Mcp { client } => format!("mcp:{client}"),
         Caller::Ui { client } => format!("ui:{client}"),
         Caller::Cli { client } => format!("cli:{client}"),
+        Caller::AgentCli { harness } => format!("{AGENT_CLI}:{harness}"),
     }
 }
 
@@ -579,12 +600,58 @@ pub fn caller_label(caller: &Caller) -> String {
         Caller::Mcp { client } => format!("MCP client {:?}", clean(client)),
         Caller::Ui { client } => format!("Dispatcher window {:?}", clean(client)),
         Caller::Cli { client } => format!("CLI {:?}", clean(client)),
+        Caller::AgentCli { harness } => format!("{} (via the CLI)", harness_name(harness)),
+    }
+}
+
+/// A harness id as people call it: `claude-code` is `Claude Code`. Ids
+/// we don't know are shown escaped and cut, in quotes.
+pub fn harness_name(harness: &str) -> String {
+    match harness {
+        "claude-code" => "Claude Code".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "grok" => "Grok Build".to_owned(),
+        "cursor" => "Cursor".to_owned(),
+        "gemini-cli" => "Gemini CLI".to_owned(),
+        "copilot" => "GitHub Copilot".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "amp" => "Amp".to_owned(),
+        "goose" => "Goose".to_owned(),
+        "agent" => "A coding agent".to_owned(),
+        other => format!("Agent {:?}", super::target::sanitize(other, 40)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn any_agent_matches_every_agent_kind_but_never_the_user() {
+        let callers = [
+            Caller::Agent {
+                session: "s".into(),
+            },
+            Caller::Mcp {
+                client: "claude-code".into(),
+            },
+            Caller::AgentCli {
+                harness: "claude-code".into(),
+            },
+        ];
+        assert!(valid_caller_pattern("any-agent"));
+        assert!(!valid_caller_pattern("any-agent:x"));
+        for caller in &callers {
+            assert!(caller_matches("any-agent", caller), "{caller:?}");
+        }
+        assert!(caller_matches("agent-cli", &callers[2]));
+        assert!(!caller_matches("agent-cli", &callers[1]));
+        assert!(!caller_matches("mcp:claude-code", &callers[2]));
+        assert!(!caller_matches(
+            "any-agent",
+            &Caller::Cli { client: "c".into() }
+        ));
+    }
 
     #[test]
     fn wildcards() {

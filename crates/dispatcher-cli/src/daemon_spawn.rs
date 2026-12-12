@@ -54,9 +54,18 @@ pub struct SpawnedDaemon {
     pub exited: Arc<OnceLock<ExitStatus>>,
 }
 
-/// The identity the CLI uses in `initialize`.
+/// The identity the CLI uses in `initialize`: `cli`, or `agent_cli` with
+/// the harness as its name when a coding agent runs this `dispatch`
+/// ([`crate::agent_caller`]), so the daemon applies the approval rules.
 pub fn cli_client_info() -> ClientInfo {
-    ClientInfo::new("dispatch-cli", ClientKind::Cli, env!("CARGO_PKG_VERSION"))
+    match crate::agent_caller::detected() {
+        Some(agent) => ClientInfo::new(
+            agent.harness.clone(),
+            ClientKind::AgentCli,
+            env!("CARGO_PKG_VERSION"),
+        ),
+        None => ClientInfo::new("dispatch-cli", ClientKind::Cli, env!("CARGO_PKG_VERSION")),
+    }
 }
 
 /// This build, as the daemon it would start sees itself.

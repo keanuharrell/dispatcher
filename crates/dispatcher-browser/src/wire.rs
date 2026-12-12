@@ -80,6 +80,12 @@ pub enum ToDaemon {
         /// `chrome-extension://<id>/`, from Chrome's argv.
         origin: String,
         native_host: NativeHostInfo,
+        /// The relay's environment looked like a coding agent's shell
+        /// (`dispatch` detected `CLAUDECODE`, `CODEX_SANDBOX`, ...): the
+        /// bridge then refuses popup actions from it. Best effort, like
+        /// the detection; relays from before it never set it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        agent_env: bool,
     },
     /// The extension introduces itself (again after every reconnect).
     Hello {

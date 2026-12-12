@@ -42,7 +42,7 @@ use crate::workspace::Revision;
 const DEFAULT_HAR_LIMIT: usize = 200;
 
 fn is_agent(caller: &Caller) -> bool {
-    matches!(caller, Caller::Agent { .. } | Caller::Mcp { .. })
+    caller.is_agent()
 }
 
 /// Refuses credential handling that only the user may ask for.
