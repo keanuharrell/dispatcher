@@ -2149,7 +2149,17 @@ deferred with the Windows named pipe.
 ### The extension (`extension/`)
 
 TypeScript, built with `tsc` only (no bundler): `pnpm build` compiles
-`src/` to `dist/` as ES modules and copies `static/` (manifest, popup).
+`src/` to `dist/` as ES modules and copies `static/` (manifest, popup,
+icons). `pnpm build:store` builds the Chrome Web Store package the same
+way into `dist-store/`, drops the manifest's `key` (the store assigns its
+own id and refuses a key it didn't issue; the dev build keeps it for a
+stable unpacked id) and writes `dispatcher-extension-<version>.zip`
+(`scripts/store.ts`: a small deterministic zip writer, sorted entries,
+fixed timestamps; source maps and `.ts` files are refused). `--version`
+sets the manifest version from a release tag: Chrome versions are
+numeric, so `0.2.0-rc.1` becomes `version` `0.2.0` with `version_name`
+`0.2.0-rc.1`. The listing text, permission justifications, icons and promo
+tile live in `extension/store/` (`render.sh` renders the PNGs).
 `pnpm typecheck` is `tsc --noEmit`; `pnpm test` runs `node:test` on the
 `.ts` files directly (Node's type stripping, hence `erasableSyntaxOnly`
 and `.ts` import specifiers that `rewriteRelativeImportExtensions` turns
