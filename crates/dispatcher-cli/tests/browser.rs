@@ -34,6 +34,10 @@ fn env(cmd: &mut std::process::Command, dir: &Path) {
 
 fn dispatch(dir: &Path, args: &[&str]) -> Command {
     let mut std_cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("dispatch"));
+    // Run as the user, whatever harness runs the tests.
+    for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+        std_cmd.env_remove(var);
+    }
     env(&mut std_cmd, dir);
     std_cmd
         .arg("--no-daemon")
@@ -200,6 +204,10 @@ fn status_and_capture_without_a_daemon_explain_what_to_do() {
 fn native_host_speaks_native_messaging_and_waits_for_the_daemon() {
     let dir = tempfile::tempdir().unwrap();
     let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("dispatch"));
+    // Run as the user, whatever harness runs the tests.
+    for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+        cmd.env_remove(var);
+    }
     env(&mut cmd, dir.path());
     let mut child = cmd
         .arg("--socket")

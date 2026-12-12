@@ -263,7 +263,9 @@ impl BrowserPolicy {
     ) -> Decision {
         let who = match caller {
             Caller::Ui { .. } | Caller::Cli { .. } => return inner,
-            Caller::Agent { .. } | Caller::Mcp { .. } => caller_label(caller),
+            Caller::Agent { .. } | Caller::Mcp { .. } | Caller::AgentCli { .. } => {
+                caller_label(caller)
+            }
         };
         let id = spec.id.as_str();
         if USER_ONLY_ACTIONS.contains(&id) {

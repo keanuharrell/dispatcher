@@ -93,6 +93,23 @@
                       "client"
                     ],
                     "type": "object"
+                  },
+                  {
+                    "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "agent_cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "harness"
+                    ],
+                    "type": "object"
                   }
                 ]
               },
@@ -168,6 +185,23 @@
                     "required": [
                       "kind",
                       "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "agent_cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "harness"
                     ],
                     "type": "object"
                   }
@@ -304,6 +338,23 @@
                     "required": [
                       "kind",
                       "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "agent_cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "harness"
                     ],
                     "type": "object"
                   }
@@ -576,6 +627,23 @@
                 "client"
               ],
               "type": "object"
+            },
+            {
+              "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+              "properties": {
+                "harness": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "agent_cli",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "harness"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -713,6 +781,23 @@
                     "client"
                   ],
                   "type": "object"
+                },
+                {
+                  "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                  "properties": {
+                    "harness": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "agent_cli",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "harness"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -788,6 +873,23 @@
                   "required": [
                     "kind",
                     "client"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                  "properties": {
+                    "harness": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "agent_cli",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "harness"
                   ],
                   "type": "object"
                 }
@@ -3357,6 +3459,10 @@
           "items": {
             "description": "One connected extension (a browser profile).",
             "properties": {
+              "agent_relay": {
+                "description": "Its native host ran in what looked like a coding agent's shell\n(`native_hello`'s `agent_env`): popup actions through it are\nrefused.",
+                "type": "boolean"
+              },
               "connected_ms": {
                 "description": "When it connected, in Unix milliseconds.",
                 "format": "uint64",
@@ -3450,7 +3556,7 @@
       "title": "ClearCapturesOutput",
       "type": "object"
     },
-    "side_effect": "write",
+    "side_effect": "read",
     "title": "Clear Captured Values"
   },
   {
@@ -4924,7 +5030,7 @@
               "type": "boolean"
             },
             "caller": {
-              "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+              "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
               "type": "string"
             },
             "decision": {
@@ -5076,7 +5182,7 @@
                   "type": "boolean"
                 },
                 "caller": {
-                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                  "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
                   "type": "string"
                 },
                 "decision": {
@@ -5204,7 +5310,7 @@
               "oneOf": [
                 {
                   "const": "fixed",
-                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*` writes, `policy.add` / `policy.remove` are denied to agents).",
                   "type": "string"
                 },
                 {
@@ -5304,7 +5410,7 @@
                   "type": "boolean"
                 },
                 "caller": {
-                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                  "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
                   "type": "string"
                 },
                 "decision": {
@@ -5432,7 +5538,7 @@
               "oneOf": [
                 {
                   "const": "fixed",
-                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*` writes, `policy.add` / `policy.remove` are denied to agents).",
                   "type": "string"
                 },
                 {
@@ -5550,7 +5656,7 @@
                     "type": "boolean"
                   },
                   "caller": {
-                    "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                    "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
                     "type": "string"
                   },
                   "decision": {
@@ -5678,7 +5784,7 @@
                 "oneOf": [
                   {
                     "const": "fixed",
-                    "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                    "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*` writes, `policy.add` / `policy.remove` are denied to agents).",
                     "type": "string"
                   },
                   {
@@ -5763,7 +5869,7 @@
           ]
         },
         "caller": {
-          "description": "`agent:<session>` or `mcp:<client>` (default `mcp:test`).",
+          "description": "`agent:<session>`, `mcp:<client>` or `agent-cli:<harness>` (default\n`mcp:test`).",
           "type": [
             "string",
             "null"
@@ -11261,7 +11367,7 @@
     "title": "Delete Secret"
   },
   {
-    "description": "List the secrets a workspace's environments declare, and for each where its value comes from (keychain, environment variable) or that none is set. Values are never returned. Only the user's own clients (app, CLI) may call this.",
+    "description": "List the secrets a workspace's environments declare, and for each where its value comes from (keychain, environment variable) or that none is set. Values are never returned.",
     "id": "secret.list",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

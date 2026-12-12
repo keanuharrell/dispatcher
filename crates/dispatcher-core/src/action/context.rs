@@ -36,6 +36,30 @@ pub enum Caller {
     Agent { session: String },
     /// An external MCP client, identified by its client name.
     Mcp { client: String },
+    /// A coding agent running `dispatch` through its shell tool, detected
+    /// by the CLI from the environment its harness sets (`CLAUDECODE`,
+    /// `CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;
+    /// ARCHITECTURE.md §8b, "Agent-driven CLI calls"). `harness` names it
+    /// (`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an
+    /// MCP client; one harness's CLI calls share session grants. Detection
+    /// is best effort: this is a label, not authentication.
+    AgentCli { harness: String },
+}
+
+impl Caller {
+    /// Whether this is one of the user's own clients (the app, or the CLI
+    /// run by the user), which the policy lets run anything. Everything
+    /// else (the built-in agent, MCP clients, agent-driven CLI calls) goes
+    /// through the rules.
+    pub fn acts_for_user(&self) -> bool {
+        matches!(self, Self::Ui { .. } | Self::Cli { .. })
+    }
+
+    /// The opposite of [`acts_for_user`](Self::acts_for_user): an agent,
+    /// an MCP client or an agent-driven CLI call.
+    pub fn is_agent(&self) -> bool {
+        !self.acts_for_user()
+    }
 }
 
 /// A type map of shared services (workspace state, transports, secret store,

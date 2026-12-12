@@ -607,7 +607,7 @@ impl Registry {
             self.policy
                 .check_with_target(&inv.caller, &entry.spec, &inv.input);
         if !matches!(decision, Decision::Deny(_))
-            && matches!(inv.caller, Caller::Agent { .. } | Caller::Mcp { .. })
+            && inv.caller.is_agent()
             && let Some(what) = entry.handler.always_ask(&inv.input)
         {
             let base = decision.prompt().map_or_else(

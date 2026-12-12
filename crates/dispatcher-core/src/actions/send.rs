@@ -583,7 +583,7 @@ fn recheck_policy(
     sending: &RequestTarget,
     root: Option<&Path>,
 ) -> Result<Option<RedirectGuard>, ActionError> {
-    if !matches!(cx.caller(), Caller::Agent { .. } | Caller::Mcp { .. }) {
+    if !cx.caller().is_agent() {
         return Ok(None);
     }
     let checked = match cx.policy_check() {

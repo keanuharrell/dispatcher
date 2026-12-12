@@ -5,9 +5,9 @@
 //! method), and decide `allow`, `ask` or `deny`. Rules are checked in a
 //! fixed order and **the first rule that matches decides**:
 //!
-//! 1. [`RuleSource::Fixed`]: `approval.*`, `secret.*`, `policy.add` and
-//!    `policy.remove` are denied to agents and MCP clients. No file can
-//!    change this.
+//! 1. [`RuleSource::Fixed`]: `approval.*`, `secret.*` writes (`secret.set`,
+//!    `secret.delete`), `policy.add` and `policy.remove` are denied to
+//!    agents and MCP clients. No file can change this.
 //! 2. [`RuleSource::User`]: the user's `policy.toml`, top to bottom.
 //! 3. [`RuleSource::Builtin`]: sends to loopback, private and `*.local` /
 //!    `*.test` hosts and in the `local`, `dev` and `test` environments are
@@ -44,8 +44,8 @@ pub use file::{
 pub use host::{HostPattern, HostPatternError, normalize_host};
 pub use known::KnownWorkspaces;
 pub use rule::{
-    CompiledRule, EffectMatch, OneOrMany, PolicyRule, RuleDecision, RuleError, RuleSource, Subject,
-    caller_label, caller_text, is_read_method,
+    AGENT_CLI, CompiledRule, EffectMatch, OneOrMany, PolicyRule, RuleDecision, RuleError,
+    RuleSource, Subject, caller_label, caller_text, harness_name, is_read_method,
 };
 pub use target::{
     RequestTarget, ResolvedSend, TargetCheck, resolve_request, resolve_send, sanitize, test_target,
@@ -101,6 +101,18 @@ fn fixed(id: &str, action: &str, note: &str) -> CompiledRule {
     CompiledRule::compile(rule, RuleSource::Fixed, 0).expect("fixed rules are valid")
 }
 
+/// A fixed deny for `secret.*` actions with `effect`.
+fn secret_writes(id: &str, effect: EffectMatch, note: &str) -> CompiledRule {
+    let mut rule = PolicyRule::new(RuleDecision::Deny);
+    rule.id = Some(id.to_owned());
+    rule.action = "secret.*".to_owned();
+    rule.effect = Some(effect);
+    rule.note = Some(note.to_owned());
+    // Invariant: the literal rules below are valid.
+    #[allow(clippy::expect_used)]
+    CompiledRule::compile(rule, RuleSource::Fixed, 0).expect("fixed rules are valid")
+}
+
 static FIXED: LazyLock<Vec<CompiledRule>> = LazyLock::new(|| {
     let policy_note = "only you can change approval rules, with `dispatch approvals rules` or in \
                        the Dispatcher app's settings";
@@ -110,10 +122,17 @@ static FIXED: LazyLock<Vec<CompiledRule>> = LazyLock::new(|| {
             "approval.*",
             "only you can answer approvals, in the Dispatcher app or with `dispatch approvals`",
         ),
-        fixed(
+        // Writes only: `secret.list` returns names and where values come
+        // from, never values, so agents may see which secrets are set.
+        secret_writes(
             "secrets",
-            "secret.*",
-            "only you can change stored secrets, in the Dispatcher app or with `dispatch agent login`",
+            EffectMatch::Write,
+            "only you can change stored secrets, in the Dispatcher app or with `dispatch secret set`",
+        ),
+        secret_writes(
+            "secrets-external",
+            EffectMatch::External,
+            "only you can change stored secrets, in the Dispatcher app or with `dispatch secret set`",
         ),
         fixed("policy-add", "policy.add", policy_note),
         fixed("policy-remove", "policy.remove", policy_note),

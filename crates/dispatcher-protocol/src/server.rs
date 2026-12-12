@@ -609,7 +609,7 @@ async fn dispatch(
             Ok(p) => match backend.subscribe().await {
                 Err(e) => Err(action(e)),
                 Ok(stream) => {
-                    let answers = matches!(caller, Caller::Ui { .. } | Caller::Cli { .. })
+                    let answers = caller.acts_for_user()
                         && p.types
                             .as_ref()
                             .is_none_or(|types| types.iter().any(|t| t == "approval_requested"));

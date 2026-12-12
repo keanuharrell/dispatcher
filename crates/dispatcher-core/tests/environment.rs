@@ -199,18 +199,36 @@ fn secret_list_shows_sources_never_values() {
 }
 
 #[test]
-fn agents_cannot_list_secrets() {
+fn agents_list_secret_names_and_sources_never_values() {
     let s = setup(false);
-    let e = s
-        .call(Invocation::new(
-            "secret.list",
-            json!({}),
-            Caller::Mcp {
-                client: "claude-code".into(),
-            },
-        ))
-        .unwrap_err();
-    assert_eq!(e.code, ErrorCode::Denied);
+    s.memory
+        .set(
+            &SecretKey::new(FIXTURE_ID, "dev", "password"),
+            &"hunter2".into(),
+        )
+        .unwrap();
+    for caller in [
+        Caller::Mcp {
+            client: "claude-code".into(),
+        },
+        Caller::AgentCli {
+            harness: "codex".into(),
+        },
+    ] {
+        let out = s
+            .call(Invocation::new(
+                "secret.list",
+                json!({ "env": "dev" }),
+                caller,
+            ))
+            .unwrap();
+        let text = out.to_string();
+        assert!(text.contains("password"), "{text}");
+        assert!(
+            !text.contains("hunter2") && !text.contains("daemon-value"),
+            "{text}"
+        );
+    }
 }
 
 #[test]

@@ -58,6 +58,10 @@ impl Sandbox {
 
     fn command(&self) -> std::process::Command {
         let mut cmd = std::process::Command::cargo_bin("dispatch").unwrap();
+        // Run as the user, whatever harness runs the tests.
+        for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+            cmd.env_remove(var);
+        }
         cmd.env_remove("DISPATCHER_SOCKET")
             // Never the user's mcp.toml: a spawned daemon would start its servers.
             .env("DISPATCHER_MCP_CONFIG", self.dir.path().join("mcp.toml"))

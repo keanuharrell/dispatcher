@@ -167,6 +167,10 @@ impl Sandbox {
 
     fn dispatch(&self, args: &[&str]) -> Command {
         let mut std = std::process::Command::cargo_bin("dispatch").unwrap();
+        // Run as the user, whatever harness runs the tests.
+        for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+            std.env_remove(var);
+        }
         self.env(&mut std);
         std.args(args);
         let mut cmd = Command::from_std(std);
@@ -401,6 +405,10 @@ fn wait_for_approval(sb: &Sandbox, agent: &mut Child) -> Value {
 fn daemon_agent_waits_for_dispatch_approvals_allow() {
     let sb = Sandbox::new(CreateThenAnswer(Mutex::new(0)));
     let mut cmd = std::process::Command::cargo_bin("dispatch").unwrap();
+    // Run as the user, whatever harness runs the tests.
+    for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+        cmd.env_remove(var);
+    }
     sb.env(&mut cmd);
     let ws = sb.ws();
     cmd.args(["agent", "--workspace"])
@@ -480,6 +488,10 @@ fn daemon_agent_waits_for_dispatch_approvals_allow() {
 fn ctrl_c_cancels_the_job_and_exits_130() {
     let sb = Sandbox::new(CreateThenAnswer(Mutex::new(0)));
     let mut cmd = std::process::Command::cargo_bin("dispatch").unwrap();
+    // Run as the user, whatever harness runs the tests.
+    for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+        cmd.env_remove(var);
+    }
     sb.env(&mut cmd);
     cmd.args(["agent", "--session", "s-cancel", "--workspace"])
         .arg(sb.ws())

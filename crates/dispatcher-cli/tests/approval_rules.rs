@@ -32,9 +32,12 @@ impl Env {
     }
 
     fn dispatch(&self, cwd: &Path, args: &[&str]) -> assert_cmd::assert::Assert {
-        Command::cargo_bin("dispatch")
-            .unwrap()
-            .current_dir(cwd)
+        let mut cmd = Command::cargo_bin("dispatch").unwrap();
+        // Run as the user, whatever harness runs the tests.
+        for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+            cmd.env_remove(var);
+        }
+        cmd.current_dir(cwd)
             .env("HOME", self.dir.path())
             .env("DISPATCHER_POLICY", self.policy())
             .env("DISPATCHER_SECRETS", "memory")
@@ -109,7 +112,7 @@ fn add_list_test_and_remove() {
         .map(|r| r["rule"].as_str().unwrap())
         .collect();
     assert_eq!(
-        &refs[4..6],
+        &refs[5..7],
         ["user:ask-prod", "user:allow-api-staging-example-com"]
     );
     let human = stdout(&env.dispatch(&cwd, &[]).success());

@@ -6,8 +6,9 @@
 //! - `echo {text}` → the text.
 //! - `add {a, b}` → structured `{sum}`.
 //! - `fail {}` → `isError: true`, "it failed on purpose".
-//! - `slow {ms, marker?}` → sleeps; if the call is cancelled first, writes
-//!   `cancelled` to the `marker` file.
+//! - `slow {ms, marker?, started?}` → writes `started` to the `started`
+//!   file once the call runs, then sleeps; if the call is cancelled first,
+//!   writes `cancelled` to the `marker` file.
 //! - `env {name}` → the value of an environment variable.
 //! - `toggle {}` → adds (or removes) the `extra` tool and sends
 //!   `notifications/tools/list_changed`.
@@ -73,7 +74,7 @@ impl TestServer {
             tool(
                 "slow",
                 "Sleeps.",
-                json!({"type": "object", "properties": {"ms": {"type": "integer"}, "marker": {"type": "string"}}, "required": ["ms"]}),
+                json!({"type": "object", "properties": {"ms": {"type": "integer"}, "marker": {"type": "string"}, "started": {"type": "string"}}, "required": ["ms"]}),
             ),
             tool(
                 "env",
@@ -98,6 +99,15 @@ impl TestServer {
             tools.push(tool("extra", "Appears after toggle.", empty()));
         }
         tools
+    }
+}
+
+/// Writes `contents` to `path` atomically (a temp file, then a rename), so
+/// a test that sees the file exist also sees its contents.
+fn write_marker(path: &str, contents: &str) {
+    let tmp = format!("{path}.tmp");
+    if std::fs::write(&tmp, contents).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
     }
 }
 
@@ -147,11 +157,16 @@ impl ServerHandler for TestServer {
                 let marker = arg(&request, "marker")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
+                // Lets a test wait until the server runs the call (and so
+                // will see a `notifications/cancelled` for it).
+                if let Some(started) = arg(&request, "started").and_then(Value::as_str) {
+                    write_marker(started, "started");
+                }
                 tokio::select! {
                     () = tokio::time::sleep(Duration::from_millis(ms)) => Ok(text("done")),
                     () = context.ct.cancelled() => {
                         if let Some(marker) = marker {
-                            let _ = std::fs::write(marker, "cancelled");
+                            write_marker(&marker, "cancelled");
                         }
                         Ok(text("cancelled"))
                     }

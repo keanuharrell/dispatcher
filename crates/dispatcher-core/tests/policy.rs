@@ -448,6 +448,7 @@ fn rules_actions_list_add_remove_and_test() {
         [
             "fixed:approvals",
             "fixed:secrets",
+            "fixed:secrets-external",
             "fixed:policy-add",
             "fixed:policy-remove",
             "user:allow-api-example-com",
@@ -1060,12 +1061,21 @@ fn a_copy_is_refused_even_when_the_original_isnt_open() {
 }
 
 #[test]
-fn secret_list_is_denied_and_a_deny_beats_the_always_ask_hook() {
+fn secret_writes_are_denied_reads_allowed_and_a_deny_beats_the_always_ask_hook() {
     let (_dir, _root, policy, reg) = setup(
         "[[rule]]\nid = \"no-env-edits\"\naction = \"environment.update\"\ndecision = \"deny\"\n",
     );
+    // `secret.list` shows names and sources only: agents may read it.
     let spec = reg.spec("secret.list").unwrap();
-    assert_eq!(decision_of(&policy.check(&mcp(), &spec, &json!({}))), 'd');
+    assert_eq!(policy.check(&mcp(), &spec, &json!({})), Decision::Allow);
+    for id in ["secret.set", "secret.delete"] {
+        let spec = reg.spec(id).unwrap();
+        assert_eq!(
+            decision_of(&policy.check(&mcp(), &spec, &json!({}))),
+            'd',
+            "{id}"
+        );
+    }
     // environment.update asks every time (its own hook), but a deny rule
     // still wins: the agent is refused, not asked.
     let err = block_on(reg.invoke(Invocation::new(
@@ -1090,4 +1100,129 @@ fn the_always_ask_hook_applies_after_an_allow() {
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::ApprovalRequired, "{err:?}");
     assert!(err.message.contains("attacker.example"), "{}", err.message);
+}
+
+fn agent_cli(harness: &str) -> Caller {
+    Caller::AgentCli {
+        harness: harness.into(),
+    }
+}
+
+#[test]
+fn agent_driven_cli_calls_get_the_same_policy_as_mcp() {
+    let (_dir, _root, policy, reg) = setup(
+        r#"
+        [[rule]]
+        id = "codex-may-write-staging"
+        caller = "agent-cli:codex"
+        env = "staging"
+        decision = "allow"
+
+        [[rule]]
+        id = "cli-agents-no-deletes"
+        caller = "agent-cli"
+        method = "DELETE"
+        decision = "deny"
+        "#,
+    );
+    let send = reg.spec("request.send").unwrap();
+    let claude = agent_cli("claude-code");
+    // Defaults: local hosts and dev reads run, anything else asks, with a
+    // prompt that names the harness.
+    assert_eq!(
+        policy.check(&claude, &send, &inline("http://localhost:3000/x")),
+        Decision::Allow
+    );
+    let d = policy.check(
+        &claude,
+        &send,
+        &json!({ "id": "create-user", "env": "prod" }),
+    );
+    let Decision::AskWith(ask) = d else {
+        panic!("{d:?}")
+    };
+    assert!(
+        ask.prompt
+            .starts_with("Claude Code (via the CLI) wants to send a request to api.example.com"),
+        "{}",
+        ask.prompt
+    );
+    // Rules match the harness by `agent-cli[:<harness>]`, not other callers.
+    let staging = json!({ "id": "create-user", "env": "staging" });
+    assert_eq!(
+        policy.check(&agent_cli("codex"), &send, &staging),
+        Decision::Allow
+    );
+    assert_eq!(decision_of(&policy.check(&claude, &send, &staging)), '?');
+    assert_eq!(decision_of(&policy.check(&mcp(), &send, &staging)), '?');
+    let delete = json!({ "request": { "method": "DELETE", "url": "http://10.0.0.1/x" } });
+    assert_eq!(decision_of(&policy.check(&claude, &send, &delete)), 'd');
+    assert_eq!(decision_of(&policy.check(&mcp(), &send, &delete)), '?');
+    // The fixed rules hold for them too.
+    for id in [
+        "approval.respond",
+        "secret.set",
+        "policy.add",
+        "policy.remove",
+    ] {
+        let spec = reg.spec(id).unwrap();
+        assert_eq!(
+            decision_of(&policy.check(&claude, &spec, &json!({}))),
+            'd',
+            "{id}"
+        );
+    }
+    // `policy.test` can explain it for them.
+    let out = block_on(reg.invoke(Invocation::new(
+        "policy.test",
+        json!({ "caller": "agent-cli:codex", "url": "{{base}}/x",
+                "workspace": "0b8f1c2e-1111-4222-8333-944455556666", "env": "staging",
+                "method": "POST" }),
+        ui(),
+    )))
+    .unwrap();
+    let out: TestPolicyOutput = serde_json::from_value(out).unwrap();
+    assert_eq!(out.rule, "user:codex-may-write-staging");
+}
+
+#[test]
+fn the_app_asks_before_opening_a_copy_of_a_known_workspace() {
+    let (dir, root) = workspace();
+    let policy = InteractivePolicy::new();
+    let reg = registry(policy.clone(), None);
+    reg.services()
+        .get::<dispatcher_core::policy::KnownWorkspaces>()
+        .unwrap()
+        .record(&fs::canonicalize(&root).unwrap(), WS_ID);
+    let clone = dir.path().join("clone");
+    fs::create_dir_all(&clone).unwrap();
+    fs::write(
+        clone.join("dispatcher.toml"),
+        format!("format = 1\nname = \"Clone\"\nid = \"{WS_ID}\"\n"),
+    )
+    .unwrap();
+    let spec = reg.spec("workspace.open").unwrap();
+    let d = policy.check(&ui(), &spec, &json!({ "path": clone }));
+    let Decision::AskWith(ask) = d else {
+        panic!("{d:?}")
+    };
+    assert!(
+        ask.prompt.starts_with("Open this workspace anyway?"),
+        "{}",
+        ask.prompt
+    );
+    assert!(ask.prompt.contains("same id"), "{}", ask.prompt);
+    assert_eq!(ask.scope, GrantScope::Never);
+    // The original itself opens without a question.
+    let d = policy.check(&ui(), &spec, &json!({ "path": root }));
+    assert_eq!(d, Decision::Allow);
+    // Without a broker (no app to ask) the open fails instead of
+    // recording the copy.
+    let err = block_on(reg.invoke(Invocation::new(
+        "workspace.open",
+        json!({ "path": clone }),
+        ui(),
+    )))
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ApprovalRequired);
 }

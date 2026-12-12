@@ -76,7 +76,11 @@ impl Action for ClearCaptures {
     const TITLE: &'static str = "Clear Captured Values";
     const DESCRIPTION: &'static str = "Forget every value request.send's [capture] kept for a \
 `run` (dispatch run clears its own run when it ends; the app clears its run when the environment changes).";
-    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    // `Read` on purpose: it only forgets in-memory values of a run (no file,
+    // no network, nothing becomes reachable), and `dispatch run` calls it
+    // when it ends, also when an agent runs it: it must never wait for an
+    // approval.
+    const SIDE_EFFECT: SideEffect = SideEffect::Read;
     type Input = CaptureRunInput;
     type Output = ClearCapturesOutput;
 
