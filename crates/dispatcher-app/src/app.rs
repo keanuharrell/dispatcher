@@ -43,7 +43,7 @@ use crate::{
     palette::{self, InputContext, Palette, PaletteChosen, PaletteCommand, UiCommand},
     present,
     request_editor::{EditorEvent, RequestEditor},
-    response_viewer::{MAX_BODY_BYTES, ResponseViewer},
+    response_viewer::{MAX_BODY_BYTES, ResponseViewer, ResponseViewerEvent},
     sidebar::{Sidebar, SidebarEvent},
     ui::{
         self, ActiveTheme as _, Button, ButtonVariants as _, IconName, NoticeKind, Select,
@@ -275,6 +275,22 @@ impl DispatcherApp {
             |this, _, event: &EditorEvent, window, cx| {
                 let EditorEvent::Notify(message) = event;
                 this.notify(NoticeKind::Warning, message.clone(), window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &response_viewer,
+            window,
+            |this, _, event: &ResponseViewerEvent, window, cx| {
+                let ResponseViewerEvent::Reveal {
+                    response_id,
+                    reveal,
+                } = event;
+                let mut selector = json!({ "response_id": response_id });
+                if *reveal {
+                    selector["reveal_secrets"] = json!(true);
+                }
+                this.load_response(selector, window, cx);
             },
         )
         .detach();
@@ -1017,9 +1033,11 @@ impl DispatcherApp {
     }
 
     /// Shows the response `response.get` finds for `selector` (a
-    /// `response_id`, or a `request_id` for its latest response).
+    /// `response_id`, or a `request_id` for its latest response; with
+    /// `reveal_secrets: true`, secrets the server echoed are shown).
     fn load_response(&mut self, selector: Value, window: &mut Window, cx: &mut Context<Self>) {
         let mut input = selector;
+        let reveal = input["reveal_secrets"] == json!(true);
         input["body"] = json!("text");
         input["max_bytes"] = json!(MAX_BODY_BYTES);
         let get = self.api.call::<ResponseView>("response.get", input);
@@ -1027,8 +1045,13 @@ impl DispatcherApp {
             // No response yet is the normal case for a fresh request.
             if let Ok(response) = get.await {
                 this.update_in(cx, |this, window, cx| {
-                    this.response_viewer
-                        .update(cx, |v, cx| v.set_response(response, window, cx));
+                    this.response_viewer.update(cx, |v, cx| {
+                        if reveal {
+                            v.set_revealed_response(response, window, cx);
+                        } else {
+                            v.set_response(response, window, cx);
+                        }
+                    });
                 })
                 .ok();
             }
