@@ -18,9 +18,9 @@ use dispatcher_core::{
     actions::{KeyValueOp, RequestOutput, RequestPatch},
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use serde_json::json;
 
@@ -29,7 +29,7 @@ use crate::{
     api::Api,
     present,
     ui::{
-        self, ActiveTheme as _, Button, ButtonVariants as _, Checkbox, Editor, EditorState,
+        self, ActiveTheme as _, Button, ButtonVariants as _, Checkbox, Editor, EditorState, Escape,
         IconName, Input, InputEvent, InputState, Select, SelectEvent, SelectState, Sizable as _,
         Tab, TabBar,
     },
@@ -149,8 +149,14 @@ pub enum EditorEvent {
 pub struct RequestEditor {
     api: Api,
     loaded: Option<Loaded>,
-    method: Entity<SelectState<Vec<&'static str>>>,
+    method: Entity<SelectState<Vec<SharedString>>>,
     method_value: String,
+    /// The "Custom…" method field, shown in place of the select while open.
+    custom_method: Entity<InputState>,
+    editing_method: bool,
+    /// The custom method text that was refused, and why (shown under the
+    /// URL row).
+    method_error: Option<(String, String)>,
     mode: Entity<SelectState<Vec<&'static str>>>,
     mode_value: SendMode,
     profile: Entity<SelectState<Vec<&'static str>>>,
@@ -186,7 +192,8 @@ impl EventEmitter<EditorEvent> for RequestEditor {}
 
 impl RequestEditor {
     pub fn new(api: Api, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let method = ui::label_select(present::METHODS.to_vec(), 0, window, cx);
+        let method = ui::string_select(method_labels("GET"), Some(0), window, cx);
+        let custom_method = ui::text_input("METHOD", "", window, cx);
         let mode = ui::label_select(MODES.map(|(_, label)| label).to_vec(), 0, window, cx);
         let profile = ui::label_select(PROFILES.to_vec(), 0, window, cx);
         let url = ui::text_input("https://api.example.com/v1/…", "", window, cx);
@@ -208,14 +215,36 @@ impl RequestEditor {
             cx.subscribe_in(
                 &method,
                 window,
-                |this, _, event: &SelectEvent<Vec<&'static str>>, window, cx| {
+                |this, _, event: &SelectEvent<Vec<SharedString>>, window, cx| {
                     let SelectEvent::Confirm(Some(value)) = event else {
                         return;
                     };
-                    if this.method_value != *value {
-                        this.method_value = (*value).to_owned();
+                    if value == present::CUSTOM_METHOD {
+                        this.start_custom_method(window, cx);
+                    } else if this.method_value != value.as_ref() {
+                        this.method_value = value.to_string();
                         this.edited(window, cx);
                     }
+                },
+            ),
+            cx.subscribe_in(
+                &custom_method,
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.confirm_custom_method(window, cx),
+                    // Editing the refused text hides its hint.
+                    InputEvent::Change => {
+                        let value = this.custom_method.read(cx).value();
+                        if this
+                            .method_error
+                            .take_if(|(refused, _)| *refused != value.as_ref())
+                            .is_some()
+                        {
+                            cx.notify();
+                        }
+                    }
+                    InputEvent::Blur => this.cancel_custom_method(window, cx),
+                    _ => {}
                 },
             ),
             cx.subscribe_in(
@@ -267,6 +296,9 @@ impl RequestEditor {
             loaded: None,
             method,
             method_value: "GET".to_owned(),
+            custom_method,
+            editing_method: false,
+            method_error: None,
             mode,
             mode_value: SendMode::Direct,
             profile,
@@ -434,14 +466,9 @@ impl RequestEditor {
         let request = &out.request;
         let same_request = self.loaded.as_ref().is_some_and(|l| l.id == id);
         self.method_value = request.method.as_str().to_owned();
-        let method = present::METHODS
-            .iter()
-            .copied()
-            .find(|m| *m == request.method.as_str());
-        self.method.update(cx, |s, cx| match method {
-            Some(m) => s.set_selected_value(&m, window, cx),
-            None => s.set_selected_index(None, window, cx),
-        });
+        self.editing_method = false;
+        self.method_error = None;
+        self.sync_method_select(window, cx);
         self.mode_value = request.mode;
         let mode = mode_label(request.mode);
         self.mode
@@ -581,6 +608,94 @@ impl RequestEditor {
         }
         self.body_kind_value = kind;
         self.edited(window, cx);
+    }
+
+    /// Shows `method_value` in the select, adding it as an entry when it is
+    /// a custom method.
+    fn sync_method_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = SharedString::from(self.method_value.clone());
+        let labels = method_labels(&self.method_value);
+        self.method.update(cx, |s, cx| {
+            s.set_items(labels, window, cx);
+            s.set_selected_value(&value, window, cx);
+        });
+    }
+
+    /// "Custom…" was chosen: show the method field in place of the select.
+    fn start_custom_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = if present::METHODS.contains(&self.method_value.as_str()) {
+            String::new()
+        } else {
+            self.method_value.clone()
+        };
+        self.custom_method
+            .update(cx, |s, cx| s.set_value(current, window, cx));
+        self.editing_method = true;
+        self.method_error = None;
+        self.custom_method.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    /// Enter in the method field: saves a valid method, or keeps the field
+    /// open with a hint.
+    fn confirm_custom_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.custom_method.read(cx).value().to_string();
+        match present::parse_custom_method(&text) {
+            Ok(method) => {
+                self.editing_method = false;
+                self.method_error = None;
+                let changed = self.method_value != method.as_str();
+                self.method_value = method.as_str().to_owned();
+                self.sync_method_select(window, cx);
+                if changed {
+                    self.edited(window, cx);
+                }
+                cx.notify();
+            }
+            Err(hint) => {
+                self.method_error = Some((text, hint));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The method field lost focus without a valid method: back to the
+    /// select, unchanged.
+    fn cancel_custom_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editing_method {
+            return;
+        }
+        self.editing_method = false;
+        self.method_error = None;
+        self.sync_method_select(window, cx);
+        cx.notify();
+    }
+
+    /// The method the select shows.
+    #[cfg(test)]
+    pub fn method_select_value(&self, cx: &App) -> Option<SharedString> {
+        self.method.read(cx).selected_value().cloned()
+    }
+
+    #[cfg(test)]
+    pub fn custom_method_input(&self) -> Option<Entity<InputState>> {
+        self.editing_method.then(|| self.custom_method.clone())
+    }
+
+    #[cfg(test)]
+    pub fn method_error(&self) -> Option<&str> {
+        self.method_error.as_ref().map(|(_, hint)| hint.as_str())
+    }
+
+    #[cfg(test)]
+    pub fn choose_method(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if label == present::CUSTOM_METHOD {
+            self.start_custom_method(window, cx);
+        } else {
+            self.method_value = label.to_owned();
+            self.sync_method_select(window, cx);
+            self.edited(window, cx);
+        }
     }
 
     /// The request as currently edited, or `None` when nothing is open.
@@ -806,6 +921,14 @@ impl RequestEditor {
     }
 }
 
+/// The method select's entries for a request using `current`.
+fn method_labels(current: &str) -> Vec<SharedString> {
+    present::method_options(current)
+        .into_iter()
+        .map(SharedString::from)
+        .collect()
+}
+
 fn new_row(
     list: KvList,
     name: &str,
@@ -1008,12 +1131,17 @@ impl Render for RequestEditor {
                                 .child(Select::new(&self.profile)),
                         )
                     })
-                    .child(
-                        div()
-                            .w(px(116.))
-                            .flex_none()
-                            .child(Select::new(&self.method)),
-                    )
+                    .child(div().w(px(116.)).flex_none().map(|d| {
+                        if self.editing_method {
+                            // Escape gives up on the custom method.
+                            d.on_action(cx.listener(|this, _: &Escape, window, cx| {
+                                this.cancel_custom_method(window, cx);
+                            }))
+                            .child(Input::new(&self.custom_method))
+                        } else {
+                            d.child(Select::new(&self.method))
+                        }
+                    }))
                     .child(div().flex_1().child(Input::new(&self.url)))
                     // In-page requests use the tab's own cookies.
                     .when(self.mode_value != SendMode::InPage, |row| {
@@ -1029,6 +1157,17 @@ impl Render for RequestEditor {
                     })
                     .child(send),
             )
+            .when_some(self.method_error.clone(), |col, (_, hint)| {
+                col.child(
+                    div()
+                        .px_3()
+                        .pb_1()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(hint),
+                )
+            })
             .child(
                 TabBar::new("request-tabs")
                     .underline()

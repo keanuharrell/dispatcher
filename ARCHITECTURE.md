@@ -1326,6 +1326,12 @@ pub trait Transport: Send + Sync {
     "New request" button (`request.create`).
   - `RequestEditor`: method select, URL input, and tabs for query, headers
     (rows with enable checkboxes) and body (none / json / text / form).
+    - The method select lists the standard methods, the request's own
+      method when it is a custom one (`PROPFIND`), and "Custom…", which
+      swaps in a text field: Enter validates it with `Method::new` (an
+      invalid method shows a hint and is not saved), Escape or leaving
+      the field cancels. Sidebar badges show custom methods in a neutral
+      tone, cut to five characters (`PROP…`).
     - Edits are debounced (400 ms) into `request.update`: a `RequestPatch`
       diffed against the last saved request (lists replaced whole) with
       `expected_revision`. The returned revision is kept.

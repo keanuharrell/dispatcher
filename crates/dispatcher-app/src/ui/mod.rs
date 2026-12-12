@@ -25,7 +25,7 @@ pub use gpui_component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     command::{Command, CommandItem, CommandState},
-    input::{Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Editor, EditorState, Escape, Input, InputEvent, InputState, Textarea, TextareaState},
     list::ListItem,
     notification::Notification,
     select::{Select, SelectEvent, SelectState},

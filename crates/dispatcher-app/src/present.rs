@@ -2,6 +2,9 @@
 //! formatting. No GPUI types, so they are testable on their own; the `ui`
 //! module maps the tones to theme colors.
 
+use std::borrow::Cow;
+
+use dispatcher_core::Method;
 use dispatcher_core::action::{ActionError, ErrorCode};
 use dispatcher_core::convert::CredentialReport;
 use dispatcher_core::transport::{Header, Timing};
@@ -22,12 +25,49 @@ pub enum BadgeTone {
 /// The methods offered in the method select. Requests may use others.
 pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
-/// The short label drawn in sidebar badges, which have room for 3-4 chars.
-pub fn badge_label(method: &str) -> &str {
+/// The method select's last entry, which asks for a method by name.
+pub const CUSTOM_METHOD: &str = "Custom…";
+
+/// The method select's entries: the standard methods, then `current` when
+/// it is a custom one (so a loaded `PROPFIND` shows), then "Custom…".
+pub fn method_options(current: &str) -> Vec<String> {
+    let mut options: Vec<String> = METHODS.iter().map(|m| (*m).to_owned()).collect();
+    if !current.is_empty() && !METHODS.contains(&current) {
+        options.push(current.to_owned());
+    }
+    options.push(CUSTOM_METHOD.to_owned());
+    options
+}
+
+/// Validates a method typed into the "Custom…" field: surrounding spaces
+/// are ignored, the rest must be an HTTP token. Returns it uppercased, or
+/// the hint to show.
+pub fn parse_custom_method(text: &str) -> Result<Method, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Type a method name, such as PROPFIND".to_owned());
+    }
+    Method::new(text).map_err(|_| {
+        format!(
+            "{text:?} is not a valid method: use letters, digits and !#$%&'*+-.^_`|~, no spaces"
+        )
+    })
+}
+
+/// The longest label a sidebar badge fits (as wide as `PATCH`).
+const BADGE_CHARS: usize = 5;
+
+/// The short label drawn in sidebar badges, which have room for 3-5 chars.
+/// Longer custom methods are cut with an ellipsis (`PROPFIND` → `PROP…`).
+pub fn badge_label(method: &str) -> Cow<'_, str> {
     match method {
-        "DELETE" => "DEL",
-        "OPTIONS" => "OPT",
-        other => other,
+        "DELETE" => "DEL".into(),
+        "OPTIONS" => "OPT".into(),
+        other if other.chars().count() > BADGE_CHARS => {
+            let cut: String = other.chars().take(BADGE_CHARS - 1).collect();
+            format!("{cut}…").into()
+        }
+        other => other.into(),
     }
 }
 
@@ -318,12 +358,37 @@ mod tests {
     fn badges() {
         assert_eq!(badge_label("DELETE"), "DEL");
         assert_eq!(badge_label("PURGE"), "PURGE");
+        assert_eq!(badge_label("PROPFIND"), "PROP…");
+        assert_eq!(badge_tone("PROPFIND"), BadgeTone::Muted);
         assert_eq!(badge_tone("GET"), BadgeTone::Green);
         assert_eq!(badge_tone("PURGE"), BadgeTone::Muted);
         let tones: Vec<_> = METHODS.iter().map(|m| badge_tone(m)).collect();
         for (i, a) in tones.iter().enumerate() {
             assert!(!tones[i + 1..].contains(a), "{a:?} used twice");
         }
+    }
+
+    #[test]
+    fn method_options_show_a_custom_method() {
+        let standard = method_options("GET");
+        assert_eq!(standard.len(), METHODS.len() + 1);
+        assert_eq!(standard.last().map(String::as_str), Some(CUSTOM_METHOD));
+        let custom = method_options("PROPFIND");
+        assert_eq!(custom[METHODS.len()], "PROPFIND");
+        assert_eq!(custom.last().map(String::as_str), Some(CUSTOM_METHOD));
+    }
+
+    #[test]
+    fn custom_methods_are_validated() {
+        assert_eq!(
+            parse_custom_method(" propfind ").map(|m| m.as_str().to_owned()),
+            Ok("PROPFIND".to_owned())
+        );
+        assert!(parse_custom_method("").is_err());
+        assert!(parse_custom_method("   ").is_err());
+        let err = parse_custom_method("MY METHOD").unwrap_err();
+        assert!(err.contains("not a valid method"), "{err}");
+        assert!(parse_custom_method("GET/1").is_err());
     }
 
     #[test]

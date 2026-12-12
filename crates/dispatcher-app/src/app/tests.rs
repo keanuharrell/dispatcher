@@ -307,6 +307,82 @@ fn collapsed_folders_stay_collapsed_across_refreshes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn custom_methods_load_validate_and_save(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.select("health");
+    let path = h.file("health");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace(r#""GET""#, r#""PROPFIND""#)).unwrap();
+    h.emit_changed("health");
+    let app = h.app.clone();
+    wait_until(h.cx, |cx| {
+        app.read_with(cx, |app, cx| {
+            app.request_editor
+                .read(cx)
+                .draft(cx)
+                .is_some_and(|r| r.method.as_str() == "PROPFIND")
+        })
+    });
+    // A loaded custom method shows in the select and isn't "changed".
+    assert_eq!(
+        h.editor(|e, cx| e.method_select_value(cx)).as_deref(),
+        Some("PROPFIND")
+    );
+    assert_eq!(h.editor(|e, cx| e.unsaved_patch(cx)), None);
+
+    // "Custom…" opens a field; an invalid method is refused, not saved.
+    let editor = h.app.read_with(h.cx, |app, _| app.request_editor.clone());
+    h.cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.choose_method(present::CUSTOM_METHOD, window, cx)
+        });
+    });
+    let input = h.editor(|e, _| e.custom_method_input()).unwrap();
+    assert_eq!(
+        input.read_with(h.cx, |s, _| s.value().to_string()),
+        "PROPFIND"
+    );
+    h.cx.simulate_keystrokes("cmd-a");
+    h.cx.simulate_input("my method");
+    h.cx.simulate_keystrokes("enter");
+    assert!(h.editor(|e, _| e.method_error().is_some()));
+    assert!(
+        h.editor(|e, _| e.custom_method_input().is_some()),
+        "stays open"
+    );
+    assert_eq!(h.editor(|e, cx| e.unsaved_patch(cx)), None);
+    // Escape gives up: the select is back, unchanged.
+    h.cx.simulate_keystrokes("escape");
+    assert!(h.editor(|e, _| e.custom_method_input().is_none()));
+    assert_eq!(
+        h.editor(|e, cx| e.method_select_value(cx)).as_deref(),
+        Some("PROPFIND")
+    );
+
+    h.cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.choose_method(present::CUSTOM_METHOD, window, cx)
+        });
+    });
+    h.cx.simulate_keystrokes("cmd-a");
+    h.cx.simulate_input("purge");
+    h.cx.simulate_keystrokes("enter");
+    assert_eq!(h.editor(|e, _| e.method_error().map(str::to_owned)), None);
+    assert_eq!(
+        h.editor(|e, cx| e.method_select_value(cx)).as_deref(),
+        Some("PURGE")
+    );
+    h.cx.executor().advance_clock(SAVE_DEBOUNCE);
+    wait_until(h.cx, |cx| {
+        app.read_with(cx, |app, cx| {
+            !app.request_editor.read(cx).has_pending_edit()
+        })
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#"method = "PURGE""#), "{text}");
+}
+
+#[gpui::test]
 fn toggle_sidebar_flips_visibility(cx: &mut TestAppContext) {
     let h = open(cx);
     h.app.update_in(h.cx, |app, window, cx| {
