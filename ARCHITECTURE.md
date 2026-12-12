@@ -125,7 +125,8 @@ Every interface is a client of the daemon:
     be installed as a login item, LaunchAgent or systemd user service.
   - It keeps running while jobs or clients exist, and can exit after an idle
     timeout.
-  - `dispatch daemon start|stop|status` manage it.
+  - `dispatch daemon start|stop|restart|status` manage it, and so does the
+    app's Settings window (§7), through the same commands.
 - **Embedded mode.** CI and one-shot scripts shouldn't need a daemon.
   - `Host` is an ordinary library type. `dispatch --no-daemon` runs everything
     in-process. That is also the default when `CI` is set or no daemon is
@@ -1364,11 +1365,64 @@ pub trait Transport: Send + Sync {
       agent reads first). The key is never shown or logged. Without the
       action (`not_found`) or a store that can save (`unsupported`) the
       dialog says "secret storage unavailable".
+  - **Settings window** (`settings/`): ⌘, from any window (a binding with
+    no key context), Dispatcher > Settings… in the app menu (the app now
+    sets a menu: Settings…, Quit ⌘Q), the toolbar's gear and the palette.
+    One window; ⌘, again brings it to the front. A left nav (the active
+    item marked in signal yellow) over these sections, in this order:
+    - **General**: version and build id, which backend runs actions, the
+      app config path, and **Check for updates**. The check runs only on a
+      click (the app makes no update check of its own): an inline
+      `request.send` GET of GitHub's latest-release JSON, then
+      `response.get`; a newer release shows `brew upgrade --cask
+      dispatcher` (copyable) and the DMG link.
+    - **Daemon**: `dispatch daemon status --json` (running, pid,
+      version+build, exe, uptime, clients, workspaces, jobs, socket, log
+      file with Reveal), Start / Stop / Restart through `dispatch daemon
+      start|stop|restart`, and "Restart to finish updating" when the
+      status says the daemon is outdated. These are the bundled
+      `dispatch`'s commands, not actions: the registry lives in the
+      daemon, so it can't start one that isn't running, and stopping it
+      ends the connection the call came in on. Each runs on its own
+      thread.
+    - **Browser extension**: `browser.status` (connected or the hint), a
+      Chrome Web Store button (disabled until the listing exists),
+      `browser.host.status` per browser with Install / Repair / Uninstall
+      (`browser.host.install|uninstall`), and the domains of
+      `browser.domains` that have any permission, each as a chip that
+      calls its `browser.<what>.revoke`.
+    - **Use with your agent**: a select of coding agents and an HTTP
+      toggle render `dispatch mcp config --client <c> [--http]` (the CLI
+      owns the formats; a per-harness action can replace this). Bearer
+      tokens are masked in the view until "Show token"; Copy copies the
+      real text. Then whether `127.0.0.1:7377` listens, and `mcp.servers`
+      with Reload (`mcp.reload`); embedded hosts have no MCP clients
+      (`not_found`), which reads "runs in the daemon".
+    - **Approvals**: `approval.grants`, each with Revoke
+      (`approval.revoke`).
+    - **Built-in agent**, last and low-key (the app doesn't push it):
+      `agent.credential_status` per provider (source only), Set key… (a
+      masked dialog straight into `secret.set` at the location the status
+      gives) and Remove (`secret.delete`), model and effort through
+      `agent.configure`.
+
+    Sections read on open and again when shown; `BrowserChanged` reloads
+    the browser section.
+  - **Swapping the backend.** `Api` clones share one connection behind a
+    lock (`Api::reconnect(Target)`, a `tokio::sync::watch` generation).
+    After Settings starts or restarts the daemon the app connects to it;
+    after Stop it moves to a new embedded host (unless
+    `DISPATCHER_NO_DAEMON` pins it there). `DispatcherApp`'s event loop
+    watches the generation: on a swap (or a stream that ended) it
+    subscribes to the new backend, reopens the workspace there and
+    resyncs everything, as after lag.
+  - Debug builds only: `DISPATCHER_DEBUG_SETTINGS=<section>` opens
+    Settings on that section at launch, for screenshots.
 - **Keymap.** Defaults are defined in code as `KeyBinding`s: ⌘↵ is
   `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
   the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B
   toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace, ⌘I toggles
-  the agent panel. In a focused approval card (context `ApprovalCard`) ⌘↵
+  the agent panel, ⌘, opens Settings and ⌘Q quits (both in every window). In a focused approval card (context `ApprovalCard`) ⌘↵
   allows once and ⌘⌫ denies; in the agent panel (`AgentPanel`) ⌘↵ sends
   the prompt. These nested contexts win over the app's ⌘↵. Ctrl replaces ⌘
   off macOS. A user keymap JSON file in the platform config directory loads
@@ -1827,6 +1881,7 @@ Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative
   - `agent.run` (external, long-running): `{session?, prompt, provider?: "anthropic"|"openai_compat", model?, effort?, workspace?}` → `{session, final_text, tool_calls, usage, stop_reason}`. Cancellation ends it with a `cancelled` error.
   - `agent.sessions` (read) → `{sessions: [{id, title, provider, created_ms, updated_ms, usage, turns}]}`; `agent.session` (read) `{session}` → the summary plus `entries` (`user`, `assistant`, `tool_result`, `run_end`).
   - `agent.config` (read) and `agent.configure` (write; a partial patch).
+  - `agent.credential_status` (read) → `{provider, providers: [{provider, model, configured, source: keychain|environment|ant_cli|none, env_var, secret: {workspace_id, environment, name}, ready}]}`: where each provider's credential would come from in the process running the agent, with a fresh resolver (the runs' cache is untouched). Never the value; `secret` is the `secret.set` location for a key.
 - **Events.** `AgentDelta {session, text}`, `AgentThinking {session, text}`, `AgentToolCall {session, call_id, action, input}` (redacted), `AgentToolResult {session, call_id, ok, summary}` and `AgentFinished {session, stop_reason}` (also emitted when the job is cancelled).
 
 ### MCP (`dispatcher-mcp`, rmcp 3.x)
@@ -2340,6 +2395,26 @@ session starts or stops (M4), and when captures arrive (at most every
 
 `dispatch browser uninstall` removes both. Windows (registry keys) is
 deferred with the Windows named pipe.
+
+The same as actions (`host_setup.rs`), for the app's Settings window:
+
+| id | effect | input → output |
+|---|---|---|
+| `browser.host.status` | read | `{}` → `{ supported, can_install, wrapper_path, wrapper_installed, wrapper_exe, wrapper_socket, dispatch_exe, extension_id, browsers: [{browser, label, detected, manifest_path, installed, needs_repair, problem?}] }` |
+| `browser.host.install` | write | `{ browsers? }` → `{ wrapper_path, browsers, manifests, allowed_origins, status }` |
+| `browser.host.uninstall` | write | `{ browsers? }` → `{ removed, status }` |
+
+- A manifest needs repair when it isn't valid JSON, points elsewhere, or
+  its wrapper (or the executable the wrapper runs) is gone.
+- Install keeps the extension ids trusted in `browser.toml`. Uninstalling
+  some browsers keeps the wrapper while another browser's manifest uses it.
+- Installing needs the `dispatch` executable: the module's
+  `NativeHostSetup` service, set with `HostBuilder::native_host(exe,
+  socket)`. The daemon passes its own (stabilized) executable, the CLI's
+  embedded host too, the app's embedded host its bundled `dispatch`.
+  Without one, install is `unsupported`; status works anyway.
+- Both writes are in `USER_ONLY_ACTIONS`: agents and MCP clients are
+  denied.
 
 ### Failure modes
 

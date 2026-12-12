@@ -320,6 +320,129 @@
     "title": "Change Agent Settings"
   },
   {
+    "description": "Where each provider's credential would come from for the built-in agent (keychain, environment, `ant auth login`, or none), checked in the process that runs the agent. Never includes the value.",
+    "id": "agent.credential_status",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "title": "EmptyInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `agent.credential_status`.",
+      "properties": {
+        "provider": {
+          "description": "The configured default provider.",
+          "enum": [
+            "anthropic",
+            "openai_compat"
+          ],
+          "type": "string"
+        },
+        "providers": {
+          "items": {
+            "description": "One provider's credential, without its value.",
+            "properties": {
+              "configured": {
+                "description": "This is the configured default provider.",
+                "type": "boolean"
+              },
+              "env_var": {
+                "description": "The environment variable the provider reads.",
+                "type": "string"
+              },
+              "model": {
+                "description": "The provider's configured model.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "provider": {
+                "description": "Which provider runs the agent.",
+                "enum": [
+                  "anthropic",
+                  "openai_compat"
+                ],
+                "type": "string"
+              },
+              "ready": {
+                "description": "A run with this provider would find a credential (an\nOpenAI-compatible server may need none).",
+                "type": "boolean"
+              },
+              "secret": {
+                "description": "`secret.set` input that stores this provider's key in the keychain\n(`workspace_id`, `environment` and `name`; add `value`).",
+                "properties": {
+                  "environment": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "workspace_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "workspace_id",
+                  "environment",
+                  "name"
+                ],
+                "type": "object"
+              },
+              "source": {
+                "description": "Where a provider's credential comes from.",
+                "oneOf": [
+                  {
+                    "const": "keychain",
+                    "description": "The keychain entry `dispatcher:providers` / `api-key/<provider>`.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "environment",
+                    "description": "`ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the environment of the\nprocess running the action (the daemon, when there is one).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ant_cli",
+                    "description": "`ant auth login` (Anthropic only).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "none",
+                    "description": "Nothing found.",
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "model",
+              "configured",
+              "source",
+              "env_var",
+              "secret",
+              "ready"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "provider",
+        "providers"
+      ],
+      "title": "CredentialStatusOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Show Agent Credentials"
+  },
+  {
     "description": "Runs the built-in agent on a prompt. It calls Dispatcher actions as tools (write and network actions wait for approval) and streams AgentDelta, AgentThinking, AgentToolCall, AgentToolResult and AgentFinished events. Pass `session` to continue a conversation.",
     "id": "agent.run",
     "input_schema": {
@@ -2966,6 +3089,450 @@
     },
     "side_effect": "external",
     "title": "Browser: Run JavaScript in the Page"
+  },
+  {
+    "description": "Installs (or repairs) the native-messaging host for the Dispatcher extension: a wrapper script and a manifest per browser, like `dispatch browser install`. Extension ids trusted in browser.toml stay allowed. Only the user may run it.",
+    "id": "browser.host.install",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.host.install` and `browser.host.uninstall`.",
+      "properties": {
+        "browsers": {
+          "default": [],
+          "description": "`chrome`, `chromium`, `brave` or `edge`. Install default: every\nbrowser that looks installed, else Chrome. Uninstall default: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "HostBrowsersInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.host.install`.",
+      "properties": {
+        "allowed_origins": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "browsers": {
+          "description": "The browsers a manifest was written for.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "manifests": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "Output of `browser.host.status`.",
+          "properties": {
+            "browsers": {
+              "items": {
+                "description": "One browser's host manifest.",
+                "properties": {
+                  "browser": {
+                    "description": "`chrome`, `chromium`, `brave` or `edge`.",
+                    "type": "string"
+                  },
+                  "detected": {
+                    "description": "The browser's profile directory exists (it looks installed).",
+                    "type": "boolean"
+                  },
+                  "installed": {
+                    "description": "A Dispatcher manifest is there.",
+                    "type": "boolean"
+                  },
+                  "label": {
+                    "description": "`Chrome`, `Chromium`, `Brave`, `Edge`.",
+                    "type": "string"
+                  },
+                  "manifest_path": {
+                    "description": "Where the manifest goes.",
+                    "type": "string"
+                  },
+                  "needs_repair": {
+                    "description": "The manifest is there but broken (unreadable, or pointing at a\nmissing wrapper or executable): install again to repair it.",
+                    "type": "boolean"
+                  },
+                  "problem": {
+                    "description": "What is wrong, when `needs_repair`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "browser",
+                  "label",
+                  "detected",
+                  "manifest_path",
+                  "installed",
+                  "needs_repair"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "can_install": {
+              "description": "This process can install the host (it knows the `dispatch` executable).",
+              "type": "boolean"
+            },
+            "dispatch_exe": {
+              "description": "The executable an install from here would use.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "extension_id": {
+              "description": "The published extension's id (always allowed).",
+              "type": "string"
+            },
+            "supported": {
+              "description": "This platform has per-user manifest directories (macOS, Linux).",
+              "type": "boolean"
+            },
+            "wrapper_exe": {
+              "description": "The executable the installed wrapper runs.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "wrapper_installed": {
+              "type": "boolean"
+            },
+            "wrapper_path": {
+              "description": "The wrapper script.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "wrapper_socket": {
+              "description": "The daemon socket the installed wrapper relays to.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "supported",
+            "can_install",
+            "wrapper_path",
+            "wrapper_installed",
+            "wrapper_exe",
+            "wrapper_socket",
+            "dispatch_exe",
+            "extension_id",
+            "browsers"
+          ],
+          "type": "object"
+        },
+        "wrapper_path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "wrapper_path",
+        "browsers",
+        "manifests",
+        "allowed_origins",
+        "status"
+      ],
+      "title": "HostInstallOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Install Native Host"
+  },
+  {
+    "description": "Whether the native-messaging host the Dispatcher extension needs is installed, per browser (Chrome, Chromium, Brave, Edge), and whether an installed one needs repair.",
+    "id": "browser.host.status",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "No input.",
+      "title": "HostStatusInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.host.status`.",
+      "properties": {
+        "browsers": {
+          "items": {
+            "description": "One browser's host manifest.",
+            "properties": {
+              "browser": {
+                "description": "`chrome`, `chromium`, `brave` or `edge`.",
+                "type": "string"
+              },
+              "detected": {
+                "description": "The browser's profile directory exists (it looks installed).",
+                "type": "boolean"
+              },
+              "installed": {
+                "description": "A Dispatcher manifest is there.",
+                "type": "boolean"
+              },
+              "label": {
+                "description": "`Chrome`, `Chromium`, `Brave`, `Edge`.",
+                "type": "string"
+              },
+              "manifest_path": {
+                "description": "Where the manifest goes.",
+                "type": "string"
+              },
+              "needs_repair": {
+                "description": "The manifest is there but broken (unreadable, or pointing at a\nmissing wrapper or executable): install again to repair it.",
+                "type": "boolean"
+              },
+              "problem": {
+                "description": "What is wrong, when `needs_repair`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "browser",
+              "label",
+              "detected",
+              "manifest_path",
+              "installed",
+              "needs_repair"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "can_install": {
+          "description": "This process can install the host (it knows the `dispatch` executable).",
+          "type": "boolean"
+        },
+        "dispatch_exe": {
+          "description": "The executable an install from here would use.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extension_id": {
+          "description": "The published extension's id (always allowed).",
+          "type": "string"
+        },
+        "supported": {
+          "description": "This platform has per-user manifest directories (macOS, Linux).",
+          "type": "boolean"
+        },
+        "wrapper_exe": {
+          "description": "The executable the installed wrapper runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wrapper_installed": {
+          "type": "boolean"
+        },
+        "wrapper_path": {
+          "description": "The wrapper script.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wrapper_socket": {
+          "description": "The daemon socket the installed wrapper relays to.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "supported",
+        "can_install",
+        "wrapper_path",
+        "wrapper_installed",
+        "wrapper_exe",
+        "wrapper_socket",
+        "dispatch_exe",
+        "extension_id",
+        "browsers"
+      ],
+      "title": "HostStatusOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Native Host Status"
+  },
+  {
+    "description": "Removes the native-messaging host manifests of the given browsers (all by default). The wrapper script is removed only once no browser's manifest is left. Only the user may run it.",
+    "id": "browser.host.uninstall",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.host.install` and `browser.host.uninstall`.",
+      "properties": {
+        "browsers": {
+          "default": [],
+          "description": "`chrome`, `chromium`, `brave` or `edge`. Install default: every\nbrowser that looks installed, else Chrome. Uninstall default: all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "HostBrowsersInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.host.uninstall`.",
+      "properties": {
+        "removed": {
+          "description": "The files removed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "Output of `browser.host.status`.",
+          "properties": {
+            "browsers": {
+              "items": {
+                "description": "One browser's host manifest.",
+                "properties": {
+                  "browser": {
+                    "description": "`chrome`, `chromium`, `brave` or `edge`.",
+                    "type": "string"
+                  },
+                  "detected": {
+                    "description": "The browser's profile directory exists (it looks installed).",
+                    "type": "boolean"
+                  },
+                  "installed": {
+                    "description": "A Dispatcher manifest is there.",
+                    "type": "boolean"
+                  },
+                  "label": {
+                    "description": "`Chrome`, `Chromium`, `Brave`, `Edge`.",
+                    "type": "string"
+                  },
+                  "manifest_path": {
+                    "description": "Where the manifest goes.",
+                    "type": "string"
+                  },
+                  "needs_repair": {
+                    "description": "The manifest is there but broken (unreadable, or pointing at a\nmissing wrapper or executable): install again to repair it.",
+                    "type": "boolean"
+                  },
+                  "problem": {
+                    "description": "What is wrong, when `needs_repair`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "browser",
+                  "label",
+                  "detected",
+                  "manifest_path",
+                  "installed",
+                  "needs_repair"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "can_install": {
+              "description": "This process can install the host (it knows the `dispatch` executable).",
+              "type": "boolean"
+            },
+            "dispatch_exe": {
+              "description": "The executable an install from here would use.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "extension_id": {
+              "description": "The published extension's id (always allowed).",
+              "type": "string"
+            },
+            "supported": {
+              "description": "This platform has per-user manifest directories (macOS, Linux).",
+              "type": "boolean"
+            },
+            "wrapper_exe": {
+              "description": "The executable the installed wrapper runs.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "wrapper_installed": {
+              "type": "boolean"
+            },
+            "wrapper_path": {
+              "description": "The wrapper script.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "wrapper_socket": {
+              "description": "The daemon socket the installed wrapper relays to.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "supported",
+            "can_install",
+            "wrapper_path",
+            "wrapper_installed",
+            "wrapper_exe",
+            "wrapper_socket",
+            "dispatch_exe",
+            "extension_id",
+            "browsers"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "removed",
+        "status"
+      ],
+      "title": "HostUninstallOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Uninstall Native Host"
   },
   {
     "description": "Allow request.send with mode \"impersonated\" to this domain: Dispatcher sends it with a real browser's TLS and HTTP/2 fingerprint and headers. For your own apps and authorized testing. Only the user can grant this; agents and MCP clients are denied.",

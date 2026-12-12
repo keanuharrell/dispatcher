@@ -80,8 +80,12 @@ socket that only your user can open.
 dispatch daemon start     # in the background; exits after 30 idle minutes
 dispatch daemon status    # pid, uptime, clients, workspaces and jobs
 dispatch daemon stop
+dispatch daemon restart   # stop, then start this dispatch's build
 dispatch daemon run -v    # in the foreground, with logs
 ```
+
+In the desktop app, **Settings** (⌘,) > **Daemon** shows the same status and has Start, Stop
+and Restart buttons, including "Restart to finish updating" after an upgrade.
 
 The daemon is optional. When one is running, `dispatch run` uses it, so a request you send
 from the terminal shows up live in the app. When none is running, the CLI does the work
