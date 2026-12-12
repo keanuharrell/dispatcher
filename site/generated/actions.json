@@ -8664,7 +8664,7 @@
           "type": "integer"
         },
         "timing": {
-          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then `redirect + dns + connect + tls + ttfb + download` adds up\nto `total` (minus a little bookkeeping).",
+          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then each phase starts where the previous one ended, so\n`redirect + dns + connect + tls + ttfb + download` equals `total`.",
           "properties": {
             "connect_ms": {
               "description": "TCP connect of the final hop. Trace only.",
@@ -8712,7 +8712,7 @@
               "type": "number"
             },
             "ttfb_ms": {
-              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from writing the\nfinal request on its ready connection.",
+              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from the end of the\nfinal hop's connection setup (TCP, or TLS for https), so it includes\nthe HTTP handshake (the HTTP/2 preface) and writing the request.",
               "format": "double",
               "type": [
                 "number",
@@ -9817,7 +9817,7 @@
           "type": "integer"
         },
         "timing": {
-          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then `redirect + dns + connect + tls + ttfb + download` adds up\nto `total` (minus a little bookkeeping).",
+          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then each phase starts where the previous one ended, so\n`redirect + dns + connect + tls + ttfb + download` equals `total`.",
           "properties": {
             "connect_ms": {
               "description": "TCP connect of the final hop. Trace only.",
@@ -9865,7 +9865,7 @@
               "type": "number"
             },
             "ttfb_ms": {
-              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from writing the\nfinal request on its ready connection.",
+              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from the end of the\nfinal hop's connection setup (TCP, or TLS for https), so it includes\nthe HTTP handshake (the HTTP/2 preface) and writing the request.",
               "format": "double",
               "type": [
                 "number",

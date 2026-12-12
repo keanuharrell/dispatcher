@@ -149,16 +149,17 @@ impl PreparedBody {
 /// Every transport fills `total`, `ttfb` and `download`. A traced direct
 /// send (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,
 /// `connect` and `tls` (`tls` only for https), plus `redirect` after
-/// redirects; then `redirect + dns + connect + tls + ttfb + download` adds up
-/// to `total` (minus a little bookkeeping).
+/// redirects; then each phase starts where the previous one ended, so
+/// `redirect + dns + connect + tls + ttfb + download` equals `total`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Timing {
     /// From sending the request to the end of the body.
     pub total_ms: f64,
     /// Time to first byte: until the response headers arrived. Without
     /// connection phases it runs from the start of the send (connecting and
-    /// any redirect hops included); in a trace it runs from writing the
-    /// final request on its ready connection.
+    /// any redirect hops included); in a trace it runs from the end of the
+    /// final hop's connection setup (TCP, or TLS for https), so it includes
+    /// the HTTP handshake (the HTTP/2 preface) and writing the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttfb_ms: Option<f64>,
     /// Reading the body, after the headers.

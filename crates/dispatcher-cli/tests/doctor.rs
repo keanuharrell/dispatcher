@@ -56,6 +56,10 @@ impl Env {
         for var in dispatcher_core::network::PROXY_ENV_VARS {
             cmd.env_remove(var);
         }
+        // Run as the user whatever harness runs the tests.
+        for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+            cmd.env_remove(var);
+        }
         cmd.env_remove("DISPATCHER_SOCKET")
             .env_remove("RUST_LOG")
             .env_remove("CI")

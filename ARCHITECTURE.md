@@ -1358,10 +1358,17 @@ pub trait Transport: Send + Sync {
       sends ignore the setting. Traced sends never reuse connections, so
       they measure a cold connection every time.
   - With a trace, `dns`, `connect` and `tls` (https only) are the final
-    hop's, `ttfb` runs from writing the final request on its ready
-    connection to its headers, and `redirect_ms` covers every earlier hop.
-    The phases follow each other, so
-    `redirect + dns + connect + tls + ttfb + download ≈ total`.
+    hop's, `ttfb` runs from the end of its connection setup (TCP, or TLS)
+    to its headers, and `redirect_ms` covers every earlier hop.
+    - The trace path records instants (hop start, resolved, connected,
+      secured) and the engine turns them into back-to-back durations, so
+      `redirect + dns + connect + tls + ttfb + download = total` exactly (up
+      to float rounding). No time falls between phases, however loaded the
+      machine: hyper's HTTP handshake (the HTTP/2 preface and SETTINGS
+      write, spawning the connection task) and writing the request count
+      toward `ttfb`, as curl's `starttransfer − appconnect` does; the hop
+      setup before the lookup (proxy check, URL parse) counts toward
+      `dns`, or toward `redirect` after redirects.
   - `dispatch … --trace` prints `dns 3 ms · connect 12 ms · tls 25 ms ·
     ttfb 40 ms · download 2 ms · total 82 ms` on stderr (after the summary
     for one-off requests, one line per request for `run`); `--json` /

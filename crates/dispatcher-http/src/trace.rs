@@ -302,7 +302,7 @@ async fn traced_hop(
     let connected = Instant::now();
 
     // TLS, then the HTTP handshake on whatever ALPN picked.
-    let (sender, connection, tls) = if https {
+    let (sender, connection, secured) = if https {
         let name = match url.host() {
             Some(Host::Domain(d)) => ServerName::try_from(d.to_owned()),
             Some(Host::Ipv4(ip)) => Ok(ServerName::from(std::net::IpAddr::from(ip))),
@@ -317,15 +317,14 @@ async fn traced_hop(
             }
             error
         })?;
+        let secured = Instant::now();
         let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
-        let handshaken = Instant::now();
         let (sender, connection) = handshake(tls, h2, url).await?;
-        (sender, connection, Some(handshaken - connected))
+        (sender, connection, Some(secured))
     } else {
         let (sender, connection) = handshake(stream, false, url).await?;
         (sender, connection, None)
     };
-    let ready = Instant::now();
 
     let request = build_request(hop, uri, sender.is_h2())?;
     let mut service = Decompression::new(sender);
@@ -343,10 +342,9 @@ async fn traced_hop(
         remote_addr,
         phases: Phases {
             started,
-            dns: resolved - started,
-            connect: connected - resolved,
-            tls,
-            ready,
+            resolved,
+            connected,
+            secured,
         },
         deadline,
         connection,
