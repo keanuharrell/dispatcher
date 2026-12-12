@@ -466,6 +466,181 @@ impl CredentialScrubber {
     }
 }
 
+/// One masked value [`MaskedTemplater`] turned into a variable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MaskedVariable {
+    /// `header`, `query`, `form` or `body`.
+    pub location: String,
+    /// The header, parameter or field name, as written.
+    pub name: String,
+    /// The variable now standing for the value.
+    pub variable: String,
+    /// How many requests had it.
+    pub count: usize,
+}
+
+/// Turns values that were masked before they reached Dispatcher (a captured
+/// browser request's `Authorization: Bearer ••••`) into `{{variables}}`
+/// (`Bearer {{token}}`), so a saved request says which credential it needs
+/// without anyone having seen it. The same header, parameter or field gets
+/// the same variable across requests; different ones never share one.
+#[derive(Debug)]
+pub struct MaskedTemplater {
+    mask: String,
+    /// (location, lowercase name) → variable.
+    by_key: HashMap<(String, String), String>,
+    found: Vec<MaskedVariable>,
+}
+
+impl MaskedTemplater {
+    /// A templater for values equal to `mask` (e.g. `••••`).
+    pub fn new(mask: impl Into<String>) -> Self {
+        Self {
+            mask: mask.into(),
+            by_key: HashMap::new(),
+            found: Vec::new(),
+        }
+    }
+
+    /// Replaces the masked header, query, form and JSON-body values of
+    /// `request` with variables. Returns whether it changed anything.
+    pub fn apply(&mut self, request: &mut Request) -> bool {
+        let mut seen = HashSet::new();
+        let mut changed = false;
+        for (location, items) in [
+            ("header", &mut request.headers),
+            ("query", &mut request.query),
+        ] {
+            for item in items.iter_mut() {
+                let (prefix, value) = split_scheme(&item.name, &item.value);
+                if value != self.mask {
+                    continue;
+                }
+                let variable = self.variable(location, &item.name, &prefix, &mut seen);
+                item.value = format!("{prefix}{{{{{variable}}}}}");
+                changed = true;
+            }
+        }
+        match &mut request.body {
+            Body::Form { fields } => {
+                for field in fields.iter_mut() {
+                    if field.value != self.mask {
+                        continue;
+                    }
+                    let variable = self.variable("form", &field.name, "", &mut seen);
+                    field.value = format!("{{{{{variable}}}}}");
+                    changed = true;
+                }
+            }
+            Body::Json { content } => changed |= self.json(content, &mut seen),
+            Body::Text {
+                content,
+                content_type,
+            } if content_type.as_deref().is_some_and(|t| t.contains("json")) => {
+                changed |= self.json(content, &mut seen);
+            }
+            _ => {}
+        }
+        changed
+    }
+
+    fn json(&mut self, content: &mut String, seen: &mut HashSet<String>) -> bool {
+        fn walk(
+            t: &mut MaskedTemplater,
+            value: &mut serde_json::Value,
+            key: Option<&str>,
+            seen: &mut HashSet<String>,
+        ) -> bool {
+            match value {
+                serde_json::Value::String(s) if *s == t.mask => {
+                    let name = key.unwrap_or("value");
+                    let variable = t.variable("body", name, "", seen);
+                    *s = format!("{{{{{variable}}}}}");
+                    true
+                }
+                serde_json::Value::Object(map) => {
+                    let mut changed = false;
+                    for (k, v) in map.iter_mut() {
+                        changed |= walk(t, v, Some(k), seen);
+                    }
+                    changed
+                }
+                serde_json::Value::Array(items) => {
+                    let mut changed = false;
+                    for v in items.iter_mut() {
+                        changed |= walk(t, v, key, seen);
+                    }
+                    changed
+                }
+                _ => false,
+            }
+        }
+        if !content.contains(&self.mask) {
+            return false;
+        }
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(content) else {
+            return false;
+        };
+        if !walk(self, &mut value, None, seen) {
+            return false;
+        }
+        match serde_json::to_string(&value) {
+            Ok(text) => {
+                *content = text;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The variable for (`location`, `name`), counted once per request.
+    fn variable(
+        &mut self,
+        location: &str,
+        name: &str,
+        prefix: &str,
+        seen: &mut HashSet<String>,
+    ) -> String {
+        let key = (location.to_owned(), name.to_ascii_lowercase());
+        let variable = match self.by_key.get(&key) {
+            Some(v) => v.clone(),
+            None => {
+                let base = base_variable(name, prefix);
+                let mut variable = base.clone();
+                let mut n = 1;
+                while self.by_key.values().any(|v| *v == variable) {
+                    n += 1;
+                    variable = format!("{base}_{n}");
+                }
+                self.by_key.insert(key, variable.clone());
+                self.found.push(MaskedVariable {
+                    location: location.to_owned(),
+                    name: name.to_owned(),
+                    variable: variable.clone(),
+                    count: 0,
+                });
+                variable
+            }
+        };
+        if seen.insert(variable.clone())
+            && let Some(found) = self.found.iter_mut().find(|f| f.variable == variable)
+        {
+            found.count += 1;
+        }
+        variable
+    }
+
+    /// The variables made so far, in the order first met.
+    pub fn found(&self) -> &[MaskedVariable] {
+        &self.found
+    }
+
+    /// The variables made.
+    pub fn finish(self) -> Vec<MaskedVariable> {
+        self.found
+    }
+}
+
 /// Whether scrubbing `request` would find a credential to replace.
 pub fn has_credentials(request: &Request) -> bool {
     let mut scrubber = CredentialScrubber::new(CredentialMode::Variable);
@@ -717,5 +892,60 @@ mod tests {
             Method::get(),
             "https://a:b@x.io"
         )));
+    }
+
+    #[test]
+    fn masked_values_become_stable_variables() {
+        let mut t = MaskedTemplater::new("••••");
+        let mut a = Request::new("a", Method::post(), "https://x.io/a");
+        a.headers = vec![
+            KeyValue::new("Authorization", "Bearer ••••"),
+            KeyValue::new("X-CSRF-Token", "••••"),
+            KeyValue::new("Accept", "application/json"),
+        ];
+        a.query = vec![
+            KeyValue::new("api_token", "••••"),
+            KeyValue::new("page", "2"),
+        ];
+        a.body = Body::Json {
+            content: r#"{"user":{"password":"••••","name":"Ada"},"keys":["••••"]}"#.into(),
+        };
+        assert!(t.apply(&mut a));
+        assert_eq!(a.headers[0].value, "Bearer {{token}}");
+        assert_eq!(a.headers[1].value, "{{x_csrf_token}}");
+        assert_eq!(a.headers[2].value, "application/json");
+        assert_eq!(a.query[0].value, "{{api_token}}");
+        assert_eq!(a.query[1].value, "2");
+        let Body::Json { content } = &a.body else {
+            panic!()
+        };
+        assert!(
+            content.contains(r#""password":"{{password}}""#),
+            "{content}"
+        );
+        assert!(content.contains(r#""keys":["{{keys}}"]"#), "{content}");
+
+        // The same header in another request: the same variable.
+        let mut b = Request::new("b", Method::get(), "https://x.io/b");
+        b.headers = vec![KeyValue::new("authorization", "Bearer ••••")];
+        b.body = Body::Form {
+            fields: vec![KeyValue::new("token", "••••")],
+        };
+        assert!(t.apply(&mut b));
+        assert_eq!(b.headers[0].value, "Bearer {{token}}");
+        // A different credential never shares a variable.
+        assert_eq!(
+            b.body,
+            Body::Form {
+                fields: vec![KeyValue::new("token", "{{token_2}}")],
+            }
+        );
+        let found = t.finish();
+        assert_eq!(found[0].variable, "token");
+        assert_eq!(found[0].count, 2);
+        assert_eq!(found.len(), 6, "{found:?}");
+
+        let mut plain = Request::new("c", Method::get(), "https://x.io/c");
+        assert!(!MaskedTemplater::new("••••").apply(&mut plain));
     }
 }

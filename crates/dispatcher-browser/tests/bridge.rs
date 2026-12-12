@@ -654,11 +654,38 @@ async fn capture_masks_credentials_and_saves_requests() {
     assert_eq!(saved["id"], "captured/post-v1-users");
     let request = &saved["request"];
     assert_eq!(request["method"], "POST");
+    // Credential-safe: the origin is the environment's, credentials are
+    // variables, cookies come from the synced browser session.
+    assert_eq!(request["url"], "{{base_url}}/v1/users");
+    assert_eq!(request["cookies"], "browser");
     assert_eq!(
         request["headers"],
-        json!([{"name": "X-Trace", "value": "abc"}])
+        json!([
+            {"name": "Authorization", "value": "Bearer {{token}}"},
+            {"name": "X-Trace", "value": "abc"}
+        ])
+    );
+    assert_eq!(
+        request["query"],
+        json!([
+            {"name": "api_token", "value": "{{api_token}}"},
+            {"name": "x", "value": "1"}
+        ])
     );
     assert_eq!(request["body"]["type"], "json");
+    assert_eq!(
+        request["body"]["content"],
+        r#"{"name":"Ada","password":"{{password}}"}"#
+    );
+    assert_eq!(saved["environment"]["name"], "api-example-com");
+    assert_eq!(saved["environment"]["base_url"], "https://api.example.com");
+    let secrets: Vec<&str> = saved["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["variable"].as_str().unwrap())
+        .collect();
+    assert_eq!(secrets, ["token", "api_token", "password"]);
     let file =
         std::fs::read_to_string(fx.workspace.join("requests/captured/post-v1-users.toml")).unwrap();
     assert!(
@@ -797,9 +824,20 @@ async fn agents_need_approval_and_cannot_grant_consent() {
     }
     // Reads that don't touch the session are allowed.
     fx.call(agent(), "browser.status", json!({})).await.unwrap();
-    // Session actions are asked; the no-responder broker denies at once.
+    // Raw captures are the user's; agents get the grouped summary.
     let err = fx
         .call(agent(), "browser.captures", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(
+        err.message.contains("browser.capture.groups"),
+        "{}",
+        err.message
+    );
+    // Session actions are asked; the no-responder broker denies at once.
+    let err = fx
+        .call(agent(), "browser.capture.import", json!({}))
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Denied);
@@ -823,10 +861,30 @@ async fn agents_need_approval_and_cannot_grant_consent() {
         .await
         .unwrap();
     let out = fx
-        .call(agent(), "browser.captures", json!({"domain": "app.test"}))
+        .call(
+            agent(),
+            "browser.capture.import",
+            json!({"site": "app.test"}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err_is_nothing_to_save(&out),
+        "allowed, then nothing to save: {out:?}"
+    );
+    let out = fx
+        .call(
+            agent(),
+            "browser.capture.groups",
+            json!({"site": "app.test"}),
+        )
         .await
         .unwrap();
     assert_eq!(out["total"], 0);
+}
+
+fn err_is_nothing_to_save(err: &ActionError) -> bool {
+    err.code == ErrorCode::InvalidInput && err.message.contains("nothing captured")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1120,4 +1178,307 @@ async fn guarded_in_page_sends_dont_follow_redirects() {
     )
     .await;
     call.await.unwrap().unwrap();
+}
+
+/// A direct transport that records what it was asked to send and answers
+/// with the request's headers as JSON (an echo server), so a test sees the
+/// cookies that went out and whether the answer an agent gets masks them.
+struct Echo(Arc<Mutex<Vec<dispatcher_core::transport::PreparedRequest>>>);
+
+impl dispatcher_core::transport::Transport for Echo {
+    fn mode(&self) -> dispatcher_core::SendMode {
+        dispatcher_core::SendMode::Direct
+    }
+
+    fn send(
+        &self,
+        request: dispatcher_core::transport::PreparedRequest,
+        _cancel: dispatcher_core::action::CancellationToken,
+    ) -> futures::future::BoxFuture<
+        'static,
+        Result<
+            dispatcher_core::transport::TransportResponse,
+            dispatcher_core::transport::TransportError,
+        >,
+    > {
+        let headers: serde_json::Map<String, Value> = request
+            .headers
+            .iter()
+            .map(|h| (h.name.to_ascii_lowercase(), json!(h.value)))
+            .collect();
+        let response = dispatcher_core::transport::TransportResponse {
+            status: 200,
+            http_version: "HTTP/1.1".into(),
+            url: request.url.clone(),
+            headers: vec![dispatcher_core::transport::Header {
+                name: "Content-Type".into(),
+                value: "application/json".into(),
+            }],
+            body: serde_json::to_vec(&json!({ "headers": headers }))
+                .unwrap()
+                .into(),
+            timing: Default::default(),
+            redirects: Vec::new(),
+            remote_addr: None,
+            secret_values: Vec::new(),
+        };
+        self.0.lock().unwrap().push(request);
+        Box::pin(async move { Ok(response) })
+    }
+}
+
+/// Every file under `dir`, as text.
+fn all_files(dir: &Path) -> String {
+    let mut out = String::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.push_str(&all_files(&path));
+        } else {
+            out.push_str(&format!("== {}\n", path.display()));
+            out.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// The flow end to end: the browser captures a site, the user saves the
+/// deduplicated endpoints in one step, and an agent replays one with the
+/// user's browser session, which only the daemon ever sees.
+#[tokio::test(flavor = "multi_thread")]
+async fn captured_site_becomes_requests_an_agent_replays_with_the_browser_session() {
+    let fx = fixture(true).await;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    fx.registry
+        .services()
+        .get::<dispatcher_core::transport::Transports>()
+        .unwrap()
+        .install(Arc::new(Echo(Arc::clone(&sent))));
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+    let popup = Caller::Ui {
+        client: format!("browser-extension:{DEV_EXTENSION_ID}"),
+    };
+
+    // 1. "Capture this site" in the popup, then use the site.
+    fx.call(
+        popup.clone(),
+        "browser.capture.start",
+        json!({"domains": ["app.test"]}),
+    )
+    .await
+    .unwrap();
+    peer.recv_type("config").await;
+    let get = |id: u32, url: &str, headers: Value| {
+        json!({"request_id": id.to_string(), "ts_ms": 1.0e12 + f64::from(id), "method": "GET",
+               "url": url, "resource_type": "xmlhttprequest", "request_headers": headers,
+               "status": 200, "response_headers": []})
+    };
+    let session = json!([{"name": "Cookie", "value": "sid=s3cret"},
+                         {"name": "Accept", "value": "application/json"}]);
+    peer.send(json!({"type": "captured", "requests": [
+        get(1, "https://app.test/api/session/me", session.clone()),
+        get(2, "https://app.test/api/users/1", json!([{"name": "Authorization", "value": "Bearer s3cret"}])),
+        get(3, "https://app.test/api/users/2", json!([{"name": "Authorization", "value": "Bearer s3cret"}])),
+        {"request_id": "4", "method": "OPTIONS", "url": "https://app.test/api/users/2",
+         "resource_type": "xmlhttprequest", "request_headers": [], "status": 204},
+        {"request_id": "5", "method": "POST", "url": "https://app.test/api/collect?sid=s3cret",
+         "resource_type": "xmlhttprequest", "request_headers": [], "status": 204},
+        get(6, "https://app.test/assets/app.js", json!([])),
+        {"request_id": "7", "method": "POST", "url": "https://app.test/api/users",
+         "resource_type": "xmlhttprequest",
+         "request_headers": [{"name": "Content-Type", "value": "application/json"},
+                             {"name": "Cookie", "value": "sid=s3cret"}],
+         "request_body": "{\"name\":\"Ada\",\"password\":\"s3cret\"}", "body_encoding": "utf8",
+         "status": 201}
+    ]}))
+    .await;
+    captures(&fx, 7).await;
+
+    // 2. Agents see a deduplicated summary, never raw captures.
+    let err = fx
+        .call(agent(), "browser.captures", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    let groups = fx
+        .call(
+            agent(),
+            "browser.capture.groups",
+            json!({"site": "app.test"}),
+        )
+        .await
+        .unwrap();
+    assert!(!groups.to_string().contains("s3cret"), "{groups}");
+    let keys: Vec<&str> = groups["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "GET https://app.test/api/session/me",
+            "GET https://app.test/api/users/{id}",
+            "POST https://app.test/api/users"
+        ]
+    );
+    assert_eq!(groups["groups"][1]["count"], 2);
+    assert_eq!(
+        groups["noise"],
+        json!({"beacon": 1, "preflight": 1, "static": 1})
+    );
+    assert_eq!(groups["workspaces"].as_array().unwrap().len(), 1);
+
+    // 3. "Save to workspace" (the popup runs it as the user).
+    let dry = fx
+        .call(
+            popup.clone(),
+            "browser.capture.import",
+            json!({"site": "app.test", "dry_run": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dry["saved"].as_array().unwrap().len(), 3);
+    assert!(
+        !fx.workspace.join("environments").exists(),
+        "a dry run writes nothing"
+    );
+    let saved = fx
+        .call(
+            popup.clone(),
+            "browser.capture.import",
+            json!({"site": "app.test"}),
+        )
+        .await
+        .unwrap();
+    assert!(!saved.to_string().contains("s3cret"), "{saved}");
+    assert_eq!(saved["environment"]["name"], "app-test");
+    assert_eq!(saved["environment"]["created"], true);
+    let by_key = |key: &str| {
+        saved["saved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key"] == key)
+            .unwrap()
+            .clone()
+    };
+    let me = by_key("GET https://app.test/api/session/me");
+    assert_eq!(me["id"], "app.test/get-api-session-me");
+    assert_eq!(me["url"], "{{base_url}}/api/session/me");
+    assert_eq!(me["browser_cookies"], true);
+    let users = by_key("GET https://app.test/api/users/{id}");
+    assert_eq!(users["url"], "{{base_url}}/api/users/2");
+    assert_eq!(users["count"], 2);
+    let secrets: Vec<&str> = saved["secrets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["variable"].as_str().unwrap())
+        .collect();
+    assert_eq!(secrets, ["token", "password"]);
+    let hints = saved["hints"].to_string();
+    assert!(hints.contains("cookie sync is off for app.test"), "{hints}");
+    assert!(hints.contains("--env app-test"), "{hints}");
+
+    let files = all_files(&fx.workspace);
+    assert!(!files.contains("s3cret") && !files.contains('•'), "{files}");
+    assert!(files.contains("cookies = \"browser\""), "{files}");
+    assert!(files.contains("Bearer {{token}}"), "{files}");
+    let env = std::fs::read_to_string(fx.workspace.join("environments/app-test.toml")).unwrap();
+    assert!(env.contains("base_url = \"https://app.test\""), "{env}");
+    assert!(env.contains("[secrets.token]"), "{env}");
+
+    // Saving again skips what is already saved.
+    let again = fx
+        .call(
+            popup.clone(),
+            "browser.capture.import",
+            json!({"site": "app.test", "match": "GET *"}),
+        )
+        .await
+        .unwrap();
+    assert!(again["saved"].as_array().unwrap().is_empty(), "{again}");
+    assert_eq!(again["skipped"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        again["skipped"][0]["existing"],
+        "app.test/get-api-session-me"
+    );
+
+    // 4. The user turns on cookie sync; the extension pushes the jar.
+    fx.call(
+        popup.clone(),
+        "browser.cookies.allow",
+        json!({"domain": "app.test"}),
+    )
+    .await
+    .unwrap();
+    peer.send(json!({"type": "cookies", "domain": "app.test", "cookies": [
+        // A real session id: long and random-looking, so masked everywhere.
+        {"name": "sid", "value": "s3cret-session-42", "domain": "app.test", "path": "/", "secure": true}
+    ]}))
+    .await;
+    for _ in 0..100 {
+        let list = fx
+            .call(cli(), "browser.cookies.list", json!({}))
+            .await
+            .unwrap();
+        if !list["domains"][0]["synced"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // 5. An agent replays it: asked first, and the prompt says the browser
+    // session for the site is used.
+    let send = json!({"id": "app.test/get-api-session-me", "env": "app-test"});
+    let err = fx
+        .call(agent(), "request.send", send.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied, "{err:?}");
+    let prompt = err.details.as_ref().unwrap()["prompt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        prompt.contains("GET https://app.test/api/session/me")
+            && prompt.contains("using your browser session for app.test")
+            && prompt.contains("environment app-test"),
+        "{prompt}"
+    );
+    assert!(sent.lock().unwrap().is_empty());
+
+    // With agents allowed on the site, the send goes through; the cookie is
+    // added inside the daemon and masked in everything the agent gets.
+    fx.call(cli(), "browser.agents.allow", json!({"domain": "app.test"}))
+        .await
+        .unwrap();
+    let out = fx.call(agent(), "request.send", send).await.unwrap();
+    assert_eq!(out["status"], 200, "{out}");
+    let went = sent.lock().unwrap().clone();
+    assert_eq!(went.len(), 1);
+    assert_eq!(went[0].url, "https://app.test/api/session/me");
+    let cookie = went[0]
+        .headers
+        .iter()
+        .find(|h| h.name.eq_ignore_ascii_case("cookie"))
+        .map(|h| h.value.clone());
+    assert_eq!(cookie.as_deref(), Some("sid=s3cret-session-42"));
+    assert!(!out.to_string().contains("s3cret"), "{out}");
+    let response = fx
+        .call(
+            agent(),
+            "response.get",
+            json!({"response_id": out["response_id"]}),
+        )
+        .await
+        .unwrap();
+    assert!(!response.to_string().contains("s3cret"), "{response}");
+    assert!(response.to_string().contains("sid="), "{response}");
+
+    let audit = serde_json::to_string(&*fx.audit.0.lock().unwrap()).unwrap();
+    assert!(!audit.contains("s3cret"), "{audit}");
+    assert!(audit.contains("browser.cookies.use"), "{audit}");
 }

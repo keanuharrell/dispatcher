@@ -23,11 +23,13 @@ pub mod browse;
 pub mod capture;
 pub mod cdp;
 pub mod config;
+pub mod flow;
 pub mod framing;
 pub mod host_setup;
 pub mod install;
 pub mod native_host;
 pub mod policy;
+pub mod save;
 pub mod session;
 pub mod transport;
 pub mod wire;
@@ -167,7 +169,9 @@ pub fn register(
         .register(StartCapture)?
         .register(StopCapture)?
         .register(Captures)?
-        .register(SaveCapture)?
+        .register(save::SaveCapture)?
+        .register(save::CaptureGroups)?
+        .register(save::ImportCaptures)?
         .register(ClearCaptures)?;
     builder
         .register(host_setup::HostStatus)?

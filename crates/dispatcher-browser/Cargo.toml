@@ -20,6 +20,7 @@ form_urlencoded.workspace = true
 dirs.workspace = true
 dispatcher-core = { path = "../dispatcher-core" }
 futures.workspace = true
+indexmap.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

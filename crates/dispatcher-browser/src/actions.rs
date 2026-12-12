@@ -3,10 +3,6 @@
 use std::sync::Arc;
 
 use dispatcher_core::action::{Action, ActionContext, ActionError, CancellationToken, SideEffect};
-use dispatcher_core::actions::{
-    CreateRequest, CreateRequestInput, UpdateRequest, UpdateRequestInput,
-};
-use dispatcher_core::{Request, RequestId, Revision};
 use futures::future::{BoxFuture, FutureExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -650,105 +646,6 @@ impl Action for Captures {
                 total: c.len(),
                 active: c.active,
             }))
-        }
-        .boxed()
-    }
-}
-
-/// Input of `browser.capture.save`.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SaveCaptureInput {
-    /// The capture id from browser.captures, e.g. "c12".
-    #[schemars(length(min = 1))]
-    pub capture_id: String,
-    /// Workspace id or root path. Optional when exactly one workspace is open.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
-    /// Folder under requests/. Omit for the top level.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder: Option<String>,
-    /// Display name; defaults to "<METHOD> <path>".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-}
-
-/// Output of `browser.capture.save`: request.create's, plus what the saved
-/// request lacks.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub struct SaveCaptureOutput {
-    /// The new request's id.
-    pub id: RequestId,
-    pub request: Request,
-    pub revision: Revision,
-    /// The `Content-Encoding` the captured body was decoded from, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body_decoded_from: Option<String>,
-    /// What the saved request lacks and why (e.g. a body that was not
-    /// captured).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub warnings: Vec<String>,
-}
-
-/// `browser.capture.save`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SaveCapture;
-
-impl Action for SaveCapture {
-    const ID: &'static str = "browser.capture.save";
-    const TITLE: &'static str = "Browser: Save Capture as Request";
-    const DESCRIPTION: &'static str = "Create a workspace request from a captured browser request: method, URL, useful headers and the body (decoded when the page compressed it). Masked credentials and browser-controlled headers (Cookie, Authorization, Host, Sec-*, Content-Encoding, …) are left out; add them as {{variables}}. Output: request.create's, plus `warnings` saying what the saved request lacks (e.g. a body that was not captured).";
-    const SIDE_EFFECT: SideEffect = SideEffect::Write;
-    type Input = SaveCaptureInput;
-    type Output = SaveCaptureOutput;
-
-    fn run(
-        &self,
-        cx: ActionContext,
-        input: SaveCaptureInput,
-    ) -> BoxFuture<'static, Result<SaveCaptureOutput, ActionError>> {
-        async move {
-            let bridge = bridge(&cx)?;
-            let capture = bridge
-                .with_captures(|c| c.get(&input.capture_id).cloned())
-                .ok_or_else(|| {
-                    ActionError::not_found(format!(
-                        "no capture {}; list them with browser.captures",
-                        input.capture_id
-                    ))
-                })?;
-            // The save was approved as one action; run core's handlers
-            // in-process with the same context (events included).
-            let created = CreateRequest
-                .run(
-                    cx.clone(),
-                    CreateRequestInput {
-                        workspace: input.workspace.clone(),
-                        folder: input.folder,
-                        name: input.name.unwrap_or_else(|| capture.default_name()),
-                        method: None,
-                        url: None,
-                    },
-                )
-                .await?;
-            let updated = UpdateRequest
-                .run(
-                    cx.clone(),
-                    UpdateRequestInput {
-                        workspace: input.workspace,
-                        id: created.id.clone(),
-                        patch: capture.to_patch(),
-                        expected_revision: Some(created.revision),
-                    },
-                )
-                .await?;
-            Ok(SaveCaptureOutput {
-                id: created.id,
-                request: updated.request,
-                revision: updated.revision,
-                body_decoded_from: capture.body_decoded_from.clone(),
-                warnings: capture.save_warnings(),
-            })
         }
         .boxed()
     }

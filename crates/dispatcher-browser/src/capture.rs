@@ -95,14 +95,32 @@ pub fn is_sensitive_header(name: &str) -> bool {
     is_sensitive_key(&lower) || EXTRA_SENSITIVE_HEADERS.contains(&lower.as_str())
 }
 
+/// The masked value of a sensitive header: `••••`, keeping the scheme of
+/// an `Authorization` value (`Bearer ••••`), so a saved request can say
+/// `Bearer {{token}}`. Only a short, plain scheme word is kept.
+fn masked_value(name: &str, value: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if (lower == "authorization" || lower == "proxy-authorization")
+        && let Some((scheme, rest)) = value.split_once(' ')
+        && !rest.trim().is_empty()
+        && (1..=20).contains(&scheme.len())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+    {
+        return format!("{scheme} {REDACTED}");
+    }
+    REDACTED.to_owned()
+}
+
 fn mask_headers(headers: Vec<NameValue>) -> Vec<NameValue> {
     headers
         .into_iter()
         .map(|h| {
             if is_sensitive_header(&h.name) {
                 NameValue {
+                    value: masked_value(&h.name, &h.value),
                     name: h.name,
-                    value: REDACTED.to_owned(),
                 }
             } else {
                 h
@@ -358,7 +376,7 @@ impl Capture {
         warnings
     }
 
-    fn body(&self) -> Option<Body> {
+    pub(crate) fn body(&self) -> Option<Body> {
         let content = self.request_body.as_ref()?;
         if self.body_encoding.as_deref() == Some("base64") {
             return None;
@@ -391,7 +409,7 @@ impl Capture {
 /// credentials, nor `Content-Type` (the body type sets it), nor
 /// `Content-Encoding` and `Content-Length`: the saved body is the decoded
 /// one, or none, and Dispatcher sends it plain.
-fn keep_header(h: &NameValue) -> bool {
+pub(crate) fn keep_header(h: &NameValue) -> bool {
     const DROP: &[&str] = &[
         "host",
         "content-length",
@@ -563,6 +581,12 @@ mod tests {
         assert_eq!(c.method, "POST");
         assert_eq!(c.host, "api.example.com");
         assert!(c.url.contains("page=2"));
+        // The scheme stays, so a saved request can say `Bearer {{token}}`.
+        assert_eq!(
+            header(&c.request_headers, "authorization"),
+            Some("Bearer ••••")
+        );
+        assert_eq!(header(&c.request_headers, "cookie"), Some(REDACTED));
         assert_eq!(
             header(&c.request_headers, "accept"),
             Some("application/json")
