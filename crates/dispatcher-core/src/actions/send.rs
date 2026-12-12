@@ -214,7 +214,7 @@ pub struct SendRequest;
 impl Action for SendRequest {
     const ID: &'static str = "request.send";
     const TITLE: &'static str = "Send Request";
-    const DESCRIPTION: &'static str = "Send a request over the network and store the response. \
+    const DESCRIPTION: &'static str = "Send a saved (`id`) or inline (`request`) HTTP request and return the response: status, headers and body. \
 Give either `id` (a saved request) or `request` (an inline one, same shape as a request file, not saved; \
 without `workspace` it is sent outside any workspace and only `vars` are interpolated). \
 {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, \
