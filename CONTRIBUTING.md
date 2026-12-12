@@ -34,6 +34,16 @@ changes, update it in the same pull request.
 
 ## Before you open a pull request
 
+**Title it as a [Conventional Commit](https://www.conventionalcommits.org/).**
+Pull requests are squash-merged and the title becomes the commit on `main`,
+from which release-plz picks the next version and writes `CHANGELOG.md`. A
+check fails until the title fits: `feat: …`, `fix: …`, `perf: …`,
+`refactor: …`, `revert: …`, `docs: …`, `test: …`, `ci: …`, `build: …`,
+`chore: …` or `style: …`, with any scope (`fix(browser): keep cookies on
+reload`) and `!` for a breaking change (`feat!: …`). Commits inside your
+branch can say whatever helps you; keep them small, with an imperative
+subject line. Don't edit `CHANGELOG.md` or the version: the release PR does.
+
 Run all three; CI runs the same on Linux and macOS:
 
 ```sh

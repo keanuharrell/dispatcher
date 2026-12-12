@@ -1,0 +1,118 @@
+# release-plz (https://release-plz.dev/docs/config): the release PR and the
+# `v<version>` tag. Flow and reasons: docs/releasing.md, ARCHITECTURE.md §13.
+#
+# - Nothing is published to crates.io: versions come from git tags
+#   (`git_only`), and release.yml builds and publishes the GitHub Release.
+# - Every crate shares `[workspace.package] version`, so all of them are one
+#   version group; only dispatcher-cli creates the tag and writes the root
+#   CHANGELOG.md, with every other crate's commits included.
+# - Commits are attributed to a crate by the files they touch in its package
+#   (`crates/<name>/`, plus the root README.md every crate includes); a
+#   change only to docs/, the site, the extension or CI never releases.
+
+[workspace]
+git_only = true
+# Never `cargo publish` (every crate is also `publish = false` in Cargo.toml).
+publish = false
+git_tag_name = "v{{ version }}"
+# release.yml creates the GitHub Release (with the DMG and tarballs).
+git_release_enable = false
+git_tag_enable = false
+changelog_update = false
+# No published API to check.
+semver_check = false
+# Tag only when the release PR is merged, not on every push to main.
+release_always = false
+# Keep Cargo.lock's registry dependencies as they are; only our own versions move.
+dependencies_update = false
+# Only user-facing commits open a release PR; docs, chore, ci, test, build
+# and style changes ride along with the next one.
+release_commits = "^(feat|fix|perf|refactor|revert)[(!:]"
+pr_name = "chore: release v{{ version }}"
+pr_labels = ["release"]
+
+[[package]]
+name = "dispatcher-cli"
+version_group = "dispatcher"
+git_tag_enable = true
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = [
+  "dispatcher-agent",
+  "dispatcher-app",
+  "dispatcher-browser",
+  "dispatcher-core",
+  "dispatcher-daemon",
+  "dispatcher-host",
+  "dispatcher-http",
+  "dispatcher-mcp",
+  "dispatcher-protocol",
+]
+
+[[package]]
+name = "dispatcher-agent"
+version_group = "dispatcher"
+
+[[package]]
+name = "dispatcher-app"
+version_group = "dispatcher"
+
+[[package]]
+name = "dispatcher-browser"
+version_group = "dispatcher"
+
+[[package]]
+name = "dispatcher-core"
+version_group = "dispatcher"
+
+[[package]]
+name = "dispatcher-daemon"
+version_group = "dispatcher"
+
+[[package]]
+name = "dispatcher-host"
+version_group = "dispatcher"
+
+[[package]]
+name = "dispatcher-http"
+version_group = "dispatcher"
+
+[[package]]
+name = "dispatcher-mcp"
+version_group = "dispatcher"
+
+[[package]]
+name = "dispatcher-protocol"
+version_group = "dispatcher"
+
+[changelog]
+# release.yml takes the release notes from the section whose heading starts
+# with `## [<version>]`. The leading blank line separates it from
+# `## [Unreleased]` (TOML drops the newline right after the opening quotes).
+body = """
+
+## [{{ version }}]\
+    {%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim | upper_first }}
+{% for commit in commits %}
+- {% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
+  {% if commit.breaking %}[**breaking**] {% endif %}\
+  {{ commit.message | upper_first }}\
+{% endfor %}
+{% endfor %}
+"""
+protect_breaking_commits = true
+sort_commits = "oldest"
+# Groups are ordered by the hidden numeric prefix.
+commit_parsers = [
+  { message = "^chore: release v", skip = true },
+  { message = "^feat", group = "<!-- 0 -->Added" },
+  { message = "^fix", group = "<!-- 1 -->Fixed" },
+  { message = "^perf", group = "<!-- 2 -->Performance" },
+  { message = "^refactor", group = "<!-- 3 -->Changed" },
+  { message = "^revert", group = "<!-- 3 -->Changed" },
+  { message = "^docs", group = "<!-- 4 -->Documentation" },
+  { message = "^(test|ci|build|chore|style)", skip = true },
+  { message = ".*", group = "<!-- 5 -->Other" },
+]

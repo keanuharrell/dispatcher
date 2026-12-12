@@ -39,7 +39,9 @@ cd site && pnpm install && pnpm dev                        # website (dispatche.
 cd site && pnpm typecheck && pnpm build                    # site checks; run before committing site changes
 ```
 
-Run fmt, clippy and tests before every commit. Commits are small and focused, with an imperative subject line.
+Run fmt, clippy and tests before every commit. Commits on a branch are small and focused, with an imperative subject line.
+
+PRs are squash-merged, and the PR title is the commit on `main` that release-plz reads, so it must be a Conventional Commit (checked by `pr-title.yml`): `feat: add dispatch watch`, `fix(browser): keep cookies on reload`, `feat!: rename request.send's input`, or `docs`, `chore`, `refactor`, `perf`, `test`, `ci`, `build`. In 0.x, `feat` and `fix` bump the patch version and `!` the minor. Releases happen by merging release-plz's `chore: release vX.Y.Z` PR (`docs/releasing.md`); don't bump the version, edit released changelog sections or tag by hand outside the cases that doc lists.
 
 The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the latest stable Rust, so bump the toolchain together with gpui.
 

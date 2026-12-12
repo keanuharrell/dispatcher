@@ -54,7 +54,12 @@ jobs:
   check:
     name: clippy + test (${{ matrix.os }})
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # No job-level `if`: a skipped matrix job reports as
+    # "clippy + test (${{ matrix.os }})", never as the required
+    # "clippy + test (ubuntu-latest)" / "(macos-latest)" checks, which then
+    # block the merge. The job always runs and its steps skip instead.
+    env:
+      RUST_CHANGED: ${{ needs.changes.outputs.rust }}
     strategy:
       fail-fast: false
       matrix:
@@ -62,25 +67,32 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        if: env.RUST_CHANGED == 'true'
       # GPUI's packages, plus cmake and libclang for BoringSSL (the
       # `impersonate` feature, on by default in the CLI and app).
       - name: Install system dependencies
-        if: runner.os == 'Linux'
+        if: env.RUST_CHANGED == 'true' && runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
             libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 \
             cmake clang libclang-dev
       - name: Check build tools
+        if: env.RUST_CHANGED == 'true'
         run: cmake --version && clang --version
       - name: Install toolchain (from rust-toolchain.toml)
+        if: env.RUST_CHANGED == 'true'
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
+        if: env.RUST_CHANGED == 'true'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: env.RUST_CHANGED == 'true'
       - run: cargo test --workspace --locked
+        if: env.RUST_CHANGED == 'true'
       # dispatcher-http on its own builds without `impersonate`: keep that
       # configuration green too.
       - name: dispatcher-http without the impersonate feature
+        if: env.RUST_CHANGED == 'true'
         run: |
           cargo clippy -p dispatcher-http --all-targets --locked -- -D warnings
           cargo test -p dispatcher-http --locked
