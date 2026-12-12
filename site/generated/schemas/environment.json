@@ -10,6 +10,61 @@
         "null"
       ]
     },
+    "network": {
+      "description": "How direct-mode requests reach the network in this environment:\nproxy, extra trusted CAs, client certificate (`[network]`).",
+      "properties": {
+        "ca_file": {
+          "description": "A PEM file of extra root certificates to trust, on top of the\nsystem's (a TLS-inspecting proxy's or an internal CA's root).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_cert": {
+          "description": "Client certificate for mTLS: a PEM file (the certificate, then any\nintermediates). Needs `client_key`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_key": {
+          "description": "The client certificate's private key: an unencrypted PEM file\n(PKCS#8, PKCS#1 or SEC1).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_pkcs12": {
+          "description": "Client certificate and key as one PKCS#12 file (`.p12`, `.pfx`),\ninstead of `client_cert` + `client_key`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_pkcs12_password": {
+          "description": "The PKCS#12 file's password. Must be a secret, such as\n`\"{{p12_password}}\"`; omit it for a file without a password.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_proxy": {
+          "description": "Hosts that bypass `proxy` (a proxy URL only), like `NO_PROXY`: a\ndomain also matches its subdomains (`corp.example.com`,\n`.corp.example.com`), IP addresses and CIDR ranges\n(`10.0.0.0/8`), and `*` for everything.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "proxy": {
+          "description": "`\"system\"` (the default: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and\n`NO_PROXY`, else the macOS/Windows proxy settings), `\"none\"` (always\nconnect directly, ignoring both), or a proxy URL such as\n`\"http://proxy.corp.example.com:8080\"`. A password in the URL must be\na secret: `\"http://me:{{proxy_password}}@proxy.corp.example.com:8080\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "secrets": {
       "additionalProperties": {
         "description": "Declaration of a secret. Holds no value.",

@@ -34,6 +34,9 @@ pub struct NativeHostOptions {
     pub retry: Duration,
     /// Called on `start_daemon`; `None` answers that it can't.
     pub start_daemon: Option<StartDaemon>,
+    /// This relay runs in what looks like a coding agent's shell; sent in
+    /// `native_hello` so the bridge refuses popup actions through it.
+    pub agent_env: bool,
 }
 
 impl fmt::Debug for NativeHostOptions {
@@ -42,6 +45,7 @@ impl fmt::Debug for NativeHostOptions {
             .field("bridge_socket", &self.bridge_socket)
             .field("origin", &self.origin)
             .field("retry", &self.retry)
+            .field("agent_env", &self.agent_env)
             .finish_non_exhaustive()
     }
 }
@@ -203,6 +207,7 @@ async fn connected<W: AsyncWrite + Unpin>(
             version: env!("CARGO_PKG_VERSION").to_owned(),
             pid: std::process::id(),
         },
+        agent_env: options.agent_env,
     };
     let line = serde_json::to_vec(&hello).map_err(io::Error::other)?;
     if write_line(&mut write, &line).await.is_err() {

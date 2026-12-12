@@ -854,7 +854,7 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
 
 | id                   | effect | input | output |
 |----------------------|--------|-------|--------|
-| `environment.get`    | read   | `{ workspace?, env }` | `{ workspace_id, env, environment: { name?, vars, secrets } }` (secret names and descriptions only) |
+| `environment.get`    | read   | `{ workspace?, env }` | `{ workspace_id, env, environment: { name?, vars, secrets, network? } }` (secret names and descriptions only) |
 | `environment.update` | write  | `{ workspace?, env, create?, name?, vars?: {name: value \| null}, secrets?: {name: { description? } \| null} }` | as `environment.get` |
 | `secret.set`         | write  | `{ workspace_id, environment, name, value }` | `{ stored: true }` |
 | `secret.delete`      | write  | `{ workspace_id, environment, name }` | `{ deleted: true }` |
@@ -878,8 +878,10 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
 - `secret.list` lists what the environments declare and, per name, which
   store holds a value (`SecretStore::locate`, which uses `contains`, so the
   keychain isn't asked for the value): `keychain`, `environment variable`
-  (`variable` names it), `memory`, or no `source`. Like every `secret.*`
-  action it is denied to agents and MCP clients and hidden from MCP.
+  (`variable` names it), `memory`, or no `source`. It is a read: agents
+  and agent-driven CLI calls may run it (names and sources, never values;
+  `dispatch secret list`, the status screen), unlike `secret.set` and
+  `secret.delete`. It stays hidden from MCP.
 
 ## 5. Workspace file format
 
@@ -1020,6 +1022,13 @@ base_url = "https://api.dev.example.com"
 # Names only. Values live in the OS keychain under
 #   service = "dispatcher:<workspace id>", account = "<env>/<name>"
 token = { description = "API token for dev" }
+
+[network]                          # optional; direct mode only (§6, "Networks at work")
+# proxy = "http://me:{{proxy_password}}@proxy.corp.example.com:8080"   # or "system" (default) | "none"
+# no_proxy = ["localhost", ".internal.example.com", "10.0.0.0/8"]
+# ca_file = "certs/corp-root.pem"   # relative to the workspace root; ~/ allowed
+# client_cert = "certs/me.pem"      # + client_key = "certs/me-key.pem"
+# client_pkcs12 = "~/certs/me.p12"  # + client_pkcs12_password = "{{p12_password}}"
 ```
 
 ### Saving and concurrent edits
@@ -1178,7 +1187,10 @@ answers for a CLI call: `DISPATCHER_SECRET_TOKEN=x dispatch run r` sends
 `--no-daemon` does. Callers that send no `secret_env` (the app, MCP over
 HTTP, old clients) keep the daemon's environment. The values never reach
 logs, audit records or events: `CallerSecretEnv`'s `Debug` prints names,
-and the audit record holds only the action input.
+and the audit record holds only the action input. A coding agent's CLI
+calls forward them too: it is the user's shell environment, and an agent
+can only supply a value it already knows (§8b, "Agent-driven CLI calls").
+`dispatch secret set|rm` refuse to run for an agent caller.
 
 **CLI.** `dispatch secret set NAME [--env ENV] [--description D]` reads the
 value from a hidden prompt (`rpassword`) on a terminal, else from stdin;
@@ -1337,9 +1349,11 @@ pub trait Transport: Send + Sync {
       Messages read like reqwest's (`error sending request for url (…)`).
     - **Proxies:** each hop's URL is checked with hyper-util's system
       `Matcher` (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY`, macOS/Windows
-      system proxies), the same one reqwest uses. A proxied hop goes through
-      the pooled reqwest client instead and the send reports no phases (the
-      CLI says so).
+      system proxies), the same one reqwest uses, or with the environment's
+      `[network]` proxy (below). A proxied hop goes through the pooled
+      reqwest client of the same configuration instead and the send reports
+      no phases (the CLI says so). `proxy = "none"` is never proxied, so it
+      is always traced.
     - Only direct mode is traced. Impersonated (wreq) and in-page/browser
       sends ignore the setting. Traced sends never reuse connections, so
       they measure a cold connection every time.
@@ -1462,10 +1476,142 @@ pub trait Transport: Send + Sync {
   - Each cookie use is audited as `browser.cookies.use` with the real
     caller, the host and the count (never names or values), and agents
     are asked first (§8c, "Policy and audit").
+- **Networks at work** (#57): see the subsection below.
 - **In-page** (M3) is implemented by `dispatcher-browser`, which registers a
   transport. It sends `PreparedRequest` to the extension and runs `fetch`
   inside a tab of the target site (§8c); without an extension tab on the
   origin it falls back to a CDP session's tab (M4, §8d).
+
+### Networks at work: proxies, custom CAs, client certificates, `doctor`
+
+Corporate networks put a proxy (often configured by a PAC file), TLS
+inspection with an internal root CA, mTLS services and VPN-only hosts
+between Dispatcher and the API. The default path has to work there
+unchanged; anything else is an environment's `[network]` table, and
+`dispatch doctor` explains failures.
+
+- **What reqwest does by default** (reqwest 0.13.5, hyper-util 0.1.22's
+  `Matcher::from_system`, checked December 2026). Proxy settings are read
+  **once, when a client is built**: the daemon keeps what it saw at start.
+  - Variables, uppercase first: `HTTPS_PROXY`/`https_proxy` for https URLs,
+    `HTTP_PROXY`/`http_proxy` for http, `ALL_PROXY`/`all_proxy` as the
+    fallback for both; `NO_PROXY`/`no_proxy` lists bypasses (comma-separated;
+    a domain matches itself and its subdomains, a leading dot is the same;
+    IPs and CIDR ranges; `*` for everything). A proxy value without a scheme
+    means `http://`; userinfo becomes `Proxy-Authorization: Basic`. `socks*`
+    schemes are parsed but reqwest is built without its `socks` feature, so
+    they fail. With `REQUEST_METHOD` set (CGI, "httpoxy") all variables are
+    ignored.
+  - macOS (`client-proxy-system`, on by default): the System Settings HTTP
+    and HTTPS proxies (`SCDynamicStore`), each only when its variable is
+    unset; `NO_PROXY` still applies to them. **Not read:** PAC files
+    (`ProxyAutoConfigURLString`), automatic discovery (WPAD), the "Bypass
+    proxy settings for these hosts" list and SOCKS proxies. Windows reads
+    the registry's `ProxyServer`/`ProxyOverride`. Linux: variables only.
+  - Kerberos/NTLM proxy authentication is not supported (Basic only); a
+    local helper (cntlm, px) is the workaround, as for curl.
+  - Trust: `rustls-platform-verifier`, so on macOS the keychains' roots and
+    trust settings are used. **Installing the company root CA in Keychain
+    Access (System keychain, "Always Trust") is enough**; nothing else
+    needs configuring. On Linux the system bundle (`update-ca-certificates`),
+    on Windows the certificate store.
+- **`[network]`** (`model::NetworkSettings`, additive: every key optional,
+  skipped when empty; impersonated and in-page sends ignore it, in-page
+  because the browser has its own network settings):
+  - `proxy`: `"system"` (default, the behaviour above), `"none"` (never a
+    proxy, whatever the variables or the OS say) or an `http(s)://` URL
+    (`host:port` gets `http://`). A password in it must come from a secret:
+    `prepare` checks that the URL's password equals a value it resolved from
+    the secret store, else `invalid_input` naming `{{proxy_password}}` (the
+    value is never echoed). `no_proxy` (a list, `NO_PROXY` syntax) needs a
+    proxy URL: with the system proxy, `NO_PROXY` is the place.
+  - `ca_file`: a PEM bundle added to the platform roots (and to
+    `DirectConfig.extra_root_certs`) for the pooled client and the trace
+    path. No PEM block is an error that says how to convert a DER file.
+  - `client_cert` + `client_key` (PEM; PKCS#8, PKCS#1 or SEC1; an encrypted
+    key is refused with the `openssl pkey` command to decrypt it), or
+    `client_pkcs12` with `client_pkcs12_password`, which must be a secret
+    (`{{p12_password}}`). PKCS#12 is read by `p12-keystore` (pure Rust;
+    its `pbes1` feature reads the 3DES/RC2 files macOS Keychain exports).
+    The key must match the certificate (`CertifiedKey::from_der`).
+  - Values may use `{{variables}}` (missing ones are reported with the
+    request's). Relative paths are resolved against the workspace root
+    (`Scope::with_root`; without a root, a relative path is an error), `~/`
+    against `HOME`. The rendered table travels as
+    `PreparedRequest.network` (`core::network::NetworkConfig`, whose `Debug`
+    hides the proxy password and the PKCS#12 password; both are in
+    `secret_values`, so every message and response is masked for them).
+  - No action edits `[network]`: changing the proxy or the trusted roots
+    can redirect or intercept traffic, so for now it is a hand edit, like
+    the policy file. `environment.update` keeps it as is.
+  - `request.to_curl --resolve` adds `--proxy`/`--noproxy`, `--cacert` (with
+    a warning: curl then trusts only that file) and `--cert`/`--key` or
+    `--cert-type P12`.
+- **How the direct transport applies it** (`dispatcher-http`'s `network`
+  and `tls` modules). A request with the default config uses the shared
+  client, unchanged. Otherwise `NetClients` keeps one reqwest client and
+  one trace config per configuration, keyed by a hash of the proxy, the
+  paths and each file's size and modification time (editing a certificate
+  takes effect on the next send; at most 16 are kept). Both share one
+  `rustls::ClientConfig` built like reqwest's default (provider, versions,
+  ALPN `h2, http/1.1`, platform verifier with the extra roots) plus a
+  client-certificate resolver, handed to reqwest with
+  `tls_backend_preconfigured`. The proxy is reqwest's `Proxy::all(url)`
+  with `NoProxy`, or `no_proxy()` for `"none"`; the trace path's matcher is
+  built from the same settings. File and key errors are
+  `invalid_request` naming the key and path, never key material.
+- **Errors explain themselves.** A TLS error whose cause is an unknown
+  issuer, or a server refusing the client certificate, gets a hint
+  appended (`(hint: certificate signed by an unknown authority: is your
+  company's root CA installed …? `dispatch doctor URL` checks the
+  connection, see https://dispatche.rs/guides/work/)`), on both paths.
+- **`network.diagnose`** (core action, `External`; hidden from MCP's core
+  tools) resolves the workspace, environment and URL like `request.send`
+  (`{ url?, workspace?, env?, vars?, timeout_ms? }`, 10 s per step) and calls
+  `Transport::diagnose` (default: unsupported; the direct transport
+  implements it in `diagnose.rs`). Secret values are masked in every string
+  of the report (`Diagnosis`: `ok`, `checks[] { name, status:
+  ok|warn|fail|skipped, summary, hint?, ms? }`, `proxy_env` (the sending
+  process's variables, passwords masked), `chain[] { subject, issuer,
+  not_before, not_after }`). Steps:
+  1. Configuration: `system_proxy` (macOS only, when a PAC file or WPAD is
+     on and `HTTPS_PROXY` isn't set: a warning that Dispatcher doesn't run
+     them; an HTTPS system proxy with a bypass list and no `NO_PROXY`: a
+     warning that the list isn't used), `ca_file` (count and subjects,
+     expired ones), `client_cert` (subject, expiry: fail when expired, warn
+     within 14 days). Without a URL it stops here, with a `proxy` summary.
+  2. `proxy`: which proxy applies to the URL and where it comes from
+     (variables, the OS settings, `[network]`).
+  3. `dns` and `tcp` to the server, or to the proxy; refused, unreachable
+     and silent (timeout) connections get different hints (wrong port,
+     VPN, firewall; "HTTPS_PROXY is not set" when no proxy is involved).
+  4. `proxy_connect`: our own `CONNECT host:port` with the intercept's
+     `Proxy-Authorization`; 407 (with or without credentials), 403 and
+     other answers are explained. `https://` proxies skip to step 6.
+  5. `tls`: a handshake with the same roots and client certificate, through
+     a verifier that records the chain before delegating, so the chain is
+     shown even when it is rejected (issuer of a TLS-inspecting proxy:
+     "certificate signed by an unknown authority (issued by …)"). It
+     records whether the server asked for a client certificate and, when
+     it did, reads briefly so a TLS 1.3 server's post-handshake refusal
+     shows up here; asked without one configured is a warning.
+  6. `http`: a `HEAD` through `DirectTransport::send` itself (no redirects),
+     so the real path is checked end to end.
+  `dispatch doctor [URL] [--env E] [--var k=v]... [--timeout SECS]
+  [--json]` prints one line per check with its hint and the chain; exit 0
+  when nothing failed. Through a daemon, it compares the daemon's
+  `proxy_env` with its own variables and, when they differ, says to restart
+  the daemon (`dispatch daemon stop`) or use `[network]`.
+- **Not done:** PAC evaluation and WPAD, Kerberos/NTLM proxies, SOCKS,
+  `[network]` at the workspace level, applying it to impersonated sends, an
+  app editor for it, using it from the status screen.
+- Dependencies: `p12-keystore` 0.4 (MIT/Apache-2.0, RustCrypto), whose
+  `x509-parser` 0.18 we also use for certificate summaries, and on macOS
+  `system-configuration` 0.8 (already in the tree through hyper-util) for
+  the PAC/bypass settings; read by key name, as reading the exported
+  constants would need `unsafe`. Tests use a local CONNECT proxy, a rustls
+  server under an `rcgen` CA, an mTLS server and a `p12-keystore`-written
+  PKCS#12 (`dispatcher-http/tests/network.rs`), no external network.
 
 ## 7. Desktop app (GPUI)
 
@@ -1768,6 +1914,7 @@ dispatch get|post|put|patch|delete|head URL [ITEM]... | send METHOD URL [ITEM]..
          # ITEM: Header:value | name==value (query) | field=value | field:=json (JSON body)
 dispatch ls [FOLDER] [--json] [--workspace DIR]   # saved requests, tree order
 dispatch status [--json] | setup [--print|--yes] | open [WORKSPACE] | completions SHELL
+dispatch doctor [URL] [--env E] [--var k=v]... [--timeout SECS] [--json] [--workspace DIR]   # network.diagnose
 dispatch help [COMMAND...|agents]            # `help agents`: the guide for coding agents
 dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--fail-on-status 400] [--output human|json | --json] [--parallel N] [--show-body]
@@ -2030,7 +2177,9 @@ dispatch browser uninstall [--browser B]...
     or environment, or a send that failed with `invalid_input`/`not_found`
     (missing variables, bad template). Wins over `1`.
   - `3`: the daemon is not running (`daemon status`, `daemon stop`, `jobs`
-    without `--daemon`/`--no-daemon`, `approvals`).
+    without `--daemon`/`--no-daemon`, `approvals`), or a coding agent's call
+    needed the user's approval and nobody could answer (§8b, "Agent-driven
+    CLI calls"). Wins over `1` and `2`.
   - `130`: cancelled with Ctrl-C (`agent`, `approvals watch`). `run --watch`
     exits with its last run's code instead.
   - `dispatch agent`: `0` for `end_turn`; `1` for `refusal`, `max_tokens`,
@@ -2158,11 +2307,12 @@ user didn't allow.
 
 - **Policy.** `InteractivePolicy` replaces `DefaultPolicy` in the host.
   - `Ui` and `Cli` callers are allowed.
-  - `Agent` and `Mcp` callers:
+  - `Agent`, `Mcp` and `AgentCli` (a coding agent running `dispatch`,
+    "Agent-driven CLI calls" below) callers:
     - `read` actions are allowed;
     - `write` and `external` actions are **ask**;
     - `approval.*` actions are **always denied**, so no agent can approve itself;
-    - `secret.*` actions are **always denied**, so no agent can plant or replace a stored credential.
+    - `secret.*` writes (`secret.set`, `secret.delete`) are **always denied**, so no agent can plant or replace a stored credential (`secret.list`, a read, is allowed).
   - Rules in the user's and the workspace's policy files decide by caller,
     action, host, environment and method ("Policy file" below); by default
     requests to local and private hosts and in `local`/`dev`/`test`
@@ -2174,7 +2324,7 @@ user didn't allow.
 
   The decision comes from the `approval.respond` action: `allow_once`, `allow_session` (remembered for that caller and action until the daemon restarts; for a request only for its host, environment and method class, see "Policy file") or `deny`. Pending approvals time out as denied, after 10 minutes by default, or after 5 seconds when nobody can answer. `approval.list` shows what is waiting.
 - **Who can answer.** Any UI window, or `dispatch approvals`, can respond. Embedded mode with no UI denies at once with a message pointing to the app or the daemon. The app's own embedded fallback is `Interactive`, since its cards answer (§7).
-- **Audit.** The daemon installs a JSONL audit sink at `<state dir>/dispatcher/audit.jsonl`. It records every `Agent` and `Mcp` invocation and every approval decision, with secret-redacted inputs.
+- **Audit.** The daemon installs a JSONL audit sink at `<state dir>/dispatcher/audit.jsonl`. It records every `Agent`, `Mcp` and `AgentCli` invocation and every approval decision, with secret-redacted inputs.
 
 #### Implementation (M2)
 
@@ -2227,8 +2377,9 @@ user didn't allow.
   - The value is never echoed: not in outputs, not in errors (a read-only
     store is `unsupported`, a keychain failure `failed`, both naming only
     the service and account), not in `Debug`. There is no `secret.get`.
-  - `InteractivePolicy` denies `secret.*` to `Agent` and `Mcp` callers
-    before any rule (like `approval.*`), and the agent never offers it as a
+  - `InteractivePolicy` denies `secret.*` writes (`effect` write or
+    external: `fixed:secrets`, `fixed:secrets-external`) to every agent
+    caller before any rule (like `approval.*`), and the agent never offers it as a
     tool. The MCP server doesn't list it either.
 - **Clients answering approvals** (app, `dispatch approvals`): subscribe to
   events, show each `approval_requested`, call `approval.respond` as a `Ui` or
@@ -2299,7 +2450,7 @@ method = "read"
 decision = "allow"
 
 [[rule]]
-caller = "mcp:untrusted"      # agent | agent:<session> | mcp | mcp:<client> | * (default)
+caller = "mcp:untrusted"      # any-agent | agent[:<session>] | mcp[:<client>] | agent-cli[:<harness>] | * (default)
 action = "request.*"          # action id or prefix ending in `*` (default *)
 effect = "external"           # read | write | external (optional)
 decision = "deny"
@@ -2309,10 +2460,11 @@ decision = "deny"
 most-specific-wins because the order is visible in the file and in
 `rules list`, and `rules test` can show each step):
 
-1. **Fixed** (`fixed:*`): `approval.*`, `secret.*`, `policy.add` and
+1. **Fixed** (`fixed:*`): `approval.*`, `secret.*` writes, `policy.add` and
    `policy.remove` are denied to agents and MCP clients. No file can change
-   this. `Ui` and `Cli` callers are always allowed (`fixed:your-clients`;
-   agent-driven CLI calls are #55).
+   this. `Ui` and `Cli` callers are always allowed (`fixed:your-clients`);
+   a coding agent running `dispatch` is an `AgentCli` caller, not `Cli`
+   ("Agent-driven CLI calls" below).
 2. **User** (`user:<id>`): `policy.toml`, top to bottom.
 3. **Built-in** (`builtin:*`), the defaults for a developer at a company:
    `loopback` allows `request.send` with any method to `localhost`,
@@ -2333,12 +2485,16 @@ most-specific-wins because the order is visible in the file and in
    name it (`workspace`).
 
 `caller` conditions are labels, not authentication: an MCP client declares
-its own name, and anything that can run a shell as the user can call
-itself anything. Use them to organize rules, not to trust one client over
-another. Likewise, until #55 the fixed `policy.add`/`policy.remove` denial
-only stops agents going through MCP or the built-in agent: an agent with a
-shell can run `dispatch approvals rules add` (a `Cli` caller) or edit the
-file.
+its own name (`mcp:<name>` is self-chosen), and anything that can run a
+shell as the user can call itself anything; a coding agent can also speak
+MCP over stdio to `dispatch mcp` and become `mcp:<any name>` instead of
+`agent-cli:<harness>`. `any-agent` (the same as `*`) matches the built-in
+agent, MCP clients and agent-driven CLI calls alike: rules that must hold
+for agents should use it, not one kind or name. Use them to organize rules, not to trust one client over
+another. Likewise, the fixed `policy.add`/`policy.remove` denial stops
+agents going through MCP, the built-in agent and agent-driven CLI calls
+that are detected; an agent with a shell that hides itself (below) can
+still run `dispatch approvals rules add` as the user, or edit the file.
 
 **Matching a request.** `request.send` is resolved before it is decided
 (`policy::resolve_send`, no secret is read and the keychain is never
@@ -2440,7 +2596,7 @@ connects during the short wait, the prompt gets the rest of the normal
 timeout. Without a probe (embedded hosts, the app's embedded fallback) the
 broker assumes someone can answer.
 
-**Core API** (for #55, agent-driven CLI calls): `policy::PolicyService`
+**Core API**: `policy::PolicyService`
 (a registry service, shared with `InteractivePolicy` and the `policy.*`
 actions) has `evaluate(&Subject { caller, action, effect, request:
 Option<&RequestTarget> }, workspace_root) -> Evaluation { decision, rule,
@@ -2462,6 +2618,107 @@ comments kept, the whole file validated before writing).
   request?, grant_scope?, trace: [{ rule, decision, matched, why_not }] }`.
   Agents may read and test the rules (it explains their denials); only the
   user may change them.
+
+#### Agent-driven CLI calls
+
+Goal: one policy whether a coding agent uses Dispatcher over MCP or runs
+`dispatch get …` through its shell tool. Before this, approvals only gated
+MCP, and the agents guide told agents to use the CLI.
+
+**Detection** (`dispatcher_cli::agent_caller`, once per process, from the
+environment the harness sets in the shells it spawns; checked December
+2026):
+
+| Variable | Harness id |
+|---|---|
+| `DISPATCHER_CALLER=agent` or `agent:<name>` | `agent`, or `<name>` normalized |
+| `CLAUDECODE` (set to `1` by Claude Code's Bash tool) | `claude-code` |
+| `CODEX_SANDBOX`, `CODEX_SANDBOX_NETWORK_DISABLED`, `CODEX_THREAD_ID` (Codex CLI) | `codex` |
+| `CURSOR_AGENT`, or `CURSOR_EXTENSION_HOST_ROLE=agent-exec` (Cursor agent terminals, `cursor-agent`) | `cursor` |
+| `GEMINI_CLI` | `gemini-cli` |
+| `AI_AGENT=<name>` (generic; Claude Code sets `claude-code_<version>_agent`) | first `_`-segment |
+| `AGENT=<name>`, known names only (`amp`, `goose`, ...) | `<name>` |
+
+Grok Build documents no variable of its own (its `GROK_*` variables are
+settings the user sets, not markers): it is recognized through `AI_AGENT`
+or by starting it with `DISPATCHER_CALLER=agent:grok`. There is no
+parent-process check: it would cost a process listing on every call, and a
+terminal started from a harness (or `cargo test` run by one) would be taken
+for the agent. `DISPATCHER_CALLER` has no `user` value and there is no
+`--as-user` flag, so nothing an agent reads in `--help` offers a way out.
+
+**`Caller::AgentCli { harness }`**, a new variant rather than `Agent` or
+`Mcp`: `Agent { session }` is the built-in agent (its REPL answers its own
+session's approvals, and transcripts key on the session); `Mcp { client }`
+would make rules for MCP clients silently cover shell use. A separate kind
+lets rules say `caller = "agent-cli"` or `"agent-cli:codex"`, labels say
+"Claude Code (via the CLI)", and grants (keyed by caller) cover one
+harness's CLI calls for the daemon's lifetime (every `dispatch` process is
+a new connection, so a per-process caller would make "Allow for session"
+useless). `Caller::acts_for_user()` (`Ui`, `Cli`) / `is_agent()` replace
+the `Agent | Mcp` matches, so a new variant defaults to "not the user".
+
+**Wiring.** The CLI connects with `ClientKind::AgentCli` and the harness as
+its name (`cli_client_info`); daemons that predate it refuse the handshake
+(unknown kind), so an agent's call never silently runs as the user's (Auto
+mode then runs embedded, where an ask fails fast). In-process,
+`commands::caller()` returns `AgentCli`. Every backend is wrapped in
+`AgentCliBackend`, which also forces the invocation's caller, so
+policy, prompts, audit and grants see the agent on both paths. An
+`AgentCli` connection subscribed to events is not a responder. `$CI` no
+longer forces embedded mode for an agent (Cursor's agent terminals set
+`CI=1`): its calls prefer the user's daemon, where approvals can be
+answered.
+
+**Waiting and failing.** On a daemon, `AgentCliBackend` subscribes to events
+before each invocation (and before `spawn_job`, for as long as the process
+follows the job; `job`/`jobs` rewrite an unanswerable job failure the same
+way) and prints one line on stderr per approval its call
+raises: `waiting for the user's approval in Dispatcher or \`dispatch
+approvals watch\` (asked by <rule>: <reason>)`. A "nobody can answer"
+denial (`details.no_responder` from the daemon after
+`no_responder_timeout`, or `NO_RESPONDER_MESSAGE` from an embedded host,
+which denies at once) is rewritten to the prompt plus what to ask the user
+(open the app, or `dispatch daemon start` and `dispatch approvals watch`),
+and the command exits **3**, even when it printed the failure itself (`run`
+reports per request). A user's denial stays exit 1.
+
+**User-only commands** refuse to run (exit 1, before any work) for an
+agent caller, telling it to ask the user to run them in their own
+terminal: `secret set|rm`, `approvals allow|deny|watch|revoke`, `approvals
+rules add|rm`, `skill install|uninstall`, `mcp config --apply`, `mcp add`,
+`browser … allow`, `browser install|uninstall`, `agent login|logout`,
+`daemon stop|restart`, `open DIR` (the app would open, and remember as
+known, a workspace the agent picked; `dispatch open` without a path opens
+the app's last workspace, not the one around the agent's directory), and
+`setup` (without `--print`). `jobs cancel` works only on jobs the same
+harness started (`AgentCliBackend::cancel_job` compares `Job::caller`).
+Reading (`secret list`, `approvals rules list|test`) goes through the
+policy like any call.
+
+`dispatch browser native-host` still runs for an agent caller (Chrome
+started from an agent's shell inherits its variables, and refusing would
+only break capture there), but sends `agent_env: true` in `native_hello`,
+so the bridge refuses popup actions through it (§8c, "Consent").
+
+**Opening a copy from the app.** For `Ui` callers, `workspace.open` of a
+root whose `id` another known or open root owns (`workspace_open_check`'s
+deny case) becomes a non-grantable ask, "Open this workspace anyway? …",
+answered in the app's approval card before it opens or is remembered.
+
+**Secrets from the agent's shell.** `ForwardSecretEnv` still sends the
+shell's `DISPATCHER_SECRET_*` variables for agent callers. It is the
+user's shell environment, inherited by the harness; an agent that sets one
+only supplies a value it already knows (it can't read one it doesn't), and
+Dispatcher still masks it in outputs, logs and audit. Values in the
+keychain never come back out.
+
+**Honesty.** Detection is best effort: an agent can `unset CLAUDECODE` or
+call the binary through a wrapper. The boundary that holds is the harness's
+own permission system (which asks before a shell command) plus Dispatcher
+keeping secret values out of everything it returns. A user wrongly taken
+for an agent (a terminal opened from inside a harness) runs the command
+from a fresh terminal.
 
 ### Built-in agent (`dispatcher-agent`)
 
@@ -2893,6 +3150,17 @@ page_auth = false                  # M4: in-page sends over CDP may borrow the p
   runs as `Caller::Ui { client: "browser-extension:<id>" }` (a click in the
   browser's own UI, which pages can't reach), only for the actions listed
   above.
+  - **Known weakness:** the bridge can't tell the popup from anything else
+    that reaches its socket with a `native_hello` naming a trusted
+    extension: a process running as the user (an agent's shell piping
+    frames into `dispatch browser native-host`, or writing to the socket
+    directly) can claim to be the popup and run these actions as the user.
+    Mitigation (best effort, §8b "Agent-driven CLI calls"): a relay whose
+    environment looks like a coding agent's sends `agent_env: true` in
+    `native_hello`; the peer is marked `agent_relay` (in `browser.status`)
+    and its `action` messages are refused (`not_allowed`), while captures
+    still flow. Follow-up: have the app confirm popup-originated `*.allow`
+    before applying it.
 - The daemon re-reads the file when an action changes it and pushes the
   new `config` to every peer. Hand edits apply on the next daemon start (or
   the next `browser.*.allow`/`revoke`).

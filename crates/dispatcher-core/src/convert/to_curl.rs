@@ -6,6 +6,7 @@ use super::shell::quote;
 use super::{DEFAULT_TEXT_TYPE, JSON_TYPE};
 use crate::interpolate::{Segment, parse};
 use crate::model::{Body, KeyValue, Request, SendMode};
+use crate::network::{ClientIdentity, ProxyConfig};
 use crate::transport::{PreparedBody, PreparedRequest};
 
 /// Query components keep RFC 3986 unreserved characters, like `prepare`.
@@ -196,6 +197,7 @@ pub fn prepared_to_curl(prepared: &PreparedRequest, reveal_secrets: bool) -> (St
         cmd.opt("--data-raw", &show(&text));
     }
     cmd.settings(prepared.follow_redirects, prepared.timeout_ms);
+    network_options(&mut cmd, prepared, &show, &mut warnings);
     if prepared.mode != SendMode::Direct {
         warnings.push(
             "the request's send mode has no cURL equivalent; the command sends it directly".into(),
@@ -205,6 +207,48 @@ pub fn prepared_to_curl(prepared: &PreparedRequest, reveal_secrets: bool) -> (St
         warnings.push("secret values are masked as ••••".into());
     }
     (cmd.finish(), warnings)
+}
+
+/// The environment's `[network]` settings as cURL options.
+fn network_options(
+    cmd: &mut Command,
+    prepared: &PreparedRequest,
+    show: &dyn Fn(&str) -> String,
+    warnings: &mut Vec<String>,
+) {
+    let network = &prepared.network;
+    match &network.proxy {
+        ProxyConfig::System => {}
+        ProxyConfig::Off => cmd.opt("--noproxy", "*"),
+        ProxyConfig::Url { url, no_proxy } => {
+            cmd.opt("--proxy", &show(url));
+            if !no_proxy.is_empty() {
+                cmd.opt("--noproxy", &no_proxy.join(","));
+            }
+        }
+    }
+    if let Some(ca_file) = &network.ca_file {
+        cmd.opt("--cacert", &ca_file.to_string_lossy());
+        warnings.push(
+            "cURL's --cacert trusts only that file, while Dispatcher adds it to the system's roots"
+                .into(),
+        );
+    }
+    match &network.client_identity {
+        None => {}
+        Some(ClientIdentity::Pem { cert, key }) => {
+            cmd.opt("--cert", &cert.to_string_lossy());
+            cmd.opt("--key", &key.to_string_lossy());
+        }
+        Some(ClientIdentity::Pkcs12 { file, password }) => {
+            cmd.opt("--cert-type", "P12");
+            let file = file.to_string_lossy();
+            match password {
+                Some(password) => cmd.opt("--cert", &format!("{file}:{}", show(password.expose()))),
+                None => cmd.opt("--cert", &file),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

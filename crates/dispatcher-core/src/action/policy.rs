@@ -108,6 +108,11 @@ impl ApprovalPolicy for DefaultPolicy {
                 "MCP client {client:?} cannot run {} yet: MCP approval arrives in a later milestone",
                 spec.id
             )),
+            Caller::AgentCli { .. } => Decision::Deny(format!(
+                "{} cannot run {} under this policy",
+                caller_label(caller),
+                spec.id
+            )),
         }
     }
 }
@@ -127,7 +132,7 @@ impl ApprovalPolicy for AllowAll {
 /// first match wins; see [`crate::policy`]).
 ///
 /// - `Ui` and `Cli` callers may run anything;
-/// - agents and MCP clients may never run `approval.*`, `secret.*`,
+/// - agents and MCP clients may never run `approval.*`, `secret.*` writes,
 ///   `policy.add` or `policy.remove`;
 /// - otherwise the first matching rule decides. `ask` becomes an
 ///   [`AskRequest`] whose prompt says what is sent where and which rule
@@ -201,7 +206,7 @@ impl ApprovalPolicy for InteractivePolicy {
         // An agent may open only workspaces the user has opened before
         // (ARCHITECTURE.md §5, "Secrets").
         if id == "workspace.open"
-            && matches!(caller, Caller::Agent { .. } | Caller::Mcp { .. })
+            && caller.is_agent()
             && evaluation.decision != RuleDecision::Deny
             && let Some((decision, reason)) = self.service.workspace_open_check(input)
         {
@@ -210,6 +215,26 @@ impl ApprovalPolicy for InteractivePolicy {
             evaluation.source = RuleSource::Fixed;
             evaluation.reason = reason;
             evaluation.allow_session = false;
+        }
+        // The app opening a workspace whose id another root already owns
+        // (a copy, possibly planted, would read that workspace's secrets):
+        // the user confirms in the app before it opens and is remembered.
+        if id == "workspace.open"
+            && matches!(caller, Caller::Ui { .. })
+            && let Some((RuleDecision::Deny, reason)) = self.service.workspace_open_check(input)
+        {
+            return (
+                Decision::AskWith(Box::new(AskRequest {
+                    prompt: sanitize(&format!("Open this workspace anyway? {reason}."), 900),
+                    scope: GrantScope::Never,
+                    context: Some(ApprovalContext {
+                        rule: "fixed:known-workspaces".to_owned(),
+                        reason: sanitize(&reason, 400),
+                        request: None,
+                    }),
+                })),
+                TargetCheck::NotApplicable,
+            );
         }
         let decision = match evaluation.decision {
             RuleDecision::Allow => Decision::Allow,

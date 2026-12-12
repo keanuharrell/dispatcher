@@ -868,6 +868,39 @@ async fn popup_runs_allowlisted_actions_as_the_user() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_actions_are_refused_through_an_agent_driven_relay() {
+    let fx = fixture(true).await;
+    let mut peer = Peer::raw(&fx.socket).await;
+    peer.send(json!({"type": "native_hello", "protocol": 1,
+        "origin": extension_origin(DEV_EXTENSION_ID),
+        "native_host": {"version": "0.1.0", "pid": 1}, "agent_env": true}))
+        .await;
+    peer.send(json!({"type": "hello", "protocol": 1,
+        "extension": {"id": DEV_EXTENSION_ID, "version": "0.1.0", "user_agent": "test"}}))
+        .await;
+    assert_eq!(peer.recv_type("welcome").await["type"], "welcome");
+    let status = fx.call(cli(), "browser.status", json!({})).await.unwrap();
+    assert_eq!(status["peers"][0]["agent_relay"], true, "{status}");
+    for action in ["browser.in_page.allow", "browser.cookies.allow"] {
+        peer.send(json!({"type": "action", "id": "x1", "action": action,
+            "input": {"domain": "app.test"}}))
+            .await;
+        let result = peer.recv_type("result").await;
+        assert_eq!(result["ok"], false, "{result}");
+        assert_eq!(result["error"]["code"], "not_allowed");
+        assert!(
+            result["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("coding agent's shell"),
+            "{result}"
+        );
+    }
+    let out = fx.call(cli(), "browser.domains", json!({})).await.unwrap();
+    assert!(!out.to_string().contains("app.test"), "{out}");
+}
+
 // --- the native-host relay ---------------------------------------------------
 
 /// Chrome's side of the native host's stdio.
@@ -920,6 +953,7 @@ fn start_relay(
             *starts.lock().unwrap() += 1;
             Box::pin(async { Ok(()) })
         })),
+        agent_env: false,
     };
     let task = tokio::spawn(native_host::run(host_stdin, host_stdout, options));
     (Chrome { to_host, from_host }, task)
@@ -1074,6 +1108,7 @@ async fn guarded_in_page_sends_dont_follow_redirects() {
         profile: None,
         secret_values: Vec::new(),
         redirect_guard: Some(RedirectGuard::new(|_, _| Err("no".into()))),
+        network: Default::default(),
     };
     let call = tokio::spawn(transport.send_as(request, cli(), CancellationToken::new()));
     let fetch = peer.recv_type("fetch").await;

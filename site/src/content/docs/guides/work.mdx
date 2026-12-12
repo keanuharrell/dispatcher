@@ -1,0 +1,201 @@
+---
+title: Using Dispatcher at work
+description: Corporate proxies, TLS inspection and internal CAs, client certificates, VPN-only hosts, and dispatch doctor when something doesn't connect.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Company networks add things between you and the API: a proxy, TLS inspection with the
+company's own root certificate, services that want a client certificate (mTLS), hosts that
+only exist on the VPN. Dispatcher works with all of them. Most of the time there is nothing
+to configure, and when something doesn't connect, `dispatch doctor` tells you why.
+
+## When a request fails: `dispatch doctor`
+
+Give it the URL that fails:
+
+```sh
+dispatch doctor https://api.internal.example.com/health
+dispatch doctor '{{base_url}}/health' --env staging     # variables and the environment's settings
+dispatch doctor --env work                              # no URL: check the configuration only
+```
+
+It walks the way to the server one step at a time, with the same proxy, trust store and
+client certificate a real request uses, and says what to do when a step fails:
+
+```text
+Checking https://api.internal.example.com/health (environment work)
+
+  ok    proxy  direct: no proxy applies to api.internal.example.com (no proxy variables are set; OS proxy settings)
+  ok    dns    api.internal.example.com → 10.20.0.14 (4 ms)
+  ok    tcp    connected to 10.20.0.14:443 (21 ms)
+  FAIL  tls    certificate signed by an unknown authority (issued by CN=Example Corp Root CA)
+               → Is your company's root CA installed? If your company inspects TLS traffic or runs an
+                 internal CA, install its root certificate in Keychain Access (System keychain, set to
+                 Always Trust) or point the environment's ca_file at it.
+               1. CN=api.internal.example.com  (issued by CN=Example Corp Issuing CA; valid 2026-11-02 to 2027-02-01)
+  skip  http   not sent: an earlier step failed
+```
+
+The steps are: which proxy applies and where that comes from, DNS, the TCP connection (or the
+proxy's `CONNECT`), the TLS handshake with the server's certificate chain, and finally a
+`HEAD` request. Common answers:
+
+| What doctor says | Usually means |
+|---|---|
+| can't resolve the host | You're not on the VPN, or the name is misspelled. |
+| connection refused | Wrong port, or the service is down. |
+| no answer within 10 s | A firewall drops the traffic: VPN off, or a proxy is required. |
+| the proxy wants credentials (407) | Put them in the proxy URL, with the password as a secret (below). |
+| certificate signed by an unknown authority | TLS inspection or an internal CA: install the root certificate (below). |
+| the server asked for a client certificate | The service uses mTLS: configure your certificate (below). |
+
+`--json` prints the same report as JSON. Exit code `0` means nothing failed (warnings are
+fine), `1` that a check failed. Failed requests point to `dispatch doctor` too: a TLS error
+caused by an unknown certificate authority or a refused client certificate says so in its
+message.
+
+## Proxies
+
+Out of the box Dispatcher uses the same proxy settings as curl and most command-line tools:
+
+- `HTTPS_PROXY` for `https://` URLs and `HTTP_PROXY` for `http://` ones, with `ALL_PROXY` as
+  the fallback for both. Lowercase names work too; the uppercase one wins when both are set.
+- `NO_PROXY` lists the hosts that bypass the proxy, comma-separated: `example.com` also
+  matches every subdomain (a leading dot means the same), IP addresses and ranges such as
+  `10.0.0.0/8` work, and `*` turns the proxy off for everything.
+- On macOS, when those variables aren't set, the HTTP and HTTPS proxies from System Settings
+  (Network → your connection → Proxies).
+
+What isn't supported: **proxy auto-config (PAC) files** and automatic proxy discovery (WPAD),
+the macOS "Bypass proxy settings for these hosts" list, SOCKS proxies, and proxies that only
+accept Kerberos or NTLM logins. `dispatch doctor` warns when your Mac uses a PAC file. The fix
+is to name the proxy explicitly, either in your shell:
+
+```sh
+export HTTPS_PROXY=http://proxy.corp.example.com:8080
+export NO_PROXY=localhost,127.0.0.1,.internal.example.com
+```
+
+or, better, in the environment, so everyone using the workspace gets it:
+
+```toml title="environments/work.toml"
+[network]
+proxy = "http://proxy.corp.example.com:8080"
+no_proxy = ["localhost", ".internal.example.com", "10.0.0.0/8"]
+```
+
+`proxy` is `"system"` (the default, the behaviour above), `"none"` (always connect directly,
+whatever the variables and the OS say), or a proxy URL. The address is usually in the PAC
+file (look for `PROXY host:port`), or IT can tell you.
+
+**Proxy credentials** go in the URL, and the password must be a [secret](/guides/environments-and-secrets/),
+never written in the file:
+
+```toml title="environments/work.toml"
+[secrets]
+proxy_password = { description = "My proxy password" }
+
+[network]
+proxy = "http://jdoe:{{proxy_password}}@proxy.corp.example.com:8080"
+```
+
+```sh
+dispatch secret set proxy_password --env work
+```
+
+A proxy that only does Kerberos or NTLM needs a small local helper such as
+[cntlm](https://cntlm.sourceforge.net/) or [px](https://github.com/genotrance/px); point
+`proxy` at it (`http://localhost:3128`).
+
+<Aside type="caution" title="The daemon keeps the variables it started with">
+Requests usually go out through the background daemon, which reads `HTTPS_PROXY` and the
+other variables once, when it starts. After changing them, or after joining a network that
+needs a different proxy, run `dispatch daemon stop`; the next command starts it again with
+your current settings. `dispatch doctor` notices when the daemon's variables differ from
+your shell's. Proxy settings in the environment's `[network]` don't have this problem.
+</Aside>
+
+## TLS inspection and internal certificate authorities
+
+Many companies inspect HTTPS traffic with a proxy that presents certificates signed by the
+company's own root CA, or run internal services with certificates from an internal CA. Without
+that root, requests fail with "certificate signed by an unknown authority".
+
+**The default fix is to trust the root CA in the operating system**, which Dispatcher reads
+directly:
+
+- **macOS:** open the root certificate (a `.cer`, `.crt` or `.pem` file from IT) in Keychain
+  Access, add it to the **System** keychain, double-click it, expand Trust and set "When using
+  this certificate" to **Always Trust**. Managed Macs often have it already.
+- **Linux:** copy the PEM file to `/usr/local/share/ca-certificates/` (Debian, Ubuntu) and run
+  `sudo update-ca-certificates`, or use `trust anchor` on Fedora.
+- **Windows:** import it into "Trusted Root Certification Authorities".
+
+When you can't change the system's trust store, or want the workspace to carry its own roots,
+point the environment at a PEM file. It is trusted in addition to the system's roots:
+
+```toml title="environments/work.toml"
+[network]
+ca_file = "certs/corp-root.pem"   # relative to the workspace; ~/ works too
+```
+
+A DER file (binary `.cer`) converts with `openssl x509 -inform der -in root.cer -out root.pem`.
+Root certificates are public, so committing them is fine.
+
+## Client certificates (mTLS)
+
+For services that ask for a client certificate, give the environment yours, as two PEM
+files:
+
+```toml title="environments/work.toml"
+[network]
+client_cert = "~/certs/jdoe.pem"      # the certificate, then any intermediates
+client_key = "~/certs/jdoe-key.pem"   # an unencrypted private key
+```
+
+or as one PKCS#12 file (`.p12`, `.pfx`, what Keychain Access exports), with its password as
+a secret:
+
+```toml title="environments/work.toml"
+[secrets]
+p12_password = { description = "Password of my .p12" }
+
+[network]
+client_pkcs12 = "~/certs/jdoe.p12"
+client_pkcs12_password = "{{p12_password}}"
+```
+
+```sh
+dispatch secret set p12_password --env work
+```
+
+Keep private keys outside the workspace (or gitignored). Dispatcher never logs or returns key
+material, and the PKCS#12 password is masked like every secret. `dispatch doctor --env work`
+checks that the files load, that the key matches the certificate and when the certificate
+expires.
+
+## Internal hosts and the VPN
+
+Hosts that exist only on the company network resolve only while you're on the VPN; a "can't
+resolve" or a connection that times out is usually that. If internal hosts must not go
+through the proxy, list them in `NO_PROXY` or the environment's `no_proxy`.
+
+## Internal tools behind single sign-on
+
+APIs that sit behind the company's browser login (SSO) can be called as you, without copying
+tokens, through the [browser bridge](/reference/cli/browser/): sync the site's cookies into
+the keychain and add them to a request, or send the request from inside a tab of the site.
+
+```sh
+dispatch browser install                          # once: connect the Chrome extension
+dispatch browser cookies allow tools.internal.example.com
+dispatch get https://tools.internal.example.com/api/me --browser-cookies
+```
+
+## Where the settings apply
+
+The `[network]` table belongs to an environment, so `--env` picks it, and it applies to
+requests sent directly (the default send mode), traced or not. Requests sent from a browser
+tab use the browser's own network settings. The full list of keys is in the
+[environment file reference](/reference/files/environment/).

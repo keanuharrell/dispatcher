@@ -15,6 +15,7 @@ pub mod completions;
 pub mod console;
 pub mod daemon;
 pub mod docs;
+pub mod doctor;
 pub mod edit;
 pub mod export;
 pub mod harness;
@@ -94,11 +95,15 @@ pub async fn open_daemon_state(global: &GlobalArgs) -> anyhow::Result<OpenedBack
     .await
 }
 
-/// The caller for in-process invocations. Over the socket the daemon uses
-/// the connection's caller (`cli`) whatever this says.
+/// The caller for in-process invocations: the CLI, or the coding agent
+/// running it ([`crate::agent_caller`]). Over the socket the daemon uses
+/// the connection's caller whatever this says.
 pub fn caller() -> Caller {
-    Caller::Cli {
-        client: format!("dispatch-cli/{}", std::process::id()),
+    match crate::agent_caller::detected() {
+        Some(agent) => agent.caller(),
+        None => Caller::Cli {
+            client: format!("dispatch-cli/{}", std::process::id()),
+        },
     }
 }
 

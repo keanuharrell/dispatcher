@@ -93,6 +93,23 @@
                       "client"
                     ],
                     "type": "object"
+                  },
+                  {
+                    "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "agent_cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "harness"
+                    ],
+                    "type": "object"
                   }
                 ]
               },
@@ -168,6 +185,23 @@
                     "required": [
                       "kind",
                       "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "agent_cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "harness"
                     ],
                     "type": "object"
                   }
@@ -304,6 +338,23 @@
                     "required": [
                       "kind",
                       "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "agent_cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "harness"
                     ],
                     "type": "object"
                   }
@@ -576,6 +627,23 @@
                 "client"
               ],
               "type": "object"
+            },
+            {
+              "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+              "properties": {
+                "harness": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "agent_cli",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "harness"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -713,6 +781,23 @@
                     "client"
                   ],
                   "type": "object"
+                },
+                {
+                  "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                  "properties": {
+                    "harness": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "agent_cli",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "harness"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -788,6 +873,23 @@
                   "required": [
                     "kind",
                     "client"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                  "properties": {
+                    "harness": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "agent_cli",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "harness"
                   ],
                   "type": "object"
                 }
@@ -3222,6 +3324,10 @@
           "items": {
             "description": "One connected extension (a browser profile).",
             "properties": {
+              "agent_relay": {
+                "description": "Its native host ran in what looked like a coding agent's shell\n(`native_hello`'s `agent_env`): popup actions through it are\nrefused.",
+                "type": "boolean"
+              },
               "connected_ms": {
                 "description": "When it connected, in Unix milliseconds.",
                 "format": "uint64",
@@ -3321,6 +3427,61 @@
                 "string",
                 "null"
               ]
+            },
+            "network": {
+              "description": "How direct-mode requests reach the network in this environment:\nproxy, extra trusted CAs, client certificate (`[network]`).",
+              "properties": {
+                "ca_file": {
+                  "description": "A PEM file of extra root certificates to trust, on top of the\nsystem's (a TLS-inspecting proxy's or an internal CA's root).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_cert": {
+                  "description": "Client certificate for mTLS: a PEM file (the certificate, then any\nintermediates). Needs `client_key`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_key": {
+                  "description": "The client certificate's private key: an unencrypted PEM file\n(PKCS#8, PKCS#1 or SEC1).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_pkcs12": {
+                  "description": "Client certificate and key as one PKCS#12 file (`.p12`, `.pfx`),\ninstead of `client_cert` + `client_key`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_pkcs12_password": {
+                  "description": "The PKCS#12 file's password. Must be a secret, such as\n`\"{{p12_password}}\"`; omit it for a file without a password.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "description": "Hosts that bypass `proxy` (a proxy URL only), like `NO_PROXY`: a\ndomain also matches its subdomains (`corp.example.com`,\n`.corp.example.com`), IP addresses and CIDR ranges\n(`10.0.0.0/8`), and `*` for everything.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "proxy": {
+                  "description": "`\"system\"` (the default: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and\n`NO_PROXY`, else the macOS/Windows proxy settings), `\"none\"` (always\nconnect directly, ignoring both), or a proxy URL such as\n`\"http://proxy.corp.example.com:8080\"`. A password in the URL must be\na secret: `\"http://me:{{proxy_password}}@proxy.corp.example.com:8080\"`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
             },
             "secrets": {
               "additionalProperties": {
@@ -3453,6 +3614,61 @@
                 "string",
                 "null"
               ]
+            },
+            "network": {
+              "description": "How direct-mode requests reach the network in this environment:\nproxy, extra trusted CAs, client certificate (`[network]`).",
+              "properties": {
+                "ca_file": {
+                  "description": "A PEM file of extra root certificates to trust, on top of the\nsystem's (a TLS-inspecting proxy's or an internal CA's root).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_cert": {
+                  "description": "Client certificate for mTLS: a PEM file (the certificate, then any\nintermediates). Needs `client_key`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_key": {
+                  "description": "The client certificate's private key: an unencrypted PEM file\n(PKCS#8, PKCS#1 or SEC1).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_pkcs12": {
+                  "description": "Client certificate and key as one PKCS#12 file (`.p12`, `.pfx`),\ninstead of `client_cert` + `client_key`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "client_pkcs12_password": {
+                  "description": "The PKCS#12 file's password. Must be a secret, such as\n`\"{{p12_password}}\"`; omit it for a file without a password.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "no_proxy": {
+                  "description": "Hosts that bypass `proxy` (a proxy URL only), like `NO_PROXY`: a\ndomain also matches its subdomains (`corp.example.com`,\n`.corp.example.com`), IP addresses and CIDR ranges\n(`10.0.0.0/8`), and `*` for everything.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "proxy": {
+                  "description": "`\"system\"` (the default: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and\n`NO_PROXY`, else the macOS/Windows proxy settings), `\"none\"` (always\nconnect directly, ignoring both), or a proxy URL such as\n`\"http://proxy.corp.example.com:8080\"`. A password in the URL must be\na secret: `\"http://me:{{proxy_password}}@proxy.corp.example.com:8080\"`.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
             },
             "secrets": {
               "additionalProperties": {
@@ -4523,6 +4739,201 @@
     "title": "Import .http File"
   },
   {
+    "description": "Check why a URL can't be reached from Dispatcher, step by step: which proxy applies (HTTPS_PROXY/HTTP_PROXY/NO_PROXY, OS proxy settings, the environment's [network] proxy), DNS, TCP connect (or the proxy's CONNECT), the TLS handshake with the server's certificate chain, then a HEAD request. Also checks the environment's ca_file and client certificate. Each check is ok, warn, fail or skipped, with a plain-words hint on failures (an unknown certificate authority, a refused connection, a proxy asking for credentials, a server wanting a client certificate). Without `url`, only the configuration is checked. Secret values are masked.",
+    "id": "network.diagnose",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `network.diagnose`.",
+      "properties": {
+        "env": {
+          "description": "Environment key whose [network] settings and variables are used.\nDefaults to the workspace's default_environment.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "description": "Time limit for each step, in milliseconds. Default 10000.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "The URL to check, e.g. \"https://api.internal.example.com/health\". May\ncontain {{variables}}. Omit it to check only the configuration\n(proxy variables, the environment's [network] files).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables for {{placeholders}} in `url`, over the environment's.",
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path, for its environments. Optional when\nexactly one workspace is open and `env` is given; without both, no\nenvironment is used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "DiagnoseNetworkInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "The report of `network.diagnose`: each step towards a URL (proxy, DNS,\nTCP, TLS, HTTP), or only the configuration when there is no URL, with a\nplain-words hint on failures.",
+      "properties": {
+        "chain": {
+          "description": "The server's certificate chain, as sent (leaf first), when the TLS\nhandshake got that far.",
+          "items": {
+            "description": "One certificate of a chain, for display.",
+            "properties": {
+              "issuer": {
+                "description": "Who signed it.",
+                "type": "string"
+              },
+              "not_after": {
+                "description": "Validity end (RFC 3339, UTC).",
+                "type": "string"
+              },
+              "not_before": {
+                "description": "Validity start (RFC 3339, UTC).",
+                "type": "string"
+              },
+              "subject": {
+                "description": "The subject, e.g. `CN=api.example.com, O=Example`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "subject",
+              "issuer",
+              "not_before",
+              "not_after"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "checks": {
+          "description": "The checks, in the order they ran.",
+          "items": {
+            "description": "One step of a [`Diagnosis`].",
+            "properties": {
+              "hint": {
+                "description": "On a warning or failure: the likely cause and what to do, in plain\nwords.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ms": {
+                "description": "How long the step took.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "What was checked: `proxy`, `system_proxy`, `ca_file`,\n`client_cert`, `dns`, `tcp`, `proxy_connect`, `tls` or `http`.",
+                "type": "string"
+              },
+              "status": {
+                "description": "How a check went.",
+                "oneOf": [
+                  {
+                    "enum": [
+                      "ok",
+                      "fail"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "const": "warn",
+                    "description": "Works, but worth knowing (a setting that is ignored, a certificate\nabout to expire).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "skipped",
+                    "description": "Not run, because an earlier step failed or it doesn't apply.",
+                    "type": "string"
+                  }
+                ]
+              },
+              "summary": {
+                "description": "What was found, in one line.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "status",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "environment": {
+          "description": "The environment whose `[network]` settings were used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "description": "False when any check failed.",
+          "type": "boolean"
+        },
+        "proxy_env": {
+          "description": "The proxy environment variables the sending process sees (the\ndaemon's when one runs), passwords masked.",
+          "items": {
+            "description": "A proxy environment variable and its value, password masked.",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "The URL checked, secrets masked. None: only the configuration was\nchecked.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ok",
+        "checks"
+      ],
+      "title": "Diagnosis",
+      "type": "object"
+    },
+    "side_effect": "external",
+    "title": "Diagnose Network"
+  },
+  {
     "description": "Add a rule to the user's policy.toml (keeping its comments). Only the user can run this; agents and MCP clients are always denied.",
     "id": "policy.add",
     "input_schema": {
@@ -4548,7 +4959,7 @@
               "type": "boolean"
             },
             "caller": {
-              "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+              "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
               "type": "string"
             },
             "decision": {
@@ -4700,7 +5111,7 @@
                   "type": "boolean"
                 },
                 "caller": {
-                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                  "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
                   "type": "string"
                 },
                 "decision": {
@@ -4828,7 +5239,7 @@
               "oneOf": [
                 {
                   "const": "fixed",
-                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*` writes, `policy.add` / `policy.remove` are denied to agents).",
                   "type": "string"
                 },
                 {
@@ -4928,7 +5339,7 @@
                   "type": "boolean"
                 },
                 "caller": {
-                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                  "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
                   "type": "string"
                 },
                 "decision": {
@@ -5056,7 +5467,7 @@
               "oneOf": [
                 {
                   "const": "fixed",
-                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                  "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*` writes, `policy.add` / `policy.remove` are denied to agents).",
                   "type": "string"
                 },
                 {
@@ -5174,7 +5585,7 @@
                     "type": "boolean"
                   },
                   "caller": {
-                    "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                    "description": "`any-agent` (or `*`, the default: every caller the rules see),\n`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`, or\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`). Kinds and names are labels the client\ndeclares (an MCP client picks its own name; an agent with a shell\ncan be any kind), not authentication: rules meant to hold for\nagents should use `any-agent`.",
                     "type": "string"
                   },
                   "decision": {
@@ -5302,7 +5713,7 @@
                 "oneOf": [
                   {
                     "const": "fixed",
-                    "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*`, `policy.add` / `policy.remove` are denied to agents).",
+                    "description": "Built in and checked first; no file can change it (`approval.*`,\n`secret.*` writes, `policy.add` / `policy.remove` are denied to agents).",
                     "type": "string"
                   },
                   {
@@ -5387,7 +5798,7 @@
           ]
         },
         "caller": {
-          "description": "`agent:<session>` or `mcp:<client>` (default `mcp:test`).",
+          "description": "`agent:<session>`, `mcp:<client>` or `agent-cli:<harness>` (default\n`mcp:test`).",
           "type": [
             "string",
             "null"
@@ -9541,7 +9952,7 @@
     "title": "Delete Secret"
   },
   {
-    "description": "List the secrets a workspace's environments declare, and for each where its value comes from (keychain, environment variable) or that none is set. Values are never returned. Only the user's own clients (app, CLI) may call this.",
+    "description": "List the secrets a workspace's environments declare, and for each where its value comes from (keychain, environment variable) or that none is set. Values are never returned.",
     "id": "secret.list",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9801,6 +10212,61 @@
                   "string",
                   "null"
                 ]
+              },
+              "network": {
+                "description": "How direct-mode requests reach the network in this environment:\nproxy, extra trusted CAs, client certificate (`[network]`).",
+                "properties": {
+                  "ca_file": {
+                    "description": "A PEM file of extra root certificates to trust, on top of the\nsystem's (a TLS-inspecting proxy's or an internal CA's root).",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_cert": {
+                    "description": "Client certificate for mTLS: a PEM file (the certificate, then any\nintermediates). Needs `client_key`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_key": {
+                    "description": "The client certificate's private key: an unencrypted PEM file\n(PKCS#8, PKCS#1 or SEC1).",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_pkcs12": {
+                    "description": "Client certificate and key as one PKCS#12 file (`.p12`, `.pfx`),\ninstead of `client_cert` + `client_key`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "client_pkcs12_password": {
+                    "description": "The PKCS#12 file's password. Must be a secret, such as\n`\"{{p12_password}}\"`; omit it for a file without a password.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "no_proxy": {
+                    "description": "Hosts that bypass `proxy` (a proxy URL only), like `NO_PROXY`: a\ndomain also matches its subdomains (`corp.example.com`,\n`.corp.example.com`), IP addresses and CIDR ranges\n(`10.0.0.0/8`), and `*` for everything.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "proxy": {
+                    "description": "`\"system\"` (the default: `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and\n`NO_PROXY`, else the macOS/Windows proxy settings), `\"none\"` (always\nconnect directly, ignoring both), or a proxy URL such as\n`\"http://proxy.corp.example.com:8080\"`. A password in the URL must be\na secret: `\"http://me:{{proxy_password}}@proxy.corp.example.com:8080\"`.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
               },
               "secrets": {
                 "additionalProperties": {

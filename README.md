@@ -248,6 +248,18 @@ in-process ("embedded"); the CLI never starts a daemon unless you pass
 `--daemon`, and in CI (`$CI` set) it always runs embedded. See
 [ARCHITECTURE.md §2b](ARCHITECTURE.md#2b-process-model-one-daemon-many-clients).
 
+## Use at work
+
+Corporate proxies, TLS inspection with a company root CA, client
+certificates (mTLS) and VPN-only hosts are supported. Dispatcher follows
+`HTTPS_PROXY`/`NO_PROXY` and the macOS proxy settings, and trusts roots
+installed in the system keychain; an environment can also set its own
+`proxy`, `ca_file` and client certificate in a `[network]` table. When a
+request doesn't connect, `dispatch doctor URL` checks the proxy, DNS, TCP,
+TLS (with the server's certificate chain) and HTTP one step at a time and
+says what to fix. See
+[Using Dispatcher at work](https://dispatche.rs/guides/work/).
+
 ## Use in CI
 
 In CI there is no keychain, so secrets come from `DISPATCHER_SECRET_<NAME>`
@@ -317,6 +329,22 @@ non-UI caller.
 Coding agents (Claude Code, Codex, Cursor, ...) can test your API by running
 `dispatch` directly: commands follow curl and httpie conventions, never prompt,
 print machine-readable output with `--json` and use stable exit codes.
+
+When an agent runs `dispatch`, the same approval rules apply as over MCP.
+Dispatcher recognizes the variables harnesses set in their shells
+(`CLAUDECODE`, `CODEX_SANDBOX`/`CODEX_THREAD_ID`, `CURSOR_AGENT`, `GEMINI_CLI`,
+`AI_AGENT`; for others, start the harness with `DISPATCHER_CALLER=agent:<name>`,
+e.g. `DISPATCHER_CALLER=agent:grok grok`). Sends to this machine, private
+networks and reads in dev environments run at once; others wait for you in the
+app or `dispatch approvals watch` ("Claude Code (via the CLI) wants to send …"),
+and fail with exit code 3 if nobody can answer. Commands that are yours alone
+(`dispatch secret set`, `approvals allow|deny|watch`, `approvals rules add|rm`,
+`skill install`, `mcp config --apply`, `browser … allow`, `daemon stop`,
+`open DIR`) refuse to run for an agent and tell it to ask you. In rules, write
+`caller = "any-agent"` for anything that must hold for agents: an agent with a
+shell can also reach Dispatcher over MCP under a name of its choosing. Detection is best effort (an agent can unset a
+variable): the real boundary is your harness's own permission prompts, plus
+Dispatcher keeping secret values out of everything it returns.
 `dispatch skill install` writes the guide below as a skill for Claude Code,
 Codex and Grok Build (`--project` for the repository's copy, `--agents-md` for
 an `AGENTS.md` section), or paste it into your `CLAUDE.md` or `AGENTS.md` (it is
@@ -326,21 +354,17 @@ what `dispatch help agents` prints):
 ```markdown
 # dispatch: HTTP requests for coding agents
 
-Use `dispatch` to call and test HTTP APIs. It needs no setup and never prompts.
+Use `dispatch` to call and test HTTP APIs. It needs no setup and never prompts you.
 
 One-off requests (no workspace needed):
   dispatch get localhost:3000/users                     # :3000/users works too
-  dispatch get :3000/users page==2 -H 'Authorization: Bearer TOKEN'
+  dispatch get :3000/users page==2 -H 'Authorization: Bearer {{token}}'
   dispatch post :3000/users -d '{"name":"ada"}'          # JSON body; -d @file.json, -d @- (stdin)
   dispatch post :3000/users name=ada age:=36             # JSON fields: = string, := raw JSON
   dispatch put|patch|delete|head URL ...                 # dispatch send METHOD URL for others
   dispatch get :3000/users --json                        # one JSON object: status, headers, body, json, timing
-  dispatch get dispatche.rs/demo/api/users               # a public demo API to try things on
-
 Flags (curl-like): -d BODY, -H 'Name: value', -q name=value, -X METHOD, -i (headers),
--s (no summary), -o FILE (body to a file), --timeout SECS, --no-follow, --raw (body as
-received), --fail-on-status N (default 400), --trace (DNS/TCP/TLS/TTFB phases on stderr
-and in --json's timing).
+-s (no summary), -o FILE, --timeout SECS, --no-follow, --raw, --fail-on-status N, --trace.
 localhost, :PORT and private hosts default to http://, others to https://.
 
 Output contract:
@@ -348,31 +372,31 @@ Output contract:
           { ok, status, reason, method, url, headers: [{name, value}], body, json?, body_size,
             duration_ms, timing, response_id, exit_code }
   stderr  one summary line: `200 OK · 34 ms · 1.2 KB · application/json`, errors and hints
-  exit    0 status < 400 · 1 status >= 400 or connection error · 2 usage error (bad flag,
-          URL, missing {{variable}}, unknown request id) · 3 daemon not running
+  exit    0 status < 400 · 1 status >= 400, connection error or denied · 2 usage error (bad
+          flag, URL, missing {{variable}}, unknown id) · 3 needs the user (approval or daemon)
 
 Saved requests (a workspace is a folder with dispatcher.toml, TOML files in git):
   dispatch init                                          # create one in the current directory
   dispatch get :3000/users --save users/list             # save a request while sending it
   dispatch ls [FOLDER] [--json]                          # list saved request ids
   dispatch run users/list [--env dev] [--var k=v]        # send by id, file or folder (`run .` = all)
-  dispatch run . --output json                           # CI-style run with a JSON report
-Inside a workspace, {{variables}} in URLs, headers and bodies come from --var, the
-environment (--env, default from dispatcher.toml) and the OS keychain for secrets.
+{{variables}} come from --var, the environment (--env) and, for secrets, the user's keychain.
 
-Secrets: never put a real token in a command, file or --var. Write {{token}}
-(-H 'Authorization: Bearer {{token}}') and ask the user to run `dispatch secret set token`
-(it prompts; the value goes to the keychain, never to you); `dispatch secret list` shows
-which are set. --save turns credentials it recognizes and the host into {{variables}}.
+Secrets: never put a real credential in a command, file, --var or your reply, and never ask
+the user to paste one to you. Write {{token}} (inside a workspace) and ask the user to run
+`dispatch secret set token` in their own terminal (it prompts; you never see the value).
+`dispatch secret list` shows which are set. --save turns credentials it sees into {{variables}}.
 
-Discover: `dispatch` (status and next steps), `dispatch --help`, `dispatch <command> --help`,
-`dispatch actions list` and `dispatch call <action> --input JSON` (every capability as JSON).
-MCP: `dispatch mcp config --client claude-code|codex|grok|cursor|vscode` prints the server
-config. It offers 8 core tools (workspace.open, request.send, ...; request.send returns the
-response inline, one call per request); `--tools core,extra,browser,mcp-servers` or `all`
-adds more. Writes and sends through MCP wait for the user's approval; if one is denied as
-unanswered, ask the user to run `dispatch approvals watch` (or open the Dispatcher app).
-Errors name the fix (did-you-mean for ids and commands); read stderr and retry.
+Approvals: you run as an agent, under the user's approval rules. Requests to this machine,
+private networks and reads in dev environments run at once. Others (production hosts, writes
+outside dev) wait for the user: stderr says `waiting for the user's approval ...`; let it
+wait. Exit 3 means nobody could answer: ask the user to open the Dispatcher app or run
+`dispatch approvals watch`, then retry. A denial is final: don't route around it. Storing
+secrets, answering approvals and changing rules are the user's (`dispatch approvals rules`).
+
+Discover: `dispatch` (status), `dispatch <command> --help`, `dispatch actions list`.
+MCP: `dispatch mcp config --client claude-code|codex|grok|cursor|vscode` prints the config
+(8 core tools; same approval rules). Errors name the fix: read stderr and retry.
 ```
 <!-- agents-guide:end -->
 

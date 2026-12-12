@@ -57,6 +57,10 @@ impl Sandbox {
     /// if one runs. No DISPATCHER_SECRET_* from the test's own environment.
     fn dispatch(&self, args: &[&str]) -> Command {
         let mut cmd = Command::cargo_bin("dispatch").unwrap();
+        // Run as the user, whatever harness runs the tests.
+        for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+            cmd.env_remove(var);
+        }
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("DISPATCHER_SECRET_") {
                 cmd.env_remove(key);

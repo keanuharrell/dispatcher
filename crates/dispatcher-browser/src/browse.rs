@@ -34,7 +34,7 @@ fn session(cx: &ActionContext, selector: Option<&str>) -> Result<Arc<CdpSession>
 }
 
 fn is_agent(caller: &Caller) -> bool {
-    matches!(caller, Caller::Agent { .. } | Caller::Mcp { .. })
+    caller.is_agent()
 }
 
 /// After a read: the page may have moved to a host the agent isn't

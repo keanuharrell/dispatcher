@@ -290,7 +290,8 @@ pub struct TestPolicyInput {
     /// `write`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect: Option<EffectMatch>,
-    /// `agent:<session>` or `mcp:<client>` (default `mcp:test`).
+    /// `agent:<session>`, `mcp:<client>` or `agent-cli:<harness>` (default
+    /// `mcp:test`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
     /// The request URL; may use the workspace's `{{variables}}`.
@@ -343,8 +344,9 @@ fn parse_caller(text: &str) -> Result<Caller, ActionError> {
         "mcp" => Ok(Caller::Mcp { client: name }),
         "ui" => Ok(Caller::Ui { client: name }),
         "cli" => Ok(Caller::Cli { client: name }),
+        crate::policy::AGENT_CLI => Ok(Caller::AgentCli { harness: name }),
         _ => Err(ActionError::invalid_input(format!(
-            "invalid caller {text:?}: expected agent:<session>, mcp:<client>, ui or cli"
+            "invalid caller {text:?}: expected agent:<session>, mcp:<client>, agent-cli:<harness>, ui or cli"
         ))),
     }
 }

@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 use bytes::Bytes;
 use dispatcher_core::action::CancellationToken;
 use dispatcher_core::model::SendMode;
+use dispatcher_core::network::Diagnosis;
 use dispatcher_core::transport::{
     PreparedRequest, Transport, TransportError, TransportErrorKind, TransportResponse,
 };
@@ -23,6 +24,7 @@ use http::{StatusCode, Version};
 use crate::engine::{
     self, DEFAULT_MAX_BODY_BYTES, Engine, Hop, HopResponse, causes, error_chain, mentions_tls,
 };
+use crate::network::NetClients;
 use crate::trace::{TraceEngine, Tracer};
 
 /// The `User-Agent` sent when the request has none: `dispatcher/<version>`.
@@ -37,7 +39,8 @@ pub struct DirectConfig {
     /// Largest decoded response body accepted, in bytes.
     pub max_body_bytes: u64,
     /// Extra trusted root certificates (DER), on top of the platform's, for
-    /// both the pooled client and the trace path. Empty by default; tests
+    /// both the pooled client and the trace path, in every environment
+    /// (an environment's `ca_file` adds to them). Empty by default; tests
     /// use it for a local CA.
     pub extra_root_certs: Vec<Vec<u8>>,
 }
@@ -65,6 +68,9 @@ pub struct DirectTransport {
     /// The trace path's TLS config and proxy matcher, built on the first
     /// traced send (`Err`: why it can't be built).
     tracer: Arc<OnceLock<Result<Arc<Tracer>, String>>>,
+    /// Clients for requests with `[network]` settings (proxy, `ca_file`,
+    /// client certificate), by configuration.
+    nets: Arc<NetClients>,
 }
 
 impl Default for DirectTransport {
@@ -91,7 +97,13 @@ impl DirectTransport {
             max_body_bytes: config.max_body_bytes,
             extra_root_certs: Arc::new(config.extra_root_certs),
             tracer: Arc::new(OnceLock::new()),
+            nets: Arc::new(NetClients::default()),
         }
+    }
+
+    /// The transport's own extra roots (DER).
+    pub(crate) fn extra_root_certs(&self) -> &[Vec<u8>] {
+        &self.extra_root_certs
     }
 
     fn tracer(&self) -> Result<Arc<Tracer>, TransportError> {
@@ -152,16 +164,27 @@ impl Transport for DirectTransport {
         let work = {
             let request = request.clone();
             async move {
-                let client = this
-                    .client
-                    .as_ref()
-                    .map_err(|m| TransportError::new(TransportErrorKind::Other, m.clone()))?;
-                let direct = ReqwestEngine(client.clone());
+                // The environment's `[network]` settings get a client of
+                // their own; without them, the shared default client.
+                let (direct, tracer) = if request.network.is_default() {
+                    let client = this
+                        .client
+                        .as_ref()
+                        .map_err(|m| TransportError::new(TransportErrorKind::Other, m.clone()))?;
+                    (ReqwestEngine(client.clone()), None)
+                } else {
+                    let net = this.nets.get(&request.network, &this.extra_root_certs)?;
+                    (
+                        ReqwestEngine(net.client.clone()),
+                        Some(Arc::clone(&net.tracer)),
+                    )
+                };
                 if request.trace {
-                    let engine = TraceEngine {
-                        tracer: this.tracer()?,
-                        direct,
+                    let tracer = match tracer {
+                        Some(tracer) => tracer,
+                        None => this.tracer()?,
                     };
+                    let engine = TraceEngine { tracer, direct };
                     engine::execute(
                         &engine,
                         request,
@@ -182,6 +205,14 @@ impl Transport for DirectTransport {
             .boxed()
         };
         engine::guarded(&request, cancel, work)
+    }
+
+    fn diagnose(
+        &self,
+        request: PreparedRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<Diagnosis, TransportError>> {
+        crate::diagnose::run(self.clone(), request, cancel).boxed()
     }
 }
 
@@ -262,7 +293,38 @@ fn map_error(e: &reqwest::Error) -> TransportError {
     } else {
         TransportErrorKind::Other
     };
-    TransportError::new(kind, error_chain(e))
+    let mut message = error_chain(e);
+    if kind == TransportErrorKind::Tls
+        && let Some(hint) = causes(e)
+            .find_map(|err| err.downcast_ref::<rustls::Error>())
+            .and_then(tls_hint)
+    {
+        message.push_str(&hint);
+    }
+    TransportError::new(kind, message)
+}
+
+/// A short hint appended to TLS errors whose cause users can fix: an
+/// unknown certificate authority (TLS inspection, an internal CA) or a
+/// server that wants a client certificate.
+pub(crate) fn tls_hint(error: &rustls::Error) -> Option<String> {
+    use rustls::{AlertDescription as A, CertificateError as C};
+    let hint = match error {
+        rustls::Error::InvalidCertificate(C::UnknownIssuer) => {
+            "certificate signed by an unknown authority: is your company's root CA installed \
+             (Keychain Access, System, Always Trust) or set as the environment's ca_file?"
+        }
+        rustls::Error::AlertReceived(
+            A::CertificateRequired | A::BadCertificate | A::CertificateUnknown | A::UnknownCA,
+        ) => {
+            "the server wants a client certificate it trusts: set client_cert + client_key or client_pkcs12 in the environment's [network]"
+        }
+        _ => return None,
+    };
+    Some(format!(
+        " (hint: {hint}; `dispatch doctor URL` checks the connection, see {})",
+        dispatcher_core::network::WORK_GUIDE_URL
+    ))
 }
 
 /// Whether a TLS failure is in the source chain.

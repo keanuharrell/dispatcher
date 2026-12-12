@@ -35,6 +35,9 @@ pub fn run(args: &OpenArgs) -> anyhow::Result<Code> {
             }
             Some(find_root(&dir).unwrap_or(dir))
         }
+        // A coding agent doesn't get to pick the workspace (even
+        // implicitly, by its working directory): the app opens its last.
+        None if crate::agent_caller::detected().is_some() => None,
         None => find_root(&cwd),
     };
 

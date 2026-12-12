@@ -10,6 +10,7 @@ pub mod id;
 pub mod interpolate;
 pub mod mask;
 pub mod model;
+pub mod network;
 pub mod policy;
 pub mod secrets;
 pub mod session;
@@ -24,7 +25,7 @@ pub use id::{FOLDER_FILE, RequestId};
 pub use interpolate::{Layer, PrepareError, Scope, ScopeError, Segment, TemplateError, prepare};
 pub use model::{
     Body, CookieSource, Environment, FORMAT_VERSION, Folder, KeyValue, LocalConfig, Manifest,
-    Method, Request, RequestSettings, SecretSpec, SendMode,
+    Method, NetworkSettings, Request, RequestSettings, SecretSpec, SendMode,
 };
 pub use secrets::{
     CallerSecretEnv, ChainSecretStore, EnvSecretStore, MemorySecretStore, Secret, SecretError,

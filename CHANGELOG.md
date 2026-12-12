@@ -9,6 +9,16 @@ pull requests (Conventional Commits); see `docs/releasing.md`.
 
 ## [Unreleased]
 
+### Changed
+
+- **cli:** A coding agent running `dispatch` (detected from `CLAUDECODE`,
+  `CODEX_SANDBOX`, `CURSOR_AGENT`, `AI_AGENT`, `DISPATCHER_CALLER=agent`, ...)
+  now goes through the approval rules as `agent-cli:<harness>`. This includes
+  Claude Code inside GitHub Actions (`CLAUDECODE=1`): sends the rules don't
+  allow exit with code 3 there, unless a policy file (`$DISPATCHER_POLICY`)
+  allows `agent-cli` (e.g. `caller = "agent-cli"`, `decision = "allow"` scoped
+  to your test hosts).
+
 ## [0.1.1](https://github.com/keanuharrell/dispatcher/compare/v0.1.0...v0.1.1) - 2026-12-12
 
 ### Added

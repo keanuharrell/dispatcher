@@ -219,6 +219,7 @@ pub fn native_host(global: &GlobalArgs, args: &NativeHostArgs) -> anyhow::Result
             origin,
             retry: Duration::from_secs(2),
             start_daemon: Some(start_daemon),
+            agent_env: crate::agent_caller::detected().is_some(),
         },
     ));
     // stdin's reader thread may still be blocked; don't wait for it.

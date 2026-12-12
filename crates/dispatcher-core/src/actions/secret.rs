@@ -9,9 +9,9 @@
 //! - The value is never echoed: the outputs are `{ "stored": true }` and
 //!   `{ "deleted": true }`, errors never contain it, and the input's `Debug`
 //!   hides it.
-//! - Agents and MCP clients may never run `secret.*`
-//!   ([`InteractivePolicy`](crate::action::InteractivePolicy) denies them
-//!   before any rule), and approval events and audit records mask the whole
+//! - Agents and MCP clients may never run `secret.set` or `secret.delete`
+//!   ([`InteractivePolicy`](crate::action::InteractivePolicy) denies
+//!   `secret.*` writes before any rule; `secret.list` is a read), and approval events and audit records mask the whole
 //!   input ([`redact_action_input`](crate::action::redact_action_input)).
 //!
 //! There is no `secret.get`: values only leave the store inside a send.
@@ -235,8 +235,7 @@ impl Action for ListSecrets {
     const ID: &'static str = "secret.list";
     const TITLE: &'static str = "List Secrets";
     const DESCRIPTION: &'static str = "List the secrets a workspace's environments declare, and for each where its \
-value comes from (keychain, environment variable) or that none is set. Values are never returned. Only the user's \
-own clients (app, CLI) may call this.";
+value comes from (keychain, environment variable) or that none is set. Values are never returned.";
     const SIDE_EFFECT: SideEffect = SideEffect::Read;
     type Input = ListSecretsInput;
     type Output = ListSecretsOutput;

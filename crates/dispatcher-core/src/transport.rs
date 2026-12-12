@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{Caller, CancellationToken};
 use crate::model::{Method, SendMode};
+use crate::network::{Diagnosis, NetworkConfig};
 use crate::secrets::Secret;
 
 /// One header or form field after interpolation. Order and duplicates are kept.
@@ -55,6 +56,10 @@ pub struct PreparedRequest {
     /// agents and MCP clients, so a redirect can't take a request somewhere
     /// the approval policy wouldn't let it go.
     pub redirect_guard: Option<RedirectGuard>,
+    /// The environment's `[network]` settings (proxy, extra roots, client
+    /// certificate), resolved. The direct transport applies them; others
+    /// ignore them.
+    pub network: NetworkConfig,
 }
 
 /// Decides whether a redirect may be followed: called with the next hop's
@@ -113,6 +118,7 @@ impl fmt::Debug for PreparedRequest {
             .field("body_len", &self.body.len())
             .field("mode", &self.mode)
             .field("profile", &self.profile)
+            .field("network", &self.network)
             .finish_non_exhaustive()
     }
 }
@@ -301,6 +307,25 @@ pub trait Transport: Send + Sync + 'static {
         let _ = caller;
         self.send(request, cancel)
     }
+
+    /// Checks the way to `request.url` step by step (proxy, DNS, TCP, TLS,
+    /// HTTP) with `request.network`, explaining failures (`network.diagnose`,
+    /// `dispatch doctor`). An empty URL checks only the configuration.
+    /// Only the direct transport implements it.
+    fn diagnose(
+        &self,
+        request: PreparedRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'static, Result<Diagnosis, TransportError>> {
+        let _ = (request, cancel);
+        let mode = self.mode();
+        Box::pin(async move {
+            Err(TransportError::new(
+                TransportErrorKind::UnsupportedMode,
+                format!("the {mode:?} transport has no diagnosis"),
+            ))
+        })
+    }
 }
 
 /// Registry service: the installed transports, by mode.
@@ -395,6 +420,7 @@ mod tests {
             profile: None,
             secret_values: vec!["s3cret".into()],
             redirect_guard: None,
+            network: Default::default(),
         };
         let dbg = format!("{req:?}");
         assert!(!dbg.contains("s3cret"), "{dbg}");
