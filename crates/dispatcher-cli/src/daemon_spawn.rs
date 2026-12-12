@@ -26,6 +26,11 @@ use dispatcher_protocol::{
 /// How long [`connect_or_start`] waits for a freshly spawned daemon.
 pub const START_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long each step of replacing an outdated daemon may take: the old one
+/// may take several seconds to wind down (jobs, MCP servers, browsers)
+/// before its replacement can take the lock and answer.
+pub const RESTART_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// How the daemon is spawned.
 #[derive(Debug, Clone, Default)]
 pub struct SpawnOptions {
@@ -211,7 +216,7 @@ pub async fn check_build(
             spawned = Some(spawn_daemon(socket, options)?);
             Ok(())
         },
-        START_TIMEOUT,
+        RESTART_TIMEOUT,
     )
     .await
     .with_context(|| {

@@ -36,12 +36,10 @@ impl Sandbox {
         cmd
     }
 
+    /// The pid holding the daemon lock, only while it is held: a stale pid
+    /// in `daemon.lock` may belong to an unrelated process by now.
     fn lock_pid(&self) -> Option<u32> {
-        std::fs::read_to_string(self.dir.path().join("daemon.lock"))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+        dispatcher_daemon::lock_holder(&self.socket).flatten()
     }
 }
 

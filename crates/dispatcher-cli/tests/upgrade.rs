@@ -92,12 +92,10 @@ impl Sandbox {
         serde_json::from_slice(&out.get_output().stdout).unwrap()
     }
 
+    /// The pid holding the daemon lock, only while it is held: a stale pid
+    /// in `daemon.lock` may belong to an unrelated process by now.
     fn lock_pid(&self) -> Option<u32> {
-        std::fs::read_to_string(self.dir.path().join("daemon.lock"))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
+        dispatcher_daemon::lock_holder(&self.socket).flatten()
     }
 }
 
@@ -276,4 +274,43 @@ fn daemon_status_shows_the_build_and_a_mismatch() {
     );
     assert_eq!(status["cli"]["build_id"], "new");
     assert_eq!(status["cli"]["freshness"], "outdated");
+}
+
+/// The old daemon takes a while to wind down after it agreed to exit (its
+/// socket is gone, its lock still held): the restart waits it out.
+#[test]
+fn slow_shutdown_still_restarts() {
+    let sb = Sandbox::new();
+    sb.dispatch("old", None, &["daemon", "start"])
+        .env("DISPATCHER_TEST_EXIT_DELAY_MS", "3000")
+        .assert()
+        .success();
+    let before = sb.status("old");
+
+    let started = std::time::Instant::now();
+    let out = sb
+        .dispatch("new", None, &["get", &sb.url("/fast")])
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert!(err.contains("restarted the daemon (was "), "{err}");
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "waited for the old daemon"
+    );
+    let after = sb.status("new");
+    assert_eq!(after["server"]["build_id"], "new");
+    assert_ne!(after["server"]["pid"], before["server"]["pid"]);
+}
+
+/// `dispatch build-id` (hidden) is how the app learns its bundled binary's
+/// identity.
+#[test]
+fn build_id_prints_this_build() {
+    let sb = Sandbox::new();
+    let out = sb.dispatch("abc", None, &["build-id"]).assert().success();
+    let build: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(build["build_id"], "abc");
+    assert_eq!(build["version"], version());
+    assert!(build["exe"].as_str().unwrap().ends_with("dispatch"));
 }

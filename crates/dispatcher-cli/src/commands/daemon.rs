@@ -133,6 +133,7 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     // Only a daemon started on demand with default settings may be replaced
     // by a client of another build: its replacement has the same settings.
     config.replaceable = args.detached && args.mcp_http.is_none() && args.idle_timeout.is_none();
+    config.exit_delay = test_exit_delay();
     let level = global.log_level(LevelFilter::INFO);
     if args.detached {
         prepare_socket_dir(socket)
@@ -149,6 +150,21 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
         Some(secrets) => run_with_secrets(config, secrets)?,
     }
     Ok(Code::OK)
+}
+
+/// Debug builds only: `DISPATCHER_TEST_EXIT_DELAY_MS` simulates a daemon that
+/// is slow to wind down (tests of the upgrade path).
+#[cfg(debug_assertions)]
+fn test_exit_delay() -> Duration {
+    std::env::var("DISPATCHER_TEST_EXIT_DELAY_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map_or(Duration::ZERO, Duration::from_millis)
+}
+
+#[cfg(not(debug_assertions))]
+fn test_exit_delay() -> Duration {
+    Duration::ZERO
 }
 
 /// `run_blocking` with another secret store (`DISPATCHER_SECRETS=env` or
@@ -195,7 +211,8 @@ async fn stop_daemon(socket: &Path) -> anyhow::Result<Code> {
     let _ = client.shutdown().await;
     drop(client);
     let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
-    while socket.exists() {
+    // The socket goes first; the lock once the daemon has wound down.
+    while socket.exists() || dispatcher_daemon::lock_holder(socket).is_some() {
         if tokio::time::Instant::now() >= deadline {
             return Err(anyhow::anyhow!(
                 "the daemon (pid {pid}) did not stop within {}s",
@@ -228,6 +245,12 @@ async fn show_status(socket: &Path, args: &StatusArgs) -> anyhow::Result<Code> {
     } else {
         print!("{}", human_status(socket, &status, &local, fresh));
     }
+    Ok(Code::OK)
+}
+
+/// `dispatch build-id`.
+pub fn print_build_id() -> anyhow::Result<Code> {
+    println!("{}", serde_json::to_string(&local_build())?);
     Ok(Code::OK)
 }
 

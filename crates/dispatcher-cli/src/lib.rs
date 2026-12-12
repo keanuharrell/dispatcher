@@ -59,6 +59,7 @@ pub fn dispatch(cli: Cli) -> exit::Code {
             Command::Help(args) => commands::help::run(args),
             Command::Completions(args) => commands::completions::run(args),
             Command::Docs(args) => commands::docs::run(args),
+            Command::BuildId => commands::daemon::print_build_id(),
         },
     };
     match result {

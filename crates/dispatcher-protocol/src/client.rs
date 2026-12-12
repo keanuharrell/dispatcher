@@ -350,10 +350,13 @@ impl Client {
     /// `daemon.shutdown_if_idle`: asks the daemon to exit unless something
     /// else uses it (other clients, jobs, pending approvals, ...).
     ///
-    /// A daemon from before that method gets an approximation: `daemon.status`,
-    /// then `daemon.shutdown` if this is its only client and no job runs.
-    /// Such a daemon can't report pending approvals, but whoever waits on
-    /// one is normally connected.
+    /// A daemon from before that method (0.1.0) gets an approximation:
+    /// `daemon.status` and `jobs.list`, then `daemon.shutdown` if this is its
+    /// only client and no job is queued or running. Such a daemon can't say
+    /// whether it has pending approvals (whoever waits on one is normally
+    /// connected) or was started by hand with custom flags, which its
+    /// replacement won't have: a one-time cost of leaving 0.1.0
+    /// (ARCHITECTURE.md §2b, "Upgrades").
     pub async fn shutdown_if_idle(&self) -> Result<IdleShutdown, ClientError> {
         match self
             .request(methods::DAEMON_SHUTDOWN_IF_IDLE, Empty {})
@@ -363,9 +366,15 @@ impl Client {
             other => return other,
         }
         let status = self.status().await?;
+        let live = self
+            .jobs()
+            .await?
+            .iter()
+            .filter(|j| crate::backend::is_live(j))
+            .count();
         let mut busy = Vec::new();
-        if status.jobs_running > 0 {
-            busy.push(format!("{} running job(s)", status.jobs_running));
+        if live > 0 {
+            busy.push(format!("{live} running job(s)"));
         }
         let others = status.clients.saturating_sub(1);
         if others > 0 {

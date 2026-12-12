@@ -210,9 +210,12 @@ which builds a multi-threaded runtime and a default `Host` on it with
    - **Signals.** SIGINT and SIGTERM exit cleanly; SIGHUP is ignored so a
      daemon started from a terminal survives it closing.
 6. **Exit** (signal, `daemon.shutdown`, `daemon.shutdown_if_idle`, idle,
-   executable changed): the server stops accepting
-   and cancels in-flight non-detached requests; then running jobs are
-   cancelled (logged at info, 2 s grace), and the socket file is removed.
+   executable changed): the server stops accepting and cancels in-flight
+   non-detached requests, and the socket file is removed at once (the lock
+   is still held, so no other daemon can have bound it). Then running jobs
+   are cancelled (logged at info, 2 s grace), MCP servers and browsers are
+   stopped, and only then is the lock released. `dispatch daemon stop` waits
+   for both the socket and the lock (`dispatcher_daemon::lock_holder`).
 
 **Spawning.** `dispatch daemon start` (and any command that auto-starts the
 daemon, through `dispatcher_cli::daemon_spawn::connect_or_start`) runs
@@ -224,9 +227,11 @@ stdin/stdout on `/dev/null` and stderr appended to the log file. It then
 waits up to 5 s via `connect_or_spawn`. A reaper thread waits on the child
 so a long-lived parent (the app) never keeps a zombie.
 
-A starting daemon retries a held lock for 1 s before giving up with
-`AlreadyRunning`: a daemon that was just asked to exit removes its socket a
-moment before its lock goes.
+A starting daemon whose lock is held fails with `AlreadyRunning` at once if
+the socket exists (a daemon is serving). If the socket is absent, the holder
+is winding down (or still starting), so it retries for up to 10 s: a
+replacement started right after `daemon.shutdown_if_idle` waits for the old
+daemon instead of failing.
 
 ### Upgrades: replacing a daemon of another build
 
@@ -239,11 +244,16 @@ it. The version alone can't tell: two builds of `0.1.0` both say `0.1.0`, and
 `build.rs` records the git commit (12 hex digits) and a dirty flag; it reruns
 when `HEAD`, the reflog or the branch ref moves, not on every edit. The build
 id is:
-- `<commit>` for a clean release build;
-- `<commit>-dirty-<fp>` or `<commit>-dev-<fp>` for a dirty tree or any debug
-  build (the commit alone can't tell those apart, and the dirty flag can be
-  stale);
-- `exe-<fp>` without git (a source tarball).
+- `<commit>` for a release build: the release workflow sets
+  `DISPATCHER_RELEASE_BUILD=1`, which `build.rs` passes through, and the tree
+  is clean;
+- `<commit>-dirty-<fp>` or `<commit>-dev-<fp>` for every other build from a
+  checkout (two local builds of one commit can't be told apart by the commit,
+  and the dirty flag can be stale: say a clean build, an edit, then
+  `cargo install --path`);
+- `exe-<fp>` without git (a source tarball). The commit is used only if
+  `build.rs` itself is tracked by the repository git finds, so a tarball
+  unpacked inside an unrelated repository doesn't take that one's `HEAD`.
 
 `<fp>` is an FNV-1a hash of the executable's size and mtime, computed at run
 time, so processes started from one file agree and a replaced file differs.
@@ -273,19 +283,34 @@ with a one-line warning (for a newer one, also the first `dispatch` on
 **Idle check.** `daemon.shutdown_if_idle` is answered by the server in one
 step: it exits (after replying `{ shutdown: true }`) only if no other
 connection is open, no job is queued or running, and the owner's
-`BusyProbe` reports nothing. The daemon's probe adds pending approvals, a
-busy browser bridge, an MCP HTTP endpoint, and "started by hand": only a
-**replaceable** daemon (`dispatch daemon run --detached` without
+`BusyProbe` reports nothing. The daemon's probe (`busy_reasons`, the same
+definition the executable watch uses) adds pending approvals, a busy browser
+bridge (capture, CDP browsers), an MCP HTTP endpoint, and "started by hand":
+only a **replaceable** daemon (`dispatch daemon run --detached` without
 `--idle-timeout` or `--mcp-http`, i.e. one started on demand with default
-settings) may be replaced, since its replacement has the same settings. A
-daemon without the method (`-32601`) gets `daemon.status` (one client, no
-running job) and `daemon.shutdown`.
+settings) may be replaced, since its replacement has the same settings.
+
+No work starts between that decision and the shutdown: the server sets a
+draining flag (`ServerStats::set_draining`) *before* checking, and while it
+is set `actions.invoke` fails at once with a `transport` error ("the daemon
+is shutting down to restart; retry"). It is cleared if the daemon turned out
+busy. The executable watch does the same.
+
+A daemon without the method (`-32601`, i.e. 0.1.0) gets `daemon.status` and
+`jobs.list`, then `daemon.shutdown` if the caller is its only client and no
+job is queued or running. Such a daemon can't report pending approvals or
+whether it was started by hand, so a 0.1.0 daemon started in the foreground
+or with `--idle-timeout`/`--mcp-http` is replaced by a default one too. That
+is a one-time cost of leaving 0.1.0, accepted because the common case (a
+detached 0.1.0 daemon from an earlier install) is exactly what this fixes.
 
 **Replacing** (`dispatcher_protocol::replace_if_outdated`, shared by the CLI
 and the app). After the handshake: compare; if outdated, `shutdown_if_idle`;
 if it exits, wait until its socket file is gone (or nothing listens), start
 the client's own build through the caller's spawn function, reconnect and
-initialize. Each wait is bounded (5 s in the CLI).
+initialize. The new daemon waits for the old one's lock (above). Each wait is
+bounded (15 s in the CLI, 6 s in the app); the reconnect returns as soon as
+the new daemon answers.
 
 **CLI** (`backend::open_backend*`, `daemon_spawn::check_build`):
 - Restarted: one stderr line, `restarted the daemon (was 0.1.0+abc, now
@@ -301,9 +326,11 @@ initialize. Each wait is bounded (5 s in the CLI).
 - `$CI`, `--no-daemon` and `--socket` behave as before: no daemon is
   checked when none is used.
 
-**App** (`api::connect_daemon`): the same check with its bundled `dispatch`
-as the local build (`BuildInfo::for_exe`) and `dispatch daemon start` as the
-spawn. If the daemon is busy (or newer), the window shows a notification
+**App** (`api::connect_daemon`): the same check, with `dispatch daemon
+start` from its bundled `dispatch` as the spawn and that binary's own
+identity as the local build (`dispatch build-id`, hidden, prints it as
+JSON). So the build compared is the build started, and a restart can't
+loop. A `dispatch` too old to answer means no check. If the daemon is busy (or newer), the window shows a notification
 ("Restart the daemon to finish updating ...") once it opens.
 
 **Logging.** `tracing` to stderr in the foreground. Detached, to the socket

@@ -668,3 +668,68 @@ async fn manual_daemon_ignores_executable_changes() {
     client.shutdown().await.unwrap();
     daemon.stopped().await.unwrap();
 }
+
+/// A daemon that is slow to wind down after `shutdown_if_idle` (its socket
+/// is gone, its lock still held) is still replaced: the new daemon waits for
+/// the lock instead of failing with `AlreadyRunning`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_shutdown_is_waited_out_by_the_replacement() {
+    use dispatcher_protocol::{BuildInfo, Outcome, replace_if_outdated};
+
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("dispatch");
+    fs::write(&exe, b"v1").unwrap();
+    let path = exe.clone();
+    let old = Daemon::start_with(move |c| {
+        c.replaceable = true;
+        c.exe = Some(path);
+        c.exit_delay = Duration::from_secs(3);
+    })
+    .await;
+    let client = Client::connect(&old.socket).await.unwrap();
+    let init = client
+        .initialize(ClientInfo::new("cli", ClientKind::Cli, "0"))
+        .await
+        .unwrap();
+
+    let socket = old.socket.clone();
+    let mut replacement = None;
+    let local = BuildInfo {
+        version: init.server.version.clone(),
+        build_id: "newer-build".into(),
+        exe: Some(exe.clone()),
+    };
+    let started = tokio::time::Instant::now();
+    let checked = replace_if_outdated(
+        client,
+        init,
+        &socket,
+        &local,
+        ClientInfo::new("cli", ClientKind::Cli, "0"),
+        || {
+            replacement = Some(spawn_daemon(config(&socket, |c| c.replaceable = true)));
+            Ok(())
+        },
+        Duration::from_secs(15),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(checked.outcome, Outcome::Restarted { .. }),
+        "{:?}",
+        checked.outcome
+    );
+    assert!(
+        started.elapsed() >= Duration::from_secs(2),
+        "it waited for the old lock"
+    );
+    assert_ne!(checked.init.server.pid, 0);
+    old.stopped().await.unwrap();
+
+    checked.client.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), replacement.unwrap())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}

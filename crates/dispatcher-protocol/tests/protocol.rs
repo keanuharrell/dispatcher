@@ -1169,6 +1169,7 @@ async fn legacy_daemon_is_replaced() {
                     "server": server, "uptime_ms": 1, "clients": 1,
                     "open_workspaces": 0, "jobs_running": 0,
                 })),
+                methods::JOBS_LIST => Ok(json!([])),
                 methods::DAEMON_SHUTDOWN => Ok(json!({})),
                 _ => Err(wire::RpcError::new(
                     error_codes::METHOD_NOT_FOUND,
@@ -1216,7 +1217,51 @@ async fn legacy_daemon_is_replaced() {
             methods::INITIALIZE,
             methods::DAEMON_SHUTDOWN_IF_IDLE,
             methods::DAEMON_STATUS,
+            methods::JOBS_LIST,
             methods::DAEMON_SHUTDOWN
         ]
     );
+}
+
+/// While draining, no new work starts; a busy `shutdown_if_idle` stops
+/// draining again.
+#[tokio::test]
+async fn draining_rejects_new_work() {
+    let stats = dispatcher_protocol::ServerStats::new();
+    let mut config = build_config("1.0.0", Some("b"));
+    config.stats = stats.clone();
+    let h = start_with(config, |b| Arc::new(b)).await;
+    let client = h.client("t", ClientKind::Cli).await;
+
+    stats.set_draining(true);
+    for detach in [false, true] {
+        let err = if detach {
+            client
+                .invoke_detached("test.echo", json!({"text": "x"}))
+                .await
+                .map(|_| ())
+                .unwrap_err()
+        } else {
+            client
+                .invoke("test.echo", json!({"text": "x"}))
+                .await
+                .map(|_| ())
+                .unwrap_err()
+        };
+        let ClientError::Action(e) = err else {
+            panic!("{err:?}")
+        };
+        assert_eq!(e.code, ErrorCode::Transport);
+        assert!(e.message.contains("restart"), "{}", e.message);
+    }
+    stats.set_draining(false);
+
+    let _other = h.client("other", ClientKind::Ui).await;
+    let idle = client.shutdown_if_idle().await.unwrap();
+    assert!(!idle.shutdown);
+    assert!(!stats.draining());
+    client
+        .invoke("test.echo", json!({"text": "x"}))
+        .await
+        .unwrap();
 }

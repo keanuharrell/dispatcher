@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -64,6 +64,7 @@ pub struct ServerConfig {
 #[derive(Debug, Clone, Default)]
 pub struct ServerStats {
     clients: Arc<AtomicUsize>,
+    draining: Arc<AtomicBool>,
 }
 
 impl ServerStats {
@@ -74,6 +75,19 @@ impl ServerStats {
     /// Open connections, as `daemon.status` reports them.
     pub fn clients(&self) -> usize {
         self.clients.load(Ordering::SeqCst)
+    }
+
+    /// While set, `actions.invoke` (plain or detached) fails at once with a
+    /// `transport` error saying the daemon is restarting. Whoever decides
+    /// to stop an idle server sets it *before* checking that it is idle, so
+    /// no work can start between the check and the shutdown; it clears it
+    /// again if the server turned out busy.
+    pub fn set_draining(&self, draining: bool) {
+        self.draining.store(draining, Ordering::SeqCst);
+    }
+
+    pub fn draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
     }
 }
 
@@ -187,6 +201,18 @@ impl Shared {
             build_id: self.config.build_id.clone(),
             exe: self.config.exe.clone(),
         }
+    }
+
+    /// Starts draining, then checks [`busy`](Self::busy); stops draining
+    /// again unless idle (see [`ServerStats::set_draining`]).
+    async fn drain_if_idle(&self) -> Result<Vec<String>, RpcError> {
+        let stats = &self.config.stats;
+        stats.set_draining(true);
+        let busy = self.busy().await;
+        if !matches!(&busy, Ok(b) if b.is_empty()) {
+            stats.set_draining(false);
+        }
+        busy
     }
 
     /// Why the daemon can't exit now, as seen from one connection (which
@@ -464,6 +490,9 @@ async fn dispatch(
         methods::ACTIONS_LIST => backend.specs().await.map_err(action).and_then(to_value),
         methods::ACTIONS_INVOKE => match parse_params::<InvokeParams>(params) {
             Err(e) => Err(e),
+            Ok(_) if conn.shared.config.stats.draining() => Err(action(ActionError::transport(
+                "the daemon is shutting down to restart; retry",
+            ))),
             Ok(p) if p.detach => {
                 // A fresh token: the job outlives this connection.
                 let invocation = Invocation::new(p.action, p.input, caller);
@@ -529,7 +558,7 @@ async fn dispatch(
         // Decided and acted on without yielding to other requests on this
         // connection; a client that connects in between sees the daemon go
         // away, as with `daemon.shutdown`.
-        methods::DAEMON_SHUTDOWN_IF_IDLE => match conn.shared.busy().await {
+        methods::DAEMON_SHUTDOWN_IF_IDLE => match conn.shared.drain_if_idle().await {
             Err(e) => Err(e),
             Ok(busy) if busy.is_empty() => {
                 return match to_value(IdleShutdown {

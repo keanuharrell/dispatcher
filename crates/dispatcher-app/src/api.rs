@@ -264,7 +264,7 @@ fn find_dispatch() -> Option<std::path::PathBuf> {
 #[cfg(unix)]
 fn connect_daemon(client_name: &str, start: bool) -> Result<Api, String> {
     use dispatcher_protocol::{
-        BuildInfo, Client, ClientInfo, ClientKind, connect_or_spawn_with, default_socket_path,
+        Client, ClientInfo, ClientKind, connect_or_spawn_with, default_socket_path,
         replace_if_outdated,
     };
 
@@ -313,10 +313,12 @@ fn connect_daemon(client_name: &str, start: bool) -> Result<Api, String> {
         Ok(Err(e)) => return Err(format!("{what} at {} unreachable: {e}", path.display())),
         Err(_) => return Err(format!("{what} at {} did not answer", path.display())),
     };
-    // Replacing a daemon needs the binary to start; without one, keep it.
-    let (client, startup_notice) = match find_dispatch() {
-        Some(exe) => {
-            let local = BuildInfo::for_exe(Some(exe.clone()));
+    // Replacing a daemon needs the binary to start, and its identity as that
+    // binary reports it (so a restart lands on the build we compare with and
+    // can't loop); without them, keep the daemon.
+    let sibling = find_dispatch().and_then(|exe| sibling_build(&exe).map(|build| (exe, build)));
+    let (client, startup_notice) = match sibling {
+        Some((exe, local)) => {
             let checked = runtime.block_on(replace_if_outdated(
                 client,
                 init,
@@ -360,6 +362,22 @@ fn connect_daemon(client_name: &str, start: bool) -> Result<Api, String> {
         caller,
         _runtime: Some(Arc::new(RuntimeGuard(Some(runtime)))),
     })
+}
+
+/// `dispatch build-id`: the bundled binary's own build identity. `None` if it
+/// can't say (an older `dispatch` without the command).
+#[cfg(unix)]
+fn sibling_build(exe: &std::path::Path) -> Option<dispatcher_protocol::BuildInfo> {
+    let output = std::process::Command::new(exe)
+        .arg("build-id")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
 }
 
 /// What to tell the user about the daemon's build, if anything.
