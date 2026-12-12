@@ -4,7 +4,9 @@
 //! (status, start / stop / restart), Browser extension (native host per
 //! browser, connection, site access), Use with your agent (MCP config
 //! snippets for the developer's own coding agent, external MCP servers),
-//! Approvals (standing grants) and, last and low-key, the built-in agent.
+//! Approvals (standing grants), Advanced ("Show built-in agent") and, last
+//! and low-key, the built-in agent, listed only when shown (it is parked,
+//! ARCHITECTURE.md §14).
 //!
 //! Every change is an action through the shared [`Api`], except the
 //! daemon's lifecycle and the MCP snippets, which run the bundled
@@ -75,20 +77,23 @@ pub enum Section {
     Browser,
     Mcp,
     Approvals,
+    Advanced,
     Agent,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::General,
         Section::Daemon,
         Section::Browser,
         Section::Mcp,
         Section::Approvals,
+        Section::Advanced,
         Section::Agent,
     ];
 
-    /// `general`, `daemon`, `browser`, `mcp`, `approvals`, `agent`.
+    /// `general`, `daemon`, `browser`, `mcp`, `approvals`, `advanced`,
+    /// `agent`.
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|s| s.key() == name)
     }
@@ -100,6 +105,7 @@ impl Section {
             Section::Browser => "browser",
             Section::Mcp => "mcp",
             Section::Approvals => "approvals",
+            Section::Advanced => "advanced",
             Section::Agent => "agent",
         }
     }
@@ -111,6 +117,7 @@ impl Section {
             Section::Browser => "Browser extension",
             Section::Mcp => "Use with your agent",
             Section::Approvals => "Approvals",
+            Section::Advanced => "Advanced",
             Section::Agent => "Built-in agent",
         }
     }
@@ -266,6 +273,8 @@ pub struct Settings {
     /// Move the app onto (or off) the daemon after start / stop / restart;
     /// off with `DISPATCHER_NO_DAEMON` (and in tests).
     pub(crate) follow_daemon: bool,
+    /// Write preferences to app.json (off in tests).
+    pub(crate) persist: bool,
     pub(crate) section: Section,
     pub(crate) update: UpdateState,
     pub(crate) daemon: Load<DaemonInfo>,
@@ -347,6 +356,7 @@ impl Settings {
             dispatch,
             socket,
             follow_daemon: !crate::api::no_daemon(),
+            persist: !cfg!(test),
             section: Section::General,
             update: UpdateState::Idle,
             daemon: Load::Loading,
@@ -446,7 +456,7 @@ impl Settings {
             }
             Section::Approvals => self.load_grants(window, cx),
             Section::Agent => self.load_agent(window, cx),
-            Section::General => {}
+            Section::General | Section::Advanced => {}
         }
         cx.notify();
     }
@@ -1172,6 +1182,7 @@ fn load_note<T>(load: &Load<T>, unavailable: &str, cx: &App) -> Option<AnyElemen
 
 impl Settings {
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = crate::app::agent_shown(cx);
         let theme = cx.theme();
         ui::v_flex()
             .w(px(200.))
@@ -1183,30 +1194,35 @@ impl Settings {
             .border_r_1()
             .border_color(theme.border)
             .bg(theme.title_bar)
-            .children(Section::ALL.into_iter().map(|section| {
-                let active = section == self.section;
-                ui::h_flex()
-                    .id(SharedString::from(format!("nav-{}", section.title())))
-                    .h(px(30.))
-                    .px_2()
-                    .gap_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_sm()
-                    .when(active, |el| el.bg(theme.secondary))
-                    .when(!active, |el| el.text_color(theme.muted_foreground))
-                    .child(
-                        div()
-                            .w(px(2.))
-                            .h(px(14.))
-                            .rounded_full()
-                            .when(active, |el| el.bg(rgb(SIGNAL))),
-                    )
-                    .child(section.title())
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.show(section, window, cx)),
-                    )
-            }))
+            .children(
+                Section::ALL
+                    .into_iter()
+                    .filter(|s| *s != Section::Agent || shown)
+                    .map(|section| {
+                        let active = section == self.section;
+                        ui::h_flex()
+                            .id(SharedString::from(format!("nav-{}", section.title())))
+                            .h(px(30.))
+                            .px_2()
+                            .gap_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_sm()
+                            .when(active, |el| el.bg(theme.secondary))
+                            .when(!active, |el| el.text_color(theme.muted_foreground))
+                            .child(
+                                div()
+                                    .w(px(2.))
+                                    .h(px(14.))
+                                    .rounded_full()
+                                    .when(active, |el| el.bg(rgb(SIGNAL))),
+                            )
+                            .child(section.title())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.show(section, window, cx)
+                            }))
+                    }),
+            )
     }
 
     fn render_general(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1959,6 +1975,58 @@ impl Settings {
         out
     }
 
+    fn render_advanced(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let shown = crate::app::agent_shown(cx);
+        vec![
+            muted(
+                "Parked features: off by default, because Dispatcher is the API tool your own \
+                 coding agent uses, not another agent.",
+                cx,
+            )
+            .into_any_element(),
+            group(cx)
+                .child(row(
+                    "Built-in agent",
+                    ui::v_flex()
+                        .gap_1()
+                        .items_start()
+                        .child(
+                            Checkbox::new("show-agent")
+                                .label("Show built-in agent")
+                                .checked(shown)
+                                .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                                    this.set_show_agent(*checked, window, cx)
+                                })),
+                        )
+                        .child(muted(
+                            "The agent panel (⌘I), its toolbar button and its settings. It needs \
+                             a provider API key.",
+                            cx,
+                        )),
+                    cx,
+                ))
+                .into_any_element(),
+        ]
+    }
+
+    /// Settings → Advanced → "Show built-in agent": remembered in app.json
+    /// and applied to every window through the `ShowAgent` global.
+    pub(crate) fn set_show_agent(
+        &mut self,
+        show: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.persist {
+            crate::config::remember_show_agent(show);
+        }
+        cx.set_global(crate::app::ShowAgent(show));
+        if !show && self.section == Section::Agent {
+            self.show(Section::Advanced, window, cx);
+        }
+        cx.notify();
+    }
+
     fn render_agent(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out =
             vec![muted(
@@ -2054,6 +2122,7 @@ impl Render for Settings {
             Section::Browser => self.render_browser(cx),
             Section::Mcp => self.render_mcp(cx),
             Section::Approvals => self.render_approvals(cx),
+            Section::Advanced => self.render_advanced(cx),
             Section::Agent => self.render_agent(cx),
         };
         let nav = self.render_nav(cx).into_any_element();
