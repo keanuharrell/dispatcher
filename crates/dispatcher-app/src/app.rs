@@ -431,6 +431,8 @@ impl DispatcherApp {
     /// On a new backend: reopen the workspace there first (a fresh daemon
     /// has none open), then resync.
     fn reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent_panel
+            .update(cx, |p, cx| p.backend_changed(window, cx));
         let Some(root) = self.workspace.as_ref().map(|w| w.root.clone()) else {
             self.resync(window, cx);
             return;

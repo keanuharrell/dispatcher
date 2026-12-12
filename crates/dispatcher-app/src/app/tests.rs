@@ -339,8 +339,17 @@ fn follows_a_new_backend(cx: &mut TestAppContext) {
         .http(false)
         .build()
         .unwrap();
+    let panel = h.app.read_with(h.cx, |app, _| app.agent_panel.clone());
+    panel.update(h.cx, |p, _| p.fake_run("s-1"));
     let api = h.app.read_with(h.cx, |app, _| app.api.clone());
     api.replace_backend(Arc::new(other.clone()), "restarted");
+    // A run in flight died with the old backend: it ends, with a note.
+    wait_until(h.cx, |cx| panel.read_with(cx, |p, _| !p.is_running()));
+    let last = panel.read_with(h.cx, |p, _| p.transcript.rows.last().cloned());
+    assert!(
+        matches!(&last, Some(crate::transcript::Row::End(crate::transcript::EndNote::Failed { kind: Some(k), .. })) if k == "interrupted"),
+        "{last:?}"
+    );
     assert_eq!(api.note(), "restarted");
     // The workspace is reopened there...
     let app = h.app.clone();
