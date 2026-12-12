@@ -97,7 +97,6 @@ pub struct AgentPanel {
     effort: Entity<SelectState<Vec<&'static str>>>,
     config: Option<AgentConfigOutput>,
     run: Option<Run>,
-    key_input: Entity<InputState>,
     tasks: Vec<Task<()>>,
 }
 
@@ -163,7 +162,6 @@ impl AgentPanel {
             effort,
             config: None,
             run: None,
-            key_input: ui::masked_input("sk-ant-…", window, cx),
             tasks: Vec::new(),
         };
         this.refresh_sessions(window, cx);
@@ -512,6 +510,36 @@ impl AgentPanel {
         self.push_task(task);
     }
 
+    /// Pretends a run of `session` is in flight (tests of the swap path).
+    #[cfg(test)]
+    pub(crate) fn fake_run(&mut self, session: &str) {
+        self.session = Some(session.to_owned());
+        self.run = Some(Run {
+            session: session.to_owned(),
+            job: None,
+            stop_requested: false,
+        });
+    }
+
+    /// The backend was swapped (Settings started, stopped or restarted the
+    /// daemon): a run in flight died with the old one, so end it instead of
+    /// waiting for a job that no longer exists.
+    pub fn backend_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(run) = self.run.take()
+            && Some(run.session.as_str()) == self.session.as_deref()
+        {
+            self.end_run(
+                EndNote::Failed {
+                    kind: Some("interrupted".to_owned()),
+                    message: "Interrupted: the backend restarted.".to_owned(),
+                },
+                cx,
+            );
+        }
+        self.refresh_sessions(window, cx);
+        cx.notify();
+    }
+
     fn end_run(&mut self, note: EndNote, cx: &mut Context<Self>) {
         let before = self.transcript.rows.len();
         if let Some(ix) = self.transcript.end(note) {
@@ -593,7 +621,8 @@ impl AgentPanel {
             "Stored in the keychain (service dispatcher:providers, account api-key/anthropic). \
              The agent reads it before ANTHROPIC_API_KEY and `ant auth login`."
                 .into(),
-            self.key_input.clone(),
+            // A fresh input per dialog: no key outlives it.
+            ui::masked_input("sk-ant-…", window, cx),
             on_save,
             window,
             cx,

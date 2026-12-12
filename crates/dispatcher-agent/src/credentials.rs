@@ -251,7 +251,7 @@ impl CredentialResolver {
 }
 
 /// `program` in one of `PATH`'s directories (as `env` sees it).
-fn find_on_path(env: &EnvLookup, program: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(env: &EnvLookup, program: &str) -> Option<PathBuf> {
     let path = env.get("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
@@ -271,7 +271,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Runs `ant auth print-credentials --access-token` with a timeout.
-async fn ant_access_token(ant: &Path, timeout: Duration) -> Result<Secret, String> {
+pub(crate) async fn ant_access_token(ant: &Path, timeout: Duration) -> Result<Secret, String> {
     let mut command = tokio::process::Command::new(ant);
     command
         .args(["auth", "print-credentials", "--access-token"])
