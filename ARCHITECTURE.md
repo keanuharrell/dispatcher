@@ -513,7 +513,8 @@ an empty `MemorySecretStore` is used (headless, tests).
   `ResponseReceived`. Output `url` is the final URL with secrets masked
   (`PreparedRequest::redact`); the stored response's URLs and redirect hops
   are masked the same way, so `response.get` can't leak them. Environment
-  files are not re-read before a send (only the request is).
+  files are re-read before a send too (the manifest, the selected
+  environment and the local config), emitting `WorkspaceChanged` for whichever changed.
 - **`request.send` errors.** Missing variables: `invalid_input`,
   `details: { missing: [names] }` (every name at once). Unknown environment:
   `invalid_input`, `details: { environment, available: [keys] }`. Bad

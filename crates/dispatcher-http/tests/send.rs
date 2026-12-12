@@ -249,6 +249,70 @@ async fn sends_saved_requests_and_stores_responses() {
 }
 
 #[tokio::test]
+async fn send_rereads_the_environment_file_before_sending() {
+    let first = MockServer::start().await;
+    let second = MockServer::start().await;
+    mock(
+        &first,
+        "GET",
+        "/users",
+        ResponseTemplate::new(200).set_body_string("first"),
+    )
+    .await;
+    mock(
+        &second,
+        "GET",
+        "/users",
+        ResponseTemplate::new(200).set_body_string("second"),
+    )
+    .await;
+    let mut h = Harness::new(true).await;
+
+    // Point dev at the first mock through its file, then send.
+    let env_path = h.root.join("environments/dev.toml");
+    let original = fs::read_to_string(&env_path).unwrap();
+    fs::write(
+        &env_path,
+        original.replace("http://localhost:8080", &first.uri()),
+    )
+    .unwrap();
+    let one = h.send_ok(json!({ "id": "users/list-users" })).await;
+    assert!(
+        one["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}/users", first.uri()))
+    );
+
+    // Rewrite the environment file; the next send picks it up without
+    // reopening the workspace, and reports the change like the watcher.
+    while h.events.try_recv().is_ok() {}
+    fs::write(
+        &env_path,
+        original.replace("http://localhost:8080", &second.uri()),
+    )
+    .unwrap();
+    let two = h.send_ok(json!({ "id": "users/list-users" })).await;
+    assert!(
+        two["url"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("{}/users", second.uri()))
+    );
+    let mut changed = Vec::new();
+    while let Ok(event) = h.events.try_recv() {
+        if let Event::WorkspaceChanged { path, .. } = event {
+            changed.push(path);
+        }
+    }
+    assert_eq!(changed, ["environments/dev.toml"]);
+
+    // A broken environment file fails the send cleanly, never panics.
+    fs::write(&env_path, "this is not [valid toml").unwrap();
+    assert!(h.send(json!({ "id": "users/list-users" })).await.is_err());
+}
+
+#[tokio::test]
 async fn missing_variables_are_listed() {
     let mut h = Harness::new(false).await;
     // The default store is empty, so the declared `token` doesn't resolve.
