@@ -13,9 +13,9 @@ keywords = ["http-client", "api", "gpui", "desktop", "ai"]
 categories = ["development-tools", "gui", "web-programming::http-client"]
 
 [features]
-# `mode = "impersonated"` (ARCHITECTURE.md §6). On in the shipped binaries;
-# build with `--no-default-features` where cmake is unavailable.
-default = ["impersonate"]
+# `mode = "impersonated"` (ARCHITECTURE.md §6): an advanced build option, off
+# by default and in the shipped binaries (BoringSSL from source: cmake, a
+# C/C++ compiler and perl). `cargo build --features impersonate` turns it on.
 impersonate = ["dispatcher-host/impersonate"]
 
 [dependencies]

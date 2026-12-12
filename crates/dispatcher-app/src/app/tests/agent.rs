@@ -109,6 +109,8 @@ struct AgentHarness<'a> {
 fn open_agent(cx: &mut TestAppContext, script: Script, api_key: bool) -> AgentHarness<'_> {
     cx.executor().allow_parking();
     cx.update(init);
+    // Settings → Advanced → "Show built-in agent".
+    cx.update(|cx| cx.set_global(crate::app::ShowAgent(true)));
     let keys = script.keys.clone();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let server = runtime.block_on(async {
@@ -466,6 +468,11 @@ fn cmd_i_toggles_the_agent_panel(cx: &mut TestAppContext) {
     assert!(!h.app.read_with(h.cx, |app, _| app.agent_visible));
     let focus = h.app.read_with(h.cx, |app, _| app.focus_handle.clone());
     h.cx.update(|window, cx| focus.focus(window, cx));
+    // The built-in agent is parked: hidden by default, ⌘I does nothing.
+    h.cx.simulate_keystrokes(&primary("i"));
+    assert!(!h.app.read_with(h.cx, |app, _| app.agent_visible));
+    // Settings → Advanced → "Show built-in agent".
+    h.cx.update(|_, cx| cx.set_global(crate::app::ShowAgent(true)));
     h.cx.simulate_keystrokes(&primary("i"));
     assert!(h.app.read_with(h.cx, |app, _| app.agent_visible));
 }

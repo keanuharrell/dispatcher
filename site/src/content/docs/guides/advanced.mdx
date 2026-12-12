@@ -1,0 +1,76 @@
+---
+title: Advanced
+description: Parked features that are off by default (the built-in agent, agent browsing over CDP, impersonated TLS fingerprints) and how to turn them on.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Dispatcher is the API tool your coding agent uses: not another agent, and not a scraping
+tool. Three features that pull away from that are **parked**. They are off by default and
+left out of the main docs, but they still work, one switch away.
+
+<Aside>
+  Parked features may be removed in a later release if nobody uses them. If you rely on one,
+  say so in an issue on [GitHub](https://github.com/keanuharrell/dispatcher/issues).
+</Aside>
+
+## The built-in agent
+
+Dispatcher has its own agent loop on the Anthropic Messages API, working on your workspaces
+through the same actions, with the same approvals. Most people connect the agent they
+already use instead ([Use with your agent](/guides/use-with-your-agent/)).
+
+```sh
+dispatch agent login                          # store an API key in the keychain
+dispatch agent status                         # which credential would be used (never the value)
+dispatch agent "add a health check request"   # one turn; `dispatch agent` alone opens a REPL
+dispatch agent sessions                       # transcripts; `dispatch agent show <id>`
+```
+
+`dispatch agent` is hidden from `dispatch --help`; `dispatch agent --help` lists its
+options. In the desktop app, turn on **Settings → Advanced → Show built-in agent** for the
+agent panel (⌘I) and its settings.
+
+## Agent browsing over CDP
+
+Dispatcher can launch a Chrome of its own (a separate profile, driven over a private pipe)
+for agents to open pages, read them, click and type: the `browser.session.*`,
+`browser.navigate`, `browser.snapshot`, `browser.click`, `browser.type`,
+`browser.screenshot`, `browser.wait_for` and `browser.eval` actions. For driving a browser,
+Playwright MCP or Chrome DevTools MCP are the better fit, so these actions are not
+registered unless you turn them on in `browser.toml` (`~/Library/Application
+Support/dispatcher/browser.toml` on macOS, `~/.config/dispatcher/browser.toml` on Linux, or
+`$DISPATCHER_BROWSER_CONFIG`):
+
+```toml
+agent_browsing = true
+```
+
+or with `DISPATCHER_AGENT_BROWSING=1`, then restart the daemon (`dispatch daemon stop`).
+The `dispatch browser session|navigate|snapshot|click|type|screenshot|wait|eval` and
+`page-auth` commands work again, and MCP clients get the tools with `--tools browser`.
+
+## Impersonated TLS fingerprints
+
+`mode = "impersonated"` sends a request with the TLS handshake, HTTP/2 settings and default
+headers of a real browser (`profile = "chrome"`, `"firefox"`, `"safari"`, ...). It builds
+BoringSSL from source, so it is a cargo feature, not part of the release binaries. Build
+`dispatch` with it:
+
+```sh
+# cmake, a C/C++ compiler and libclang:
+brew install cmake                                       # macOS
+sudo apt-get install -y cmake clang libclang-dev         # Linux
+cargo install --locked --path crates/dispatcher-cli --features impersonate
+```
+
+Then allow each domain yourself (agents can't) and send:
+
+```sh
+dispatch browser impersonate allow app.example.com
+dispatch run users/list --profile firefox
+```
+
+A build without the feature refuses impersonated sends with "this build of Dispatcher was
+compiled without impersonation; rebuild with --features impersonate". Like in-page
+requests, it is for your own apps and authorized testing.

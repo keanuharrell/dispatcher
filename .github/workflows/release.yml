@@ -106,8 +106,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
-      - name: Check build tools
-        run: cmake --version
       - name: Import the signing certificate
         id: signing
         env:
@@ -206,12 +204,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      # cmake and libclang for BoringSSL (the `impersonate` feature). The CLI
-      # doesn't link GPUI, so none of its packages are needed.
+      # A C compiler (aws-lc). The CLI doesn't link GPUI, so none of its
+      # packages are needed, and release builds leave out the `impersonate`
+      # feature, so neither are cmake and libclang (BoringSSL).
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config cmake clang libclang-dev
+          sudo apt-get install -y build-essential pkg-config
       - name: Install toolchain (from rust-toolchain.toml)
         run: |
           # The arm runner image may not ship rustup.

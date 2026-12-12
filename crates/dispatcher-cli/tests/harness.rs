@@ -598,9 +598,9 @@ fn setup_yes_connects_every_detected_harness() {
     ] {
         assert!(sb.path(rel).exists(), "{rel}");
     }
-    // Not run: init, browser host, the built-in agent.
+    // Not run: init, browser host. The parked built-in agent isn't offered.
     assert!(!sb.project().join("dispatcher.toml").exists());
-    assert!(err.contains("dispatch agent login"), "{err}");
+    assert!(!err.contains("dispatch agent login"), "{err}");
 
     // Running it again changes nothing.
     let codex = sb.read("home/.codex/config.toml");

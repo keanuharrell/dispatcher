@@ -35,11 +35,22 @@ pub use impersonate::{
 /// feature).
 pub const IMPERSONATE: bool = cfg!(feature = "impersonate");
 
+/// What a `mode = "impersonated"` send fails with in a build without the
+/// `impersonate` feature (ARCHITECTURE.md §6).
+pub const IMPERSONATE_UNAVAILABLE: &str = "this build of Dispatcher was compiled without \
+    impersonation; rebuild with --features impersonate";
+
 /// Installs the default transports into `transports`, replacing any already
 /// installed for their modes: [`DirectTransport`], and the impersonated one
-/// when the `impersonate` feature is on.
+/// when the `impersonate` feature is on (without it, impersonated sends fail
+/// with [`IMPERSONATE_UNAVAILABLE`]).
 pub fn install(transports: &Transports) {
     transports.install(Arc::new(DirectTransport::default()));
     #[cfg(feature = "impersonate")]
     transports.install(Arc::new(ImpersonatedTransport::default()));
+    #[cfg(not(feature = "impersonate"))]
+    transports.set_unavailable(
+        dispatcher_core::model::SendMode::Impersonated,
+        IMPERSONATE_UNAVAILABLE,
+    );
 }

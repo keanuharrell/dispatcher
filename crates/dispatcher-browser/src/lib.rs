@@ -55,6 +55,35 @@ pub use policy::BrowserPolicy;
 pub use session::SyncedSession;
 pub use transport::InPageTransport;
 
+/// Turns agent browsing on without editing browser.toml (`1` or `true`).
+pub const AGENT_BROWSING_ENV: &str = "DISPATCHER_AGENT_BROWSING";
+
+/// What a client says when an agent browsing action isn't registered.
+pub const AGENT_BROWSING_OFF: &str = "agent browsing (CDP) is off in this Dispatcher: set \
+    `agent_browsing = true` in browser.toml (or DISPATCHER_AGENT_BROWSING=1) and restart the \
+    daemon. For driving a browser, Playwright MCP or Chrome DevTools MCP are the better fit.";
+
+/// The agent browsing actions (ARCHITECTURE.md §8d), registered only when
+/// agent browsing is on (§14, parked). `browser.page_auth.revoke` stays,
+/// so a domain allowed earlier can always be cleaned up.
+pub const AGENT_BROWSING_ACTIONS: &[&str] = &[
+    "browser.session.start",
+    "browser.session.stop",
+    "browser.session.list",
+    "browser.navigate",
+    "browser.snapshot",
+    "browser.click",
+    "browser.type",
+    "browser.screenshot",
+    "browser.wait_for",
+    "browser.eval",
+    "browser.page_auth.allow",
+];
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "true" | "yes" | "on"))
+}
+
 /// How [`register`] sets the module up.
 #[derive(Clone)]
 pub struct BrowserOptions {
@@ -66,6 +95,10 @@ pub struct BrowserOptions {
     /// Where `browser.host.*` installs the native-messaging host, and what
     /// it runs (default: this user's directories, install unsupported).
     pub native_host: NativeHostSetup,
+    /// Register the agent browsing actions ([`AGENT_BROWSING_ACTIONS`]).
+    /// `None` (the default): `agent_browsing` in browser.toml or
+    /// [`AGENT_BROWSING_ENV`].
+    pub agent_browsing: Option<bool>,
 }
 
 impl Default for BrowserOptions {
@@ -74,6 +107,7 @@ impl Default for BrowserOptions {
             config_path: default_config_path(),
             audit: None,
             native_host: NativeHostSetup::detect(),
+            agent_browsing: None,
         }
     }
 }
@@ -84,18 +118,24 @@ impl fmt::Debug for BrowserOptions {
             .field("config_path", &self.config_path)
             .field("audit", &self.audit.is_some())
             .field("native_host", &self.native_host)
+            .field("agent_browsing", &self.agent_browsing)
             .finish()
     }
 }
 
 /// Installs the bridge service, the in-page transport (into core's
 /// `Transports`, which must be installed first), the `BrowserSession`
-/// service and the `browser.*` actions. Returns the bridge.
+/// service and the `browser.*` actions (the agent browsing ones only when
+/// agent browsing is on). Returns the bridge.
 pub fn register(
     builder: &mut RegistryBuilder,
     options: BrowserOptions,
 ) -> Result<Arc<BrowserBridge>, RegistryError> {
-    let bridge = BrowserBridge::new(Arc::new(ConfigStore::open(options.config_path)));
+    let config = Arc::new(ConfigStore::open(options.config_path));
+    let agent_browsing = options
+        .agent_browsing
+        .unwrap_or_else(|| env_flag(AGENT_BROWSING_ENV) || config.get().agent_browsing);
+    let bridge = BrowserBridge::new(config);
     builder.insert_service::<Arc<BrowserBridge>>(Arc::clone(&bridge));
     builder.insert_service::<Arc<NativeHostSetup>>(Arc::new(options.native_host));
     builder.insert_service::<Arc<dyn BrowserSession>>(Arc::new(SyncedSession::new(
@@ -123,7 +163,6 @@ pub fn register(
         .register(RevokeImpersonate)?
         .register(AllowAgents)?
         .register(RevokeAgents)?
-        .register(AllowPageAuth)?
         .register(RevokePageAuth)?
         .register(StartCapture)?
         .register(StopCapture)?
@@ -134,6 +173,10 @@ pub fn register(
         .register(host_setup::HostStatus)?
         .register(host_setup::HostInstall)?
         .register(host_setup::HostUninstall)?;
+    if !agent_browsing {
+        return Ok(bridge);
+    }
+    builder.register(AllowPageAuth)?;
     use browse::*;
     builder
         .register(StartSession)?

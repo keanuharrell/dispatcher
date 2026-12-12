@@ -9,9 +9,8 @@ you can do, an AI agent can do too**: every capability is a typed action that
 the app, the `dispatch` CLI and agents over MCP all call the same way.
 
 > **Status:** 0.1.0 is out, as a signed macOS app and a CLI for macOS and Linux.
-> It covers workspaces, HTTP, the `dispatch` CLI and daemon, the desktop app, MCP
-> and the built-in agent, cURL/HAR import, the Chrome extension bridge,
-> impersonated browser fingerprints and CDP agent browsing. It's early: expect
+> It covers workspaces, HTTP, the `dispatch` CLI and daemon, the desktop app,
+> MCP, cURL/HAR import and the Chrome extension bridge. It's early: expect
 > changes before 1.0.
 
 ![The Dispatcher desktop app showing the Acme API workspace](docs/screenshot.png)
@@ -52,14 +51,11 @@ other. Releasing is described in [docs/releasing.md](docs/releasing.md).
 For contributors, and for platforms without a release (musl, Windows). You
 need [rustup](https://rustup.rs); the toolchain is pinned in
 `rust-toolchain.toml` (Rust 1.100.0) and installed automatically.
-You also need cmake, which builds BoringSSL for the impersonated send mode
-(`brew install cmake` on macOS; build with `--no-default-features` to leave
-that mode out). On Linux, also install the GPUI system packages:
+On Linux, also install the GPUI system packages:
 
 ```sh
 sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
-  libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 \
-  cmake clang libclang-dev
+  libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
 ```
 
 ```sh
@@ -216,25 +212,23 @@ A request's `mode` picks how it goes out (`dispatch run --mode` overrides it):
 | mode | what it does | needs |
 |---|---|---|
 | `direct` (default) | a plain HTTP client request from Dispatcher (reqwest, rustls) | nothing |
-| `impersonated` | the TLS handshake, HTTP/2 settings and default headers of a real browser (`profile = "chrome"`, `"firefox"`, `"safari"`, `"edge"`, or a version such as `"chrome_149"`; `dispatch call transport.list` lists them) | `dispatch browser impersonate allow <domain>` |
-| `in_page` | `fetch` from inside an open tab of the site, with its session (see [Browser extension](#browser-extension)); without one, a tab of a Dispatcher browser session ([Agent browsing](#agent-browsing)) | the extension or a browser session, `dispatch browser in-page allow <domain>` |
+| `in_page` | `fetch` from inside an open tab of the site, with its session (see [Browser extension](#browser-extension)) | the extension, `dispatch browser in-page allow <domain>` |
 
 ```toml
-mode = "impersonated"
-profile = "firefox"
-cookies = "browser"     # also send the cookies synced from your browser for this domain
+cookies = "browser"     # direct mode, plus the cookies synced from your browser for this domain
 ```
 
 `cookies = "browser"` (or `dispatch run --browser-cookies`) works with
-`direct` and `impersonated` for domains whose cookie sync you allowed
+`direct` mode for domains whose cookie sync you allowed
 (`dispatch browser cookies allow <domain>`). The cookies are read from the
 keychain at send time and masked like secrets in every output, and agents
 must ask first. Same redirect, timeout and error behavior in every mode:
 [ARCHITECTURE.md §6](ARCHITECTURE.md#6-http-engine-and-send-modes).
 
-Impersonated and in-page modes are **for your own apps and authorized
-testing**, which is why each domain has to be enabled by you, never by an
-agent.
+In-page mode is **for your own apps and authorized testing**, which is why
+each domain has to be enabled by you, never by an agent. (A third mode,
+`impersonated`, is an advanced build option: see
+[Advanced and parked features](#advanced-and-parked-features).)
 
 ## One daemon, many clients
 
@@ -317,36 +311,6 @@ line numbers.
 In M2 the same registry is exposed over MCP, so any MCP-capable agent gets
 these actions as tools, with an approval policy and an audit log for every
 non-UI caller.
-
-## Agent
-
-The built-in agent works on your workspaces through the same actions. Reads run
-at once; anything that writes or touches the network waits for your approval.
-
-```sh
-dispatch agent login                    # store an Anthropic API key in the keychain (or: ant auth login, ANTHROPIC_API_KEY)
-dispatch agent status                   # which credential would be used (never the value)
-dispatch agent "add a health check request"   # one turn; `dispatch agent` alone opens a REPL
-echo "summarize users/" | dispatch agent      # the prompt from stdin
-dispatch agent --session 3f2a… "now send it"   # continue a session (dispatch agent sessions | show <id>)
-```
-
-```text
-$ dispatch agent "Add a health check request"
-I'll create it.
-→ request.create {"method":"GET","name":"Health","url":"{{base_url}}/health"}
-? agent:3f2a… wants request.create {"method":"GET","name":"Health","url":"{{base_url}}/health"}
-Allow request.create? [y]es once / [s]ession / [n]o: y
-✓ ok: {"id":"health","request":{…},"revision":"6690abfb2f47e928"}
-Created the health request.
-end_turn · 1 tool call · 1624 in / 58 out tokens · session 3f2a…
-continue with `dispatch agent --session 3f2a…`
-```
-
-Answer text goes to stdout and everything else to stderr; `--json` prints only
-the final result. The agent uses the daemon (and starts it), so the app and
-`dispatch approvals` see its approvals too. Exit codes: 0 done, 1 refused or
-failed, 2 usage or no credentials, 130 Ctrl-C.
 
 ## Using dispatch from a coding agent
 
@@ -489,51 +453,41 @@ capture, sync cookies or send in-page requests, unless you allow them on a site
 with `dispatch browser agents allow <domain>`. Everything they do in the browser
 is audited. See [ARCHITECTURE.md §8c](ARCHITECTURE.md#8c-browser-bridge-m3).
 
-## Agent browsing
+## Advanced and parked features
 
-Agents can drive a browser of their own: Dispatcher launches Chrome with a
-separate profile (not your everyday browser) and talks to it over a private
-pipe, never a debugging port. Claude Code gets the tools through
-`dispatch mcp` (`browser.session.start`, `browser.navigate`,
-`browser.snapshot`, `browser.click`, `browser.type`, `browser.screenshot`,
-`browser.wait_for`, `browser.eval`); the same works by hand:
+Dispatcher is the API tool your coding agent uses, not another agent or a
+scraping tool, so three features are parked: off by default and out of the
+main path, but kept (see
+[ARCHITECTURE.md §14](ARCHITECTURE.md#14-parked-features)).
 
-```sh
-dispatch browser session start            # a visible window; --headless for none
-dispatch browser navigate https://docs.rs/serde
-dispatch browser snapshot                 # the page as an outline: - link "Serialize" [ref=e42]
-dispatch browser click e42
-dispatch browser type e57 "serde json" --submit
-dispatch browser screenshot -o page.png
-dispatch browser session stop
-```
-
-- **Approved per site.** An agent asks before it opens each new host in a
-  session ("allow for session" covers that host only), and can't read or act
-  on a page that moved to a host you didn't approve.
-  `dispatch browser agents allow <domain>` skips the question for a domain.
-- **No credentials.** Typing into password, one-time-code and card fields is
-  refused; log in yourself in the window (logins stay in that profile).
-- **`browser.eval`** runs JavaScript in the page and is asked every time.
-- The session's traffic feeds `browser.capture.*` with full headers and
-  response bodies (masked), and in-page requests use it when no extension
-  tab is open. `dispatch browser page-auth allow <domain>` lets those
-  requests reuse the `Authorization` header the page computed itself (such
-  as Google's `SAPISIDHASH`), held in memory for minutes and never stored.
-
-See [ARCHITECTURE.md §8d](ARCHITECTURE.md#8d-agent-browsing-over-cdp-m4).
+- **The built-in agent.** `dispatch agent "add a health check request"`
+  still works (`dispatch agent login` stores an API key; `dispatch agent
+  --help`), but it is hidden from `dispatch --help`. In the app, turn on
+  Settings → Advanced → "Show built-in agent" for the agent panel.
+- **Agent browsing over CDP** (`browser.session.*`, `browser.navigate`,
+  `browser.snapshot`, `browser.eval`, ...): set `agent_browsing = true` in
+  `browser.toml` (or `DISPATCHER_AGENT_BROWSING=1`) and restart the daemon.
+  For driving a browser, Playwright MCP or Chrome DevTools MCP are the
+  better fit. See [ARCHITECTURE.md §8d](ARCHITECTURE.md#8d-agent-browsing-over-cdp-m4).
+- **Impersonated TLS fingerprints** (`mode = "impersonated"`, a real
+  browser's TLS and HTTP/2 fingerprint): a cargo feature, not in the release
+  binaries. Build with `cargo install --locked --path crates/dispatcher-cli
+  --features impersonate` (needs cmake, a C/C++ compiler and libclang:
+  `brew install cmake`, or `cmake clang libclang-dev` on Linux), then allow
+  each domain with `dispatch browser impersonate allow <domain>`. Other
+  builds refuse impersonated sends with a clear error.
 
 ## Roadmap
 
 | Milestone | Scope |
 |-----------|-------|
 | **M1** ✅ | Workspace format, action registry, HTTP direct mode, `dispatch` CLI and daemon, desktop app with editor, response viewer and command palette |
-| **M2** ✅ | Agent panel; MCP server (expose actions) and client (consume tools) |
+| **M2** ✅ | MCP server (expose actions) and client (consume tools); the agent panel (parked since v0.2) |
 | **M3** ✅ | cURL/HAR import, Chrome extension: capture, cookie sync, in-page requests |
-| **M4** ✅ | Impersonated mode (browser TLS/HTTP2 fingerprints), sending with browser cookies, CDP agent-driven browsing |
+| **M4** ✅ | Sending with browser cookies; impersonated mode and CDP agent browsing (both parked since v0.2) |
 | M5 | Stable WASM component plugin API |
 
-Impersonated and in-page modes are meant for your own applications and for
+In-page (and impersonated) modes are meant for your own applications and for
 authorized testing; each needs you to enable it per domain. See
 [CHANGELOG.md](CHANGELOG.md) for what shipped and
 [ARCHITECTURE.md](ARCHITECTURE.md) for the design.

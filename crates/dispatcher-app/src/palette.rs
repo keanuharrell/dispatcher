@@ -44,7 +44,9 @@ pub struct PaletteEntry {
 }
 
 /// The palette's entries: UI commands first, then the registry's actions.
-pub fn entries(specs: &[ActionSpec]) -> Vec<PaletteEntry> {
+/// Without `show_agent` (the built-in agent is parked, ARCHITECTURE.md §14)
+/// the agent's UI commands and `agent.*` actions are left out.
+pub fn entries(specs: &[ActionSpec], show_agent: bool) -> Vec<PaletteEntry> {
     let ui = [
         ("Open Workspace…", UiCommand::OpenWorkspace),
         ("Settings…", UiCommand::OpenSettings),
@@ -58,22 +60,28 @@ pub fn entries(specs: &[ActionSpec]) -> Vec<PaletteEntry> {
         ),
     ]
     .into_iter()
+    .filter(|(_, command)| {
+        show_agent || !matches!(command, UiCommand::ToggleAgentPanel | UiCommand::SetApiKey)
+    })
     .map(|(title, command)| PaletteEntry {
         title: title.to_owned(),
         detail: "ui".to_owned(),
         effect: "ui",
         command: PaletteCommand::Ui(command),
     });
-    let registry = specs.iter().map(|spec| PaletteEntry {
-        title: spec.title.clone(),
-        detail: spec.id.to_string(),
-        effect: match spec.side_effect {
-            SideEffect::Read => "read",
-            SideEffect::Write => "write",
-            SideEffect::External => "external",
-        },
-        command: PaletteCommand::Registry(spec.id.to_string()),
-    });
+    let registry = specs
+        .iter()
+        .filter(|spec| show_agent || !spec.id.as_str().starts_with("agent."))
+        .map(|spec| PaletteEntry {
+            title: spec.title.clone(),
+            detail: spec.id.to_string(),
+            effect: match spec.side_effect {
+                SideEffect::Read => "read",
+                SideEffect::Write => "write",
+                SideEffect::External => "external",
+            },
+            command: PaletteCommand::Registry(spec.id.to_string()),
+        });
     ui.chain(registry).collect()
 }
 
@@ -367,7 +375,7 @@ mod tests {
 
     #[test]
     fn curl_entries() {
-        let entries = entries(&[]);
+        let entries = entries(&[], true);
         let import = entries
             .iter()
             .find(|e| e.title == "Import cURL from Clipboard")
@@ -382,6 +390,17 @@ mod tests {
                 .map(|ix| &entries[*ix].title),
             Some(&"Import cURL from Clipboard".to_owned())
         );
+    }
+
+    #[test]
+    fn agent_entries_only_when_shown() {
+        let has_agent = |show| {
+            entries(&[], show)
+                .iter()
+                .any(|e| e.command == PaletteCommand::Ui(UiCommand::ToggleAgentPanel))
+        };
+        assert!(has_agent(true));
+        assert!(!has_agent(false));
     }
 
     #[test]

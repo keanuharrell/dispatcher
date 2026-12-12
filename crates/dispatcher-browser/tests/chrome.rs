@@ -91,6 +91,7 @@ async fn drives_a_real_headless_chrome() {
             config_path: Some(dir.path().join("browser.toml")),
             audit: None,
             native_host: Default::default(),
+            agent_browsing: Some(true),
         },
     )
     .unwrap();

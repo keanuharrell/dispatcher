@@ -73,6 +73,7 @@ pub fn run() {
             init(cx);
             set_menus(cx);
             cx.set_global(AppApi(api.clone()));
+            cx.set_global(ShowAgent(config::show_agent()));
             let debug_api = api.clone();
             open_main_window(api, preloaded, agent, cx);
             crate::settings::open_for_debug(&debug_api, cx);
@@ -152,6 +153,19 @@ fn preload(api: &Api, path: PathBuf) -> Preloaded {
 pub(crate) struct AppApi(pub(crate) Api);
 
 impl gpui::Global for AppApi {}
+
+/// Whether the built-in agent is shown: Settings → Advanced → "Show
+/// built-in agent", off by default (parked, ARCHITECTURE.md §14). Windows
+/// observe it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ShowAgent(pub(crate) bool);
+
+impl gpui::Global for ShowAgent {}
+
+/// [`ShowAgent`]'s value (off when unset).
+pub(crate) fn agent_shown(cx: &App) -> bool {
+    cx.try_global::<ShowAgent>().is_some_and(|s| s.0)
+}
 
 /// Registers the widget library, theme, keymap and app-level actions.
 pub fn init(cx: &mut App) {
@@ -298,6 +312,8 @@ impl DispatcherApp {
         )
         .detach();
         let agent_panel = cx.new(|cx| AgentPanel::new(api.clone(), window, cx));
+        // Settings → Advanced hides or shows the built-in agent.
+        cx.observe_global::<ShowAgent>(|_, cx| cx.notify()).detach();
         cx.subscribe_in(
             &agent_panel,
             window,
@@ -1178,7 +1194,7 @@ impl DispatcherApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let entries = palette::entries(self.specs.as_deref().unwrap_or_default());
+        let entries = palette::entries(self.specs.as_deref().unwrap_or_default(), agent_shown(cx));
         let palette = cx.new(|cx| Palette::new(entries, window, cx));
         cx.subscribe_in(
             &palette,
@@ -1254,6 +1270,9 @@ impl DispatcherApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !agent_shown(cx) {
+            return;
+        }
         self.agent_visible = !self.agent_visible;
         self.remember_agent_panel();
         if self.agent_visible {
@@ -1293,6 +1312,9 @@ impl DispatcherApp {
     }
 
     fn set_api_key(&mut self, _: &SetApiKey, window: &mut Window, cx: &mut Context<Self>) {
+        if !agent_shown(cx) {
+            return;
+        }
         self.agent_panel
             .update(cx, |p, cx| p.prompt_api_key(window, cx));
     }
@@ -1347,17 +1369,19 @@ impl DispatcherApp {
                         window.dispatch_action(Box::new(OpenCommandPalette), cx)
                     }),
             )
-            .child(
-                Button::new("agent-toggle")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Bot)
-                    .selected(self.agent_visible)
-                    .tooltip("Agent (⌘I)")
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(ToggleAgentPanel), cx)
-                    }),
-            )
+            .when(agent_shown(cx), |row| {
+                row.child(
+                    Button::new("agent-toggle")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Bot)
+                        .selected(self.agent_visible)
+                        .tooltip("Agent (⌘I)")
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(ToggleAgentPanel), cx)
+                        }),
+                )
+            })
             .child(
                 Button::new("settings")
                     .ghost()
@@ -1523,7 +1547,7 @@ impl Render for DispatcherApp {
                 .child(center)
                 .child(
                     ui::resizable_panel()
-                        .visible(self.agent_visible)
+                        .visible(self.agent_visible && agent_shown(cx))
                         .size(px(400.))
                         .size_range(px(300.)..px(800.))
                         .child(self.agent_panel.clone()),

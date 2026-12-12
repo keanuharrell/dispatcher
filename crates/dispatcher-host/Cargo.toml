@@ -14,7 +14,8 @@ categories = ["development-tools"]
 
 [features]
 # The impersonated transport (`mode = "impersonated"`; BoringSSL, needs cmake
-# to build). The `dispatch` CLI and the app turn it on by default.
+# to build). Off by default everywhere, release binaries included; the CLI and
+# the app forward their own `impersonate` feature here (ARCHITECTURE.md §6).
 impersonate = ["dispatcher-http/impersonate"]
 
 [dependencies]

@@ -536,6 +536,29 @@ fn verbose_logs_have_no_colors_when_stderr_is_not_a_terminal() {
     assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
 }
 
+#[cfg(not(feature = "impersonate"))]
+#[test]
+fn impersonated_sends_name_the_missing_build_feature() {
+    let env = Env::new();
+    ok_mocks(&env);
+    let out = env
+        .run(&["health", "--mode", "impersonated"])
+        .env(
+            "DISPATCHER_BROWSER_CONFIG",
+            env.dir.path().join("browser.toml"),
+        )
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    let text = format!("{}{stderr}", stdout(&out));
+    assert!(
+        text.contains("compiled without impersonation; rebuild with --features impersonate"),
+        "{text}"
+    );
+    let received = env.runtime.block_on(env.server.received_requests());
+    assert!(received.unwrap().is_empty());
+}
+
 #[cfg(feature = "impersonate")]
 #[test]
 fn run_mode_and_profile_need_per_domain_enablement() {

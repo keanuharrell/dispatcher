@@ -131,24 +131,13 @@ command palette (<kbd>⌘</kbd> <kbd>K</kbd>) that lists every action. <kbd>⌘<
 
 For contributing, or for the desktop app on Linux. Install [rustup](https://rustup.rs): the
 repository pins its toolchain, and rustup installs the right version the first time you run
-`cargo` there. You also need cmake, which builds BoringSSL for the impersonated send mode.
+`cargo` there. On macOS nothing else is needed. On Linux, install the system packages the
+desktop app links against:
 
-<Tabs syncKey="os">
-  <TabItem label="macOS">
-    ```sh
-    brew install cmake
-    ```
-  </TabItem>
-  <TabItem label="Linux">
-    Install the system packages the desktop app links against, and the BoringSSL build tools:
-
-    ```sh
-    sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
-      libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 \
-      cmake clang libclang-dev
-    ```
-  </TabItem>
-</Tabs>
+```sh
+sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+  libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+```
 
 Then build the `dispatch` command and run the app:
 
@@ -157,3 +146,6 @@ git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
 cargo install --locked --path crates/dispatcher-cli
 cargo run -p dispatcher-app -- path/to/my-api
 ```
+
+Optional build features, such as impersonated TLS fingerprints, are on the
+[Advanced](/guides/advanced/) page.
