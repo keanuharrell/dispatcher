@@ -265,6 +265,18 @@ impl HostBuilder {
         self
     }
 
+    /// Whether to register the parked agent browsing actions
+    /// (`dispatcher_browser::AGENT_BROWSING_ACTIONS`, ARCHITECTURE.md §14).
+    /// Default: `agent_browsing` in `browser.toml` or
+    /// `$DISPATCHER_AGENT_BROWSING`. Enables the browser bridge.
+    #[must_use]
+    pub fn agent_browsing(mut self, enabled: bool) -> Self {
+        let mut options = self.browser.take().unwrap_or_default();
+        options.agent_browsing = Some(enabled);
+        self.browser = Some(options);
+        self
+    }
+
     /// Enables the browser bridge with consent in `path` instead of the
     /// default `browser.toml` (tests).
     #[must_use]

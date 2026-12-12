@@ -7,6 +7,7 @@
 //! the session ends when the command exits.
 
 use clap::{Args, Subcommand};
+use dispatcher_core::action::{ActionError, ErrorCode};
 use serde_json::{Value, json};
 
 use crate::backend::{BackendMode, OpenedBackend, open_backend};
@@ -106,7 +107,19 @@ pub(crate) async fn call(global: &GlobalArgs, action: &str, input: Value) -> any
     let opened = open_for_sessions(global).await?;
     invoke(&*opened.backend, action, input)
         .await
-        .map_err(|e| Exit::new(code_for(e.code), e.message).into())
+        .map_err(|e| browse_error(e).into())
+}
+
+/// An action error as an exit; a missing agent browsing action (it is
+/// parked, ARCHITECTURE.md §14) says how to turn it on.
+pub(crate) fn browse_error(e: ActionError) -> Exit {
+    if e.code == ErrorCode::NotFound && e.message.starts_with("no action named") {
+        return Exit::new(
+            Code::USAGE,
+            dispatcher_browser::AGENT_BROWSING_OFF.to_owned(),
+        );
+    }
+    Exit::new(code_for(e.code), e.message)
 }
 
 async fn start(global: &GlobalArgs, args: &StartArgs) -> anyhow::Result<Code> {
@@ -114,7 +127,7 @@ async fn start(global: &GlobalArgs, args: &StartArgs) -> anyhow::Result<Code> {
     let input = json!({ "profile": args.profile, "headless": args.headless });
     let out = invoke(&*opened.backend, "browser.session.start", input)
         .await
-        .map_err(|e| Exit::new(code_for(e.code), e.message))?;
+        .map_err(browse_error)?;
     if args.json {
         println!("{}", to_json(&out, stdout_is_tty())?);
     } else {

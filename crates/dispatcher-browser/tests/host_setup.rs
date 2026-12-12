@@ -34,6 +34,7 @@ fn fixture(with_exe: bool) -> Fixture {
                 dispatch_exe: with_exe.then_some(exe),
                 daemon_socket: Some(dir.path().join("daemon.sock")),
             },
+            agent_browsing: Some(false),
         },
     )
     .unwrap();
@@ -155,4 +156,43 @@ async fn agents_cannot_install_and_unknown_exe_is_unsupported() {
             .unwrap_err(),
         ErrorCode::Unsupported
     );
+}
+
+/// Agent browsing is parked (ARCHITECTURE.md §14): its actions exist only
+/// when browser.toml (or the option) turns it on.
+#[test]
+fn agent_browsing_actions_need_the_flag() {
+    let ids = |options: BrowserOptions| {
+        let mut builder = Registry::builder();
+        dispatcher_browser::register(&mut builder, options).unwrap();
+        let registry = builder.build();
+        registry
+            .specs()
+            .into_iter()
+            .map(|s| s.id.to_string())
+            .collect::<Vec<_>>()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("browser.toml");
+    let options = |agent_browsing| BrowserOptions {
+        config_path: Some(config.clone()),
+        audit: None,
+        native_host: NativeHostSetup::default(),
+        agent_browsing,
+    };
+
+    let off = ids(options(Some(false)));
+    assert!(off.iter().any(|id| id == "browser.capture.start"));
+    assert!(off.iter().any(|id| id == "browser.page_auth.revoke"));
+    for id in dispatcher_browser::AGENT_BROWSING_ACTIONS {
+        assert!(!off.iter().any(|x| x == id), "{id} registered while off");
+    }
+
+    // `None` reads browser.toml.
+    std::fs::write(&config, "agent_browsing = true\n").unwrap();
+    for on in [ids(options(None)), ids(options(Some(true)))] {
+        for id in dispatcher_browser::AGENT_BROWSING_ACTIONS {
+            assert!(on.iter().any(|x| x == id), "{id} missing while on");
+        }
+    }
 }
