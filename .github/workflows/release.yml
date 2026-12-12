@@ -254,10 +254,14 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           SIGNED: ${{ needs.macos.outputs.signed }}
         run: |
-          # The CHANGELOG.md section headed "## [VERSION]", if there is one.
+          # The CHANGELOG.md section headed "## [VERSION]" (release-plz writes
+          # "## [VERSION](compare link) - DATE"), up to the next "## [" heading,
+          # if there is one. Plain "## " headings inside it (0.1.0's
+          # milestones) are kept; link reference definitions are dropped.
           awk -v v="$VERSION" '
             index($0, "## [" v "]") == 1 { found = 1; next }
-            found && /^## / { exit }
+            found && /^## \[/ { exit }
+            found && /^\[[^]]+\]: / { next }
             found { print }
           ' CHANGELOG.md >notes.md
           if [ ! -s notes.md ]; then
