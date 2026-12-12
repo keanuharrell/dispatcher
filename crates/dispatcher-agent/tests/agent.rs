@@ -890,3 +890,54 @@ async fn agent_and_approval_actions_are_never_tools() {
     );
     assert!(!requests[0].system.contains("my-api"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn credential_status_names_the_source_never_the_value() {
+    let h = Harness::new("");
+    let caller = Caller::Cli { client: "t".into() };
+    let status = |h: &Harness| {
+        let registry = Arc::clone(&h.registry);
+        let caller = caller.clone();
+        async move {
+            registry
+                .invoke(Invocation::new(
+                    "agent.credential_status",
+                    json!({}),
+                    caller,
+                ))
+                .await
+                .unwrap()
+        }
+    };
+    let out = status(&h).await;
+    assert_eq!(out["provider"], "anthropic");
+    assert_eq!(out["providers"][0]["provider"], "anthropic");
+    assert_eq!(out["providers"][0]["source"], "environment");
+    assert_eq!(out["providers"][0]["configured"], true);
+    assert_eq!(out["providers"][0]["ready"], true);
+    assert_eq!(out["providers"][1]["source"], "none");
+    assert_eq!(
+        out["providers"][1]["ready"], true,
+        "local servers need no key"
+    );
+    assert!(!out.to_string().contains("test-key"));
+
+    // Log in through secret.set with the location the status gives.
+    let mut input = out["providers"][0]["secret"].clone();
+    input["value"] = json!("sk-stored");
+    h.registry
+        .invoke(Invocation::new("secret.set", input.clone(), caller.clone()))
+        .await
+        .unwrap();
+    let out = status(&h).await;
+    assert_eq!(out["providers"][0]["source"], "keychain");
+    assert!(!out.to_string().contains("sk-stored"));
+
+    // Log out.
+    input.as_object_mut().unwrap().remove("value");
+    h.registry
+        .invoke(Invocation::new("secret.delete", input, caller.clone()))
+        .await
+        .unwrap();
+    assert_eq!(status(&h).await["providers"][0]["source"], "environment");
+}

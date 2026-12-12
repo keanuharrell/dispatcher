@@ -39,9 +39,10 @@ use dispatcher_core::action::{Registry, RegistryBuilder, RegistryError, Spawner}
 use dispatcher_protocol::Backend;
 
 pub use actions::{
-    AgentConfigAction, AgentConfigOutput, AgentConfigureAction, AgentRunAction, AgentRunInput,
-    AgentRunOutput, AgentSessionAction, AgentSessionInput, AgentSessionsAction,
-    AgentSessionsOutput,
+    AgentConfigAction, AgentConfigOutput, AgentConfigureAction, AgentCredentialStatusAction,
+    AgentRunAction, AgentRunInput, AgentRunOutput, AgentSessionAction, AgentSessionInput,
+    AgentSessionsAction, AgentSessionsOutput, CredentialSourceName, CredentialStatusOutput,
+    ProviderCredential,
 };
 pub use backend::WeakRegistryBackend;
 pub use credentials::EnvLookup;
@@ -143,6 +144,7 @@ pub fn register_with(
     builder.register(AgentSessionAction)?;
     builder.register(AgentConfigAction)?;
     builder.register(AgentConfigureAction)?;
+    builder.register(actions::AgentCredentialStatusAction)?;
     Ok(())
 }
 
