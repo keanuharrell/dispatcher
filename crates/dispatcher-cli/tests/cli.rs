@@ -213,6 +213,21 @@ fn exit_2_when_secret_variable_is_empty() {
 }
 
 #[test]
+fn watch_rejects_json_output_and_no_daemon() {
+    let env = Env::new();
+    let out = env
+        .run(&["health", "--watch", "--output", "json"])
+        .assert()
+        .code(2);
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains("--watch prints human output only"), "{err}");
+    // `dispatch()` passes --no-daemon.
+    let out = env.run(&["health", "--watch"]).assert().code(2);
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains("--watch needs the daemon"), "{err}");
+}
+
+#[test]
 fn exit_2_on_unknown_target_with_suggestions() {
     let env = Env::new();
     env.run(&["users/creat-user"])

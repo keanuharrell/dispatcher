@@ -2846,7 +2846,7 @@
     },
     {
       "about": "Send saved requests: by id, file or folder",
-      "after_help": "Examples:\n  dispatch run users/list                  # one request by id (`dispatch ls` lists them)\n  dispatch run users --env prod            # every request in a folder\n  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report\n\nSecrets:\n  Values for an environment's [secrets] come from the OS keychain\n  (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from\n  DISPATCHER_SECRET_<NAME> environment variables (name uppercased, other\n  characters as _), which is how CI provides them. Set DISPATCHER_SECRETS=env\n  to skip the keychain entirely (embedded mode only).\n\nExit codes:\n  0  every response had a status below --fail-on-status\n  1  a response had status >= --fail-on-status, or a transport error\n  2  usage or workspace error: unknown target, missing variable, bad file",
+      "after_help": "Examples:\n  dispatch run users/list                  # one request by id (`dispatch ls` lists them)\n  dispatch run users --env prod            # every request in a folder\n  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report\n  dispatch run users --watch               # re-run on every change to the workspace\n\nWatch:\n  --watch runs the targets once, then again whenever a request, environment\n  or dispatcher.toml changes (edits on disk, or through the app or an agent),\n  after 200 ms without further changes. It uses the daemon's file watcher,\n  starting the daemon if needed, so it can't be combined with --no-daemon,\n  and it prints human output only (no --output json). Ctrl-C stops it and\n  exits with the last run's exit code.\n\nSecrets:\n  Values for an environment's [secrets] come from the OS keychain\n  (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from\n  DISPATCHER_SECRET_<NAME> environment variables (name uppercased, other\n  characters as _), which is how CI provides them. Set DISPATCHER_SECRETS=env\n  to skip the keychain entirely (embedded mode only).\n\nExit codes:\n  0  every response had a status below --fail-on-status\n  1  a response had status >= --fail-on-status, or a transport error\n  2  usage or workspace error: unknown target, missing variable, bad file",
       "args": [
         {
           "defaults": [],
@@ -3077,6 +3077,22 @@
           "help": "Add the cookies synced from your browser for each URL's domain (`cookies = \"browser\"`; needs `dispatch browser cookies allow DOMAIN`)",
           "id": "browser_cookies",
           "long": "browser-cookies",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Run again whenever the workspace changes, until Ctrl-C. Needs the daemon (started if needed); human output only",
+          "id": "watch",
+          "long": "watch",
           "long_help": null,
           "multiple": false,
           "positional": false,

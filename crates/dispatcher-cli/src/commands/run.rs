@@ -8,21 +8,24 @@ use std::io::Write;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anstyle::{AnsiColor, Style};
 use clap::{Args, ValueEnum};
 use dispatcher_core::action::{ActionError, ErrorCode};
 use dispatcher_core::actions::{OpenWorkspaceOutput, SendRequestOutput};
+use dispatcher_core::events::Event;
 use dispatcher_core::{Method, RequestId, TreeNode};
-use dispatcher_protocol::Backend;
+use dispatcher_protocol::{Backend, Lagged};
 use futures::StreamExt;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::backend::{BackendMode, OpenedBackend, open_backend};
 use crate::cli::GlobalArgs;
 use crate::commands::{block_on, code_for, invoke, open, open_workspace, workspace_root};
-use crate::exit::{Code, Exit};
+use crate::daemon_spawn::SpawnOptions;
+use crate::exit::{Code, Exit, code_of};
 
 /// Bodies shown by `--show-body` are cut after this many bytes.
 pub const SHOW_BODY_MAX_BYTES: u64 = 64 * 1024;
@@ -31,13 +34,23 @@ const RUN_EXAMPLES: &str = "\
 Examples:
   dispatch run users/list                  # one request by id (`dispatch ls` lists them)
   dispatch run users --env prod            # every request in a folder
-  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report";
+  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report
+  dispatch run users --watch               # re-run on every change to the workspace";
 
 const SECRETS_HELP: &str = "\
 Examples:
   dispatch run users/list                  # one request by id (`dispatch ls` lists them)
   dispatch run users --env prod            # every request in a folder
   dispatch run . --output json --parallel 4   # all of them, CI-style JSON report
+  dispatch run users --watch               # re-run on every change to the workspace
+
+Watch:
+  --watch runs the targets once, then again whenever a request, environment
+  or dispatcher.toml changes (edits on disk, or through the app or an agent),
+  after 200 ms without further changes. It uses the daemon's file watcher,
+  starting the daemon if needed, so it can't be combined with --no-daemon,
+  and it prints human output only (no --output json). Ctrl-C stops it and
+  exits with the last run's exit code.
 
 Secrets:
   Values for an environment's [secrets] come from the OS keychain
@@ -103,6 +116,10 @@ pub struct RunArgs {
     /// (`cookies = "browser"`; needs `dispatch browser cookies allow DOMAIN`).
     #[arg(long)]
     pub browser_cookies: bool,
+    /// Run again whenever the workspace changes, until Ctrl-C. Needs the
+    /// daemon (started if needed); human output only.
+    #[arg(long)]
+    pub watch: bool,
 }
 
 /// `--mode`.
@@ -180,11 +197,34 @@ pub fn run(global: &GlobalArgs, args: &RunArgs) -> anyhow::Result<Code> {
 }
 
 async fn run_async(global: &GlobalArgs, args: &RunArgs) -> anyhow::Result<Code> {
+    if args.watch {
+        check_watch_args(global, args)?;
+    }
     let cwd = std::env::current_dir()?;
     let root = workspace_root(args.workspace.as_deref(), &cwd)?;
+    if args.watch {
+        return watch(global, args, &cwd, &root).await;
+    }
     let opened = open(global).await?;
-    let backend = opened.backend;
-    let ws = open_workspace(&*backend, &root).await?;
+    Ok(run_once(&opened, args, &cwd, &root).await?.code)
+}
+
+/// What one run of the targets ended with.
+struct RunReport {
+    code: Code,
+    /// The workspace's id, to match its change events.
+    workspace_id: String,
+}
+
+/// Opens the workspace, resolves the targets and sends them once.
+async fn run_once(
+    opened: &OpenedBackend,
+    args: &RunArgs,
+    cwd: &Path,
+    root: &Path,
+) -> anyhow::Result<RunReport> {
+    let backend = Arc::clone(&opened.backend);
+    let ws = open_workspace(&*backend, root).await?;
     report_diagnostics(&ws);
     let root = PathBuf::from(&ws.workspace.root);
 
@@ -213,7 +253,7 @@ async fn run_async(global: &GlobalArgs, args: &RunArgs) -> anyhow::Result<Code> 
     }
 
     let index = Index::new(&ws.tree);
-    let plan = resolve_targets(&args.targets, &cwd, &root, &index)?;
+    let plan = resolve_targets(&args.targets, cwd, &root, &index)?;
     let widths = (
         plan.iter()
             .map(|p| p.method.to_string().len())
@@ -276,7 +316,153 @@ async fn run_async(global: &GlobalArgs, args: &RunArgs) -> anyhow::Result<Code> 
         });
         writeln!(stdout, "{}", serde_json::to_string_pretty(&doc)?)?;
     }
-    Ok(summary.code)
+    Ok(RunReport {
+        code: summary.code,
+        workspace_id: ws.workspace.id,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Watch
+
+/// Quiet time after the last change before a re-run, so a save that touches
+/// several files (or an editor's write-rename) runs once.
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
+
+/// Usage errors for `--watch`, checked before anything runs.
+fn check_watch_args(global: &GlobalArgs, args: &RunArgs) -> anyhow::Result<()> {
+    if args.output == OutputFormat::Json {
+        return Err(Exit::usage(
+            "--watch prints human output only; drop --output json (or --watch)",
+        )
+        .into());
+    }
+    if global.no_daemon {
+        return Err(Exit::usage(
+            "--watch needs the daemon's file watcher; drop --no-daemon (the daemon is started if needed)",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+/// `run --watch`: runs once, then again after each (debounced) change to the
+/// workspace reported by the daemon, until Ctrl-C (the last run's code).
+/// Errors in a run (unknown target, bad environment) are printed and keep
+/// the watch going, since the next edit may fix them.
+async fn watch(
+    global: &GlobalArgs,
+    args: &RunArgs,
+    cwd: &Path,
+    root: &Path,
+) -> anyhow::Result<Code> {
+    let spawn = SpawnOptions {
+        verbose: global.verbose,
+        ..SpawnOptions::default()
+    };
+    let opened = open_backend(BackendMode::Daemon, &global.socket_path()?, &spawn).await?;
+    // Subscribe before the first run, so no change is missed.
+    let mut events = opened
+        .backend
+        .subscribe()
+        .await
+        .map_err(|e| anyhow::anyhow!("cannot subscribe to the daemon's events: {e}"))?;
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+    let mut last: Option<Code> = None;
+    let mut workspace_id: Option<String> = None;
+    let mut changed: Vec<String> = Vec::new();
+    let mut stdout = anstream::stdout();
+    loop {
+        if !changed.is_empty() {
+            writeln!(
+                stdout,
+                "\n{DIM}── changed: {} ──{DIM:#}",
+                describe_changes(&changed)
+            )?;
+            changed.clear();
+        }
+        tokio::select! {
+            biased;
+            _ = &mut ctrl_c => return Ok(interrupted(last)),
+            result = run_once(&opened, args, cwd, root) => match result {
+                Ok(report) => {
+                    last = Some(report.code);
+                    workspace_id = Some(report.workspace_id);
+                }
+                Err(error) => {
+                    last = Some(code_of(&error));
+                    eprintln!("error: {error:#}");
+                }
+            },
+        }
+        stdout.flush()?;
+        eprintln!("{DIM}watching for changes; Ctrl-C to stop{DIM:#}");
+
+        // Wait for a relevant change, then until changes stop for a while.
+        let mut deadline: Option<tokio::time::Instant> = None;
+        loop {
+            let quiet = async {
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = &mut ctrl_c => return Ok(interrupted(last)),
+                event = events.next() => {
+                    let Some(event) = event else {
+                        anyhow::bail!("the daemon closed the connection; stopped watching");
+                    };
+                    if let Some(what) = relevant_change(&event, workspace_id.as_deref()) {
+                        if !changed.contains(&what) {
+                            changed.push(what);
+                        }
+                        deadline = Some(tokio::time::Instant::now() + WATCH_DEBOUNCE);
+                    }
+                }
+                () = quiet => break,
+            }
+        }
+    }
+}
+
+/// The last finished run's code (130 if none finished), after ending the
+/// `^C` line.
+fn interrupted(last: Option<Code>) -> Code {
+    eprintln!();
+    last.unwrap_or(Code::INTERRUPTED)
+}
+
+/// What changed, if `event` is a change to the watched workspace (any
+/// workspace while its id is unknown, after a failed first open). A lag
+/// means events were dropped, so it counts as a change.
+fn relevant_change(event: &Result<Event, Lagged>, workspace: Option<&str>) -> Option<String> {
+    let ours = |id: &str| workspace.is_none_or(|w| w == id);
+    match event {
+        Ok(Event::RequestChanged { workspace_id, id }) if ours(workspace_id) => Some(id.clone()),
+        Ok(Event::WorkspaceChanged { workspace_id, path }) if ours(workspace_id) => {
+            Some(path.clone())
+        }
+        Ok(_) => None,
+        Err(_) => Some("(missed events)".to_owned()),
+    }
+}
+
+/// `a, b, c and 2 more`.
+fn describe_changes(changed: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let mut text = changed
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if changed.len() > SHOWN {
+        text.push_str(&format!(" and {} more", changed.len() - SHOWN));
+    }
+    text
 }
 
 /// Prints the workspace's load errors (skipped files) to stderr.
@@ -885,6 +1071,36 @@ mod tests {
         assert_eq!(index.suggestions("create-user")[0], "users/create-user");
         assert_eq!(index.suggestions("helth")[0], "health");
         assert!(index.suggestions("zzzzzzzz").is_empty());
+    }
+
+    #[test]
+    fn filters_and_describes_changes() {
+        let request = Ok(Event::RequestChanged {
+            workspace_id: "ws".into(),
+            id: "health".into(),
+        });
+        assert_eq!(relevant_change(&request, Some("ws")), Some("health".into()));
+        assert_eq!(relevant_change(&request, Some("other")), None);
+        assert_eq!(relevant_change(&request, None), Some("health".into()));
+        let env = Ok(Event::WorkspaceChanged {
+            workspace_id: "ws".into(),
+            path: "environments/dev.toml".into(),
+        });
+        assert_eq!(
+            relevant_change(&env, Some("ws")),
+            Some("environments/dev.toml".into())
+        );
+        let response = Ok(Event::ResponseReceived {
+            workspace_id: "ws".into(),
+            request_id: "health".into(),
+            response_id: "r".into(),
+        });
+        assert_eq!(relevant_change(&response, Some("ws")), None);
+        assert!(relevant_change(&Err(Lagged { missed: 3 }), Some("ws")).is_some());
+
+        let names: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).into();
+        assert_eq!(describe_changes(&names[..2]), "a, b");
+        assert_eq!(describe_changes(&names), "a, b, c and 2 more");
     }
 
     #[test]
