@@ -342,7 +342,7 @@ fn custom_methods_load_validate_and_save(cx: &mut TestAppContext) {
         input.read_with(h.cx, |s, _| s.value().to_string()),
         "PROPFIND"
     );
-    h.cx.simulate_keystrokes("cmd-a");
+    h.cx.simulate_keystrokes("secondary-a");
     h.cx.simulate_input("my method");
     h.cx.simulate_keystrokes("enter");
     assert!(h.editor(|e, _| e.method_error().is_some()));
@@ -364,7 +364,7 @@ fn custom_methods_load_validate_and_save(cx: &mut TestAppContext) {
             e.choose_method(present::CUSTOM_METHOD, window, cx)
         });
     });
-    h.cx.simulate_keystrokes("cmd-a");
+    h.cx.simulate_keystrokes("secondary-a");
     h.cx.simulate_input("purge");
     h.cx.simulate_keystrokes("enter");
     assert_eq!(h.editor(|e, _| e.method_error().map(str::to_owned)), None);
@@ -445,18 +445,14 @@ fn cmd_f_searches_the_response_body(cx: &mut TestAppContext) {
     let focus = viewer.read_with(h.cx, |v, cx| v.body_focus(cx)).unwrap();
     h.cx.update(|window, cx| focus.focus(window, cx));
 
-    let find = if cfg!(target_os = "macos") {
-        "cmd-f"
-    } else {
-        "ctrl-f"
-    };
-    h.cx.simulate_keystrokes(find);
+    // Cmd-F on macOS, Ctrl-F elsewhere.
+    h.cx.simulate_keystrokes("secondary-f");
     assert!(viewer.read_with(h.cx, |v, _| v.search_is_open()));
     h.cx.simulate_input("needle");
     // Case-insensitive by default.
     assert_eq!(viewer.read_with(h.cx, |v, cx| v.search_label(cx)), "1 of 1");
 
-    h.cx.simulate_keystrokes("cmd-a");
+    h.cx.simulate_keystrokes("secondary-a");
     h.cx.simulate_input("user 1999");
     // "User 1999" and "User 19990".."User 19999"; the first one shown is
     // the one nearest the view (the last search scrolled to the end).
@@ -495,12 +491,8 @@ fn cmd_f_in_the_request_editor_is_not_the_response_search(cx: &mut TestAppContex
         });
     });
     h.type_in_url("");
-    let find = if cfg!(target_os = "macos") {
-        "cmd-f"
-    } else {
-        "ctrl-f"
-    };
-    h.cx.simulate_keystrokes(find);
+    // Cmd-F on macOS, Ctrl-F elsewhere.
+    h.cx.simulate_keystrokes("secondary-f");
     assert!(!viewer.read_with(h.cx, |v, _| v.search_is_open()));
 }
 
