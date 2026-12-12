@@ -327,8 +327,10 @@ networks and reads in dev environments run at once; others wait for you in the
 app or `dispatch approvals watch` ("Claude Code (via the CLI) wants to send …"),
 and fail with exit code 3 if nobody can answer. Commands that are yours alone
 (`dispatch secret set`, `approvals allow|deny|watch`, `approvals rules add|rm`,
-`skill install`, `mcp config --apply`, `browser … allow`) refuse to run for an
-agent and tell it to ask you. Detection is best effort (an agent can unset a
+`skill install`, `mcp config --apply`, `browser … allow`, `daemon stop`,
+`open DIR`) refuse to run for an agent and tell it to ask you. In rules, write
+`caller = "any-agent"` for anything that must hold for agents: an agent with a
+shell can also reach Dispatcher over MCP under a name of its choosing. Detection is best effort (an agent can unset a
 variable): the real boundary is your harness's own permission prompts, plus
 Dispatcher keeping secret values out of everything it returns.
 `dispatch skill install` writes the guide below as a skill for Claude Code,

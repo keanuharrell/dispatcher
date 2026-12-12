@@ -878,8 +878,10 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
 - `secret.list` lists what the environments declare and, per name, which
   store holds a value (`SecretStore::locate`, which uses `contains`, so the
   keychain isn't asked for the value): `keychain`, `environment variable`
-  (`variable` names it), `memory`, or no `source`. Like every `secret.*`
-  action it is denied to agents and MCP clients and hidden from MCP.
+  (`variable` names it), `memory`, or no `source`. It is a read: agents
+  and agent-driven CLI calls may run it (names and sources, never values;
+  `dispatch secret list`, the status screen), unlike `secret.set` and
+  `secret.delete`. It stays hidden from MCP.
 
 ## 5. Workspace file format
 
@@ -2161,7 +2163,7 @@ user didn't allow.
     - `read` actions are allowed;
     - `write` and `external` actions are **ask**;
     - `approval.*` actions are **always denied**, so no agent can approve itself;
-    - `secret.*` actions are **always denied**, so no agent can plant or replace a stored credential.
+    - `secret.*` writes (`secret.set`, `secret.delete`) are **always denied**, so no agent can plant or replace a stored credential (`secret.list`, a read, is allowed).
   - Rules in the user's and the workspace's policy files decide by caller,
     action, host, environment and method ("Policy file" below); by default
     requests to local and private hosts and in `local`/`dev`/`test`
@@ -2226,8 +2228,9 @@ user didn't allow.
   - The value is never echoed: not in outputs, not in errors (a read-only
     store is `unsupported`, a keychain failure `failed`, both naming only
     the service and account), not in `Debug`. There is no `secret.get`.
-  - `InteractivePolicy` denies `secret.*` to `Agent` and `Mcp` callers
-    before any rule (like `approval.*`), and the agent never offers it as a
+  - `InteractivePolicy` denies `secret.*` writes (`effect` write or
+    external: `fixed:secrets`, `fixed:secrets-external`) to every agent
+    caller before any rule (like `approval.*`), and the agent never offers it as a
     tool. The MCP server doesn't list it either.
 - **Clients answering approvals** (app, `dispatch approvals`): subscribe to
   events, show each `approval_requested`, call `approval.respond` as a `Ui` or
@@ -2298,7 +2301,7 @@ method = "read"
 decision = "allow"
 
 [[rule]]
-caller = "mcp:untrusted"      # agent[:<session>] | mcp[:<client>] | agent-cli[:<harness>] | * (default)
+caller = "mcp:untrusted"      # any-agent | agent[:<session>] | mcp[:<client>] | agent-cli[:<harness>] | * (default)
 action = "request.*"          # action id or prefix ending in `*` (default *)
 effect = "external"           # read | write | external (optional)
 decision = "deny"
@@ -2308,7 +2311,7 @@ decision = "deny"
 most-specific-wins because the order is visible in the file and in
 `rules list`, and `rules test` can show each step):
 
-1. **Fixed** (`fixed:*`): `approval.*`, `secret.*`, `policy.add` and
+1. **Fixed** (`fixed:*`): `approval.*`, `secret.*` writes, `policy.add` and
    `policy.remove` are denied to agents and MCP clients. No file can change
    this. `Ui` and `Cli` callers are always allowed (`fixed:your-clients`);
    a coding agent running `dispatch` is an `AgentCli` caller, not `Cli`
@@ -2333,8 +2336,12 @@ most-specific-wins because the order is visible in the file and in
    name it (`workspace`).
 
 `caller` conditions are labels, not authentication: an MCP client declares
-its own name, and anything that can run a shell as the user can call
-itself anything. Use them to organize rules, not to trust one client over
+its own name (`mcp:<name>` is self-chosen), and anything that can run a
+shell as the user can call itself anything; a coding agent can also speak
+MCP over stdio to `dispatch mcp` and become `mcp:<any name>` instead of
+`agent-cli:<harness>`. `any-agent` (the same as `*`) matches the built-in
+agent, MCP clients and agent-driven CLI calls alike: rules that must hold
+for agents should use it, not one kind or name. Use them to organize rules, not to trust one client over
 another. Likewise, the fixed `policy.add`/`policy.remove` denial stops
 agents going through MCP, the built-in agent and agent-driven CLI calls
 that are detected; an agent with a shell that hides itself (below) can
@@ -2515,7 +2522,9 @@ longer forces embedded mode for an agent (Cursor's agent terminals set
 answered.
 
 **Waiting and failing.** On a daemon, `AgentCliBackend` subscribes to events
-before each invocation and prints one line on stderr per approval its call
+before each invocation (and before `spawn_job`, for as long as the process
+follows the job; `job`/`jobs` rewrite an unanswerable job failure the same
+way) and prints one line on stderr per approval its call
 raises: `waiting for the user's approval in Dispatcher or \`dispatch
 approvals watch\` (asked by <rule>: <reason>)`. A "nobody can answer"
 denial (`details.no_responder` from the daemon after
@@ -2529,9 +2538,24 @@ reports per request). A user's denial stays exit 1.
 agent caller, telling it to ask the user to run them in their own
 terminal: `secret set|rm`, `approvals allow|deny|watch|revoke`, `approvals
 rules add|rm`, `skill install|uninstall`, `mcp config --apply`, `mcp add`,
-`browser … allow` and `browser install`, `agent login|logout`, and `setup`
-(without `--print`). Reading (`secret list`, `approvals rules list|test`)
-goes through the policy like any call.
+`browser … allow`, `browser install|uninstall`, `agent login|logout`,
+`daemon stop|restart`, `open DIR` (the app would open, and remember as
+known, a workspace the agent picked; `dispatch open` without a path opens
+the app's last workspace, not the one around the agent's directory), and
+`setup` (without `--print`). `jobs cancel` works only on jobs the same
+harness started (`AgentCliBackend::cancel_job` compares `Job::caller`).
+Reading (`secret list`, `approvals rules list|test`) goes through the
+policy like any call.
+
+`dispatch browser native-host` still runs for an agent caller (Chrome
+started from an agent's shell inherits its variables, and refusing would
+only break capture there), but sends `agent_env: true` in `native_hello`,
+so the bridge refuses popup actions through it (§8c, "Consent").
+
+**Opening a copy from the app.** For `Ui` callers, `workspace.open` of a
+root whose `id` another known or open root owns (`workspace_open_check`'s
+deny case) becomes a non-grantable ask, "Open this workspace anyway? …",
+answered in the app's approval card before it opens or is remembered.
 
 **Secrets from the agent's shell.** `ForwardSecretEnv` still sends the
 shell's `DISPATCHER_SECRET_*` variables for agent callers. It is the
@@ -2977,6 +3001,17 @@ page_auth = false                  # M4: in-page sends over CDP may borrow the p
   runs as `Caller::Ui { client: "browser-extension:<id>" }` (a click in the
   browser's own UI, which pages can't reach), only for the actions listed
   above.
+  - **Known weakness:** the bridge can't tell the popup from anything else
+    that reaches its socket with a `native_hello` naming a trusted
+    extension: a process running as the user (an agent's shell piping
+    frames into `dispatch browser native-host`, or writing to the socket
+    directly) can claim to be the popup and run these actions as the user.
+    Mitigation (best effort, §8b "Agent-driven CLI calls"): a relay whose
+    environment looks like a coding agent's sends `agent_env: true` in
+    `native_hello`; the peer is marked `agent_relay` (in `browser.status`)
+    and its `action` messages are refused (`not_allowed`), while captures
+    still flow. Follow-up: have the app confirm popup-originated `*.allow`
+    before applying it.
 - The daemon re-reads the file when an action changes it and pushes the
   new `config` to every peer. Hand edits apply on the next daemon start (or
   the next `browser.*.allow`/`revoke`).

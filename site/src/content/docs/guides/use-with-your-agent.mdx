@@ -187,8 +187,11 @@ reads "Claude Code (via the CLI) wants to send …", the agent's terminal shows
 `waiting for the user's approval …`, and if nobody can answer the command exits with code 3
 and tells the agent what to ask you. Commands that are yours alone (`dispatch secret set`,
 `approvals allow|deny|watch`, `approvals rules add|rm`, `skill install`,
-`mcp config --apply`, `browser … allow`) refuse to run for an agent. In rules, these callers
-are `agent-cli` or `agent-cli:<harness>` (`agent-cli:claude-code`).
+`mcp config --apply`, `browser … allow`, `daemon stop`, `open DIR`) refuse to run for an
+agent. In rules, these callers are `agent-cli` or `agent-cli:<harness>`
+(`agent-cli:claude-code`). For a rule that must hold for every agent, use
+`caller = "any-agent"`: an agent with a shell can also speak MCP to `dispatch mcp` under a
+name it picks, so `mcp:<name>` and `agent-cli:<harness>` are labels, not identities.
 
 Approvals live in the daemon, which `dispatch mcp` starts. When no app window or
 `dispatch approvals watch` is connected, a request is denied after 5 seconds, and the agent's
