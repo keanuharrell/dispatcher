@@ -130,16 +130,18 @@ pub enum Command {
     /// Create a workspace (a folder of TOML request files).
     #[command(after_help = "Examples:\n  dispatch init\n  dispatch init my-api --name \"My API\"")]
     Init(InitArgs),
-    /// Import requests from a cURL command or a HAR file.
+    /// Import requests from a cURL command, a HAR file or an .http file.
     #[command(after_help = "Examples:\n  \
         dispatch import curl 'curl https://api.example.com/users -H \"Accept: application/json\"'\n  \
         pbpaste | dispatch import curl --folder users\n  \
-        dispatch import har session.har --host api.example.com --dry-run")]
+        dispatch import har session.har --host api.example.com --dry-run\n  \
+        dispatch import http api.http --folder api")]
     Import(ImportArgs),
-    /// Export a saved request as a cURL command.
+    /// Export saved requests as a cURL command or an .http file.
     #[command(after_help = "Examples:\n  \
         dispatch export curl users/create-user\n  \
-        dispatch export curl users/create-user --resolve --env dev")]
+        dispatch export curl users/create-user --resolve --env dev\n  \
+        dispatch export http --folder users -o users.http")]
     Export(ExportArgs),
     /// The Chrome extension bridge: cookies, capture, in-page sends.
     #[command(after_help = "Examples:\n  \

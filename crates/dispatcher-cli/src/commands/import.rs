@@ -1,6 +1,7 @@
-//! `dispatch import curl|har`: turn a cURL command or a HAR file into saved
-//! requests (`request.from_curl`, `import.har`; `--dry-run` previews with
-//! `import.curl` / `import.har`'s `dry_run`).
+//! `dispatch import curl|har|http`: turn a cURL command, a HAR file or an
+//! `.http` file into saved requests (`request.from_curl`, `import.har`,
+//! `import.http`; `--dry-run` previews with `import.curl` or the others'
+//! `dry_run`).
 
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
@@ -37,6 +38,9 @@ pub enum ImportCommand {
     Curl(CurlArgs),
     /// Create one request per entry of a HAR file.
     Har(HarArgs),
+    /// Create one request per request in an .http file (JetBrains HTTP
+    /// Client, VS Code REST Client).
+    Http(HttpArgs),
 }
 
 /// What to do with credentials found in an import.
@@ -137,6 +141,33 @@ pub struct HarArgs {
     pub common: CommonArgs,
 }
 
+#[derive(Debug, Args)]
+#[command(after_long_help = HTTP_HELP)]
+pub struct HttpArgs {
+    /// The .http file, or `-` for stdin.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+    /// Folder under requests/ for the new requests. Default: the top level.
+    #[arg(long, short, value_name = "FOLDER")]
+    pub folder: Option<String>,
+    #[command(flatten)]
+    pub common: CommonArgs,
+}
+
+const HTTP_HELP: &str = "\
+Requests are separated by `###` lines and named by `### Name` or
+`# @name`. {{variables}} are kept as written. File variables
+(`@host = ...`), scripts and response handlers (`> {% %}`), file bodies
+(`< ./file`) and output redirects (`>> file`) are not imported: each is
+reported with its line number. Define file variables in an environment,
+or pass them with `dispatch run ... --var NAME=VALUE`.
+
+Credentials (Authorization, Cookie, API-key headers and parameters) are not
+written to request files by default: each value becomes a {{variable}}.
+Use --secret-env ENV to also store the values in the keychain as that
+environment's secrets, --credentials drop to remove them, or
+--credentials keep to write them verbatim.";
+
 pub fn run(global: &GlobalArgs, args: &ImportArgs) -> anyhow::Result<Code> {
     block_on(global, import(global, args))
 }
@@ -167,9 +198,9 @@ fn command_text(words: &[String]) -> anyhow::Result<String> {
     }
 }
 
-fn read_har(file: &Path) -> anyhow::Result<String> {
+fn read_file(file: &Path, what: &str) -> anyhow::Result<String> {
     if file == Path::new("-") {
-        return read_stdin("HAR JSON");
+        return read_stdin(what);
     }
     std::fs::read_to_string(file)
         .map_err(|e| Exit::usage(format!("cannot read {}: {e}", file.display())).into())
@@ -179,11 +210,13 @@ async fn import(global: &GlobalArgs, args: &ImportArgs) -> anyhow::Result<Code> 
     let common = match &args.command {
         ImportCommand::Curl(curl) => &curl.common,
         ImportCommand::Har(har) => &har.common,
+        ImportCommand::Http(http) => &http.common,
     };
     // Read the input before connecting, so a bad file fails fast.
     let input_text = match &args.command {
         ImportCommand::Curl(curl) => command_text(&curl.command)?,
-        ImportCommand::Har(har) => read_har(&har.file)?,
+        ImportCommand::Har(har) => read_file(&har.file, "HAR JSON")?,
+        ImportCommand::Http(http) => read_file(&http.file, ".http text")?,
     };
     if input_text.trim().is_empty() {
         return Err(Exit::usage("nothing to import: the input is empty").into());
@@ -237,6 +270,14 @@ async fn import(global: &GlobalArgs, args: &ImportArgs) -> anyhow::Result<Code> 
             input.insert("dry_run".into(), json!(common.dry_run));
             "import.har"
         }
+        ImportCommand::Http(http) => {
+            input.insert("content".into(), json!(input_text));
+            if let Some(folder) = &http.folder {
+                input.insert("folder".into(), json!(folder));
+            }
+            input.insert("dry_run".into(), json!(common.dry_run));
+            "import.http"
+        }
     };
     let output = match invoke(&*backend, action, Value::Object(input)).await {
         Ok(output) => output,
@@ -258,6 +299,7 @@ async fn import(global: &GlobalArgs, args: &ImportArgs) -> anyhow::Result<Code> 
                 request["url"].as_str().unwrap_or_default()
             );
         }
+        "import.http" => print_http(&output),
         _ => print_har(&output),
     }
     print_credentials(&output);
@@ -317,6 +359,41 @@ fn print_har(output: &Value) {
     );
     if !skipped.is_empty() {
         summary.push_str(&format!(" (skipped: {})", skipped.join(", ")));
+    }
+    eprintln!("{summary}");
+}
+
+fn print_http(output: &Value) {
+    let dry_run = output["dry_run"].as_bool().unwrap_or(false);
+    let imported = output["imported"].as_array().cloned().unwrap_or_default();
+    for item in &imported {
+        let target = item["id"]
+            .as_str()
+            .map_or_else(String::new, |id| format!("{id}  "));
+        println!(
+            "{target}{} {}",
+            item["method"].as_str().unwrap_or_default(),
+            item["url"].as_str().unwrap_or_default()
+        );
+    }
+    let diagnostics = output["diagnostics"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for d in &diagnostics {
+        eprintln!(
+            "line {}: {}",
+            d["line"].as_u64().unwrap_or_default(),
+            d["message"].as_str().unwrap_or_default()
+        );
+    }
+    let verb = if dry_run { "Would import" } else { "Imported" };
+    let mut summary = format!("{verb} {} requests", imported.len());
+    if !diagnostics.is_empty() {
+        summary.push_str(&format!(
+            " ({} lines skipped or approximated, listed above)",
+            diagnostics.len()
+        ));
     }
     eprintln!("{summary}");
 }
