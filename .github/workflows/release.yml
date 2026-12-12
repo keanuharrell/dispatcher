@@ -277,7 +277,10 @@ jobs:
             echo
             echo "## Install"
             echo
+            echo "Homebrew 7 asks you to trust a third-party tap once:"
+            echo
             echo '```sh'
+            echo "brew trust keanuharrell/tap"
             echo "brew install --cask keanuharrell/tap/dispatcher   # Dispatcher.app and the dispatch CLI"
             echo "brew install keanuharrell/tap/dispatch            # the CLI only (macOS, Linux)"
             echo '```'

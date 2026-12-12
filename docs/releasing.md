@@ -123,11 +123,12 @@ the end of the file.
    sometimes much longer (the script waits up to 30 minutes).
 6. **Verify.**
    ```sh
+   brew trust keanuharrell/tap   # once per machine (Homebrew 7)
    brew update && brew upgrade --cask dispatcher || brew install --cask keanuharrell/tap/dispatcher
    dispatch --version
    spctl --assess --type execute -vv /Applications/Dispatcher.app   # "source=Notarized Developer ID"
    ```
-   On Linux: `brew install keanuharrell/tap/dispatch && dispatch --version`.
+   On Linux: `brew trust keanuharrell/tap && brew install keanuharrell/tap/dispatch && dispatch --version`.
 
 A failed release: delete the release and the tag (`gh release delete v0.2.0
 --cleanup-tag`), merge the fix, then tag the new `main` by hand (`git tag -a

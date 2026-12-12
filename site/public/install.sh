@@ -322,10 +322,13 @@ main() {
   if has brew; then
     if [ "$OS" = Darwin ]; then
       note "Homebrew found. For the desktop app with dispatch on your PATH,"
-      note "kept up to date by brew:"
+      note "kept up to date by brew (Homebrew 7 asks you to trust the tap once):"
+      note "  brew trust keanuharrell/tap"
       note "  brew install --cask keanuharrell/tap/dispatcher"
     else
-      note "Homebrew found. To have brew keep dispatch up to date:"
+      note "Homebrew found. To have brew keep dispatch up to date"
+      note "(Homebrew 7 asks you to trust the tap once):"
+      note "  brew trust keanuharrell/tap"
       note "  brew install keanuharrell/tap/dispatch"
     fi
     note "Installing the standalone CLI now."
@@ -407,6 +410,7 @@ main() {
   if [ "$OS" = Darwin ]; then
     say ""
     say "The desktop app, Dispatcher.app:"
+    say "  brew trust keanuharrell/tap"
     say "  brew install --cask keanuharrell/tap/dispatcher"
     say "  or the DMG: https://github.com/$REPO/releases/latest"
     note "  (the cask also links dispatch; remove this copy if you use it)"
