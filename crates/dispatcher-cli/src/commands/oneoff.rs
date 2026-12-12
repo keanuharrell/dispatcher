@@ -25,7 +25,7 @@ use dispatcher_protocol::Backend;
 use serde_json::{Map, Value, json};
 
 use crate::cli::GlobalArgs;
-use crate::commands::run::{ModeArg, format_duration, format_size, parse_var};
+use crate::commands::run::{ModeArg, format_duration, format_size, parse_var, print_waterfall};
 use crate::commands::{block_on, code_for, invoke, open, open_workspace, workspace_root};
 use crate::exit::{Code, Exit};
 
@@ -109,6 +109,11 @@ pub struct RequestArgs {
     /// Don't follow redirects.
     #[arg(long, help_heading = "Request")]
     pub no_follow: bool,
+    /// Time DNS, TCP connect and TLS on a fresh connection and print the
+    /// phases on stderr, after the summary (direct mode; with --json they
+    /// are in `timing`).
+    #[arg(long, help_heading = "Request")]
+    pub trace: bool,
 
     /// Print the status line and response headers before the body.
     #[arg(short, long, help_heading = "Output")]
@@ -305,6 +310,7 @@ impl RequestArgs {
             settings: RequestSettings {
                 timeout_ms: self.timeout.map(secs_to_ms),
                 follow_redirects: self.no_follow.then_some(false),
+                trace: self.trace.then_some(true),
             },
         })
     }
@@ -655,6 +661,9 @@ async fn run_async(
         }
         if !args.quiet {
             print_summary(&sent, &view, saved.as_ref());
+            if args.trace {
+                print_waterfall(&sent.timing);
+            }
         }
     }
     Ok(code)
@@ -694,6 +703,7 @@ async fn save_request(
         settings: (!request.settings.is_default()).then(|| SettingsPatch {
             timeout_ms: request.settings.timeout_ms.map(Some),
             follow_redirects: request.settings.follow_redirects.map(Some),
+            trace: request.settings.trace.map(Some),
         }),
         ..RequestPatch::default()
     };

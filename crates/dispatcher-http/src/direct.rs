@@ -6,6 +6,7 @@
 
 use std::error::Error as StdError;
 use std::net::SocketAddr;
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use dispatcher_core::action::CancellationToken;
@@ -22,6 +23,7 @@ use http::{StatusCode, Version};
 use crate::engine::{
     self, DEFAULT_MAX_BODY_BYTES, Engine, Hop, HopResponse, causes, error_chain, mentions_tls,
 };
+use crate::trace::{TraceEngine, Tracer};
 
 /// The `User-Agent` sent when the request has none: `dispatcher/<version>`.
 pub const DEFAULT_USER_AGENT: &str = concat!("dispatcher/", env!("CARGO_PKG_VERSION"));
@@ -34,6 +36,10 @@ pub struct DirectConfig {
     pub user_agent: Option<String>,
     /// Largest decoded response body accepted, in bytes.
     pub max_body_bytes: u64,
+    /// Extra trusted root certificates (DER), on top of the platform's, for
+    /// both the pooled client and the trace path. Empty by default; tests
+    /// use it for a local CA.
+    pub extra_root_certs: Vec<Vec<u8>>,
 }
 
 impl Default for DirectConfig {
@@ -41,6 +47,7 @@ impl Default for DirectConfig {
         Self {
             user_agent: None,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            extra_root_certs: Vec::new(),
         }
     }
 }
@@ -54,6 +61,10 @@ pub struct DirectTransport {
     client: Result<reqwest::Client, String>,
     user_agent: HeaderValue,
     max_body_bytes: u64,
+    extra_root_certs: Arc<Vec<Vec<u8>>>,
+    /// The trace path's TLS config and proxy matcher, built on the first
+    /// traced send (`Err`: why it can't be built).
+    tracer: Arc<OnceLock<Result<Arc<Tracer>, String>>>,
 }
 
 impl Default for DirectTransport {
@@ -67,7 +78,8 @@ impl DirectTransport {
     /// the TLS backend fails to initialize), every send returns that error;
     /// use [`try_new`](Self::try_new) to find out up front.
     pub fn new(config: DirectConfig) -> Self {
-        let client = build_client().map_err(|e| format!("cannot build HTTP client: {e}"));
+        let client = build_client(&config.extra_root_certs)
+            .map_err(|e| format!("cannot build HTTP client: {e}"));
         let user_agent = config
             .user_agent
             .as_deref()
@@ -77,7 +89,16 @@ impl DirectTransport {
             client,
             user_agent,
             max_body_bytes: config.max_body_bytes,
+            extra_root_certs: Arc::new(config.extra_root_certs),
+            tracer: Arc::new(OnceLock::new()),
         }
+    }
+
+    fn tracer(&self) -> Result<Arc<Tracer>, TransportError> {
+        self.tracer
+            .get_or_init(|| Tracer::new(&self.extra_root_certs).map(Arc::new))
+            .clone()
+            .map_err(|m| TransportError::new(TransportErrorKind::Other, m))
     }
 
     /// Like [`new`](Self::new), but fails if the client can't be built or the
@@ -102,11 +123,19 @@ impl DirectTransport {
     }
 }
 
-fn build_client() -> reqwest::Result<reqwest::Client> {
-    reqwest::Client::builder()
+fn build_client(extra_roots: &[Vec<u8>]) -> reqwest::Result<reqwest::Client> {
+    let roots = extra_roots
+        .iter()
+        .map(|der| reqwest::Certificate::from_der(der))
+        .collect::<reqwest::Result<Vec<_>>>()?;
+    let builder = reqwest::Client::builder()
         // Redirects are followed by the engine so hops are recorded per request.
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+        .redirect(reqwest::redirect::Policy::none());
+    if roots.is_empty() {
+        builder.build()
+    } else {
+        builder.tls_certs_merge(roots).build()
+    }
 }
 
 impl Transport for DirectTransport {
@@ -127,13 +156,28 @@ impl Transport for DirectTransport {
                     .client
                     .as_ref()
                     .map_err(|m| TransportError::new(TransportErrorKind::Other, m.clone()))?;
-                engine::execute(
-                    &ReqwestEngine(client.clone()),
-                    request,
-                    Some(&this.user_agent),
-                    this.max_body_bytes,
-                )
-                .await
+                let direct = ReqwestEngine(client.clone());
+                if request.trace {
+                    let engine = TraceEngine {
+                        tracer: this.tracer()?,
+                        direct,
+                    };
+                    engine::execute(
+                        &engine,
+                        request,
+                        Some(&this.user_agent),
+                        this.max_body_bytes,
+                    )
+                    .await
+                } else {
+                    engine::execute(
+                        &direct,
+                        request,
+                        Some(&this.user_agent),
+                        this.max_body_bytes,
+                    )
+                    .await
+                }
             }
             .boxed()
         };
@@ -142,7 +186,7 @@ impl Transport for DirectTransport {
 }
 
 /// One hop with reqwest.
-struct ReqwestEngine(reqwest::Client);
+pub(crate) struct ReqwestEngine(pub reqwest::Client);
 
 impl Engine for ReqwestEngine {
     type Response = reqwest::Response;

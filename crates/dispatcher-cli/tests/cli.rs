@@ -131,6 +131,32 @@ fn runs_a_request_by_id() {
 }
 
 #[test]
+fn run_trace_prints_phases_and_puts_them_in_json() {
+    let env = Env::new();
+    ok_mocks(&env);
+    let out = env.run(&["health", "--trace"]).assert().success();
+    let err = String::from_utf8_lossy(&out.get_output().stderr).into_owned();
+    assert!(err.contains("dns "), "{err}");
+    assert!(err.contains(" · connect "), "{err}");
+    assert!(err.contains(" · ttfb "), "{err}");
+    assert!(err.contains(" · total "), "{err}");
+    assert!(!err.contains("tls "), "plain http: {err}");
+
+    let doc = json(
+        &env.run(&["health", "--trace", "-o", "json"])
+            .assert()
+            .success(),
+    );
+    let timing = &doc["results"][0]["timing"];
+    for phase in ["dns_ms", "connect_ms", "ttfb_ms", "download_ms", "total_ms"] {
+        assert!(timing[phase].is_number(), "{phase}: {timing}");
+    }
+    // Without --trace: no phases.
+    let doc = json(&env.run(&["health", "-o", "json"]).assert().success());
+    assert!(doc["results"][0]["timing"]["dns_ms"].is_null());
+}
+
+#[test]
 fn runs_a_request_by_file_path() {
     let env = Env::new();
     ok_mocks(&env);

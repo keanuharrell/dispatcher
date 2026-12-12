@@ -357,7 +357,8 @@ One-off requests (no workspace needed):
 
 Flags (curl-like): -d BODY, -H 'Name: value', -q name=value, -X METHOD, -i (headers),
 -s (no summary), -o FILE (body to a file), --timeout SECS, --no-follow, --raw (body as
-received), --fail-on-status N (default 400).
+received), --fail-on-status N (default 400), --trace (DNS/TCP/TLS/TTFB phases on stderr
+and in --json's timing).
 localhost, :PORT and private hosts default to http://, others to https://.
 
 Output contract:

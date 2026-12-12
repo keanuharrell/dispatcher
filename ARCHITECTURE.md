@@ -889,6 +889,7 @@ content = '''
 [settings]                        # all optional
 timeout_ms = 30000
 follow_redirects = true
+trace = false                     # time DNS/TCP/TLS on a fresh connection (direct mode, §6)
 ```
 
 **Headers and query params are arrays, not maps.** Order matters, duplicate
@@ -1092,14 +1093,63 @@ pub trait Transport: Send + Sync {
     puts the URL in its messages.
 - **Timing.** reqwest has no per-phase timing API, and connection pooling makes
   per-request phase timing ambiguous anyway.
-  - M1 records `total`, `ttfb` (until headers) and `download` (body). With
-    redirects, `ttfb` runs from the first hop's start to the final response's
-    headers.
-  - The `Timing` struct has optional `dns`, `connect`, `tls` fields, already in
-    the model, so the UI and the format are ready.
-  - A later "trace" path fills them by opening a fresh connection with
-    `hyper-util`, `tokio-rustls` and the `hyper` conn handshake: the
-    Postman-style waterfall.
+  - Every send records `total`, `ttfb` (until headers) and `download` (body).
+    Without a trace, `ttfb` runs from the first hop's start to the final
+    response's headers (connecting and redirects included).
+  - **Trace mode** (`settings.trace = true` in the request file, or
+    `overrides.settings.trace` on `request.send`; `dispatch run|get|… --trace`)
+    sends a direct request on the **trace path** (`dispatcher-http`'s
+    `trace` module): every hop opens a fresh connection by hand and times it.
+    - DNS: `tokio::net::lookup_host` (getaddrinfo on tokio's blocking pool,
+      as reqwest's default resolver); an IP literal is 0 ms.
+    - TCP: the addresses are tried in order with `TCP_NODELAY`; the last
+      error is reported. **Gap:** no Happy Eyeballs racing (reqwest starts
+      the other address family after 300 ms), so a host whose first address
+      blackholes waits for that connect to fail.
+    - TLS: tokio-rustls with the client config reqwest builds by default:
+      the installed crypto provider (else aws-lc-rs), TLS 1.2/1.3,
+      `rustls-platform-verifier` with the same extra roots
+      (`DirectConfig.extra_root_certs`, which also go to reqwest), ALPN
+      `h2, http/1.1`.
+    - HTTP: hyper 1.x's `client::conn` handshake, HTTP/2 when ALPN picked
+      `h2` (plain http is HTTP/1.1, as with reqwest), wrapped in tower-http's
+      `Decompression` as in reqwest's client (same `Accept-Encoding`, same
+      decoding); `Accept: */*` and, over HTTP/1.1, `Host` are added when
+      missing, as reqwest/hyper-util do.
+    - Redirects, the body cap, cancellation (dropping the send aborts the
+      connection task) and secret masking are the shared engine's;
+      `timeout_ms` bounds every hop and the body read, as on the direct
+      path. The shared transport suite runs against the trace path too.
+    - Error kinds: lookup → `dns`, connect → `connect`, anything during the
+      TLS handshake → `tls`, an invalid SNI name → `invalid_request`, HTTP
+      handshake/protocol/body errors → `other`, the deadline → `timeout`.
+      Messages read like reqwest's (`error sending request for url (…)`).
+    - **Proxies:** each hop's URL is checked with hyper-util's system
+      `Matcher` (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY`, macOS/Windows
+      system proxies), the same one reqwest uses. A proxied hop goes through
+      the pooled reqwest client instead and the send reports no phases (the
+      CLI says so).
+    - Only direct mode is traced. Impersonated (wreq) and in-page/browser
+      sends ignore the setting. Traced sends never reuse connections, so
+      they measure a cold connection every time.
+  - With a trace, `dns`, `connect` and `tls` (https only) are the final
+    hop's, `ttfb` runs from writing the final request on its ready
+    connection to its headers, and `redirect_ms` covers every earlier hop.
+    The phases follow each other, so
+    `redirect + dns + connect + tls + ttfb + download ≈ total`.
+  - `dispatch … --trace` prints `dns 3 ms · connect 12 ms · tls 25 ms ·
+    ttfb 40 ms · download 2 ms · total 82 ms` on stderr (after the summary
+    for one-off requests, one line per request for `run`); `--json` /
+    `-o json` carry the phases in `timing`. The app's response status line
+    shows them when present; the request editor has no trace toggle yet
+    (set `trace = true` in the file).
+  - Dependencies: `hyper`, `hyper-util` (`client-proxy`, `client-proxy-system`,
+    `tokio`), `http-body-util`, `tokio-rustls`, `rustls-platform-verifier`,
+    `tower-http` (decompression) and `tower-service` are the copies reqwest
+    already pulls in, at the same versions, so the trace path adds no new
+    stack. `rcgen` is a dev-dependency only (a throwaway CA and server
+    certificate for the local TLS test server; certificates valid 30 days,
+    as macOS rejects server certificates valid for over 825 days).
 - **Shared engine.** The redirect loop, timeouts, the body cap, timing,
   cancellation and secret masking live once in `dispatcher-http`'s
   `engine` module. A transport supplies an `Engine` that sends one hop with
@@ -1389,7 +1439,7 @@ dispatch get|post|put|patch|delete|head URL [ITEM]... | send METHOD URL [ITEM]..
          [-d BODY|@file|@-] [-H 'N: v']... [-q n=v]... [-X METHOD] [-i] [--json] [--raw] [-s]
          [-o FILE|json] [--fail-on-status 400]
          [--timeout SECS] [--no-follow] [--env NAME] [--var k=v]... [--workspace DIR] [--save [ID]]
-         [--mode M] [--profile P] [--browser-cookies]
+         [--mode M] [--profile P] [--browser-cookies] [--trace]
          # ITEM: Header:value | name==value (query) | field=value | field:=json (JSON body)
 dispatch ls [FOLDER] [--json] [--workspace DIR]   # saved requests, tree order
 dispatch status [--json] | setup [--print|--yes] | open [WORKSPACE] | completions SHELL
@@ -1398,6 +1448,7 @@ dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--fail-on-status 400] [--output human|json | --json] [--parallel N] [--show-body]
              [--mode direct|impersonated|in-page] [--profile NAME] [--browser-cookies]   # M4: overrides for every target
              [--watch]                       # re-run on workspace changes until Ctrl-C
+             [--trace]                       # settings.trace for every target: phase line on stderr
 dispatch init [DIR] [--name NAME] [--example]   # workspace.create (or the demo workspace), then next steps
 dispatch actions list [--json]               # id, side effect, title; --json: full specs
 dispatch call <ACTION_ID> [--input JSON|-] [--detach] [--workspace DIR]

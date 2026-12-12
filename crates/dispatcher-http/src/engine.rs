@@ -71,6 +71,24 @@ pub(crate) trait HopResponse: Send + 'static {
     fn content_length(&self) -> Option<u64>;
     /// The (decoded) body.
     fn into_chunks(self) -> BoxStream<'static, Result<Bytes, TransportError>>;
+    /// The hop's connection phases, when it opened and timed its own
+    /// connection (the trace path).
+    fn phases(&self) -> Option<Phases> {
+        None
+    }
+}
+
+/// When a traced hop's connection phases happened.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Phases {
+    /// When the hop started (before DNS).
+    pub started: Instant,
+    pub dns: Duration,
+    pub connect: Duration,
+    /// `None` for plain HTTP.
+    pub tls: Option<Duration>,
+    /// When the connection was ready and the request was written.
+    pub ready: Instant,
 }
 
 /// An HTTP client that sends one hop with redirects off.
@@ -217,6 +235,7 @@ pub(crate) async fn execute<E: Engine>(
     };
 
     let headers_at = Instant::now();
+    let phases = response.phases();
     let status = response.status().as_u16();
     let http_version = version_str(response.version());
     let final_url = response.url();
@@ -239,11 +258,25 @@ pub(crate) async fn execute<E: Engine>(
         url: final_url,
         headers: response_headers,
         body,
-        timing: Timing {
-            total_ms: millis(end - start),
-            ttfb_ms: Some(millis(headers_at - start)),
-            download_ms: Some(millis(end - headers_at)),
-            ..Timing::default()
+        timing: match phases {
+            // A trace: the phases follow each other, so they add up to the
+            // total (ARCHITECTURE.md §6).
+            Some(p) => Timing {
+                total_ms: millis(end - start),
+                ttfb_ms: Some(millis(headers_at.saturating_duration_since(p.ready))),
+                download_ms: Some(millis(end - headers_at)),
+                dns_ms: Some(millis(p.dns)),
+                connect_ms: Some(millis(p.connect)),
+                tls_ms: p.tls.map(millis),
+                redirect_ms: (!redirects.is_empty())
+                    .then(|| millis(p.started.saturating_duration_since(start))),
+            },
+            None => Timing {
+                total_ms: millis(end - start),
+                ttfb_ms: Some(millis(headers_at - start)),
+                download_ms: Some(millis(end - headers_at)),
+                ..Timing::default()
+            },
         },
         redirects,
         remote_addr,
@@ -262,7 +295,7 @@ pub(crate) fn other(message: impl Into<String>) -> TransportError {
     TransportError::new(TransportErrorKind::Other, message)
 }
 
-fn timed_out() -> TransportError {
+pub(crate) fn timed_out() -> TransportError {
     TransportError::new(TransportErrorKind::Timeout, "request timed out")
 }
 

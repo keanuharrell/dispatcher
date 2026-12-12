@@ -2072,6 +2072,13 @@
                     "integer",
                     "null"
                   ]
+                },
+                "trace": {
+                  "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "type": "object"
@@ -4791,6 +4798,13 @@
                     "integer",
                     "null"
                   ]
+                },
+                "trace": {
+                  "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "type": "object"
@@ -5695,6 +5709,13 @@
                     "integer",
                     "null"
                   ]
+                },
+                "trace": {
+                  "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "type": "object"
@@ -6149,6 +6170,13 @@
                     "integer",
                     "null"
                   ]
+                },
+                "trace": {
+                  "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "type": "object"
@@ -6458,6 +6486,13 @@
                   "minimum": 0,
                   "type": [
                     "integer",
+                    "null"
+                  ]
+                },
+                "trace": {
+                  "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+                  "type": [
+                    "boolean",
                     "null"
                   ]
                 }
@@ -6937,6 +6972,13 @@
                     "integer",
                     "null"
                   ]
+                },
+                "trace": {
+                  "description": "Whether to trace the send (time DNS, TCP and TLS on a fresh\nconnection; direct mode only); `null` resets to the default (off).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "type": [
@@ -7197,6 +7239,13 @@
                     "integer",
                     "null"
                   ]
+                },
+                "trace": {
+                  "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "type": "object"
@@ -7272,10 +7321,10 @@
           "type": "integer"
         },
         "timing": {
-          "description": "Phase timings in milliseconds. M1 transports fill `total`, `ttfb` and\n`download`; `dns`, `connect` and `tls` are for the later trace path.",
+          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then `redirect + dns + connect + tls + ttfb + download` adds up\nto `total` (minus a little bookkeeping).",
           "properties": {
             "connect_ms": {
-              "description": "TCP connect. Not measured yet.",
+              "description": "TCP connect of the final hop. Trace only.",
               "format": "double",
               "type": [
                 "number",
@@ -7283,7 +7332,7 @@
               ]
             },
             "dns_ms": {
-              "description": "DNS lookup. Not measured yet.",
+              "description": "DNS lookup of the final hop's host. Trace only.",
               "format": "double",
               "type": [
                 "number",
@@ -7298,8 +7347,16 @@
                 "null"
               ]
             },
+            "redirect_ms": {
+              "description": "Redirect hops before the final request, all phases included. Trace\nonly, when a redirect was followed.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "tls_ms": {
-              "description": "TLS handshake. Not measured yet.",
+              "description": "TLS handshake of the final hop (https only). Trace only.",
               "format": "double",
               "type": [
                 "number",
@@ -7312,7 +7369,7 @@
               "type": "number"
             },
             "ttfb_ms": {
-              "description": "Time to first byte: until the response headers arrived.",
+              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from writing the\nfinal request on its ready connection.",
               "format": "double",
               "type": [
                 "number",
@@ -7871,6 +7928,13 @@
                     "integer",
                     "null"
                   ]
+                },
+                "trace": {
+                  "description": "Whether to trace the send (time DNS, TCP and TLS on a fresh\nconnection; direct mode only); `null` resets to the default (off).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "type": [
@@ -8141,6 +8205,13 @@
                     "integer",
                     "null"
                   ]
+                },
+                "trace": {
+                  "description": "Trace the send: open a fresh connection and time its DNS, TCP and\nTLS phases (direct mode only; default false).",
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 }
               },
               "type": "object"
@@ -8386,10 +8457,10 @@
           "type": "integer"
         },
         "timing": {
-          "description": "Phase timings in milliseconds. M1 transports fill `total`, `ttfb` and\n`download`; `dns`, `connect` and `tls` are for the later trace path.",
+          "description": "Phase timings in milliseconds.\n\nEvery transport fills `total`, `ttfb` and `download`. A traced direct\nsend (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,\n`connect` and `tls` (`tls` only for https), plus `redirect` after\nredirects; then `redirect + dns + connect + tls + ttfb + download` adds up\nto `total` (minus a little bookkeeping).",
           "properties": {
             "connect_ms": {
-              "description": "TCP connect. Not measured yet.",
+              "description": "TCP connect of the final hop. Trace only.",
               "format": "double",
               "type": [
                 "number",
@@ -8397,7 +8468,7 @@
               ]
             },
             "dns_ms": {
-              "description": "DNS lookup. Not measured yet.",
+              "description": "DNS lookup of the final hop's host. Trace only.",
               "format": "double",
               "type": [
                 "number",
@@ -8412,8 +8483,16 @@
                 "null"
               ]
             },
+            "redirect_ms": {
+              "description": "Redirect hops before the final request, all phases included. Trace\nonly, when a redirect was followed.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "tls_ms": {
-              "description": "TLS handshake. Not measured yet.",
+              "description": "TLS handshake of the final hop (https only). Trace only.",
               "format": "double",
               "type": [
                 "number",
@@ -8426,7 +8505,7 @@
               "type": "number"
             },
             "ttfb_ms": {
-              "description": "Time to first byte: until the response headers arrived.",
+              "description": "Time to first byte: until the response headers arrived. Without\nconnection phases it runs from the start of the send (connecting and\nany redirect hops included); in a trace it runs from writing the\nfinal request on its ready connection.",
               "format": "double",
               "type": [
                 "number",

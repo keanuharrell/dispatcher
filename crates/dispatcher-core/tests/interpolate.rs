@@ -451,12 +451,19 @@ fn settings_and_mode_are_copied() {
     let scope = Scope::from_vars(IndexMap::new());
     let mut req = get("https://x.test/");
     let p = prepare(&req, &scope).unwrap();
-    assert_eq!((p.timeout_ms, p.follow_redirects), (None, true));
+    assert_eq!(
+        (p.timeout_ms, p.follow_redirects, p.trace),
+        (None, true, false)
+    );
     req.settings.timeout_ms = Some(500);
     req.settings.follow_redirects = Some(false);
+    req.settings.trace = Some(true);
     req.mode = SendMode::InPage;
     let p = prepare(&req, &scope).unwrap();
-    assert_eq!((p.timeout_ms, p.follow_redirects), (Some(500), false));
+    assert_eq!(
+        (p.timeout_ms, p.follow_redirects, p.trace),
+        (Some(500), false, true)
+    );
     assert_eq!(p.mode, SendMode::InPage);
 }
 

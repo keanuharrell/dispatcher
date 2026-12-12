@@ -165,7 +165,10 @@ impl ResponseViewer {
                         .text_color(muted)
                         .child(present::format_size(r.body_size)),
                 )
-                .child(div().text_color(muted).child(r.http_version.clone())),
+                .child(div().text_color(muted).child(r.http_version.clone()))
+                .when_some(present::format_phases(&r.timing), |row, phases| {
+                    row.child(div().text_color(muted).child(phases))
+                }),
         }
     }
 

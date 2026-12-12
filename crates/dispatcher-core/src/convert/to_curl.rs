@@ -264,6 +264,7 @@ mod tests {
         put.settings = RequestSettings {
             timeout_ms: Some(1500),
             follow_redirects: Some(false),
+            trace: None,
         };
         put.mode = SendMode::InPage;
         let (command, warnings) = to_curl(&put);
