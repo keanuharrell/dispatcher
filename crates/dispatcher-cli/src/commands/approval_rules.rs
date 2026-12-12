@@ -84,7 +84,9 @@ pub struct AddArgs {
     /// A name for the rule (default: made from its conditions).
     #[arg(long)]
     pub id: Option<String>,
-    /// agent, agent:<session>, mcp or mcp:<client> (default: any). A label
+    /// agent, agent:<session>, mcp, mcp:<client>, agent-cli or
+    /// agent-cli:<harness> (a coding agent running dispatch, e.g.
+    /// agent-cli:claude-code) (default: any). A label
     /// the client declares, not authentication: don't rely on it to trust
     /// one client over another.
     #[arg(long)]
@@ -132,7 +134,7 @@ pub struct TestArgs {
     /// The environment (default: the workspace's default).
     #[arg(long)]
     pub env: Option<String>,
-    /// Who asks: agent:<session> or mcp:<client>.
+    /// Who asks: agent:<session>, mcp:<client> or agent-cli:<harness>.
     #[arg(long, default_value = "mcp:test")]
     pub caller: String,
     /// The workspace whose variables and policy apply (default: the one

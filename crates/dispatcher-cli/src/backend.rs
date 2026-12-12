@@ -193,7 +193,11 @@ pub async fn open_backend_full(
     };
     let opened = match mode {
         BackendMode::Embedded => embedded(EmbeddedReason::Requested)?,
-        BackendMode::Auto if ci() => embedded(EmbeddedReason::Ci)?,
+        // Cursor's agent terminals set `CI=1`: an agent's call still
+        // prefers the user's daemon, where its approvals can be answered.
+        BackendMode::Auto if ci() && crate::agent_caller::detected().is_none() => {
+            embedded(EmbeddedReason::Ci)?
+        }
         BackendMode::Auto => match connect(socket).await {
             Ok(Some((client, init))) => {
                 let connected =
@@ -232,7 +236,21 @@ pub async fn open_backend_full(
 
 fn finish(socket: &Path, opened: OpenedBackend) -> anyhow::Result<OpenedBackend> {
     tracing::info!(socket = %socket.display(), "backend: {}", opened.kind);
-    Ok(opened)
+    Ok(match crate::agent_caller::detected() {
+        Some(agent) => {
+            tracing::info!(harness = %agent.harness, variable = agent.variable, "running as an agent caller");
+            let embedded = !opened.kind.is_daemon();
+            OpenedBackend {
+                backend: Arc::new(crate::agent_caller::AgentCliBackend::new(
+                    opened.backend,
+                    agent.caller(),
+                    embedded,
+                )),
+                kind: opened.kind,
+            }
+        }
+        None => opened,
+    })
 }
 
 fn daemon(connected: Connected) -> OpenedBackend {
