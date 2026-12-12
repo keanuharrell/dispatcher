@@ -7603,6 +7603,124 @@
       "subcommands": []
     },
     {
+      "about": "Check why a URL can't be reached: proxy, DNS, TLS, certificates",
+      "after_help": "Examples:\n  dispatch doctor https://api.internal.example.com/health\n  dispatch doctor '{{base_url}}/health' --env staging\n  dispatch doctor --env work\n  dispatch doctor https://api.example.com --json",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The URL to check. `localhost:3000` and `:3000` mean http://, other hosts https://. May contain {{variables}}. Omit it to check only the configuration",
+          "id": "url",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "URL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The environment whose [network] settings and variables apply. Default: the workspace's default environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": true,
+          "value_names": [
+            "ENV"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace (or a directory inside it). Default: the one around the current directory, if any",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for {{name}} in the URL. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [
+            "10"
+          ],
+          "env": null,
+          "global": false,
+          "help": "Time limit for each step, in seconds",
+          "id": "timeout",
+          "long": "timeout",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "SECS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print network.diagnose's JSON report",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": "Check why a URL can't be reached, step by step, and what to do about it.\n\nRuns the same proxy decision, trust store and client certificate as a real\nsend: which proxy applies (HTTPS_PROXY/NO_PROXY, the OS settings, the\nenvironment's [network] proxy), DNS, TCP (or the proxy's CONNECT), the TLS\nhandshake with the server's certificate chain, then a HEAD request. A\nfailure comes with the likely cause in plain words: an unknown certificate\nauthority (install your company's root CA), a refused connection or a host\nthat doesn't resolve (is the VPN on?), a proxy asking for credentials, a\nserver wanting a client certificate.\n\nWithout a URL, only the configuration is checked: proxy variables, macOS\nproxy settings Dispatcher can't use (PAC files), the environment's ca_file\nand client certificate.\n\nExit codes: 0 every check passed (warnings allowed), 1 a check failed,\n2 usage error.",
+      "name": "doctor",
+      "path": "dispatch doctor",
+      "subcommands": []
+    },
+    {
       "about": "Guided first-run setup: workspace, browser host, MCP, agent login",
       "after_help": "Examples:\n  dispatch setup\n  dispatch setup --yes\n  dispatch setup --print",
       "args": [

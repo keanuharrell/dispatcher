@@ -44,7 +44,12 @@ tower-http = { workspace = true, features = ["decompression-gzip", "decompressio
 tower-service.workspace = true
 url.workspace = true
 wreq = { workspace = true, optional = true }
+p12-keystore.workspace = true
+x509-parser.workspace = true
 wreq-util = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+system-configuration.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

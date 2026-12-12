@@ -854,7 +854,7 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
 
 | id                   | effect | input | output |
 |----------------------|--------|-------|--------|
-| `environment.get`    | read   | `{ workspace?, env }` | `{ workspace_id, env, environment: { name?, vars, secrets } }` (secret names and descriptions only) |
+| `environment.get`    | read   | `{ workspace?, env }` | `{ workspace_id, env, environment: { name?, vars, secrets, network? } }` (secret names and descriptions only) |
 | `environment.update` | write  | `{ workspace?, env, create?, name?, vars?: {name: value \| null}, secrets?: {name: { description? } \| null} }` | as `environment.get` |
 | `secret.set`         | write  | `{ workspace_id, environment, name, value }` | `{ stored: true }` |
 | `secret.delete`      | write  | `{ workspace_id, environment, name }` | `{ deleted: true }` |
@@ -1020,6 +1020,13 @@ base_url = "https://api.dev.example.com"
 # Names only. Values live in the OS keychain under
 #   service = "dispatcher:<workspace id>", account = "<env>/<name>"
 token = { description = "API token for dev" }
+
+[network]                          # optional; direct mode only (§6, "Networks at work")
+# proxy = "http://me:{{proxy_password}}@proxy.corp.example.com:8080"   # or "system" (default) | "none"
+# no_proxy = ["localhost", ".internal.example.com", "10.0.0.0/8"]
+# ca_file = "certs/corp-root.pem"   # relative to the workspace root; ~/ allowed
+# client_cert = "certs/me.pem"      # + client_key = "certs/me-key.pem"
+# client_pkcs12 = "~/certs/me.p12"  # + client_pkcs12_password = "{{p12_password}}"
 ```
 
 ### Saving and concurrent edits
@@ -1337,9 +1344,11 @@ pub trait Transport: Send + Sync {
       Messages read like reqwest's (`error sending request for url (…)`).
     - **Proxies:** each hop's URL is checked with hyper-util's system
       `Matcher` (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY`, macOS/Windows
-      system proxies), the same one reqwest uses. A proxied hop goes through
-      the pooled reqwest client instead and the send reports no phases (the
-      CLI says so).
+      system proxies), the same one reqwest uses, or with the environment's
+      `[network]` proxy (below). A proxied hop goes through the pooled
+      reqwest client of the same configuration instead and the send reports
+      no phases (the CLI says so). `proxy = "none"` is never proxied, so it
+      is always traced.
     - Only direct mode is traced. Impersonated (wreq) and in-page/browser
       sends ignore the setting. Traced sends never reuse connections, so
       they measure a cold connection every time.
@@ -1454,10 +1463,142 @@ pub trait Transport: Send + Sync {
   - Each cookie use is audited as `browser.cookies.use` with the real
     caller, the host and the count (never names or values), and agents
     are asked first (§8c, "Policy and audit").
+- **Networks at work** (#57): see the subsection below.
 - **In-page** (M3) is implemented by `dispatcher-browser`, which registers a
   transport. It sends `PreparedRequest` to the extension and runs `fetch`
   inside a tab of the target site (§8c); without an extension tab on the
   origin it falls back to a CDP session's tab (M4, §8d).
+
+### Networks at work: proxies, custom CAs, client certificates, `doctor`
+
+Corporate networks put a proxy (often configured by a PAC file), TLS
+inspection with an internal root CA, mTLS services and VPN-only hosts
+between Dispatcher and the API. The default path has to work there
+unchanged; anything else is an environment's `[network]` table, and
+`dispatch doctor` explains failures.
+
+- **What reqwest does by default** (reqwest 0.13.5, hyper-util 0.1.22's
+  `Matcher::from_system`, checked December 2026). Proxy settings are read
+  **once, when a client is built**: the daemon keeps what it saw at start.
+  - Variables, uppercase first: `HTTPS_PROXY`/`https_proxy` for https URLs,
+    `HTTP_PROXY`/`http_proxy` for http, `ALL_PROXY`/`all_proxy` as the
+    fallback for both; `NO_PROXY`/`no_proxy` lists bypasses (comma-separated;
+    a domain matches itself and its subdomains, a leading dot is the same;
+    IPs and CIDR ranges; `*` for everything). A proxy value without a scheme
+    means `http://`; userinfo becomes `Proxy-Authorization: Basic`. `socks*`
+    schemes are parsed but reqwest is built without its `socks` feature, so
+    they fail. With `REQUEST_METHOD` set (CGI, "httpoxy") all variables are
+    ignored.
+  - macOS (`client-proxy-system`, on by default): the System Settings HTTP
+    and HTTPS proxies (`SCDynamicStore`), each only when its variable is
+    unset; `NO_PROXY` still applies to them. **Not read:** PAC files
+    (`ProxyAutoConfigURLString`), automatic discovery (WPAD), the "Bypass
+    proxy settings for these hosts" list and SOCKS proxies. Windows reads
+    the registry's `ProxyServer`/`ProxyOverride`. Linux: variables only.
+  - Kerberos/NTLM proxy authentication is not supported (Basic only); a
+    local helper (cntlm, px) is the workaround, as for curl.
+  - Trust: `rustls-platform-verifier`, so on macOS the keychains' roots and
+    trust settings are used. **Installing the company root CA in Keychain
+    Access (System keychain, "Always Trust") is enough**; nothing else
+    needs configuring. On Linux the system bundle (`update-ca-certificates`),
+    on Windows the certificate store.
+- **`[network]`** (`model::NetworkSettings`, additive: every key optional,
+  skipped when empty; impersonated and in-page sends ignore it, in-page
+  because the browser has its own network settings):
+  - `proxy`: `"system"` (default, the behaviour above), `"none"` (never a
+    proxy, whatever the variables or the OS say) or an `http(s)://` URL
+    (`host:port` gets `http://`). A password in it must come from a secret:
+    `prepare` checks that the URL's password equals a value it resolved from
+    the secret store, else `invalid_input` naming `{{proxy_password}}` (the
+    value is never echoed). `no_proxy` (a list, `NO_PROXY` syntax) needs a
+    proxy URL: with the system proxy, `NO_PROXY` is the place.
+  - `ca_file`: a PEM bundle added to the platform roots (and to
+    `DirectConfig.extra_root_certs`) for the pooled client and the trace
+    path. No PEM block is an error that says how to convert a DER file.
+  - `client_cert` + `client_key` (PEM; PKCS#8, PKCS#1 or SEC1; an encrypted
+    key is refused with the `openssl pkey` command to decrypt it), or
+    `client_pkcs12` with `client_pkcs12_password`, which must be a secret
+    (`{{p12_password}}`). PKCS#12 is read by `p12-keystore` (pure Rust;
+    its `pbes1` feature reads the 3DES/RC2 files macOS Keychain exports).
+    The key must match the certificate (`CertifiedKey::from_der`).
+  - Values may use `{{variables}}` (missing ones are reported with the
+    request's). Relative paths are resolved against the workspace root
+    (`Scope::with_root`; without a root, a relative path is an error), `~/`
+    against `HOME`. The rendered table travels as
+    `PreparedRequest.network` (`core::network::NetworkConfig`, whose `Debug`
+    hides the proxy password and the PKCS#12 password; both are in
+    `secret_values`, so every message and response is masked for them).
+  - No action edits `[network]`: changing the proxy or the trusted roots
+    can redirect or intercept traffic, so for now it is a hand edit, like
+    the policy file. `environment.update` keeps it as is.
+  - `request.to_curl --resolve` adds `--proxy`/`--noproxy`, `--cacert` (with
+    a warning: curl then trusts only that file) and `--cert`/`--key` or
+    `--cert-type P12`.
+- **How the direct transport applies it** (`dispatcher-http`'s `network`
+  and `tls` modules). A request with the default config uses the shared
+  client, unchanged. Otherwise `NetClients` keeps one reqwest client and
+  one trace config per configuration, keyed by a hash of the proxy, the
+  paths and each file's size and modification time (editing a certificate
+  takes effect on the next send; at most 16 are kept). Both share one
+  `rustls::ClientConfig` built like reqwest's default (provider, versions,
+  ALPN `h2, http/1.1`, platform verifier with the extra roots) plus a
+  client-certificate resolver, handed to reqwest with
+  `tls_backend_preconfigured`. The proxy is reqwest's `Proxy::all(url)`
+  with `NoProxy`, or `no_proxy()` for `"none"`; the trace path's matcher is
+  built from the same settings. File and key errors are
+  `invalid_request` naming the key and path, never key material.
+- **Errors explain themselves.** A TLS error whose cause is an unknown
+  issuer, or a server refusing the client certificate, gets a hint
+  appended (`(hint: certificate signed by an unknown authority: is your
+  company's root CA installed …? `dispatch doctor URL` checks the
+  connection, see https://dispatche.rs/guides/work/)`), on both paths.
+- **`network.diagnose`** (core action, `External`; hidden from MCP's core
+  tools) resolves the workspace, environment and URL like `request.send`
+  (`{ url?, workspace?, env?, vars?, timeout_ms? }`, 10 s per step) and calls
+  `Transport::diagnose` (default: unsupported; the direct transport
+  implements it in `diagnose.rs`). Secret values are masked in every string
+  of the report (`Diagnosis`: `ok`, `checks[] { name, status:
+  ok|warn|fail|skipped, summary, hint?, ms? }`, `proxy_env` (the sending
+  process's variables, passwords masked), `chain[] { subject, issuer,
+  not_before, not_after }`). Steps:
+  1. Configuration: `system_proxy` (macOS only, when a PAC file or WPAD is
+     on and `HTTPS_PROXY` isn't set: a warning that Dispatcher doesn't run
+     them; an HTTPS system proxy with a bypass list and no `NO_PROXY`: a
+     warning that the list isn't used), `ca_file` (count and subjects,
+     expired ones), `client_cert` (subject, expiry: fail when expired, warn
+     within 14 days). Without a URL it stops here, with a `proxy` summary.
+  2. `proxy`: which proxy applies to the URL and where it comes from
+     (variables, the OS settings, `[network]`).
+  3. `dns` and `tcp` to the server, or to the proxy; refused, unreachable
+     and silent (timeout) connections get different hints (wrong port,
+     VPN, firewall; "HTTPS_PROXY is not set" when no proxy is involved).
+  4. `proxy_connect`: our own `CONNECT host:port` with the intercept's
+     `Proxy-Authorization`; 407 (with or without credentials), 403 and
+     other answers are explained. `https://` proxies skip to step 6.
+  5. `tls`: a handshake with the same roots and client certificate, through
+     a verifier that records the chain before delegating, so the chain is
+     shown even when it is rejected (issuer of a TLS-inspecting proxy:
+     "certificate signed by an unknown authority (issued by …)"). It
+     records whether the server asked for a client certificate and, when
+     it did, reads briefly so a TLS 1.3 server's post-handshake refusal
+     shows up here; asked without one configured is a warning.
+  6. `http`: a `HEAD` through `DirectTransport::send` itself (no redirects),
+     so the real path is checked end to end.
+  `dispatch doctor [URL] [--env E] [--var k=v]... [--timeout SECS]
+  [--json]` prints one line per check with its hint and the chain; exit 0
+  when nothing failed. Through a daemon, it compares the daemon's
+  `proxy_env` with its own variables and, when they differ, says to restart
+  the daemon (`dispatch daemon stop`) or use `[network]`.
+- **Not done:** PAC evaluation and WPAD, Kerberos/NTLM proxies, SOCKS,
+  `[network]` at the workspace level, applying it to impersonated sends, an
+  app editor for it, using it from the status screen.
+- Dependencies: `p12-keystore` 0.4 (MIT/Apache-2.0, RustCrypto), whose
+  `x509-parser` 0.18 we also use for certificate summaries, and on macOS
+  `system-configuration` 0.8 (already in the tree through hyper-util) for
+  the PAC/bypass settings; read by key name, as reading the exported
+  constants would need `unsafe`. Tests use a local CONNECT proxy, a rustls
+  server under an `rcgen` CA, an mTLS server and a `p12-keystore`-written
+  PKCS#12 (`dispatcher-http/tests/network.rs`), no external network.
 
 ## 7. Desktop app (GPUI)
 
@@ -1755,6 +1896,7 @@ dispatch get|post|put|patch|delete|head URL [ITEM]... | send METHOD URL [ITEM]..
          # ITEM: Header:value | name==value (query) | field=value | field:=json (JSON body)
 dispatch ls [FOLDER] [--json] [--workspace DIR]   # saved requests, tree order
 dispatch status [--json] | setup [--print|--yes] | open [WORKSPACE] | completions SHELL
+dispatch doctor [URL] [--env E] [--var k=v]... [--timeout SECS] [--json] [--workspace DIR]   # network.diagnose
 dispatch help [COMMAND...|agents]            # `help agents`: the guide for coding agents
 dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--fail-on-status 400] [--output human|json | --json] [--parallel N] [--show-body]

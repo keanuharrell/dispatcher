@@ -56,6 +56,7 @@ pub fn dispatch(cli: Cli) -> exit::Code {
             Command::Approvals(args) => commands::approvals::run(global, args),
             Command::Browser(args) => commands::browser::run(global, args),
             Command::Status(args) => commands::status::run(global, args),
+            Command::Doctor(args) => commands::doctor::run(global, args),
             Command::Setup(args) => commands::setup::run(global, args),
             Command::Open(args) => commands::open::run(args),
             Command::Help(args) => commands::help::run(args),

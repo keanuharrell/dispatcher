@@ -15,6 +15,7 @@ pub mod completions;
 pub mod console;
 pub mod daemon;
 pub mod docs;
+pub mod doctor;
 pub mod edit;
 pub mod export;
 pub mod harness;
