@@ -1,0 +1,93 @@
+---
+/**
+ * A shell command on one line with a copy button (the install page). The
+ * prompt is decoration; only the command is copied. Without JavaScript the
+ * button stays hidden and the command is still selectable text.
+ */
+interface Props {
+  cmd: string;
+  /** A short label above the command, e.g. "App + CLI". */
+  label?: string;
+}
+const { cmd, label } = Astro.props;
+---
+
+<div class="cmd">
+  {label && <p class="label mono">{label}</p>}
+  <div class="line">
+    <code><span class="prompt" aria-hidden="true">$ </span>{cmd}</code>
+    <button type="button" class="copy mono" data-copy={cmd} aria-label={`Copy: ${cmd}`} hidden>Copy</button>
+  </div>
+</div>
+
+<script>
+  // One handler for every command on the page; buttons appear only when the
+  // Clipboard API is there to back them.
+  const buttons = document.querySelectorAll<HTMLButtonElement>('button[data-copy]');
+  if (navigator.clipboard) {
+    for (const button of buttons) {
+      button.hidden = false;
+      button.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(button.dataset.copy ?? '');
+          button.textContent = 'Copied';
+        } catch {
+          button.textContent = 'Select it';
+        }
+        setTimeout(() => (button.textContent = 'Copy'), 1600);
+      });
+    }
+  }
+</script>
+
+<style>
+  .cmd + :global(.cmd) {
+    margin-top: 0.75rem;
+  }
+  .label {
+    margin: 0 0 0.4rem;
+    font-size: 0.75rem;
+    color: var(--dr-muted);
+  }
+  .line {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-width: 0;
+    padding: 0.7rem 0.7rem 0.7rem 1rem;
+    border: 1px solid var(--dr-hairline);
+    border-radius: var(--dr-radius-sm);
+    background: var(--dr-panel);
+  }
+  code {
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    white-space: pre;
+    font-size: 0.875rem;
+    color: var(--dr-text);
+    scrollbar-width: thin;
+  }
+  .prompt {
+    color: var(--dr-muted);
+    user-select: none;
+  }
+  .copy {
+    flex: none;
+    height: 1.75rem;
+    padding: 0 0.65rem;
+    border: 1px solid var(--dr-hairline-strong);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--dr-muted);
+    font-size: 0.75rem;
+    cursor: pointer;
+    transition:
+      color 150ms ease,
+      border-color 150ms ease;
+  }
+  .copy:hover {
+    color: var(--dr-text);
+    border-color: var(--dr-muted);
+  }
+</style>
