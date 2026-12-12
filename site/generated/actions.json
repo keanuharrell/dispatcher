@@ -8087,7 +8087,7 @@
     "title": "Get Request"
   },
   {
-    "description": "Send a request over the network and store the response. Give either `id` (a saved request) or `request` (an inline one, same shape as a request file, not saved; without `workspace` it is sent outside any workspace and only `vars` are interpolated). {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, the environment's vars, the workspace's vars. `env` picks the environment (default: the workspace's default_environment). `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). Returns a summary (status, final URL, timing, body size, redirect count) and a `response_id`; read headers and body with response.get. HTTP error statuses are not errors. `mode = \"impersonated\"` (with `profile`, see transport.list) needs the user to enable impersonation for the URL's domain; `cookies = \"browser\"` adds the cookies synced from the user's browser, only for domains with cookie consent. Errors: invalid_input with details.missing listing undefined variables, or details.available for an unknown environment; unsupported for a send mode with no transport; transport with details.kind (dns, connect, tls, timeout, invalid_request, …; a domain not enabled for impersonation or browser cookies is invalid_request with details.host); cancelled. Secret values and cookies are masked as •••• in everything returned.",
+    "description": "Send a saved (`id`) or inline (`request`) HTTP request and return the response: status, headers and body. Give either `id` (a saved request) or `request` (an inline one, same shape as a request file, not saved; without `workspace` it is sent outside any workspace and only `vars` are interpolated). {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, the environment's vars, the workspace's vars. `env` picks the environment (default: the workspace's default_environment). `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). Returns status, final URL, timing, body size, the useful response headers and the body as text (up to `max_body_bytes`, default 32 KiB; `body_truncated` when cut, then page with response.get and `offset`), and a `response_id`. HTTP error statuses are not errors. `mode = \"impersonated\"` (with `profile`, see transport.list) needs the user to enable impersonation for the URL's domain; `cookies = \"browser\"` adds the cookies synced from the user's browser, only for domains with cookie consent. Errors: invalid_input with details.missing listing undefined variables, or details.available for an unknown environment; unsupported for a send mode with no transport; transport with details.kind (dns, connect, tls, timeout, invalid_request, …; a domain not enabled for impersonation or browser cookies is invalid_request with details.host); cancelled. Secret values and cookies are masked as •••• in everything returned.",
     "id": "request.send",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8110,6 +8110,15 @@
           "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "max_body_bytes": {
+          "description": "Return the response's headers and up to this many bytes of its body\ninline (default 32768; 0 for the summary only).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -8843,19 +8852,55 @@
     "long_running": true,
     "output_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Output of `request.send`: a summary of the response. Fetch headers and\nbody with response.get.",
+      "description": "Output of `request.send`: a summary of the response, plus its headers\nand the start of its body unless `max_body_bytes` is 0. The full\nresponse is kept for response.get.",
       "properties": {
+        "body": {
+          "description": "The body as text, at most `max_body_bytes` of it. Absent with\n`max_body_bytes` 0, for an empty body, and for a binary (not UTF-8)\nbody: read that with response.get, body \"base64\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "body_size": {
           "description": "Size of the decoded response body in bytes.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
+        "body_truncated": {
+          "description": "The body was cut at `max_body_bytes`: page through the rest with\nresponse.get (`response_id`, `offset`).",
+          "type": "boolean"
+        },
         "duration_ms": {
           "description": "Wall time of the send, in milliseconds.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "headers": {
+          "description": "Response headers, minus noise such as `date`, `server` and security\npolicies (response.get has them all). Absent with `max_body_bytes`\n0.",
+          "items": {
+            "description": "One header or form field after interpolation. Order and duplicates are kept.",
+            "properties": {
+              "name": {
+                "description": "The header or field name.",
+                "type": "string"
+              },
+              "value": {
+                "description": "The header or field value.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "http_version": {
           "description": "e.g. \"HTTP/1.1\", \"HTTP/2\".",
@@ -8871,6 +8916,10 @@
           "description": "Pass to response.get for headers and body.",
           "minLength": 1,
           "type": "string"
+        },
+        "secrets_masked": {
+          "description": "Secret values of the send that the server echoed back were replaced\nwith \"••••\" in the URL, headers or body.",
+          "type": "boolean"
         },
         "status": {
           "description": "HTTP status. Error statuses (4xx, 5xx) are successful sends.",
@@ -9804,7 +9853,7 @@
     "title": "Update Request"
   },
   {
-    "description": "Read a received HTTP response: status, headers, timing, redirects and body. Pick it by `response_id` (returned by request.send), or by `request_id` for that request's latest response, or with neither for the latest response in the workspace. Only recent responses are kept (the last 20 per request, in memory). `body` is \"text\" by default (UTF-8, invalid bytes replaced and body_encoding \"utf8_lossy\"), \"base64\" for exact bytes, or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) are cut and `body_truncated` is true; `body_size` is always the full size. Secret values of the send that the server echoed back are masked as •••• in the URL, headers and text body (`secrets_masked` is true when that happened).",
+    "description": "Read a received HTTP response: status, headers, timing, redirects and body. Pick it by `response_id` (returned by request.send), or by `request_id` for that request's latest response, or with neither for the latest response in the workspace. Only recent responses are kept (the last 20 per request, in memory). `body` is \"text\" by default (UTF-8, invalid bytes replaced and body_encoding \"utf8_lossy\"), \"base64\" for exact bytes, or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) are cut and `body_truncated` is true; `body_size` is always the full size. `offset` starts the body at that byte, to page through a long one. Secret values of the send that the server echoed back are masked as •••• in the URL, headers and text body (`secrets_masked` is true when that happened).",
     "id": "response.get",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9834,6 +9883,15 @@
         },
         "max_bytes": {
           "description": "Return at most this many body bytes (default 1048576, i.e. 1 MiB);\n`body_truncated` tells whether more exist.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "description": "Start the body at this byte offset (default 0), to page through a\nlong body.",
           "format": "uint64",
           "minimum": 0,
           "type": [

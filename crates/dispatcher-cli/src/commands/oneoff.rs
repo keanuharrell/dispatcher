@@ -586,7 +586,8 @@ async fn run_async(
         .iter()
         .map(|(k, v)| (k.clone(), json!(v)))
         .collect();
-    let mut input = json!({ "request": request, "vars": vars });
+    // The body comes from response.get (text and, if needed, base64).
+    let mut input = json!({ "request": request, "vars": vars, "max_body_bytes": 0 });
     if let Some(ws) = &workspace {
         input["workspace"] = json!(ws);
     }
