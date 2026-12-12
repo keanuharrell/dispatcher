@@ -118,6 +118,7 @@ fn fake_response(status: u16, body: &'static [u8]) -> TransportResponse {
         },
         redirects: vec![],
         remote_addr: Some("127.0.0.1:443".into()),
+        secret_values: Vec::new(),
     }
 }
 

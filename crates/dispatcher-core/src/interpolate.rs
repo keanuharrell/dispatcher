@@ -541,10 +541,7 @@ fn build_url(raw: &str, query: &[(String, String)]) -> Result<String, String> {
 }
 
 fn mask(text: &str, secrets: &[String]) -> String {
-    secrets
-        .iter()
-        .filter(|s| !s.is_empty())
-        .fold(text.to_owned(), |out, s| out.replace(s.as_str(), "••••"))
+    crate::mask::redact_message(secrets, text)
 }
 
 /// State shared across one request's fields.

@@ -47,6 +47,7 @@ wreq = { workspace = true, optional = true }
 wreq-util = { workspace = true, optional = true }
 
 [dev-dependencies]
+base64.workspace = true
 flate2 = "1"
 hyper = { workspace = true, features = ["server", "http1", "http2"] }
 rcgen.workspace = true

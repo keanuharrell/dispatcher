@@ -108,12 +108,7 @@ pub(crate) fn guarded(
     cancel: CancellationToken,
     work: BoxFuture<'static, Result<TransportResponse, TransportError>>,
 ) -> BoxFuture<'static, Result<TransportResponse, TransportError>> {
-    let secrets: Vec<String> = request
-        .secret_values
-        .iter()
-        .filter(|s| !s.is_empty())
-        .cloned()
-        .collect();
+    let secrets = request.secret_values.clone();
     async move {
         if cancel.is_cancelled() {
             return Err(cancelled());
@@ -125,9 +120,8 @@ pub(crate) fn guarded(
             Either::Right(((), _)) => Err(cancelled()),
         };
         result.map_err(|mut e| {
-            for secret in &secrets {
-                e.message = e.message.replace(secret.as_str(), "••••");
-            }
+            // Raw and encoded: client errors quote the percent-encoded URL.
+            e.message = dispatcher_core::mask::redact_message(&secrets, &e.message);
             e
         })
     }
@@ -280,6 +274,7 @@ pub(crate) async fn execute<E: Engine>(
         },
         redirects,
         remote_addr,
+        secret_values: Vec::new(),
     })
 }
 

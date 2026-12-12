@@ -135,6 +135,9 @@ impl InPageTransport {
             matches!(e, BridgeError::NotConnected | BridgeError::Disconnected)
                 || matches!(e, BridgeError::Remote(r) if r.code == "no_tab" || r.code == "no_host_access")
         };
+        // Credentials added on the way (a borrowed page `Authorization`),
+        // reported so the response is masked for them too.
+        let mut borrowed = Vec::new();
         let (result, via) = match via_extension {
             Some(Ok(value)) => {
                 let result: FetchResult = serde_json::from_value(value).map_err(|e| {
@@ -161,13 +164,16 @@ impl InPageTransport {
                     redirect,
                 };
                 match cdp.in_page_fetch(&request, &cancel).await {
-                    Some(Ok(outcome)) => (
-                        outcome.result,
-                        Via {
-                            path: format!("cdp:{}", outcome.session),
-                            page_auth: outcome.page_auth,
-                        },
-                    ),
+                    Some(Ok(outcome)) => {
+                        borrowed.extend(outcome.borrowed_auth);
+                        (
+                            outcome.result,
+                            Via {
+                                path: format!("cdp:{}", outcome.session),
+                                page_auth: outcome.page_auth,
+                            },
+                        )
+                    }
                     Some(Err(e)) => return Err(session_error(&e)),
                     None => return Err(bridge_error(BridgeError::NotConnected, &url)),
                 }
@@ -204,6 +210,7 @@ impl InPageTransport {
                 },
                 redirects: Vec::new(),
                 remote_addr: None,
+                secret_values: borrowed,
             },
             via,
         ))

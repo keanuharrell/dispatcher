@@ -14,6 +14,7 @@ publish = false
 
 [workspace.dependencies]
 # Added as crates start using them.
+aho-corasick = "1.1"
 base64 = "0.22"
 dirs = "6"
 bytes = "1"

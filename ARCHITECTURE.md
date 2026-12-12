@@ -626,7 +626,7 @@ an empty `MemorySecretStore` is used (headless, tests).
 | `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
 | `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms }` |
 | `transport.list`  | read     | `{}`                                          | `{ transports: [{ mode, default_profile?, profiles?: [{ name, alias_of? }] }] }` (M4) |
-| `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated` |
+| `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes?, reveal_secrets? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated`, `secrets_masked` |
 
 - **Many workspaces.** The `Workspaces` service holds every open workspace,
   keyed by canonical root, each behind a `std::sync::RwLock` (no extra
@@ -697,7 +697,9 @@ an empty `MemorySecretStore` is used (headless, tests).
   (progress `sending`, `receiving`), store the response and emit
   `ResponseReceived`. Output `url` is the final URL with secrets masked
   (`PreparedRequest::redact`); the stored response's URLs and redirect hops
-  are masked the same way, so `response.get` can't leak them. Environment
+  are masked the same way, and its headers and text body are masked with
+  the send's `SecretMasker` before it is stored (§5, "Secret masking"), so
+  `response.get` can't leak them. Environment
   files are re-read before a send too (the manifest, the selected
   environment and the local config), emitting `WorkspaceChanged` for whichever changed.
 - **`request.send` errors.** Missing variables: `invalid_input`,
@@ -1010,8 +1012,58 @@ layers, and if nothing defines it, it is missing (never an empty string).
 
 **Secret masking.** Secret values are wrapped in a `Secret` type. Its `Debug`
 and `Display` are redacted, and `PreparedRequest.secret_values` lists every
-secret value that went into the request, so the UI, logs and the agent can
-mask them as `••••` (`PreparedRequest::redact`).
+secret value that went into the request (keychain and `DISPATCHER_SECRET_*`
+secrets, synced browser cookies), so the UI, logs and the agent can mask
+them as `••••` (`PreparedRequest::redact`).
+
+A server can echo a credential back (an `/echo` endpoint, a debug page, an
+error quoting the `Authorization` header). So the response is masked at the
+source, before it is stored (`dispatcher_core::mask`): `request.send` builds
+a `SecretMasker` from the prepared request, masks the response with it
+(`MaskedResponse::new_off_thread`: bodies of 1 MiB or more on a thread of
+their own, since core has no runtime) and stores the result
+(`ResponseStore::insert_masked`). Reads never mask again.
+- The guarantee: every value resolved from a secret source during a send is
+  replaced with `••••` in the stored response's URL, redirect hops, headers
+  and body. Sources: keychain and `DISPATCHER_SECRET_*` secrets, synced
+  browser cookies that look secret, and credentials a transport adds itself
+  and reports in `TransportResponse.secret_values` (the in-page transport's
+  borrowed page `Authorization` over CDP). Everything that reads the store
+  inherits it: `request.send` and `response.get` outputs (every body mode,
+  base64 included), jobs, MCP results, the CLI's `--json` and human output,
+  the app. Audit records hold inputs only (redacted, §8b).
+- Our own messages and URLs (transport and session errors, the output URL,
+  invalid-URL errors, the HTTP engine's errors) go through
+  `PreparedRequest::redact` (`mask::redact_message`): each value raw at any
+  length, plus its encodings, because HTTP clients quote the
+  percent-encoded URL.
+- Encodings: each value is matched raw, percent-encoded (upper- and
+  lowercase hex), form-encoded, JSON-escaped, HTML-escaped (`&amp;`, `&lt;`,
+  `&gt;`, `&quot;`, `&#39;`/`&#x27;`) and base64 (standard and URL-safe,
+  padded or not); the token of a `Basic` `Authorization` header whose
+  credentials contain a secret is masked too. Matching is one Aho-Corasick
+  pass over the bytes; overlapping matches merge into one `••••`, so
+  overlapping secrets leave no fragment.
+- False positives: secrets shorter than 6 characters (`MIN_MASKED_LEN`) are
+  masked only in response headers with a sensitive name (`Authorization`,
+  `Set-Cookie`, ...; from 3 characters). Synced cookie values are masked
+  only when they look secret (`looks_secret`: 16+ characters, or 8+ with
+  letters and digits), so `theme=dark` or `lang=english` don't mangle pages.
+- Bodies are rewritten only where a secret occurs; every other byte is kept,
+  so a binary body without a secret is byte for byte and one with a secret
+  keeps its other bytes.
+- The original is kept next to the masked copy (only when masking changed
+  something) for the user: `response.get { reveal_secrets: true }` returns
+  it to `Caller::Ui` only (the app's "Show secrets" toggle) and is `denied`
+  to the CLI, agents and MCP clients. `secrets_masked` says whether anything
+  was masked. `Debug` of a stored response never shows the original.
+- Limits: not caught are transformed secrets (hashes, signatures, HMACs,
+  case changes, UTF-16, a base64 run that starts mid-value, other
+  encodings), secrets the request didn't use (a server returning another
+  credential), short cookie values that don't look secret, and in-page
+  credentials Dispatcher never sees: the browser attaches the page's own
+  cookies (HttpOnly ones included) and the extension path's session
+  itself, so a page echoing those isn't masked.
 
 ### Secrets
 

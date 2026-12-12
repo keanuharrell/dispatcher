@@ -51,8 +51,20 @@ pub enum ResponseState {
     Failed(ErrorView),
 }
 
+/// What the viewer asks the app to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResponseViewerEvent {
+    /// Fetch `response_id` again with secrets shown (`reveal: true`) or
+    /// masked. Only the app can reveal (`response.get`'s `reveal_secrets`).
+    Reveal { response_id: String, reveal: bool },
+}
+
+impl gpui::EventEmitter<ResponseViewerEvent> for ResponseViewer {}
+
 pub struct ResponseViewer {
     state: ResponseState,
+    /// The response on screen shows the secrets the server echoed back.
+    revealed: bool,
     pretty: Entity<EditorState>,
     raw: Entity<EditorState>,
     active_tab: ResponseTab,
@@ -80,6 +92,7 @@ impl ResponseViewer {
         );
         Self {
             state: ResponseState::Empty,
+            revealed: false,
             pretty,
             raw,
             active_tab: ResponseTab::Pretty,
@@ -209,6 +222,7 @@ impl ResponseViewer {
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.state = ResponseState::Empty;
+        self.revealed = false;
         self.search_open = false;
         self._format_task = None;
         cx.notify();
@@ -232,6 +246,28 @@ impl ResponseViewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show_response(response, false, window, cx);
+    }
+
+    /// [`set_response`](Self::set_response) for a response fetched with
+    /// `reveal_secrets: true`.
+    pub fn set_revealed_response(
+        &mut self,
+        response: ResponseView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_response(response, true, window, cx);
+    }
+
+    fn show_response(
+        &mut self,
+        response: ResponseView,
+        revealed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.revealed = revealed;
         let body = response.body.clone().unwrap_or_default();
         let json = present::is_json_content_type(&response.headers);
         self.raw
@@ -300,6 +336,29 @@ impl ResponseViewer {
                 .child(div().text_color(muted).child(r.http_version.clone()))
                 .when_some(present::format_phases(&r.timing), |row, phases| {
                     row.child(div().text_color(muted).child(phases))
+                })
+                // The server echoed a secret back: it is shown as ••••
+                // until the user (never an agent) reveals it.
+                .when(r.secrets_masked || self.revealed, |row| {
+                    let revealed = self.revealed;
+                    let response_id = r.id.to_string();
+                    row.child(div().flex_1()).child(
+                        Button::new("reveal-secrets")
+                            .ghost()
+                            .xsmall()
+                            .label(if revealed {
+                                "Hide secrets"
+                            } else {
+                                "Show secrets"
+                            })
+                            .tooltip("The response contains secret values, masked as ••••")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(ResponseViewerEvent::Reveal {
+                                    response_id: response_id.clone(),
+                                    reveal: !revealed,
+                                });
+                            })),
+                    )
                 }),
         }
     }

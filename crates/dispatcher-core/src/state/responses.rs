@@ -9,13 +9,14 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
 use crate::action::{now_ms, time_ordered_id};
 use crate::id::RequestId;
+use crate::mask::MaskedResponse;
 use crate::transport::TransportResponse;
 
 /// How many responses [`ResponseStore::new`] keeps per request.
@@ -70,6 +71,11 @@ impl JsonSchema for ResponseId {
 }
 
 /// A stored response: what the transport returned, plus where it came from.
+///
+/// `http` is the masked form: every secret value of the send is replaced
+/// with `••••` (ARCHITECTURE.md §5, "Secret masking"), so whatever reads the
+/// store hands out masked data. The original is kept only for the user's
+/// reveal ([`Response::revealed`]), and `Debug` never shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Response {
     pub id: ResponseId,
@@ -80,8 +86,32 @@ pub struct Response {
     pub request_id: Option<RequestId>,
     /// When the store received it, in Unix milliseconds.
     pub received_at_ms: u64,
-    /// Status, headers, body, timing and redirects.
+    /// Status, headers, body, timing and redirects, with secret values
+    /// masked.
     pub http: TransportResponse,
+    /// Whether masking replaced anything in `http`.
+    pub masked: bool,
+    /// The response as received, when masking changed it. `Debug` hides it.
+    unmasked: Option<Unmasked>,
+}
+
+impl Response {
+    /// The response as the server sent it, secrets in clear. Only for the
+    /// user's own "reveal" in the UI (`response.get`'s `reveal_secrets`,
+    /// refused to every other caller); never for agents, logs or records.
+    pub fn revealed(&self) -> &TransportResponse {
+        self.unmasked.as_ref().map_or(&self.http, |u| &u.0)
+    }
+}
+
+/// The unmasked response. `Debug` hides it.
+#[derive(Clone, PartialEq)]
+struct Unmasked(Arc<TransportResponse>);
+
+impl fmt::Debug for Unmasked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Unmasked(..)")
+    }
 }
 
 /// History key: one queue per (workspace, request), ad-hoc requests sharing
@@ -122,25 +152,45 @@ impl ResponseStore {
         self.per_request
     }
 
-    /// Stores a response and returns its new id. Evicts the oldest responses
-    /// of the same request beyond the history limit.
+    /// Stores a response that holds no secrets and returns its new id. See
+    /// [`insert_masked`](Self::insert_masked).
     pub fn insert(
         &self,
         workspace_id: &str,
         request_id: Option<RequestId>,
         response: TransportResponse,
     ) -> ResponseId {
+        self.insert_masked(workspace_id, request_id, MaskedResponse::plain(response))
+            .id
+    }
+
+    /// Stores a masked response (built with the send's
+    /// [`SecretMasker`](crate::mask::SecretMasker),
+    /// see [`MaskedResponse::new`]) and returns the stored response, with
+    /// its new id. Reads never mask again: what is stored is already
+    /// masked. Evicts the oldest responses of the same request beyond the
+    /// history limit.
+    pub fn insert_masked(
+        &self,
+        workspace_id: &str,
+        request_id: Option<RequestId>,
+        response: MaskedResponse,
+    ) -> Response {
         let id = ResponseId::generate();
+        let (http, unmasked) = response.into_parts();
+        let masked = unmasked.is_some();
         let stored = Response {
             id: id.clone(),
             workspace_id: workspace_id.to_owned(),
             request_id: request_id.clone(),
             received_at_ms: now_ms(),
-            http: response,
+            http,
+            masked,
+            unmasked: unmasked.map(Unmasked),
         };
         let mut inner = self.lock();
         let Inner { by_id, history } = &mut *inner;
-        by_id.insert(id.clone(), stored);
+        by_id.insert(id.clone(), stored.clone());
         let queue = history
             .entry((workspace_id.to_owned(), request_id))
             .or_default();
@@ -150,7 +200,7 @@ impl ResponseStore {
                 by_id.remove(&old);
             }
         }
-        id
+        stored
     }
 
     /// The response with this id, if it is still kept.
@@ -241,6 +291,7 @@ mod tests {
             timing: Timing::default(),
             redirects: vec![],
             remote_addr: None,
+            secret_values: vec![],
         }
     }
 

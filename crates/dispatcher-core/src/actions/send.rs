@@ -4,8 +4,9 @@
 //! Secrets come from the `Arc<dyn SecretStore>` service (see
 //! [`super::register`]). Secret values never reach the output, errors or
 //! events: URLs and transport messages pass through
-//! [`PreparedRequest::redact`], and the stored response's URLs are redacted
-//! too, so `response.get` can't leak them either.
+//! [`PreparedRequest::redact`], and the stored response is masked (URLs,
+//! headers and text body, [`SecretMasker`]), so `response.get` can't leak
+//! them either, even when the server echoes a secret back.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use crate::action::{Action, ActionContext, ActionError, ProgressUpdate, SideEffe
 use crate::events::Event;
 use crate::id::RequestId;
 use crate::interpolate::{PrepareError, Scope, ScopeError, prepare};
+use crate::mask::{MaskedResponse, SecretMasker};
 use crate::model::{Body, CookieSource, KeyValue, Method, Request, RequestSettings, SendMode};
 use crate::secrets::SecretStore;
 use crate::session::{BrowserSession, DomainUse, SessionCookie, SessionError, cookie_header};
@@ -256,13 +258,14 @@ Secret values and cookies are masked as •••• in everything returned.";
                     .check(&host, DomainUse::Impersonate)
                     .map_err(|e| session_error(&prepared, e))?;
             }
+            let mut cookie_values = Vec::new();
             if request.cookies == CookieSource::Browser && prepared.mode != SendMode::InPage {
                 cx.progress(ProgressUpdate::message("reading browser cookies"));
                 let cookies = browser_session(&cx, "browser cookies")?
                     .cookies(&prepared.url, cx.caller())
                     .await
                     .map_err(|e| session_error(&prepared, e))?;
-                add_cookies(&mut prepared, &cookies);
+                cookie_values = add_cookies(&mut prepared, &cookies);
             }
 
             cx.progress(ProgressUpdate::message("sending"));
@@ -278,14 +281,22 @@ Secret values and cookies are masked as •••• in everything returned.";
             let response = result.map_err(|e| transport_error(&prepared, e))?;
             cx.progress(ProgressUpdate::message("receiving"));
 
+            // Secrets the server echoes back are masked before the response
+            // is stored, so every reader of the store gets the masked form.
             let response = redact_response(&prepared, response);
-            let status = response.status;
-            let http_version = response.http_version.clone();
-            let url = response.url.clone();
-            let timing = response.timing.clone();
-            let body_size = response.body.len() as u64;
-            let redirects = response.redirects.len();
-            let response_id = responses.insert(&workspace_id, request_id.clone(), response);
+            let masker = SecretMasker::for_send(&prepared, &cookie_values);
+            let masked = MaskedResponse::new_off_thread(masker, response)
+                .await
+                .ok_or_else(|| ActionError::internal("masking the response failed"))?;
+            let stored = responses.insert_masked(&workspace_id, request_id.clone(), masked);
+            let response_id = stored.id.clone();
+            let http = &stored.http;
+            let status = http.status;
+            let http_version = http.http_version.clone();
+            let url = http.url.clone();
+            let timing = http.timing.clone();
+            let body_size = http.body.len() as u64;
+            let redirects = http.redirects.len();
             // Only saved requests have a request id to announce; the UI
             // shows a response next to the request it belongs to.
             if let Some(request_id) = request_id {
@@ -378,7 +389,7 @@ fn host_of(prepared: &PreparedRequest) -> String {
 fn session_error(prepared: &PreparedRequest, err: SessionError) -> ActionError {
     match err {
         SessionError::NotEnabled { host, message } => {
-            ActionError::transport(format!("invalid_request: {message}"))
+            ActionError::transport(format!("invalid_request: {}", prepared.redact(&message)))
                 .with_details(json!({ "kind": TransportErrorKind::InvalidRequest, "host": host }))
         }
         SessionError::Failed(message) => ActionError::failed(prepared.redact(&message)),
@@ -387,10 +398,11 @@ fn session_error(prepared: &PreparedRequest, err: SessionError) -> ActionError {
 
 /// Adds the browser cookies to the request's `Cookie` header (after any the
 /// request wrote itself) and registers their values as secrets, so every
-/// message, record and log masks them.
-fn add_cookies(prepared: &mut PreparedRequest, cookies: &[SessionCookie]) {
+/// message, record and log masks them. Returns the values, so the response
+/// masker can keep only the secret-looking ones.
+fn add_cookies(prepared: &mut PreparedRequest, cookies: &[SessionCookie]) -> Vec<String> {
     if cookies.is_empty() {
-        return;
+        return Vec::new();
     }
     let value = cookie_header(cookies);
     match prepared
@@ -407,12 +419,13 @@ fn add_cookies(prepared: &mut PreparedRequest, cookies: &[SessionCookie]) {
             value,
         }),
     }
-    prepared.secret_values.extend(
-        cookies
-            .iter()
-            .map(|c| c.value.expose().to_owned())
-            .filter(|v| !v.is_empty()),
-    );
+    let values: Vec<String> = cookies
+        .iter()
+        .map(|c| c.value.expose().to_owned())
+        .filter(|v| !v.is_empty())
+        .collect();
+    prepared.secret_values.extend(values.iter().cloned());
+    values
 }
 
 /// Input of `transport.list`.
@@ -478,8 +491,8 @@ for impersonated, the browser profiles a request's `profile` may name: family al
     }
 }
 
-/// Masks secret values in the URLs of a response before it is stored.
-/// Headers and body come from the server and are kept as they are.
+/// Masks secret values in the URLs of a response, whatever their length
+/// (the store then masks headers and text body, see [`SecretMasker`]).
 fn redact_response(
     prepared: &PreparedRequest,
     mut response: TransportResponse,

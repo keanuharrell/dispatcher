@@ -1940,6 +1940,7 @@ dependencies = [
 name = "dispatcher-core"
 version = "0.1.1"
 dependencies = [
+ "aho-corasick",
  "base64 0.22.1",
  "bytes",
  "form_urlencoded",
@@ -2011,6 +2012,7 @@ dependencies = [
 name = "dispatcher-http"
 version = "0.1.1"
 dependencies = [
+ "base64 0.22.1",
  "btls",
  "bytes",
  "dispatcher-core",

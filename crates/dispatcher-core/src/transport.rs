@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{Caller, CancellationToken};
 use crate::model::{Method, SendMode};
+use crate::secrets::Secret;
 
 /// One header or form field after interpolation. Order and duplicates are kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -52,13 +53,12 @@ pub struct PreparedRequest {
 }
 
 impl PreparedRequest {
-    /// Replace every secret value occurring in `text` with `••••`.
+    /// Replace every secret value occurring in `text` with `••••`: raw,
+    /// and percent-, form- or base64-encoded
+    /// ([`redact_message`](crate::mask::redact_message)), since HTTP
+    /// clients' errors quote the encoded URL.
     pub fn redact(&self, text: &str) -> String {
-        let mut out = text.to_owned();
-        for secret in self.secret_values.iter().filter(|s| !s.is_empty()) {
-            out = out.replace(secret.as_str(), "••••");
-        }
-        out
+        crate::mask::redact_message(&self.secret_values, text)
     }
 }
 
@@ -167,6 +167,10 @@ pub struct TransportResponse {
     pub timing: Timing,
     pub redirects: Vec<RedirectHop>,
     pub remote_addr: Option<String>,
+    /// Credentials the transport added itself, beyond the request's (the
+    /// in-page transport's borrowed page `Authorization`): the response is
+    /// masked for them too. Empty for most transports; never stored.
+    pub secret_values: Vec<Secret>,
 }
 
 /// Why a transport could not produce a response. HTTP error statuses are not

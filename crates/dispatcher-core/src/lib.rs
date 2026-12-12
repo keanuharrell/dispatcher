@@ -8,6 +8,7 @@ pub mod error;
 pub mod events;
 pub mod id;
 pub mod interpolate;
+pub mod mask;
 pub mod model;
 pub mod secrets;
 pub mod session;

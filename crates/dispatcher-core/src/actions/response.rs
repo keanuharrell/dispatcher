@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::resolve;
-use crate::action::{Action, ActionContext, ActionError, SideEffect};
+use crate::action::{Action, ActionContext, ActionError, Caller, SideEffect};
 use crate::id::RequestId;
 use crate::state::{Response, ResponseId, ResponseStore};
 use crate::transport::{Header, RedirectHop, Timing};
@@ -65,6 +65,11 @@ pub struct GetResponseInput {
     /// `body_truncated` tells whether more exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
+    /// Show secret values the server echoed back instead of "••••". Only
+    /// the user's app may ask (the UI's reveal toggle); every other caller
+    /// gets `denied`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reveal_secrets: bool,
 }
 
 /// A stored response, as `response.get` returns it.
@@ -104,16 +109,30 @@ pub struct ResponseView {
     /// Whether `body` stops before the end of the real body (because of
     /// `max_bytes`).
     pub body_truncated: bool,
+    /// Whether secret values of the send were replaced with "••••" in the
+    /// URL, headers or body (the server echoed one back), in every body
+    /// mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secrets_masked: bool,
 }
 
 impl ResponseView {
-    fn of(response: Response, mode: BodyMode, max_bytes: u64) -> Self {
+    /// The view of `response`: masked (as stored), or as received with
+    /// `reveal`. Every body mode, base64 included, returns the stored
+    /// masked bytes unless revealing.
+    fn of(response: Response, mode: BodyMode, max_bytes: u64, reveal: bool) -> Self {
+        let http = if reveal {
+            response.revealed().clone()
+        } else {
+            response.http.clone()
+        };
+        let secrets_masked = !reveal && response.masked;
         let Response {
             id,
             workspace_id,
             request_id,
             received_at_ms,
-            http,
+            ..
         } = response;
         let full = http.body.as_ref();
         let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
@@ -161,6 +180,7 @@ impl ResponseView {
             body,
             body_encoding,
             body_truncated,
+            secrets_masked,
         }
     }
 }
@@ -177,7 +197,9 @@ Pick it by `response_id` (returned by request.send), or by `request_id` for that
 or with neither for the latest response in the workspace. Only recent responses are kept (the last 20 per request, in memory). \
 `body` is \"text\" by default (UTF-8, invalid bytes replaced and body_encoding \"utf8_lossy\"), \"base64\" for exact bytes, \
 or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) are cut and `body_truncated` is true; \
-`body_size` is always the full size.";
+`body_size` is always the full size. \
+Secret values of the send that the server echoed back are masked as •••• in the URL, headers and text body \
+(`secrets_masked` is true when that happened).";
     const SIDE_EFFECT: SideEffect = SideEffect::Read;
     type Input = GetResponseInput;
     type Output = ResponseView;
@@ -188,6 +210,11 @@ or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) ar
         input: GetResponseInput,
     ) -> BoxFuture<'static, Result<ResponseView, ActionError>> {
         async move {
+            if input.reveal_secrets && !matches!(cx.caller(), Caller::Ui { .. }) {
+                return Err(ActionError::denied(
+                    "reveal_secrets is only for the user, in the Dispatcher app",
+                ));
+            }
             let store = cx.service::<ResponseStore>()?;
             let response = match &input.response_id {
                 Some(id) => store.get(id).ok_or_else(|| {
@@ -219,6 +246,7 @@ or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) ar
                 response,
                 input.body,
                 input.max_bytes.unwrap_or(DEFAULT_MAX_BODY_BYTES),
+                input.reveal_secrets,
             ))
         }
         .boxed()
