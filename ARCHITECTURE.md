@@ -2536,3 +2536,64 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
      Optionally add `www.dispatche.rs` and redirect it to the apex.
   To deploy by hand instead: `cd site && pnpm build && pnpm run deploy`
   (after `npx wrangler login`).
+
+## 13. Distribution
+
+Releases are built by `.github/workflows/release.yml` from a `v*` tag; the
+checklist and every secret are in `docs/releasing.md`.
+
+- **What ships.**
+  - macOS: one universal (arm64 + x86_64) `Dispatcher.app` in a signed,
+    notarized DMG, and `dispatch` tarballs per architecture.
+  - Linux: `dispatch` tarballs for x86_64 and aarch64 (gnu, built on Ubuntu
+    22.04 for glibc 2.35+). No Linux app package yet.
+  - Homebrew, from the `keanuharrell/homebrew-tap` repository: the cask
+    `dispatcher` (the app, and `dispatch` linked onto PATH) and the formula
+    `dispatch` (the CLI alone, macOS and Linux). Templates live in
+    `packaging/homebrew/`; the release workflow renders and pushes them for
+    stable, signed releases.
+- **One bundle, both binaries.** `Dispatcher.app/Contents/MacOS/` holds
+  `dispatcher-app` (the `CFBundleExecutable`) and `dispatch` side by side.
+  The app already looks for a sibling `dispatch` to start the daemon
+  (`find_dispatch` in `dispatcher-app/src/api.rs`), so a DMG install needs no
+  separate CLI, and the app and the daemon it starts are always the same
+  version. The cask links the inner `dispatch` onto PATH (`binary` stanza);
+  the formula is for machines without the app. Both provide `bin/dispatch`,
+  so the cask conflicts with the formula.
+- **Our own script, not cargo-bundle or cargo-packager.**
+  `scripts/bundle-mac.sh` is plain bash over `cargo`, `lipo`, `codesign`,
+  `xcrun notarytool`/`stapler` and `hdiutil`, all part of Xcode's command line
+  tools. cargo-bundle can't put a second binary in `Contents/MacOS/`, sign
+  inside-out or notarize, and both tools would add a dependency whose
+  behaviour we'd have to work around for exactly those steps. Zed, the
+  reference GPUI app, uses cargo-bundle only for the initial layout and does
+  the rest (its `cli` binary next to the app's, signing, notarization, the
+  DMG) in its own `script/bundle-mac`; we write the few lines of layout
+  ourselves too. `create-dmg` is used
+  for a laid-out Finder window when installed, never required.
+- **Signing.** Developer ID with the hardened runtime and a secure
+  timestamp, inner binary first, then the bundle. `dispatch` is signed with
+  the identifier `rs.dispatche.dispatch` (the app is `rs.dispatche.Dispatcher`)
+  so its designated requirement, and with it the login-keychain access the
+  daemon was granted, stays the same across updates. The entitlements file
+  (`packaging/macos/entitlements.plist`) is empty on purpose: no JIT, no
+  third-party libraries, no sandbox; it lists every exception considered and
+  why it was left out. Without a signing identity the script signs ad-hoc,
+  which runs locally only. Notarization submits the app and the bare CLI
+  binaries in one zip, staples the app, then notarizes and staples the DMG.
+  `LSMinimumSystemVersion` is 10.15.7, GPUI's floor (as Zed's).
+- **Stable executable paths.** `dispatch browser install` writes the path of
+  `dispatch` into the native-messaging host, and `dispatch mcp config` into an
+  MCP client's config. Under Homebrew the running binary resolves into
+  `<prefix>/Cellar/dispatch/<version>/`, which `brew upgrade` deletes, so both
+  go through `dispatcher-cli/src/stable_exe.rs`: a Cellar path becomes the
+  `<prefix>/bin/dispatch` link when that link resolves to the same binary
+  (the Cellar's own prefix first, then `$HOMEBREW_PREFIX`, `/opt/homebrew`,
+  `/usr/local`, `/home/linuxbrew/.linuxbrew`). Every other path, including
+  `Dispatcher.app/Contents/MacOS/dispatch` (where the cask's link resolves
+  to, and which survives cask upgrades), is kept as is.
+- **Publishing rules.** Stable tags publish the release and update the tap
+  (the tap points at download URLs, which 404 while a release is a draft).
+  Prerelease tags (`-rc.1`, …) publish a GitHub prerelease and leave the tap
+  alone. A build without signing secrets is ad-hoc signed, stays a draft with
+  a warning and doesn't touch the tap.
