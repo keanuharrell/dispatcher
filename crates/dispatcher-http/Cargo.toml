@@ -14,8 +14,8 @@ categories = ["web-programming::http-client", "network-programming"]
 
 [features]
 # `mode = "impersonated"`: browser TLS/HTTP2 fingerprints on wreq (BoringSSL,
-# built from source: needs cmake). Off by default here; the host turns it on
-# for the shipped binaries (ARCHITECTURE.md §6).
+# built from source: needs cmake). Off by default, and in the shipped
+# binaries (ARCHITECTURE.md §6).
 impersonate = ["dep:wreq", "dep:wreq-util", "dep:btls", "dep:serde_json"]
 
 [dependencies]

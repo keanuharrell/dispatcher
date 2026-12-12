@@ -74,6 +74,7 @@ export default defineConfig({
             'guides/work',
             'guides/cli-and-daemon',
             'guides/use-with-your-agent',
+            'guides/advanced',
             'guides/contributing',
           ],
         },

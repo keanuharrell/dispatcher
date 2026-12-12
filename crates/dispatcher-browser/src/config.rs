@@ -78,6 +78,12 @@ pub struct BrowserConfig {
     /// Settings by normalized domain.
     #[serde(default)]
     pub domains: BTreeMap<String, DomainSettings>,
+    /// Register the agent browsing actions (`browser.session.*`,
+    /// `browser.navigate`, `browser.eval`, ...; ARCHITECTURE.md §8d). Parked
+    /// and off by default (§14); read when the host is built, so a change
+    /// needs a daemon restart. `$DISPATCHER_AGENT_BROWSING=1` also turns it on.
+    #[serde(default)]
+    pub agent_browsing: bool,
 }
 
 impl BrowserConfig {
@@ -92,6 +98,7 @@ impl BrowserConfig {
         Ok(Self {
             extension_ids: raw.extension_ids,
             domains,
+            agent_browsing: raw.agent_browsing,
         })
     }
 

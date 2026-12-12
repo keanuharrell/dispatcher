@@ -177,6 +177,9 @@ pub enum Command {
         dispatch skill show")]
     Skill(SkillArgs),
     /// Ask the built-in agent; manage its credentials and sessions.
+    /// Parked (ARCHITECTURE.md §14): it works, but is hidden from the
+    /// top-level help.
+    #[command(hide = true)]
     Agent(AgentArgs),
     /// Answer approvals agents and MCP clients are waiting for.
     #[command(after_help = "Examples:\n  \
@@ -184,7 +187,7 @@ pub enum Command {
         dispatch approvals watch\n  \
         dispatch approvals allow 3f2a --session")]
     Approvals(ApprovalsArgs),
-    /// Workspace, daemon, browser and agent status (same as bare `dispatch`).
+    /// Workspace, daemon and browser status (same as bare `dispatch`).
     Status(StatusArgs),
     /// Check why a URL can't be reached: proxy, DNS, TLS, certificates.
     #[command(
@@ -196,7 +199,7 @@ pub enum Command {
         dispatch doctor https://api.example.com --json"
     )]
     Doctor(DoctorArgs),
-    /// Guided first-run setup: workspace, browser host, MCP, agent login.
+    /// Guided first-run setup: workspace, browser host, MCP config and skill.
     Setup(SetupArgs),
     /// Open the desktop app.
     Open(OpenArgs),
@@ -241,9 +244,9 @@ and the browser extension has something to talk to. Nothing else needs it:
   --no-daemon  always run in this process.
   --socket P   the socket (default: per user; env DISPATCHER_SOCKET).
 
-`dispatch agent` and `dispatch approvals` are the exceptions: the agent
-starts the daemon (approvals need a responder) and approvals only
-connect.";
+`dispatch approvals` is the exception: it only connects. (So is the
+parked `dispatch agent`, which starts the daemon: approvals need a
+responder.)";
 
 /// A row of [`GROUPS`]: command names and an optional description.
 pub type GroupEntry = (&'static str, Option<&'static str>);
@@ -271,12 +274,7 @@ pub const GROUPS: &[(&str, &[GroupEntry])] = &[
     ("Browser", &[("browser", None)]),
     (
         "Agents & MCP",
-        &[
-            ("mcp", None),
-            ("skill", None),
-            ("approvals", None),
-            ("agent", None),
-        ],
+        &[("mcp", None), ("skill", None), ("approvals", None)],
     ),
     (
         "Start here",
@@ -442,6 +440,19 @@ mod tests {
                 "{name} is not a command"
             );
         }
+    }
+
+    /// The built-in agent is parked (ARCHITECTURE.md §14): it parses, but
+    /// the top-level help doesn't list it.
+    #[test]
+    fn the_built_in_agent_is_hidden_but_works() {
+        let help = command().render_help().to_string();
+        assert!(!help.contains("built-in agent"), "{help}");
+        assert!(
+            !help.lines().any(|l| l.trim_start().starts_with("agent ")),
+            "{help}"
+        );
+        assert!(try_parse_from(["dispatch", "agent", "status"]).is_ok());
     }
 
     #[test]

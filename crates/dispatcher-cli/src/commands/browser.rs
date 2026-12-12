@@ -8,8 +8,10 @@
 //! - `session start|stop|list` ([`super::browser_session`]) and the page
 //!   commands `navigate`, `snapshot`, `click`, `type`, `screenshot`,
 //!   `wait`, `eval` ([`super::browser_page`]): agent browsing over CDP
-//!   (§8d), in the daemon;
-//! - `page-auth allow|revoke`: borrowing the page's Authorization header;
+//!   (§8d), in the daemon. Parked (§14): hidden from help, and the actions
+//!   exist only with `agent_browsing = true` in browser.toml;
+//! - `page-auth allow|revoke`: borrowing the page's Authorization header
+//!   (CDP sessions only, so hidden too);
 //! - `install`, `uninstall`, `native-host` ([`super::browser_host`]).
 //!
 //! Actions run in the daemon when one is running (so the extension hears
@@ -57,28 +59,35 @@ pub enum BrowserCommand {
     /// Whether in-page requests over a Dispatcher browser session may borrow
     /// the Authorization header the page's own scripts computed (e.g.
     /// Google's SAPISIDHASH), in memory only.
-    #[command(name = "page-auth", subcommand)]
+    #[command(name = "page-auth", subcommand, hide = true)]
     PageAuth(ConsentCommand),
     /// Record the requests the browser makes, and save them as requests.
     #[command(subcommand)]
     Capture(browser_capture::CaptureCommand),
     /// Dispatcher-controlled Chrome sessions (their own profiles), for
     /// agent browsing. Uses the daemon, starting it if needed.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Session(browser_session::SessionCommand),
     /// Open a URL in a session's page.
+    #[command(hide = true)]
     Navigate(browser_page::NavigateArgs),
     /// Print the page as an accessibility outline with element refs.
+    #[command(hide = true)]
     Snapshot(browser_page::SnapshotArgs),
     /// Click an element by its ref (from `snapshot`).
+    #[command(hide = true)]
     Click(browser_page::ClickArgs),
     /// Type into a text field by its ref (never into password fields).
+    #[command(hide = true)]
     Type(browser_page::TypeArgs),
     /// Save a screenshot of the page and print its path.
+    #[command(hide = true)]
     Screenshot(browser_page::ScreenshotArgs),
     /// Wait for text, a CSS selector or a URL.
+    #[command(hide = true)]
     Wait(browser_page::WaitArgs),
     /// Evaluate JavaScript in the page and print the value.
+    #[command(hide = true)]
     Eval(browser_page::EvalArgs),
     /// Install the native-messaging host for Chrome, Chromium, Brave and
     /// Edge, so the extension can reach Dispatcher.
@@ -296,9 +305,10 @@ async fn status(global: &GlobalArgs, json: bool) -> anyhow::Result<Code> {
     } else {
         println!("capture    off, {} captured", capture["count"]);
     }
-    match output["sessions"].as_u64().unwrap_or(0) {
-        0 => println!("sessions   none (`dispatch browser session start`)"),
-        n => println!("sessions   {n} running (`dispatch browser session list`)"),
+    // Agent browsing is parked (ARCHITECTURE.md §14): only mention sessions
+    // when some run.
+    if let n @ 1.. = output["sessions"].as_u64().unwrap_or(0) {
+        println!("sessions   {n} running (`dispatch browser session list`)");
     }
     print_domains(&output);
     if let Some(hint) = output["hint"].as_str() {
