@@ -147,6 +147,7 @@ pub(crate) async fn execute<E: Engine>(
     })?;
     check_scheme(&url)?;
     let mut headers = build_headers(&request, user_agent)?;
+    let secrets = request.secret_values.clone();
     let mut body = match request.body {
         PreparedBody::None => None,
         PreparedBody::Bytes(b) => Some(b),
@@ -184,6 +185,26 @@ pub(crate) async fn execute<E: Engine>(
             .join(location)
             .map_err(|e| other(format!("invalid redirect Location {location:?}: {e}")))?;
         check_scheme(&next)?;
+
+        // A redirect to another host is a new destination: the approval
+        // policy decides whether it may be followed (agents and MCP
+        // clients); if not, the redirect response is returned as is.
+        if let Some(guard) = &request.redirect_guard
+            && url.host_str() != next.host_str()
+        {
+            let next_method = if matches!(
+                status,
+                StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER
+            ) && method != Method::HEAD
+            {
+                Method::GET
+            } else {
+                method.clone()
+            };
+            if guard.check(next_method.as_str(), next.as_str()).is_err() {
+                break response;
+            }
+        }
 
         if redirects.len() >= MAX_REDIRECTS {
             return Err(TransportError::new(
@@ -224,6 +245,18 @@ pub(crate) async fn execute<E: Engine>(
                 headers.remove(name);
             }
             headers.remove("cookie2");
+            // Any other header carrying a secret stays with its origin too.
+            let leaking: Vec<_> = headers
+                .iter()
+                .filter(|(_, value)| {
+                    let text = String::from_utf8_lossy(value.as_bytes());
+                    dispatcher_core::mask::redact_message(&secrets, &text) != text
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            for name in leaking {
+                headers.remove(name);
+            }
         }
         url = next;
     };
