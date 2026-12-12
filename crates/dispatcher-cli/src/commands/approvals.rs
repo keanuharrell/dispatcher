@@ -1,8 +1,10 @@
-//! `dispatch approvals [list|watch|allow|deny|grants|revoke]`: answer the
-//! approvals agents and MCP clients are waiting for (ARCHITECTURE.md §8b).
+//! `dispatch approvals [list|watch|allow|deny|grants|revoke|rules]`: answer
+//! the approvals agents and MCP clients are waiting for, and manage the rules
+//! that decide when they ask (ARCHITECTURE.md §8b).
 //!
-//! Approvals live in the daemon, so this never runs embedded and never
-//! starts a daemon: without one it exits 3. `watch` is a terminal approval
+//! Approvals live in the daemon, so apart from `rules` (files, see
+//! [`approval_rules`](super::approval_rules)) this never runs embedded and
+//! never starts a daemon: without one it exits 3. `watch` is a terminal approval
 //! console, e.g. next to Claude Code using Dispatcher over MCP.
 
 use std::io::IsTerminal;
@@ -22,6 +24,7 @@ use futures::StreamExt;
 use serde_json::json;
 
 use crate::cli::GlobalArgs;
+use crate::commands::approval_rules::{self, RulesArgs};
 use crate::commands::console::{
     StdinLines, caller_label, dim, parse_answer, print_approval_prompt, respond, short_json, style,
 };
@@ -70,6 +73,9 @@ pub enum ApprovalsCommand {
         /// The grant id (from `grants`).
         grant_id: String,
     },
+    /// The rules that decide when agents and MCP clients are asked
+    /// (`list`, `add`, `rm`, `test`).
+    Rules(RulesArgs),
 }
 
 #[derive(Debug, Args)]
@@ -89,6 +95,9 @@ pub struct JsonArg {
 }
 
 pub fn run(global: &GlobalArgs, args: &ApprovalsArgs) -> anyhow::Result<Code> {
+    if let Some(ApprovalsCommand::Rules(rules)) = &args.command {
+        return block_on(global, approval_rules::run(global, rules));
+    }
     if let Some(ApprovalsCommand::Watch(WatchArgs { rex: true })) = &args.command {
         let rex = RexEnv::from_process();
         return block_on(global, watch_in_rex(global, &rex));
@@ -249,6 +258,8 @@ async fn approvals(global: &GlobalArgs, args: &ApprovalsArgs) -> anyhow::Result<
             answer(backend, id, ApprovalDecision::Deny, reason.as_deref()).await
         }
         Some(ApprovalsCommand::Grants(a)) => grants(backend, a.json).await,
+        // Handled in `run`, without connecting first.
+        Some(ApprovalsCommand::Rules(rules)) => approval_rules::run(global, rules).await,
         Some(ApprovalsCommand::Revoke { grant_id }) => {
             match invoke(backend, "approval.revoke", json!({ "grant_id": grant_id })).await {
                 Ok(out) => {
