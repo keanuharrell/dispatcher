@@ -10,7 +10,7 @@
 //!   typing: while an edit is pending or a save is in flight, the reload is
 //!   deferred until the save completes.
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use dispatcher_core::{
     Body, CookieSource, KeyValue, Method, Request, RequestId, Revision, SendMode,
@@ -164,6 +164,13 @@ pub struct RequestEditor {
     profile_value: Option<String>,
     browser_cookies: bool,
     url: Entity<InputState>,
+    /// The variable names the active environment and workspace define;
+    /// `None` until the app knows them (nothing is flagged then).
+    defined_vars: Option<HashSet<String>>,
+    /// The active environment's key, for the hint.
+    env: Option<String>,
+    /// Missing variables or a template error in the URL, shown under it.
+    url_hint: Option<String>,
     query: Vec<KvRow>,
     headers: Vec<KvRow>,
     form: Vec<KvRow>,
@@ -204,7 +211,10 @@ impl RequestEditor {
         let subscriptions = vec![
             cx.subscribe_in(&url, window, |this, _, event: &InputEvent, window, cx| {
                 match event {
-                    InputEvent::Change => this.edited(window, cx),
+                    InputEvent::Change => {
+                        this.refresh_url_highlights(cx);
+                        this.edited(window, cx);
+                    }
                     // Enter in the URL bar sends, like a browser's address bar.
                     InputEvent::PressEnter { .. } => {
                         window.dispatch_action(Box::new(Invoke::send()), cx);
@@ -305,6 +315,9 @@ impl RequestEditor {
             profile_value: None,
             browser_cookies: false,
             url,
+            defined_vars: None,
+            env: None,
+            url_hint: None,
             query: Vec::new(),
             headers: Vec::new(),
             form: Vec::new(),
@@ -358,6 +371,40 @@ impl RequestEditor {
         cx.notify();
     }
 
+    /// The names `{{variables}}` can use with the active environment `env`,
+    /// for highlighting the URL.
+    pub fn set_variables(
+        &mut self,
+        defined: Option<HashSet<String>>,
+        env: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.defined_vars = defined;
+        self.env = env;
+        self.refresh_url_highlights(cx);
+    }
+
+    /// Colors the URL's `{{variables}}` and updates the hint under it.
+    fn refresh_url_highlights(&mut self, cx: &mut Context<Self>) {
+        let url = self.url.read(cx).value();
+        let view = present::template_vars(&url, self.defined_vars.as_ref());
+        let vars = match &view {
+            present::TemplateView::Vars(vars) => vars.as_slice(),
+            present::TemplateView::Invalid(_) => &[],
+        };
+        ui::highlight_template(&self.url, vars, cx);
+        let hint = present::template_hint(&view, self.env.as_deref());
+        if hint != self.url_hint {
+            self.url_hint = hint;
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn url_hint(&self) -> Option<&str> {
+        self.url_hint.as_deref()
+    }
+
     pub fn url_focus_handle(&self, cx: &App) -> FocusHandle {
         self.url.focus_handle(cx)
     }
@@ -397,6 +444,7 @@ impl RequestEditor {
         self.dirty = false;
         self.debounce = None;
         self.url.update(cx, |s, cx| s.set_value("", window, cx));
+        self.refresh_url_highlights(cx);
         self.query.clear();
         self.headers.clear();
         self.form.clear();
@@ -485,6 +533,7 @@ impl RequestEditor {
         self.browser_cookies = request.cookies == CookieSource::Browser;
         let url = request.url.clone();
         self.url.update(cx, |s, cx| s.set_value(url, window, cx));
+        self.refresh_url_highlights(cx);
         self.query = self.kv_rows(KvList::Query, &request.query, window, cx);
         self.headers = self.kv_rows(KvList::Headers, &request.headers, window, cx);
         let kind = BodyKind::of(&request.body);
@@ -1157,6 +1206,19 @@ impl Render for RequestEditor {
                     })
                     .child(send),
             )
+            .when_some(self.url_hint.clone(), |col, hint| {
+                col.child(
+                    ui::h_flex()
+                        .px_3()
+                        .pb_1()
+                        .gap_1()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.warning)
+                        .child(ui::Icon::new(IconName::TriangleAlert).xsmall())
+                        .child(hint),
+                )
+            })
             .when_some(self.method_error.clone(), |col, (_, hint)| {
                 col.child(
                     div()

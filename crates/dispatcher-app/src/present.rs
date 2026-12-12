@@ -2,11 +2,13 @@
 //! formatting. No GPUI types, so they are testable on their own; the `ui`
 //! module maps the tones to theme colors.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 use dispatcher_core::Method;
 use dispatcher_core::action::{ActionError, ErrorCode};
+use dispatcher_core::actions::WorkspaceSummary;
 use dispatcher_core::convert::CredentialReport;
+use dispatcher_core::interpolate::{self, Segment};
 use dispatcher_core::transport::{Header, Timing};
 use serde_json::Value;
 
@@ -82,6 +84,134 @@ pub fn badge_tone(method: &str) -> BadgeTone {
         "HEAD" => BadgeTone::Cyan,
         _ => BadgeTone::Muted,
     }
+}
+
+/// How a `{{variable}}` in a template is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VarStatus {
+    /// Defined by the workspace, the local file or the active environment
+    /// (a declared secret counts, even without a stored value).
+    Defined,
+    /// Defined nowhere the app can see: the send will fail unless the
+    /// invocation passes it.
+    Missing,
+    /// `{{$env.NAME}}`: read from the process environment at send time.
+    Dynamic,
+    /// Another `{{$name}}`: reserved and not supported yet.
+    Unsupported,
+}
+
+/// One `{{variable}}` of a template.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TemplateVar {
+    /// Byte range in the template, braces included.
+    pub range: Range<usize>,
+    /// The name as written between the braces (`$` included for built-ins).
+    pub name: String,
+    pub status: VarStatus,
+}
+
+/// What the URL input highlights.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TemplateView {
+    /// The template parses; its variables in order.
+    Vars(Vec<TemplateVar>),
+    /// It doesn't (an unterminated `{{`, a bad name): shown as plain text
+    /// with this message.
+    Invalid(String),
+}
+
+/// The variable names a request can use with environment `env`: the
+/// workspace and local `[vars]`, and the environment's `[vars]` and
+/// declared secrets.
+pub fn defined_names(workspace: &WorkspaceSummary, env: Option<&str>) -> HashSet<String> {
+    let mut names: HashSet<String> = workspace.vars.iter().cloned().collect();
+    if let Some(env) = env.and_then(|key| workspace.environments.iter().find(|e| e.key == key)) {
+        names.extend(env.vars.iter().cloned());
+        names.extend(env.secrets.iter().cloned());
+    }
+    names
+}
+
+/// Finds the `{{variables}}` in `template` and whether each resolves.
+/// `defined` is `None` when the app can't know (no workspace): nothing is
+/// then marked missing.
+pub fn template_vars(template: &str, defined: Option<&HashSet<String>>) -> TemplateView {
+    let segments = match interpolate::parse(template) {
+        Ok(segments) => segments,
+        Err(e) => return TemplateView::Invalid(e.to_string()),
+    };
+    let vars = segments
+        .into_iter()
+        .filter_map(|segment| match segment {
+            Segment::Literal { .. } => None,
+            Segment::Variable { name, range } => {
+                let status = match defined {
+                    Some(names) if !names.contains(&name) => VarStatus::Missing,
+                    _ => VarStatus::Defined,
+                };
+                Some(TemplateVar {
+                    range,
+                    name,
+                    status,
+                })
+            }
+            Segment::Dynamic { name, range } => {
+                let status = if name.starts_with("env.") {
+                    VarStatus::Dynamic
+                } else {
+                    VarStatus::Unsupported
+                };
+                Some(TemplateVar {
+                    range,
+                    name: format!("${name}"),
+                    status,
+                })
+            }
+        })
+        .collect();
+    TemplateView::Vars(vars)
+}
+
+/// The warning line under the URL, if any: missing and unsupported
+/// variables by name, or why the template doesn't parse.
+pub fn template_hint(view: &TemplateView, env: Option<&str>) -> Option<String> {
+    let vars = match view {
+        TemplateView::Invalid(message) => return Some(format!("Invalid template: {message}")),
+        TemplateView::Vars(vars) => vars,
+    };
+    let mut missing: Vec<&str> = Vec::new();
+    let mut unsupported: Vec<&str> = Vec::new();
+    for var in vars {
+        let list = match var.status {
+            VarStatus::Missing => &mut missing,
+            VarStatus::Unsupported => &mut unsupported,
+            VarStatus::Defined | VarStatus::Dynamic => continue,
+        };
+        if !list.contains(&var.name.as_str()) {
+            list.push(&var.name);
+        }
+    }
+    let braces = |names: &[&str]| {
+        names
+            .iter()
+            .map(|n| format!("{{{{{n}}}}}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut parts = Vec::new();
+    if !missing.is_empty() {
+        let verb = if missing.len() == 1 { "is" } else { "are" };
+        let place = match env {
+            Some(env) => format!("in the workspace or the {env} environment"),
+            None => "in the workspace".to_owned(),
+        };
+        parts.push(format!("{} {verb} not defined {place}", braces(&missing)));
+    }
+    if !unsupported.is_empty() {
+        parts.push(format!("{} not supported yet", braces(&unsupported)));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -441,5 +571,118 @@ mod tests {
             Some("{\n  \"a\": 1\n}")
         );
         assert_eq!(pretty_json("nope"), None);
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> HashSet<String> {
+        list.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    fn statuses(view: &TemplateView) -> Vec<(&str, VarStatus)> {
+        match view {
+            TemplateView::Vars(vars) => vars.iter().map(|v| (v.name.as_str(), v.status)).collect(),
+            TemplateView::Invalid(_) => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn variables_resolve_against_the_defined_names() {
+        let defined = names(&["base_url", "token"]);
+        let url = "{{base_url}}/users/{{ user_id }}?t={{token}}";
+        let view = template_vars(url, Some(&defined));
+        assert_eq!(
+            statuses(&view),
+            [
+                ("base_url", VarStatus::Defined),
+                ("user_id", VarStatus::Missing),
+                ("token", VarStatus::Defined),
+            ]
+        );
+        let TemplateView::Vars(vars) = &view else {
+            unreachable!()
+        };
+        assert_eq!(&url[vars[1].range.clone()], "{{ user_id }}");
+        assert_eq!(
+            template_hint(&view, Some("dev")).as_deref(),
+            Some("{{user_id}} is not defined in the workspace or the dev environment")
+        );
+    }
+
+    #[test]
+    fn escapes_and_builtins() {
+        let view = template_vars(r"\{{literal}}/{{$env.HOME}}/{{$uuid}}", Some(&names(&[])));
+        assert_eq!(
+            statuses(&view),
+            [
+                ("$env.HOME", VarStatus::Dynamic),
+                ("$uuid", VarStatus::Unsupported)
+            ]
+        );
+        assert_eq!(
+            template_hint(&view, None).as_deref(),
+            Some("{{$uuid}} not supported yet")
+        );
+    }
+
+    #[test]
+    fn unknown_names_are_not_flagged_without_a_workspace() {
+        let view = template_vars("{{anything}}", None);
+        assert_eq!(statuses(&view), [("anything", VarStatus::Defined)]);
+        assert_eq!(template_hint(&view, None), None);
+    }
+
+    #[test]
+    fn invalid_templates_are_plain_text_with_a_hint() {
+        for url in ["{{base_url", "{{not valid}}/x", "{{}}"] {
+            let view = template_vars(url, Some(&names(&["base_url"])));
+            assert!(matches!(view, TemplateView::Invalid(_)), "{url}");
+            let hint = template_hint(&view, None).unwrap_or_default();
+            assert!(hint.starts_with("Invalid template: "), "{hint}");
+        }
+    }
+
+    #[test]
+    fn repeated_missing_names_are_listed_once() {
+        let view = template_vars("{{a}}{{b}}{{a}}", Some(&names(&[])));
+        assert_eq!(
+            template_hint(&view, None).as_deref(),
+            Some("{{a}}, {{b}} are not defined in the workspace")
+        );
+    }
+
+    #[test]
+    fn defined_names_merge_workspace_and_environment() {
+        use dispatcher_core::actions::EnvironmentSummary;
+        let env = |key: &str, vars: &[&str], secrets: &[&str]| EnvironmentSummary {
+            key: key.into(),
+            name: key.into(),
+            vars: vars.iter().map(|v| (*v).to_owned()).collect(),
+            secrets: secrets.iter().map(|v| (*v).to_owned()).collect(),
+        };
+        let workspace = WorkspaceSummary {
+            id: "id".into(),
+            name: "API".into(),
+            root: "/tmp/api".into(),
+            default_environment: Some("dev".into()),
+            environments: vec![
+                env("dev", &["base_url"], &["token"]),
+                env("prod", &["host"], &[]),
+            ],
+            vars: vec!["user_agent".into()],
+            diagnostics: Vec::new(),
+        };
+        assert_eq!(
+            defined_names(&workspace, Some("dev")),
+            names(&["user_agent", "base_url", "token"])
+        );
+        assert_eq!(defined_names(&workspace, None), names(&["user_agent"]));
+        assert_eq!(
+            defined_names(&workspace, Some("gone")),
+            names(&["user_agent"])
+        );
     }
 }

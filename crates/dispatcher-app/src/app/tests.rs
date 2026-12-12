@@ -383,6 +383,30 @@ fn custom_methods_load_validate_and_save(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn url_variables_are_highlighted_and_unknown_ones_flagged(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.select("users/list-users");
+    let url = h.editor(|e, _| e.url_input());
+    let ranges = |h: &mut Harness| url.read_with(h.cx, |_, cx| ui::highlighted_ranges(&url, cx));
+    // `{{base_url}}` is defined by the dev environment.
+    assert_eq!(ranges(&mut h), vec![(0..12)]);
+    assert_eq!(h.editor(|e, _| e.url_hint().map(str::to_owned)), None);
+
+    h.type_in_url("/{{user_idd}}");
+    assert_eq!(ranges(&mut h), [0..12, 19..31]);
+    assert_eq!(
+        h.editor(|e, _| e.url_hint().map(str::to_owned)).as_deref(),
+        Some("{{user_idd}} is not defined in the workspace or the dev environment")
+    );
+
+    // An unterminated `{{` is plain text with a hint, never a panic.
+    h.type_in_url("/{{oops");
+    assert!(ranges(&mut h).is_empty());
+    let hint = h.editor(|e, _| e.url_hint().map(str::to_owned));
+    assert!(hint.is_some_and(|h| h.starts_with("Invalid template")));
+}
+
+#[gpui::test]
 fn toggle_sidebar_flips_visibility(cx: &mut TestAppContext) {
     let h = open(cx);
     h.app.update_in(h.cx, |app, window, cx| {

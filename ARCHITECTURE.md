@@ -617,7 +617,7 @@ an empty `MemorySecretStore` is used (headless, tests).
 
 | id                | effect   | input                                         | output                      |
 |-------------------|----------|-----------------------------------------------|-----------------------------|
-| `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name}], diagnostics }, tree }` |
+| `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name, vars?, secrets?}], vars?, diagnostics }, tree }` (variable and secret names only, never values) |
 | `workspace.list`  | read     | `{}`                                          | `{ workspaces: [{ id, name, root, request_count }] }` |
 | `workspace.create` | write  | `{ path, name?, vars?, environments?: {key: Environment}, default_environment? }` | same as `workspace.open` |
 | `request.get`     | read     | `{ workspace?, id }`                          | `{ request, revision }`     |
@@ -1332,6 +1332,17 @@ pub trait Transport: Send + Sync {
       invalid method shows a hint and is not saved), Escape or leaving
       the field cancels. Sidebar badges show custom methods in a neutral
       tone, cut to five characters (`PROP…`).
+    - The URL input colors its `{{variables}}` (`interpolate::parse`
+      ranges, drawn as input text decorations): names the workspace
+      `[vars]`, `local.toml` or the selected environment's `vars` and
+      declared `secrets` define are tinted; others (and unsupported
+      `{{$name}}`s) get the warning color, a wavy underline and a hint line
+      under the URL. An invalid template stays plain text with an
+      "Invalid template" hint. The names come from `workspace.open`
+      (`vars`, `environments[].vars`/`secrets`, names only) and are pushed
+      to the editor when the workspace, the environment select or the
+      workspace files change (`WorkspaceChanged` refreshes the tree and
+      the names).
     - Edits are debounced (400 ms) into `request.update`: a `RequestPatch`
       diffed against the last saved request (lists replaced whole) with
       `expected_revision`. The returned revision is kept.

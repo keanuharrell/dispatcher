@@ -192,6 +192,12 @@ fn register_installs_services_and_actions() {
 #[test]
 fn open_twice_and_list() {
     let (_dir, root) = scratch();
+    fs::create_dir_all(root.join(".dispatcher")).unwrap();
+    fs::write(
+        root.join(".dispatcher/local.toml"),
+        "[vars]\nuser_agent = \"mine\"\nmy_id = \"42\"\n",
+    )
+    .unwrap();
     let registry = registry();
     let mut rx = registry.events().subscribe();
 
@@ -203,8 +209,13 @@ fn open_twice_and_list() {
     assert_eq!(ws["default_environment"], "dev");
     assert_eq!(
         ws["environments"],
-        json!([{"key": "dev", "name": "Development"}, {"key": "prod", "name": "Production"}])
+        json!([
+            {"key": "dev", "name": "Development", "vars": ["base_url"], "secrets": ["password", "token"]},
+            {"key": "prod", "name": "Production", "vars": ["base_url"]},
+        ])
     );
+    // Names only: values stay in the files (and secrets in the keychain).
+    assert_eq!(ws["vars"], json!(["my_id", "user_agent"]));
     assert_eq!(ws["diagnostics"], json!([]));
     let tree = out["tree"].as_array().unwrap();
     assert!(
@@ -286,7 +297,10 @@ fn create_workspace() {
     assert_eq!(ws["default_environment"], "local");
     assert_eq!(
         ws["environments"],
-        json!([{"key": "local", "name": "local"}, {"key": "prod", "name": "Production"}])
+        json!([
+            {"key": "local", "name": "local", "vars": ["base_url"]},
+            {"key": "prod", "name": "Production", "vars": ["base_url"]},
+        ])
     );
     assert_eq!(out["tree"], json!([]));
     let id = ws["id"].as_str().unwrap();

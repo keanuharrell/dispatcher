@@ -9666,6 +9666,20 @@
                   "name": {
                     "description": "Display name; the key when the file sets none.",
                     "type": "string"
+                  },
+                  "secrets": {
+                    "description": "Names of the secrets the environment declares, sorted. Their values\nlive in the OS keychain and are never returned.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "vars": {
+                    "description": "Names of the environment's `[vars]`, sorted. Values are not\nincluded; read them from the file.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   }
                 },
                 "required": [
@@ -9687,6 +9701,13 @@
             "root": {
               "description": "Canonical absolute path of the workspace root.",
               "type": "string"
+            },
+            "vars": {
+              "description": "Names of the workspace-wide variables (dispatcher.toml `[vars]` and\n.dispatcher/local.toml `[vars]`), sorted. Values are not included. With an environment's `vars` and `secrets` these are the\nnames `{{variables}}` can use (besides invocation vars).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [
@@ -10037,6 +10058,20 @@
                   "name": {
                     "description": "Display name; the key when the file sets none.",
                     "type": "string"
+                  },
+                  "secrets": {
+                    "description": "Names of the secrets the environment declares, sorted. Their values\nlive in the OS keychain and are never returned.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "vars": {
+                    "description": "Names of the environment's `[vars]`, sorted. Values are not\nincluded; read them from the file.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
                   }
                 },
                 "required": [
@@ -10058,6 +10093,13 @@
             "root": {
               "description": "Canonical absolute path of the workspace root.",
               "type": "string"
+            },
+            "vars": {
+              "description": "Names of the workspace-wide variables (dispatcher.toml `[vars]` and\n.dispatcher/local.toml `[vars]`), sorted. Values are not included. With an environment's `vars` and `secrets` these are the\nnames `{{variables}}` can use (besides invocation vars).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "required": [

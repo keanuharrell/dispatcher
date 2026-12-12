@@ -24,7 +24,7 @@ use futures::{StreamExt as _, future::Either};
 use gpui::{
     App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, QuitMode, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TaskExt as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TaskExt as _,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder as _, px,
     size,
 };
@@ -47,7 +47,7 @@ use crate::{
     sidebar::{Sidebar, SidebarEvent},
     ui::{
         self, ActiveTheme as _, Button, ButtonVariants as _, IconName, NoticeKind, Select,
-        SelectState, Selectable as _, Sizable as _,
+        SelectEvent, SelectState, Selectable as _, Sizable as _,
     },
 };
 
@@ -241,6 +241,8 @@ pub struct DispatcherApp {
     pub(crate) agent_panel: Entity<AgentPanel>,
     pub(crate) approvals: Entity<ApprovalStack>,
     env: Entity<SelectState<Vec<SharedString>>>,
+    /// Tells the editor which variables the newly picked environment defines.
+    _env_changed: Option<Subscription>,
     sidebar_visible: bool,
     agent_visible: bool,
     /// The session the agent panel shows, remembered with its visibility.
@@ -355,6 +357,7 @@ impl DispatcherApp {
             agent_panel,
             approvals,
             env,
+            _env_changed: None,
             sidebar_visible: true,
             agent_visible: false,
             agent_session: None,
@@ -524,6 +527,12 @@ impl DispatcherApp {
                         .update(cx, |e, cx| e.external_change(window, cx));
                 }
             }
+            // An environment, the manifest or folder metadata changed.
+            Event::WorkspaceChanged { workspace_id, .. }
+                if Some(workspace_id.as_str()) == open_ws =>
+            {
+                self.refresh_tree(window, cx);
+            }
             Event::ResponseReceived {
                 workspace_id,
                 request_id,
@@ -664,6 +673,14 @@ impl DispatcherApp {
             .and_then(|d| summary.environments.iter().position(|e| &e.key == d))
             .or(if envs.is_empty() { None } else { Some(0) });
         self.env = ui::string_select(envs, selected, window, cx);
+        self._env_changed = Some(cx.subscribe_in(
+            &self.env,
+            window,
+            // `Confirm` is the select's only event.
+            |this, _, SelectEvent::Confirm(_): &SelectEvent<Vec<SharedString>>, _, cx| {
+                this.push_variables(cx);
+            },
+        ));
         self.sidebar.update(cx, |s, cx| {
             s.set_tree(&summary.id, &summary.name, &out.tree, cx)
         });
@@ -671,6 +688,7 @@ impl DispatcherApp {
         self.agent_panel
             .update(cx, |p, _| p.set_workspace(Some(workspace_id)));
         self.workspace = Some(summary);
+        self.push_variables(cx);
         if !same {
             self.request_editor.update(cx, |e, cx| e.clear(window, cx));
             self.response_viewer.update(cx, |v, cx| v.clear(cx));
@@ -689,6 +707,18 @@ impl DispatcherApp {
             }
         }
         cx.notify();
+    }
+
+    /// Tells the editor which `{{variables}}` the workspace and the selected
+    /// environment define, so the URL can flag the others.
+    fn push_variables(&mut self, cx: &mut Context<Self>) {
+        let env = self.selected_env(cx);
+        let defined = self
+            .workspace
+            .as_ref()
+            .map(|w| present::defined_names(w, env.as_deref()));
+        self.request_editor
+            .update(cx, |e, cx| e.set_variables(defined, env, cx));
     }
 
     /// Re-reads the tree (`workspace.open` on an open workspace is cheap).
@@ -713,6 +743,11 @@ impl DispatcherApp {
                     let ws = &out.workspace;
                     this.sidebar
                         .update(cx, |s, cx| s.set_tree(&ws.id, &ws.name, &out.tree, cx));
+                    // Environment and variable edits arrive this way too.
+                    if this.workspace.as_ref().is_some_and(|w| w.id == ws.id) {
+                        this.workspace = Some(out.workspace);
+                        this.push_variables(cx);
+                    }
                 }
                 if std::mem::take(&mut this.refresh_again) {
                     this.refresh_tree(window, cx);
