@@ -532,6 +532,8 @@ async fn save(
                         headers: request.headers.clone(),
                         body: request.body.clone(),
                         settings: request.settings.clone(),
+                        expect: request.expect.clone(),
+                        capture: request.capture.clone(),
                     },
                     credentials: CredentialMode::Variable,
                     env: env_exists.then(|| env_key.clone()),
