@@ -256,16 +256,21 @@ fn cancelling_a_call_cancels_it_on_the_server() {
     let f = host(&stdio_entry("test"));
     wait_status(&f.host, "test", "ready");
     let marker = f.dir.path().join("cancelled");
+    let started_marker = f.dir.path().join("started");
     let cancel = CancellationToken::new();
     let call = f.host.invoke(
         Invocation::new(
             "mcp.test.slow",
-            json!({"ms": 30_000, "marker": marker}),
+            json!({"ms": 30_000, "marker": marker, "started": started_marker}),
             cli(),
         )
         .with_cancel(cancel.clone()),
     );
-    std::thread::sleep(Duration::from_millis(300));
+    // Cancel only once the server runs the call. Cancelling earlier is
+    // correct but never reaches the server: the call is dropped before its
+    // `tools/call` is sent, so there is nothing to cancel there. (A fixed
+    // sleep raced that on a loaded runner, #75.)
+    wait_until("the server to start the call", || started_marker.exists());
     let started = Instant::now();
     cancel.cancel();
     let err = block_on(call).unwrap_err();
