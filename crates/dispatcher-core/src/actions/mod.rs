@@ -14,6 +14,7 @@
 mod approval;
 mod convert;
 mod patch;
+mod policy;
 mod request;
 mod response;
 mod secret;
@@ -36,6 +37,10 @@ pub use convert::{
     ToCurlInput, ToCurlOutput,
 };
 pub use patch::{KeyValueOp, RequestPatch, SettingsPatch};
+pub use policy::{
+    AddRule, AddRuleInput, ListRules, ListRulesInput, ListRulesOutput, RemoveRule, RemoveRuleInput,
+    RuleChangeOutput, RuleView, TestPolicy, TestPolicyInput, TestPolicyOutput,
+};
 pub use request::{
     CreateRequest, CreateRequestInput, CreateRequestOutput, DeleteRequest, DeleteRequestInput,
     DeleteRequestOutput, GetRequest, GetRequestInput, RequestOutput, UpdateRequest,
@@ -61,6 +66,7 @@ use crate::action::{ActionContext, ActionError, RegistryBuilder, RegistryError};
 use crate::error::WorkspaceError;
 use crate::events::Event;
 use crate::id::RequestId;
+use crate::policy::PolicyService;
 use crate::secrets::{MemorySecretStore, SecretStore};
 use crate::state::{ResponseStore, WorkspaceHandle, WorkspaceRef, Workspaces, WorkspacesError};
 use crate::transport::Transports;
@@ -92,6 +98,15 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
     if builder.get_service::<Arc<dyn SecretStore>>().is_none() {
         builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(MemorySecretStore::new()));
     }
+    if builder.get_service::<PolicyService>().is_none() {
+        builder.insert_service(PolicyService::new());
+    }
+    if let (Some(policy), Some(workspaces)) = (
+        builder.get_service::<PolicyService>(),
+        builder.get_service::<Workspaces>(),
+    ) {
+        policy.bind_workspaces(workspaces);
+    }
     builder
         .register(OpenWorkspace)?
         .register(CreateWorkspace)?
@@ -109,6 +124,10 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(RevokeGrant)?
         .register(SetSecret)?
         .register(DeleteSecret)?
+        .register(ListRules)?
+        .register(AddRule)?
+        .register(RemoveRule)?
+        .register(TestPolicy)?
         .register(ImportCurl)?
         .register(FromCurl)?
         .register(ToCurl)?

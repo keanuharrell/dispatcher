@@ -38,10 +38,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::policy::RuleDecision;
 pub use approval::{
-    APPROVAL_HINT, ApprovalBroker, ApprovalDecision, ApprovalOutcome, BrokerMode,
-    DEFAULT_APPROVAL_TIMEOUT, GrantScope, NO_RESPONDER_MESSAGE, PendingApproval, SessionGrant,
-    ThreadTimer, Timer,
+    APPROVAL_HINT, ApprovalBroker, ApprovalContext, ApprovalDecision, ApprovalOutcome, BrokerMode,
+    DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, GrantScope, NO_RESPONDER_MESSAGE,
+    PendingApproval, ResponderProbe, SessionGrant, ThreadTimer, Timer,
 };
 pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};
@@ -50,8 +51,8 @@ pub use id::{ActionId, InvalidActionId};
 pub(crate) use jobs::time_ordered_id;
 pub use jobs::{Job, JobId, JobManager, JobState, JobStatus, LogLevel, ProgressUpdate, Spawner};
 pub use policy::{
-    AllowAll, ApprovalPolicy, Decision, DefaultPolicy, InteractivePolicy, PolicyFileError,
-    PolicyRule, RuleDecision, glob_matches,
+    AllowAll, ApprovalPolicy, AskRequest, Decision, DefaultPolicy, InteractivePolicy,
+    PolicyFileError, PolicyRule, glob_matches,
 };
 pub use redact::{
     REDACTED, SENSITIVE_ACTION_PREFIXES, is_sensitive_key, redact, redact_action_input,

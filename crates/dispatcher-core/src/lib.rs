@@ -9,6 +9,7 @@ pub mod events;
 pub mod id;
 pub mod interpolate;
 pub mod model;
+pub mod policy;
 pub mod secrets;
 pub mod session;
 pub mod state;

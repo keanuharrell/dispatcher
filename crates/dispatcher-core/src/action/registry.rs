@@ -18,7 +18,7 @@ use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
 use super::jobs::{JobId, JobManager, Spawner};
-use super::policy::{ApprovalPolicy, Decision, DefaultPolicy};
+use super::policy::{ApprovalPolicy, AskRequest, Decision, DefaultPolicy};
 use super::{Action, ActionSpec, ErasedHandler, TypedHandler, now_ms};
 use crate::events::{Event, EventBus};
 
@@ -135,6 +135,13 @@ impl RegistryBuilder {
         self
     }
 
+    /// [`insert_service`](Self::insert_service) for a value that is already
+    /// shared (the host keeps a handle to it).
+    pub fn insert_service_arc<T: Any + Send + Sync>(&mut self, value: Arc<T>) -> &mut Self {
+        self.services.insert_arc(value);
+        self
+    }
+
     /// The service of type `T` inserted so far, if any. Module registration
     /// functions use it to share a service another module or the host
     /// already installed, e.g. to add a transport to
@@ -143,9 +150,20 @@ impl RegistryBuilder {
         self.services.get::<T>()
     }
 
-    /// Replaces the approval policy (default: [`DefaultPolicy`]).
+    /// Replaces the approval policy (default: [`DefaultPolicy`]). A policy
+    /// with rules ([`ApprovalPolicy::policy_service`]) also installs them as
+    /// the [`PolicyService`](crate::policy::PolicyService) service, unless
+    /// one is installed already, so the `policy.*` actions see them.
     #[must_use]
     pub fn policy(mut self, policy: impl ApprovalPolicy + 'static) -> Self {
+        if let Some(service) = policy.policy_service()
+            && self
+                .services
+                .get::<crate::policy::PolicyService>()
+                .is_none()
+        {
+            self.services.insert_arc(service);
+        }
         self.policy = Arc::new(policy);
         self
     }
@@ -569,28 +587,37 @@ impl Registry {
         }
 
         // 3. Approval policy.
-        let (prompt, scope) = match self.policy.check(&inv.caller, &entry.spec, &inv.input) {
-            Decision::Allow => (None, GrantScope::Action),
+        let ask = match self.policy.check(&inv.caller, &entry.spec, &inv.input) {
+            Decision::Allow => None,
             Decision::Deny(reason) => return Err(ActionError::denied(reason)),
-            Decision::Ask(prompt) => (Some(prompt), GrantScope::Action),
-            Decision::AskScoped { prompt, scope } => (Some(prompt), GrantScope::from_scope(scope)),
+            Decision::Ask(prompt) => Some(AskRequest {
+                prompt,
+                scope: GrantScope::Action,
+                context: None,
+            }),
+            Decision::AskScoped { prompt, scope } => Some(AskRequest {
+                prompt,
+                scope: GrantScope::from_scope(scope),
+                context: None,
+            }),
+            Decision::AskWith(ask) => Some(*ask),
         };
-        if let Some(prompt) = prompt {
+        if let Some(ask) = ask {
             match self.services.get::<ApprovalBroker>() {
                 Some(broker) => {
                     broker
-                        .request_scoped(
+                        .request_with(
                             &self.events,
                             &inv.caller,
                             &entry.spec,
                             &inv.input,
-                            prompt,
-                            scope,
+                            ask,
                             &inv.cancel,
                         )
                         .await?;
                 }
                 None => {
+                    let prompt = ask.prompt;
                     return Err(ActionError::approval_required(prompt.clone())
                         .with_details(json!({ "prompt": prompt })));
                 }

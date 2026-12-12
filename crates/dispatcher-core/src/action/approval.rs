@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::pin::pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use futures::future::{BoxFuture, Either, select};
@@ -22,12 +22,37 @@ use tokio::sync::oneshot;
 
 use super::context::{Caller, CancellationToken};
 use super::error::ActionError;
+use super::policy::AskRequest;
 use super::redact::redact_action_input;
 use super::{ActionSpec, now_ms, time_ordered_id};
 use crate::events::{Event, EventBus};
+use crate::policy::{RequestTarget, suggest_rule};
 
 /// How long a pending approval waits before it is denied as expired.
 pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// How long a pending approval waits when the [`ResponderProbe`] says
+/// nobody can answer (no app window, no `dispatch approvals watch`).
+pub const DEFAULT_NO_RESPONDER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Whether anyone can answer approvals right now (the daemon counts app
+/// windows and `dispatch approvals watch` consoles subscribed to approval
+/// events).
+pub type ResponderProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Why an approval asks, beyond its one-line prompt: the deciding rule and
+/// the resolved request. Carried by [`PendingApproval`] and
+/// [`Event::ApprovalRequested`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalContext {
+    /// The rule that asked, `<source>:<id>` (e.g. `builtin:ask`).
+    pub rule: String,
+    /// Why, in words.
+    pub reason: String,
+    /// What would be sent, for `request.send`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<RequestTarget>,
+}
 
 /// The denial message of [`BrokerMode::NoResponder`].
 pub const NO_RESPONDER_MESSAGE: &str = "this action needs your approval, but nobody can answer \
@@ -184,6 +209,9 @@ pub struct PendingApproval {
     /// action, e.g. a host; `None`: every call of the action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_scope: Option<String>,
+    /// The deciding rule and the resolved request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<Box<ApprovalContext>>,
 }
 
 /// A remembered `allow_session` answer.
@@ -227,7 +255,9 @@ struct State {
 struct Inner {
     mode: BrokerMode,
     timeout: Duration,
+    no_responder_timeout: Duration,
     timer: Arc<dyn Timer>,
+    responders: OnceLock<ResponderProbe>,
     state: Mutex<State>,
 }
 
@@ -267,7 +297,9 @@ impl ApprovalBroker {
             inner: Arc::new(Inner {
                 mode,
                 timeout: DEFAULT_APPROVAL_TIMEOUT,
+                no_responder_timeout: DEFAULT_NO_RESPONDER_TIMEOUT,
                 timer: Arc::new(ThreadTimer),
+                responders: OnceLock::new(),
                 state: Mutex::new(State::default()),
             }),
         }
@@ -297,11 +329,44 @@ impl ApprovalBroker {
         self.rebuild(|inner| inner.timer = timer)
     }
 
+    /// Sets how long a pending approval waits while the
+    /// [`ResponderProbe`] says nobody can answer. Call before sharing the
+    /// broker.
+    #[must_use]
+    pub fn with_no_responder_timeout(self, timeout: Duration) -> Self {
+        self.rebuild(|inner| inner.no_responder_timeout = timeout)
+    }
+
+    /// Tells the broker how to check that someone can answer. Without a
+    /// probe it assumes someone can (an in-process UI). With one, an
+    /// approval raised while nobody can answer is denied after the
+    /// no-responder timeout (5 seconds by default) with a message saying how
+    /// to answer, unless a responder connects in the meantime. Set once;
+    /// later calls are ignored.
+    pub fn set_responder_probe(&self, probe: ResponderProbe) {
+        let _ = self.inner.responders.set(probe);
+    }
+
+    /// Whether someone can answer approvals now (`true` without a probe).
+    pub fn has_responder(&self) -> bool {
+        self.inner.responders.get().is_none_or(|probe| probe())
+    }
+
+    pub fn no_responder_timeout(&self) -> Duration {
+        self.inner.no_responder_timeout
+    }
+
     fn rebuild(self, change: impl FnOnce(&mut Inner)) -> Self {
+        let responders = OnceLock::new();
+        if let Some(probe) = self.inner.responders.get() {
+            let _ = responders.set(Arc::clone(probe));
+        }
         let mut inner = Inner {
             mode: self.inner.mode,
             timeout: self.inner.timeout,
+            no_responder_timeout: self.inner.no_responder_timeout,
             timer: Arc::clone(&self.inner.timer),
+            responders,
             state: Mutex::new(State::default()),
         };
         change(&mut inner);
@@ -412,6 +477,31 @@ impl ApprovalBroker {
         scope: GrantScope,
         cancel: &CancellationToken,
     ) -> Result<(), ActionError> {
+        let ask = AskRequest {
+            prompt,
+            scope,
+            context: None,
+        };
+        self.request_with(events, caller, spec, input, ask, cancel)
+            .await
+    }
+
+    /// [`request`](Self::request) with a full [`AskRequest`]: the prompt,
+    /// what `allow_session` remembers and the context shown with it.
+    pub async fn request_with(
+        &self,
+        events: &EventBus,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        ask: AskRequest,
+        cancel: &CancellationToken,
+    ) -> Result<(), ActionError> {
+        let AskRequest {
+            prompt,
+            scope,
+            context,
+        } = ask;
         let action = spec.id.as_str();
         if self.is_granted_scoped(caller, action, &scope) {
             return Ok(());
@@ -424,8 +514,15 @@ impl ApprovalBroker {
             return Err(cancelled(action));
         }
 
+        // Nobody to answer: a short wait (someone may be opening the app),
+        // then a denial that says what to do.
+        let first_wait = if self.has_responder() {
+            self.inner.timeout
+        } else {
+            self.inner.no_responder_timeout.min(self.inner.timeout)
+        };
         let created_ms = now_ms();
-        let timeout_ms = u64::try_from(self.inner.timeout.as_millis()).unwrap_or(u64::MAX);
+        let wait_ms = u64::try_from(first_wait.as_millis()).unwrap_or(u64::MAX);
         let info = PendingApproval {
             approval_id: time_ordered_id(),
             caller: caller.clone(),
@@ -433,9 +530,10 @@ impl ApprovalBroker {
             summary: prompt,
             input: redact_action_input(action, input),
             created_ms,
-            expires_ms: created_ms.saturating_add(timeout_ms),
+            expires_ms: created_ms.saturating_add(wait_ms),
             grantable: scope != GrantScope::Never,
             grant_scope: scope.key(),
+            context: context.map(Box::new),
         };
         let id = info.approval_id.clone();
         let (tx, rx) = oneshot::channel();
@@ -453,36 +551,58 @@ impl ApprovalBroker {
             id: &id,
         };
         events.emit(Event::ApprovalRequested {
-            approval_id: info.approval_id,
-            caller: info.caller,
-            action: info.action,
-            summary: info.summary,
-            input: info.input,
+            approval_id: info.approval_id.clone(),
+            caller: info.caller.clone(),
+            action: info.action.clone(),
+            summary: info.summary.clone(),
+            input: info.input.clone(),
             created_ms: info.created_ms,
             expires_ms: info.expires_ms,
             grantable: info.grantable,
-            grant_scope: info.grant_scope,
+            grant_scope: info.grant_scope.clone(),
+            context: info.context.clone(),
         });
 
-        let sleep = self.inner.timer.sleep(self.inner.timeout);
-        let cancelled_fut = pin!(cancel.cancelled());
-        let stop = select(cancelled_fut, sleep);
-        let (answer, ended) = match select(rx, stop).await {
-            Either::Left((answer, _)) => (answer.ok(), None),
-            Either::Right((Either::Left(((), _)), rx)) => {
-                self.finish_unanswered(&id, rx, ApprovalOutcome::Cancelled)
-                    .await
-            }
-            Either::Right((Either::Right(((), _)), rx)) => {
-                self.finish_unanswered(&id, rx, ApprovalOutcome::Expired)
-                    .await
+        let mut rx = rx;
+        let mut waited = Duration::ZERO;
+        let mut wait = first_wait;
+        let (answer, ended) = loop {
+            let sleep = self.inner.timer.sleep(wait);
+            let cancelled_fut = pin!(cancel.cancelled());
+            let stop = select(cancelled_fut, sleep);
+            match select(rx, stop).await {
+                Either::Left((answer, _)) => break (answer.ok(), None),
+                Either::Right((Either::Left(((), _)), rest)) => {
+                    break self
+                        .finish_unanswered(&id, rest, ApprovalOutcome::Cancelled)
+                        .await;
+                }
+                Either::Right((Either::Right(((), _)), rest)) => {
+                    waited += wait;
+                    // A responder showed up while we waited: give it the
+                    // rest of the normal timeout.
+                    if waited < self.inner.timeout && self.has_responder() {
+                        wait = self.inner.timeout - waited;
+                        rx = rest;
+                        continue;
+                    }
+                    break self
+                        .finish_unanswered(&id, rest, ApprovalOutcome::Expired)
+                        .await;
+                }
             }
         };
         if let Some(outcome) = ended {
+            let no_responder = outcome == ApprovalOutcome::Expired && !self.has_responder();
             let reason = match outcome {
+                ApprovalOutcome::Expired if no_responder => format!(
+                    "nobody answered the approval to run {action} within {}: no Dispatcher window \
+                     or `dispatch approvals watch` is connected",
+                    human_duration(waited)
+                ),
                 ApprovalOutcome::Expired => format!(
                     "the approval to run {action} expired after {} without an answer",
-                    human_duration(self.inner.timeout)
+                    human_duration(waited)
                 ),
                 _ => format!("{action} was cancelled while waiting for approval"),
             };
@@ -496,6 +616,24 @@ impl ApprovalBroker {
             });
             return Err(match outcome {
                 ApprovalOutcome::Cancelled => ActionError::cancelled(reason),
+                _ if no_responder => {
+                    let suggestion = suggest_rule(
+                        caller,
+                        action,
+                        info.context.as_ref().and_then(|c| c.request.as_ref()),
+                    );
+                    ActionError::denied(format!(
+                        "{}\n{reason}. Open the Dispatcher app or run `dispatch approvals watch` \
+                         in a terminal, then retry; or allow it with a rule: `{suggestion}`",
+                        info.summary
+                    ))
+                    .with_details(json!({
+                        "approval_id": id,
+                        "no_responder": true,
+                        "prompt": info.summary,
+                        "suggested_rule": suggestion,
+                    }))
+                }
                 _ => ActionError::denied(format!("{reason}; {APPROVAL_HINT}"))
                     .with_details(json!({ "approval_id": id })),
             });
