@@ -67,8 +67,8 @@ pub fn redact_action_input(action: &str, input: &Value) -> Value {
 
 /// Inputs that carry credentials inside free text the key rules can't see:
 /// a cURL `command` is shown with its credentials replaced by
-/// `{{variables}}` (or masked whole if it doesn't parse), a HAR `content`
-/// is masked whole.
+/// `{{variables}}` (or masked whole if it doesn't parse), a HAR or `.http`
+/// `content` is masked whole.
 fn redact_free_text(action: &str, map: &mut Map<String, Value>) {
     match action {
         "import.curl" | "request.from_curl" => {
@@ -76,7 +76,7 @@ fn redact_free_text(action: &str, map: &mut Map<String, Value>) {
                 *command = redact_curl(command);
             }
         }
-        "import.har" => {
+        "import.har" | "import.http" => {
             if let Some(Value::String(content)) = map.get_mut("content") {
                 *content = REDACTED.to_owned();
             }
@@ -206,10 +206,12 @@ mod tests {
             REDACTED
         );
         let har = json!({ "content": "{\"log\":{}}", "folder": "f" });
-        assert_eq!(
-            redact_action_input("import.har", &har),
-            json!({ "content": REDACTED, "folder": "f" })
-        );
+        for action in ["import.har", "import.http"] {
+            assert_eq!(
+                redact_action_input(action, &har),
+                json!({ "content": REDACTED, "folder": "f" })
+            );
+        }
     }
 
     #[test]

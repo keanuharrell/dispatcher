@@ -1,0 +1,57 @@
+# Requests in the JetBrains HTTP Client style.
+@host = https://api.example.com
+@api_token = not-a-real-token
+
+### List projects
+GET {{host}}/v1/projects?page=1&per_page=20 HTTP/1.1
+Accept: application/json
+# X-Debug: 1
+
+### Create project
+# @no-redirect
+# @timeout 5
+POST {{host}}/v1/projects
+Content-Type: application/json
+Authorization: Bearer {{api_token}}
+
+{
+  "name": "Ada's project",
+  "public": false
+}
+
+> {%
+    client.test("created", function () {
+        client.assert(response.status === 201);
+    });
+    client.global.set("project_id", response.body.id);
+%}
+
+###
+# @name Search
+GET {{host}}/v1/search
+    ?q=dispatcher
+    &sort=-stars
+
+### Upload a fixture
+< {%
+    request.variables.set("ts", Date.now().toString());
+%}
+PUT {{host}}/v1/files/{{ts}}
+Content-Type: application/octet-stream
+
+< ./fixtures/payload.bin
+
+### Ping with an implicit GET
+{{host}}/health
+
+>> ./responses/health.json
+
+### Live updates
+WEBSOCKET wss://api.example.com/v1/stream
+
+### Random id
+POST {{host}}/v1/echo
+Content-Type: text/plain
+
+id={{$uuid}}
+<> 2026-01-01T000000.200.json

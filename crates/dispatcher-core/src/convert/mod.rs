@@ -1,5 +1,5 @@
-//! Converting requests to and from other formats: cURL commands and HAR
-//! files (ARCHITECTURE.md §5, "Import and export").
+//! Converting requests to and from other formats: cURL commands, HAR files
+//! and `.http` files (ARCHITECTURE.md §4, "Import and export actions").
 //!
 //! Everything here is pure: text in, [`Request`]s out (or the reverse), plus
 //! warnings for whatever could not be carried over. The actions in
@@ -7,6 +7,8 @@
 //!
 //! - [`curl::from_curl`] parses a cURL command line; [`to_curl`] renders one.
 //! - [`har::from_har`] turns a HAR log's entries into requests.
+//! - [`http_file::from_http`] reads an `.http` file (JetBrains HTTP Client,
+//!   VS Code REST Client); [`to_http`] writes one.
 //! - [`credentials::CredentialScrubber`] takes credentials (`Authorization`,
 //!   `Cookie`, API-key headers and parameters) out of imported requests, so
 //!   they don't land in workspace files and git.
@@ -14,12 +16,16 @@
 pub mod credentials;
 pub mod curl;
 pub mod har;
+pub mod http_file;
 pub mod shell;
 mod to_curl;
 
 pub use credentials::{CredentialMode, CredentialReport, CredentialScrubber, ExtractedSecret};
 pub use curl::{CurlError, CurlImport, from_curl};
 pub use har::{HarError, HarFilter, HarImport, ImportedEntry, from_har};
+pub use http_file::{
+    FileVariable, HttpDiagnostic, HttpDiagnosticKind, HttpImport, HttpRequest, from_http, to_http,
+};
 pub use to_curl::{prepared_to_curl, to_curl};
 
 use percent_encoding::percent_decode_str;

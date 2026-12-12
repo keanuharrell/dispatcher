@@ -1,5 +1,5 @@
 //! The core actions: workspaces, requests and responses (ARCHITECTURE.md §4,
-//! "M1 actions"), approvals, secrets, and cURL/HAR import and export.
+//! "M1 actions"), approvals, secrets, and cURL/HAR/.http import and export.
 //!
 //! [`register`] installs the services they use ([`Workspaces`],
 //! [`ResponseStore`], [`Transports`], `Arc<dyn SecretStore>`) and registers
@@ -30,9 +30,10 @@ pub use approval::{
     RevokeGrantInput, RevokeGrantOutput,
 };
 pub use convert::{
-    FromCurl, FromCurlInput, FromCurlOutput, HarImported, ImportCurl, ImportCurlInput,
-    ImportCurlOutput, ImportHar, ImportHarInput, ImportHarOutput, ToCurl, ToCurlInput,
-    ToCurlOutput,
+    ExportHttp, ExportHttpInput, ExportHttpOutput, FromCurl, FromCurlInput, FromCurlOutput,
+    HarImported, HttpImported, ImportCurl, ImportCurlInput, ImportCurlOutput, ImportHar,
+    ImportHarInput, ImportHarOutput, ImportHttp, ImportHttpInput, ImportHttpOutput, ToCurl,
+    ToCurlInput, ToCurlOutput,
 };
 pub use patch::{KeyValueOp, RequestPatch, SettingsPatch};
 pub use request::{
@@ -109,7 +110,9 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(ImportCurl)?
         .register(FromCurl)?
         .register(ToCurl)?
-        .register(ImportHar)?;
+        .register(ImportHar)?
+        .register(ImportHttp)?
+        .register(ExportHttp)?;
     Ok(())
 }
 
