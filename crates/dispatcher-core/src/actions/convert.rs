@@ -14,6 +14,7 @@
 //!   interpolates with secret values masked; `reveal_secrets: true` shows
 //!   them, and is refused to agents and MCP clients.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use futures::future::{BoxFuture, FutureExt};
@@ -27,8 +28,8 @@ use super::send::{prepare_error, scope_error};
 use super::{request_changed, resolve};
 use crate::action::{Action, ActionContext, ActionError, Caller, SideEffect};
 use crate::convert::{
-    self, CredentialMode, CredentialReport, CredentialScrubber, CurlError, ExtractedSecret,
-    FileVariable, HarFilter, HttpDiagnostic,
+    self, CredentialMode, CredentialReport, CredentialScrubber, CurlError, Existing,
+    ExtractedSecret, FileVariable, HarFilter, HttpDiagnostic,
 };
 use crate::id::RequestId;
 use crate::interpolate::{Scope, prepare};
@@ -75,12 +76,13 @@ fn curl_error(err: CurlError) -> ActionError {
     }]))
 }
 
-/// Names `secret_env` already uses, so imported values never replace them;
-/// `invalid_input` if the environment doesn't exist.
+/// The workspace id, the names `env` already uses (so imported values never
+/// replace them) and, of those, its declared secrets; `invalid_input` if the
+/// environment doesn't exist.
 fn environment_names(
     handle: &WorkspaceHandle,
     env: &str,
-) -> Result<(String, Vec<String>), ActionError> {
+) -> Result<(String, Vec<String>, HashSet<String>), ActionError> {
     let ws = handle.read();
     let Some(environment) = ws.environment(env) else {
         let available: Vec<String> = ws.environments().map(|(k, _)| k.to_owned()).collect();
@@ -96,8 +98,39 @@ fn environment_names(
         .chain(environment.vars.keys())
         .cloned()
         .collect();
-    Ok((ws.manifest().id.clone(), names))
+    let secrets = environment.secrets.keys().cloned().collect();
+    Ok((ws.manifest().id.clone(), names, secrets))
 }
+
+/// A scrubber in `mode`. With a `secret_env` target (environment, then
+/// workspace id and the names it uses), new variables stay off those names,
+/// except that a secret already holding the same value is reused.
+fn scrubber_for(
+    cx: &ActionContext,
+    mode: CredentialMode,
+    target: Option<&(String, EnvironmentNames)>,
+) -> Result<CredentialScrubber, ActionError> {
+    let mut scrubber = CredentialScrubber::new(mode);
+    if let Some((env, (workspace_id, names, secrets))) = target {
+        scrubber.reserve(names.clone());
+        let store = cx.secret_store()?;
+        let (workspace_id, env, secrets) = (workspace_id.clone(), env.clone(), secrets.clone());
+        scrubber.reuse_existing(Box::new(move |name, value| {
+            if !secrets.contains(name) {
+                return Existing::Other;
+            }
+            match store.get(&SecretKey::new(&workspace_id, &env, name)) {
+                Ok(Some(stored)) if stored.expose() == value => Existing::Same,
+                Ok(None) => Existing::Unset,
+                _ => Existing::Other,
+            }
+        }));
+    }
+    Ok(scrubber)
+}
+
+/// What [`environment_names`] returns.
+type EnvironmentNames = (String, Vec<String>, HashSet<String>);
 
 /// Stores `secrets` in the secret store under `env`, then declares them in
 /// `environments/<env>.toml`. Values never appear in errors.
@@ -147,6 +180,7 @@ fn store_secrets(
 fn variable_hint(reports: &[CredentialReport], stored_in: Option<&str>) -> Option<String> {
     let names: Vec<&str> = reports
         .iter()
+        .filter(|r| !r.existing)
         .filter_map(|r| r.variable.as_deref())
         .collect();
     if names.is_empty() {
@@ -203,16 +237,13 @@ pub struct ImportCurl;
 fn parse_curl(
     command: &str,
     name: Option<String>,
-    mode: CredentialMode,
-    reserved: Vec<String>,
+    mut scrubber: CredentialScrubber,
 ) -> Result<(Request, Vec<String>, CredentialScrubber), ActionError> {
     let parsed = convert::from_curl(command).map_err(curl_error)?;
     let mut request = parsed.request;
     if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
         request.name = name;
     }
-    let mut scrubber = CredentialScrubber::new(mode);
-    scrubber.reserve(reserved);
     scrubber.scrub(&mut request);
     Ok((request, parsed.warnings, scrubber))
 }
@@ -237,8 +268,11 @@ Shell variables ($TOKEN) become {{TOKEN}}.";
         input: ImportCurlInput,
     ) -> BoxFuture<'static, Result<ImportCurlOutput, ActionError>> {
         async move {
-            let (request, mut warnings, scrubber) =
-                parse_curl(&input.command, input.name, input.credentials, Vec::new())?;
+            let (request, mut warnings, scrubber) = parse_curl(
+                &input.command,
+                input.name,
+                CredentialScrubber::new(input.credentials),
+            )?;
             let (credentials, _) = scrubber.finish();
             warnings.extend(variable_hint(&credentials, None));
             Ok(ImportCurlOutput {
@@ -323,14 +357,11 @@ the values as that environment's secrets (not available to agents). Unsupported 
                 Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
                 None => None,
             };
-            let reserved = env
-                .as_ref()
-                .map(|(_, (_, names))| names.clone())
-                .unwrap_or_default();
+            let scrubber = scrubber_for(&cx, input.credentials, env.as_ref())?;
             let (request, mut warnings, scrubber) =
-                parse_curl(&input.command, input.name, input.credentials, reserved)?;
+                parse_curl(&input.command, input.name, scrubber)?;
             let (credentials, secrets) = scrubber.finish();
-            if let Some((env, (workspace_id, _))) = &env {
+            if let Some((env, (workspace_id, _, _))) = &env {
                 store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
             }
             warnings.extend(variable_hint(
@@ -563,8 +594,7 @@ entries with the same value, never written to files (`credentials`, `secret_env`
                 Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
                 None => None,
             };
-            let mut scrubber = CredentialScrubber::new(input.credentials);
-            scrubber.reserve(env.as_ref().map(|(_, (_, n))| n.clone()).unwrap_or_default());
+            let mut scrubber = scrubber_for(&cx, input.credentials, env.as_ref())?;
 
             let limit = input.limit.unwrap_or(DEFAULT_HAR_LIMIT);
             let mut skipped: IndexMap<String, usize> = parsed.skipped.into_iter().collect();
@@ -596,7 +626,7 @@ entries with the same value, never written to files (`credentials`, `secret_env`
                     });
                 }
             } else {
-                if let Some((env, (workspace_id, _))) = &env {
+                if let Some((env, (workspace_id, _, _))) = &env {
                     store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
                 }
                 for entry in entries {
@@ -745,12 +775,7 @@ Credentials become {{variables}} as in request.from_curl. `dry_run: true` report
                 Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
                 None => None,
             };
-            let mut scrubber = CredentialScrubber::new(input.credentials);
-            scrubber.reserve(
-                env.as_ref()
-                    .map(|(_, (_, n))| n.clone())
-                    .unwrap_or_default(),
-            );
+            let mut scrubber = scrubber_for(&cx, input.credentials, env.as_ref())?;
             let mut requests = parsed.requests;
             for entry in &mut requests {
                 scrubber.scrub(&mut entry.request);
@@ -759,7 +784,7 @@ Credentials become {{variables}} as in request.from_curl. `dry_run: true` report
 
             let mut imported = Vec::with_capacity(requests.len());
             if !input.dry_run
-                && let Some((env, (workspace_id, _))) = &env
+                && let Some((env, (workspace_id, _, _))) = &env
             {
                 store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
             }

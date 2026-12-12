@@ -447,6 +447,7 @@ mod import_tests {
             variable: Some(name.into()),
             action: "variable".into(),
             count: 1,
+            existing: false,
         }
     }
 
