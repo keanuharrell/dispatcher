@@ -1741,7 +1741,7 @@
           "type": "string"
         },
         "request": {
-          "description": "One HTTP request, stored as `requests/<id>.toml`.",
+          "description": "The request as saved. Left out for agents and MCP clients: it holds\nwhat the page sent (bodies, query values, custom headers); they can\nread it with request.get, which the user's policy governs.",
           "properties": {
             "body": {
               "description": "Request body. Defaults to no body.",
@@ -2129,7 +2129,10 @@
             "method",
             "url"
           ],
-          "type": "object"
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "revision": {
           "description": "Content hash of a file on disk (16 hex digits). Pass it back when saving to detect concurrent edits.",
@@ -2173,7 +2176,6 @@
       },
       "required": [
         "id",
-        "request",
         "revision"
       ],
       "title": "SaveCaptureOutput",

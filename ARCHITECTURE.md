@@ -3321,7 +3321,17 @@ page_auth = false                  # M4: in-page sends over CDP may borrow the p
   with sensitive header values (`Cookie`, `Authorization`, `Set-Cookie`,
   `X-API-Key`, `X-Goog-Api-Key`, and any name `redact` considers
   sensitive) and sensitive JSON/form body fields replaced by `••••` **on
-  arrival**: the raw values are never stored. An `Authorization` value
+  arrival**: the raw values are never stored. Captures use wider key
+  rules than `redact` (`capture::is_capture_sensitive_key`): also the
+  names `pwd`, `passwd`, `pass`, `otp`, `totp`, `code`, `pin`, `sid`,
+  `sig`, `signature`, `csrf`, `xsrf`, and any name containing `session`,
+  `csrf`, `xsrf`, `refresh_token`, `client_secret`, `signature`,
+  `passcode`; scalar values of any type (`"pin": 1234`) and name/value
+  pairs are masked. A body that parses as JSON is masked whatever its
+  content type says (pages send JSON as `text/plain` to avoid a CORS
+  preflight), and GraphQL `variables`/`extensions` are masked inside,
+  whether they are a JSON object in the body or a JSON string in the query
+  or a form field. An `Authorization` value
   keeps its scheme (`Bearer ••••`), so a saved request can say `Bearer
   {{token}}`. Identifiers that are not
   credentials (`X-Goog-Visitor-Id`, `X-Goog-AuthUser`, request ids) are
@@ -3368,9 +3378,14 @@ conversion); `save.rs` has the actions.
   off. The file is re-read on every groups/import call, so hand edits apply
   at once.
 - **Groups.** Captures group by method, origin and path template: path
-  segments that look like ids (numbers, UUIDs, hex of 12+ characters with
-  a digit, 16+ character tokens mixing letters and digits, email
-  addresses) become `{id}`. Key: `GET https://app.example.com/api/users/{id}`.
+  segments that look like ids or tokens become `{id}`: numbers, UUIDs,
+  hex of 12+ characters with a digit, 16+ character tokens mixing letters
+  and digits, anything with `@`, `%` or `~` (emails, encoded values,
+  signed paths), dotted base64url of 20+ characters (JWTs; a short
+  lowercase extension like `.min.js` keeps a file name), and 16+
+  character alphanumeric runs that look random (Shannon entropy at least
+  85% of the maximum for their length, fewer than 30% vowels), so
+  `organizationmemberships` stays and `qzxkvbnmplkjhgfd` goes. Key: `GET https://app.example.com/api/users/{id}`.
   The group remembers its count, statuses, query parameter **names**, the
   **names** of credential headers seen, and its representative capture:
   the newest successful one (the newest failure only if none succeeded).
@@ -3397,8 +3412,13 @@ conversion); `save.rs` has the actions.
   The environment is `environment` when given (created if missing; an
   error if its `base_url` differs), else the one whose `base_url` is the
   origin, else the default environment if it has no `base_url`, else a new
-  one named after the host (`app-example-com`). Variables are written with
-  `environment.update` (in-process), and the credential variables are
+  one named after the host (`app-example-com`). An agent naming an
+  environment that doesn't exist gets the generated key instead: a name
+  like `dev` could match an environment allow rule and vouch for the
+  captured host. Variables are written by invoking `environment.update`
+  through the registry as the caller (so agents get its `always_ask`
+  prompt and its own audit record; the bridge holds the registry), and
+  the credential variables are
   declared as `[secrets]` **without values** (description: where it came
   from and the `dispatch secret set` command). Values are never stored:
   they were masked before they reached the daemon, and storing what the
@@ -3415,21 +3435,35 @@ conversion); `save.rs` has the actions.
   "browser"` gets the synced cookies inside the daemon (`SyncedSession`,
   §6); the response masker masks cookie values that look secret, as for
   any browser-cookie send. For agents, `BrowserPolicy` resolves a
-  templated URL's host (from plain variables only, `policy::resolve_send`)
-  so per-site `agents = "allow"` applies, and the prompt says it: "MCP
+  templated URL's host (from plain variables only, `policy::resolve_send`,
+  when the inner policy didn't; that target is handed to `request.send` as
+  the one decided on). A per-site `agents = "allow"` skips the prompt only
+  when the host is **vouched for**: a literal in the saved request file,
+  or a resolved host every byte of which came from the environment's own
+  vars (`host_from_environment` and not `host_from_caller`). A host from
+  `overrides.url`, an inline request, `vars` or run vars is always asked.
+  Inline requests with `cookies = "browser"` or `mode = "in_page"` count
+  as session sends too. The prompt says what it uses: "MCP
   client "x" wants to send GET https://app.example.com/api/me (environment
   dev) using your browser session for app.example.com, with your browser
   cookies (synced to the keychain; added inside Dispatcher, never shown to
   the agent)." "Allow for session" covers that host, environment and
-  method class only (`AskScoped`); an unknown host asks every time.
-- **Agents read summaries only.** `browser.capture.groups` (a read, so the
-  inner policy decides: allowed by default) has no header values, query
-  values or bodies. `browser.captures` (raw captures) is denied to agents
+  method class only (`AskScoped`); an unknown host asks every time. If a
+  browser-session send changes between the check and the send (a file
+  edited during the approval), `request.send` refuses it outright instead
+  of re-checking the core rules, which know nothing about the session.
+- **Agents read summaries only.** `browser.capture.groups` has no header
+  values, query values or bodies, but still says which sites the user
+  works on, so it is a session action: asked per `site` (every site when
+  none is named) unless the site has `agents = "allow"`. `browser.captures` (raw captures) is denied to agents
   and MCP clients (`USER_ONLY_READS`) and hidden from MCP: masking catches
   the usual credentials, but a page can put a secret in any header, body
   or path. `browser.capture.import` and `.save` are session actions
   (asked unless every site involved has `agents = "allow"`; the hosts come
-  from `site`, else from the group keys).
+  from `site`, else from the group keys), and their prompt says they save
+  what the browser sent (bodies, query values, headers) into workspace
+  files. For agents, `browser.capture.save` leaves `request` out of its
+  output, and `import` returns only ids, methods and URLs.
 - **Where the user does it.** The popup lists the current site's groups
   under **Capture this site** (refreshed as captures arrive), with a
   workspace choice when several are open in the daemon and **Save to
@@ -3476,7 +3510,7 @@ Cancelling drops the pending call; the extension's late answer is ignored.
     `browser.capture.groups`, a summary without values (see "From capture
     to saved requests");
   - the actions that touch the browser session (`browser.capture.start`,
-    `browser.capture.save`, `browser.capture.import`,
+    `browser.capture.groups`, `browser.capture.save`, `browser.capture.import`,
     `browser.cookies.sync`) are
     **always asked**, even when a user rule in `policy.toml` would allow
     them, unless every domain they involve (`domain`, `domains`, or the
@@ -3522,7 +3556,7 @@ Cancelling drops the pending call; the extension's late answer is ignored.
 | `browser.capture.stop` | write | `{}` → `{ active, domains, count, peers }` |
 | `browser.captures` | read | `{ limit? (50, ≤500), after?, domain? }` → `{ captures: [Capture], total, active }` |
 | `browser.capture.save` | write | `{ capture_id, workspace?, folder?, name?, environment?, cookies? }` → `request.create`'s output plus `body_decoded_from?`, `warnings?`, `environment?`, `secrets?`, `hints?` |
-| `browser.capture.groups` | read | `{ site?, include_noise? }` → `{ groups: [{key, method, origin, host, path, count, capture_id, statuses, query?, credentials?, has_body, last_ms}], total, noise?, active, workspaces: [{id, name, root}] }` |
+| `browser.capture.groups` | read (asked per site for agents) | `{ site?, include_noise? }` → `{ groups: [{key, method, origin, host, path, count, capture_id, statuses, query?, credentials?, has_body, last_ms}], total, noise?, active, workspaces: [{id, name, root}] }` |
 | `browser.capture.import` | write | `{ workspace?, site?, groups?, match?, include_noise?, folder?, environment?, cookies?: "auto"\|"browser"\|"none", dry_run? }` → `{ saved: [{key, id?, revision?, name, method, url, browser_cookies, count, warnings?}], skipped?, environment?: {name, base_url, created, vars_added?, default}, secrets?: [{variable, source, existing}], noise?, dry_run, hints? }` |
 | `browser.capture.clear` | write | `{}` → `{ cleared }` |
 

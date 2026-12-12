@@ -118,12 +118,16 @@ Its popup should say **Connected to Dispatcher**.
 
 - `browser.capture.groups`: the endpoint list above (method, path template, counts,
   statuses, query parameter **names**). No header values, query values or bodies.
+  Asked per site, unless the site allows agents.
 - `browser.capture.import`: saving endpoints, asked for approval unless the site allows
-  agents.
+  agents. The agent gets back ids and URLs, not what the page sent; a new environment
+  it creates is named after the site and asked for separately.
 - `browser.captures`, the raw captures, is yours only: masking catches the usual
   credentials, but a page can put a secret anywhere.
 - `request.send` with `cookies = "browser"` is asked for every site that doesn't allow
-  agents, and every use is in the audit log (`browser.cookies.use`).
+  agents, and every use is in the audit log (`browser.cookies.use`). Allowing agents on
+  a site skips the prompt only for hosts written in the request file or taken from the
+  environment, never for a host the agent typed.
 
 <Aside type="tip" title="Too much noise, or not enough?">
 Add hosts and paths to ignore in `browser.toml`, or turn the built-in list off:
