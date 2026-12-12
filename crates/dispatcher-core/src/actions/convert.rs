@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::request::{refresh, unique_id};
-use super::send::{prepare_error, scope_error};
+use super::send::{InlineRequest, prepare_error, scope_error};
 use super::{request_changed, resolve};
 use crate::action::{Action, ActionContext, ActionError, Caller, SideEffect};
 use crate::convert::{
@@ -384,6 +384,201 @@ the values as that environment's secrets (not available to agents). Unsupported 
         }
         .boxed()
     }
+}
+
+// ---- request.from_inline ------------------------------------------------
+
+/// Input of `request.from_inline`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FromInlineInput {
+    /// Workspace id or root path. Optional when exactly one workspace is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Folder under requests/ for the new request. Omit for the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$"))]
+    pub folder: Option<String>,
+    /// Display name; the id is derived from it like request.create's.
+    /// Default: the request's `name`, else the method and path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The request, as request.send takes it inline.
+    pub request: InlineRequest,
+    /// "variable" (default), "drop" or "keep"; see import.curl.
+    #[serde(default)]
+    pub credentials: CredentialMode,
+    /// The environment whose `base_url` and secrets are matched. Default:
+    /// `secret_env`, else the workspace's default_environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// Store the credential values as secrets of this environment (OS
+    /// keychain) and declare them in its file. Not available to agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<String>,
+    /// Report what would be saved without writing anything.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Output of `request.from_inline`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FromInlineOutput {
+    /// The new request's id (absent on a dry run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<RequestId>,
+    /// The request as saved (credentials replaced, URL templated).
+    pub request: Request,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Revision>,
+    /// The environment matched (`env`, `secret_env` or the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// The URL now starts with this variable (`base_url`) instead of the
+    /// environment's value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_variable: Option<String>,
+    /// Credentials found, and what happened to them. Values are never shown.
+    /// `existing` ones are secrets that already hold the value.
+    pub credentials: Vec<CredentialReport>,
+    pub warnings: Vec<String>,
+}
+
+/// `request.from_inline`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FromInline;
+
+impl Action for FromInline {
+    const ID: &'static str = "request.from_inline";
+    const TITLE: &'static str = "Save Inline Request";
+    const DESCRIPTION: &'static str = "Save an inline request (request.send's `request` shape) as a new request file, \
+safe to commit: credentials (Authorization, Cookie, API-key headers and parameters) become {{variables}} as in \
+request.from_curl, reusing a secret of the environment that already holds the same value, and a URL starting with \
+the environment's `base_url` becomes {{base_url}}/... `secret_env` also stores new credential values as that \
+environment's secrets (not available to agents). `dry_run` reports the result without writing.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    type Input = FromInlineInput;
+    type Output = FromInlineOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: FromInlineInput,
+    ) -> BoxFuture<'static, Result<FromInlineOutput, ActionError>> {
+        async move {
+            check_credentials(&cx, input.credentials, input.secret_env.as_deref())?;
+            let handle = resolve(&cx, input.workspace.as_deref())?;
+            let env_key = {
+                let ws = handle.read();
+                input
+                    .env
+                    .clone()
+                    .or_else(|| input.secret_env.clone())
+                    .or_else(|| ws.manifest().default_environment.clone())
+            };
+            if let (Some(env), Some(secret_env)) = (&input.env, &input.secret_env)
+                && env != secret_env
+            {
+                return Err(ActionError::invalid_input(format!(
+                    "env {env:?} and secret_env {secret_env:?} differ; give one environment"
+                ))
+                .with_details(
+                    json!([{ "path": "/secret_env", "message": "differs from `env`" }]),
+                ));
+            }
+            let target = match &env_key {
+                Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
+                None => None,
+            };
+
+            let mut request = Request::from(input.request);
+            if let Some(name) = input.name.filter(|n| !n.trim().is_empty()) {
+                request.name = name;
+            }
+            if request.name.trim().is_empty() {
+                request.name = default_name(&request.method, &request.url);
+            }
+            let url_variable = {
+                let ws = handle.read();
+                let base = env_key
+                    .as_deref()
+                    .and_then(|e| ws.environment(e))
+                    .and_then(|e| e.vars.get(BASE_URL))
+                    .or_else(|| ws.manifest().vars.get(BASE_URL));
+                base.and_then(|base| template_base_url(&request.url, base))
+            };
+            if let Some(url) = url_variable {
+                request.url = url;
+            }
+
+            let mut scrubber = scrubber_for(&cx, input.credentials, target.as_ref())?;
+            scrubber.scrub(&mut request);
+            let (credentials, secrets) = scrubber.finish();
+            let stored_in = input.secret_env.as_deref();
+            let mut warnings = Vec::new();
+            warnings.extend(variable_hint(&credentials, stored_in));
+
+            let output = |id, revision| FromInlineOutput {
+                id,
+                request: request.clone(),
+                revision,
+                env: env_key.clone(),
+                url_variable: request
+                    .url
+                    .starts_with("{{base_url}}")
+                    .then(|| BASE_URL.to_owned()),
+                credentials: credentials.clone(),
+                warnings: warnings.clone(),
+            };
+            if input.dry_run {
+                return Ok(output(None, None));
+            }
+            if let (Some(env), Some((_, (workspace_id, _, _)))) = (stored_in, &target) {
+                store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
+            }
+            let mut ws = handle.write();
+            let id = unique_id(&ws, input.folder.as_deref(), &request.name)?;
+            let revision = ws.save_request(&id, &request, None)?;
+            drop(ws);
+            request_changed(&cx, &handle, &id);
+            Ok(output(Some(id), Some(revision)))
+        }
+        .boxed()
+    }
+}
+
+/// The variable a saved URL's scheme and host are taken from.
+const BASE_URL: &str = "base_url";
+
+/// `{{base_url}}/rest` when `url` starts with `base` at a path boundary.
+fn template_base_url(url: &str, base: &str) -> Option<String> {
+    let base_trimmed = base.trim_end_matches('/');
+    if base_trimmed.is_empty() || base.contains("{{") || url.contains("{{") {
+        return None;
+    }
+    let rest = url.strip_prefix(base_trimmed)?;
+    if !(rest.is_empty() || rest.starts_with(['/', '?', '#'])) {
+        return None;
+    }
+    // Keep the slash where the variable's value has none.
+    let rest = if base.ends_with('/') {
+        rest.strip_prefix('/').unwrap_or(rest)
+    } else {
+        rest
+    };
+    Some(format!("{{{{{BASE_URL}}}}}{rest}"))
+}
+
+/// "GET /users/1" from the method and the URL's path.
+fn default_name(method: &Method, url: &str) -> String {
+    let path = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let path = path.find('/').map_or("/", |i| &path[i..]);
+    format!("{} {path}", method.as_str())
 }
 
 // ---- request.to_curl ----------------------------------------------------
@@ -984,4 +1179,49 @@ fn read_import_file(path: &str) -> Result<String, ActionError> {
             ActionError::failed(message)
         }
     })
+}
+
+#[cfg(test)]
+mod from_inline_tests {
+    use super::*;
+
+    #[test]
+    fn base_url_templates_only_at_a_boundary() {
+        let t = |url, base| template_base_url(url, base);
+        assert_eq!(
+            t("https://api.x.io/users", "https://api.x.io").as_deref(),
+            Some("{{base_url}}/users")
+        );
+        assert_eq!(
+            t("https://api.x.io/users", "https://api.x.io/").as_deref(),
+            Some("{{base_url}}users")
+        );
+        assert_eq!(
+            t("https://api.x.io", "https://api.x.io").as_deref(),
+            Some("{{base_url}}")
+        );
+        assert_eq!(
+            t("https://api.x.io?a=1", "https://api.x.io").as_deref(),
+            Some("{{base_url}}?a=1")
+        );
+        assert_eq!(t("https://api.x.io.evil/users", "https://api.x.io"), None);
+        assert_eq!(t("https://other.io/users", "https://api.x.io"), None);
+        assert_eq!(t("{{host}}/users", "https://api.x.io"), None);
+        assert_eq!(
+            t("https://api.x.io/v1/a", "https://api.x.io/v1").as_deref(),
+            Some("{{base_url}}/a")
+        );
+    }
+
+    #[test]
+    fn default_names() {
+        assert_eq!(
+            default_name(&Method::get(), "https://x.io/users/1?a=b"),
+            "GET /users/1"
+        );
+        assert_eq!(
+            default_name(&Method::post(), "http://localhost:3000"),
+            "POST /"
+        );
+    }
 }
