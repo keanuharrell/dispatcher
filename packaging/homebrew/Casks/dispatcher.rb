@@ -4,8 +4,7 @@ cask "dispatcher" do
   version "@VERSION@"
   sha256 "@DMG_SHA256@"
 
-  url "https://github.com/keanuharrell/dispatcher/releases/download/v#{version}/Dispatcher-#{version}-universal.dmg",
-      verified: "github.com/keanuharrell/dispatcher/"
+  url "https://github.com/keanuharrell/dispatcher/releases/download/v#{version}/Dispatcher-#{version}-universal.dmg"
   name "Dispatcher"
   desc "AI-native, local-first HTTP workbench with a browser bridge"
   homepage "https://dispatche.rs/"
@@ -15,9 +14,9 @@ cask "dispatcher" do
     strategy :github_latest
   end
 
-  # Both put `dispatch` in the prefix's bin.
-  conflicts_with formula: "keanuharrell/tap/dispatch"
-  depends_on macos: ">= :catalina"
+  # The CLI-only formula keanuharrell/tap/dispatch also installs bin/dispatch;
+  # Homebrew 7 casks can only declare conflicts with other casks, so brew
+  # reports the clash when linking instead.
 
   app "Dispatcher.app"
   binary "#{appdir}/Dispatcher.app/Contents/MacOS/dispatch"
