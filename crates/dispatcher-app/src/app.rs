@@ -73,7 +73,9 @@ pub fn run() {
             init(cx);
             set_menus(cx);
             cx.set_global(AppApi(api.clone()));
+            let debug_api = api.clone();
             open_main_window(api, preloaded, agent, cx);
+            crate::settings::open_for_debug(&debug_api, cx);
         });
 }
 
