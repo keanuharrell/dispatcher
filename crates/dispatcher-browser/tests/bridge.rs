@@ -1108,6 +1108,7 @@ async fn guarded_in_page_sends_dont_follow_redirects() {
         profile: None,
         secret_values: Vec::new(),
         redirect_guard: Some(RedirectGuard::new(|_, _| Err("no".into()))),
+        network: Default::default(),
     };
     let call = tokio::spawn(transport.send_as(request, cli(), CancellationToken::new()));
     let fetch = peer.recv_type("fetch").await;

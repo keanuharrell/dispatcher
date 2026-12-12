@@ -146,6 +146,7 @@ fn register_installs_services_and_actions() {
             "import.curl",
             "import.har",
             "import.http",
+            "network.diagnose",
             "policy.add",
             "policy.remove",
             "policy.rules",

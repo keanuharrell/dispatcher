@@ -25,11 +25,13 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 
-use crate::model::{Body, KeyValue, Request};
+use crate::model::{Body, KeyValue, NetworkSettings, Request};
+use crate::network::{ClientIdentity, NetworkConfig, ProxyConfig};
 use crate::secrets::{Secret, SecretError, SecretKey, SecretStore};
 use crate::state::RunVar;
 use crate::transport::{Header, PreparedBody, PreparedRequest};
@@ -266,6 +268,10 @@ pub struct Scope<'a> {
     workspace_vars: IndexMap<String, String>,
     environment: Option<String>,
     process_env: bool,
+    /// The environment's `[network]` table, rendered by [`prepare`].
+    network: NetworkSettings,
+    /// The workspace root, for relative paths in `network`.
+    root: Option<PathBuf>,
 }
 
 impl<'a> Scope<'a> {
@@ -304,6 +310,7 @@ impl<'a> Scope<'a> {
                             .collect(),
                     })?;
             scope.environment_vars = environment.vars.clone();
+            scope.network = environment.network.clone();
             scope.secrets = Some(SecretLayer {
                 store: secrets,
                 workspace_id: manifest.id.clone(),
@@ -327,6 +334,13 @@ impl<'a> Scope<'a> {
     /// above everything else.
     pub fn with_run_vars(mut self, run: IndexMap<String, RunVar>) -> Self {
         self.run = run;
+        self
+    }
+
+    /// The workspace root: relative paths in the environment's `[network]`
+    /// table (`ca_file`, client certificates) are resolved against it.
+    pub fn with_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.root = Some(root.into());
         self
     }
 
@@ -435,6 +449,15 @@ pub enum PrepareError {
         /// What's wrong with it.
         reason: String,
     },
+    /// The environment's `[network]` table is invalid. Secret values in
+    /// `reason` are masked.
+    #[error("network.{field}: {reason}")]
+    Network {
+        /// Which key, such as `proxy` or `ca_file`.
+        field: String,
+        /// What's wrong with it.
+        reason: String,
+    },
     /// The secret store failed.
     #[error(transparent)]
     Secret(#[from] SecretError),
@@ -467,6 +490,8 @@ const FORM: &str = "application/x-www-form-urlencoded";
 ///   the text body's `content_type` or `text/plain; charset=utf-8`, or the
 ///   form type) unless an enabled header already sets one (case-insensitive).
 /// - `secret_values` lists every secret value used, for masking.
+/// - The environment's `[network]` table is rendered into
+///   [`PreparedRequest::network`] (see [`NetworkConfig`]).
 pub fn prepare(request: &Request, scope: &Scope<'_>) -> Result<PreparedRequest, PrepareError> {
     let mut ctx = Context::new(scope);
 
@@ -500,9 +525,13 @@ pub fn prepare(request: &Request, scope: &Scope<'_>) -> Result<PreparedRequest, 
         }
     };
 
+    let network = ctx.render_network(&scope.network)?;
+
     if !ctx.missing.is_empty() {
         return Err(PrepareError::MissingVariables(ctx.missing));
     }
+
+    let network = network.resolve(scope.root.as_deref(), &ctx.secrets)?;
 
     let url = build_url(&url, &query).map_err(|reason| PrepareError::InvalidUrl {
         url: mask(&url, &ctx.secrets),
@@ -532,6 +561,7 @@ pub fn prepare(request: &Request, scope: &Scope<'_>) -> Result<PreparedRequest, 
         profile: request.profile.clone(),
         secret_values: ctx.secrets,
         redirect_guard: None,
+        network,
     })
 }
 
@@ -568,6 +598,176 @@ fn mask(text: &str, secrets: &[String]) -> String {
     crate::mask::redact_message(secrets, text)
 }
 
+/// The `[network]` table with its templates rendered, before validation.
+#[derive(Default)]
+struct RenderedNetwork {
+    proxy: Option<String>,
+    no_proxy: Vec<String>,
+    ca_file: Option<String>,
+    client_cert: Option<String>,
+    client_key: Option<String>,
+    client_pkcs12: Option<String>,
+    client_pkcs12_password: Option<String>,
+}
+
+fn network_error(field: &str, reason: impl Into<String>) -> PrepareError {
+    PrepareError::Network {
+        field: field.to_owned(),
+        reason: reason.into(),
+    }
+}
+
+impl RenderedNetwork {
+    /// Validates the rendered table: proxy kind, credentials only from
+    /// secrets, complete client identity, absolute paths.
+    fn resolve(
+        self,
+        root: Option<&Path>,
+        secrets: &[String],
+    ) -> Result<NetworkConfig, PrepareError> {
+        let is_secret = |value: &str| secrets.iter().any(|s| s == value);
+        let proxy = match self.proxy.as_deref().map(str::trim) {
+            None | Some("") | Some("system") => ProxyConfig::System,
+            Some("none") => ProxyConfig::Off,
+            Some(raw) => {
+                let with_scheme = if raw.contains("://") {
+                    raw.to_owned()
+                } else {
+                    format!("http://{raw}")
+                };
+                let parsed = url::Url::parse(&with_scheme).map_err(|e| {
+                    network_error(
+                        "proxy",
+                        format!(
+                            "{:?} is not a proxy URL ({e}); write \"http://host:port\", \"system\" or \"none\"",
+                            mask(raw, secrets)
+                        ),
+                    )
+                })?;
+                match parsed.scheme() {
+                    "http" | "https" => {}
+                    scheme if scheme.starts_with("socks") => {
+                        return Err(network_error(
+                            "proxy",
+                            "SOCKS proxies are not supported; use the HTTP proxy (http://host:port)",
+                        ));
+                    }
+                    scheme => {
+                        return Err(network_error(
+                            "proxy",
+                            format!("unsupported proxy scheme {scheme:?}; use http:// or https://"),
+                        ));
+                    }
+                }
+                if parsed.host_str().is_none_or(str::is_empty) {
+                    return Err(network_error("proxy", "the proxy URL has no host"));
+                }
+                if let Some(password) = parsed.password() {
+                    let decoded = percent_encoding::percent_decode_str(password)
+                        .decode_utf8_lossy()
+                        .into_owned();
+                    if !is_secret(password) && !is_secret(&decoded) {
+                        return Err(network_error(
+                            "proxy",
+                            "a proxy password must be a secret, not written in the file: \
+                             proxy = \"http://user:{{proxy_password}}@host:port\", then \
+                             `dispatch secret set proxy_password`",
+                        ));
+                    }
+                }
+                ProxyConfig::Url {
+                    url: with_scheme,
+                    no_proxy: self.no_proxy.clone(),
+                }
+            }
+        };
+        if !self.no_proxy.is_empty() && !matches!(proxy, ProxyConfig::Url { .. }) {
+            return Err(network_error(
+                "no_proxy",
+                "no_proxy applies to a proxy URL in `proxy`; with the system proxy, set NO_PROXY instead",
+            ));
+        }
+        let path = |field: &str, value: Option<String>| -> Result<Option<PathBuf>, PrepareError> {
+            let Some(value) = value.filter(|v| !v.trim().is_empty()) else {
+                return Ok(None);
+            };
+            let value = value.trim();
+            let path = match value.strip_prefix("~/") {
+                Some(rest) => match std::env::var_os("HOME") {
+                    Some(home) => PathBuf::from(home).join(rest),
+                    None => return Err(network_error(field, "`~` needs HOME to be set")),
+                },
+                None => PathBuf::from(value),
+            };
+            if path.is_absolute() {
+                return Ok(Some(path));
+            }
+            match root {
+                Some(root) => Ok(Some(root.join(path))),
+                None => Err(network_error(
+                    field,
+                    format!(
+                        "{value:?} is relative, but there is no workspace to resolve it against; use an absolute path"
+                    ),
+                )),
+            }
+        };
+        let ca_file = path("ca_file", self.ca_file)?;
+        let cert = path("client_cert", self.client_cert)?;
+        let key = path("client_key", self.client_key)?;
+        let pkcs12 = path("client_pkcs12", self.client_pkcs12)?;
+        let password = self.client_pkcs12_password.filter(|p| !p.is_empty());
+        if let Some(password) = &password
+            && !is_secret(password)
+        {
+            return Err(network_error(
+                "client_pkcs12_password",
+                "must be a secret, not written in the file: client_pkcs12_password = \
+                 \"{{p12_password}}\", then `dispatch secret set p12_password`",
+            ));
+        }
+        let client_identity = match (cert, key, pkcs12) {
+            (None, None, None) => {
+                if password.is_some() {
+                    return Err(network_error(
+                        "client_pkcs12_password",
+                        "set client_pkcs12 too (the file it unlocks)",
+                    ));
+                }
+                None
+            }
+            (Some(cert), Some(key), None) => Some(ClientIdentity::Pem { cert, key }),
+            (Some(_), None, None) => {
+                return Err(network_error(
+                    "client_key",
+                    "client_cert needs client_key (the private key's PEM file)",
+                ));
+            }
+            (None, Some(_), None) => {
+                return Err(network_error(
+                    "client_cert",
+                    "client_key needs client_cert (the certificate's PEM file)",
+                ));
+            }
+            (None, None, Some(file)) => Some(ClientIdentity::Pkcs12 {
+                file,
+                password: password.map(Secret::new),
+            }),
+            (_, _, Some(_)) => {
+                return Err(network_error(
+                    "client_pkcs12",
+                    "set either client_pkcs12 or client_cert + client_key, not both",
+                ));
+            }
+        };
+        Ok(NetworkConfig {
+            proxy,
+            ca_file,
+            client_identity,
+        })
+    }
+}
+
 /// State shared across one request's fields.
 struct Context<'s, 'a> {
     scope: &'s Scope<'a>,
@@ -585,6 +785,41 @@ impl<'s, 'a> Context<'s, 'a> {
             missing: Vec::new(),
             secrets: Vec::new(),
         }
+    }
+
+    /// Renders the `[network]` table's templates; validated after the
+    /// missing-variable check ([`RenderedNetwork::resolve`]).
+    fn render_network(
+        &mut self,
+        settings: &NetworkSettings,
+    ) -> Result<RenderedNetwork, PrepareError> {
+        let mut one =
+            |field: &str, value: &Option<String>| -> Result<Option<String>, PrepareError> {
+                value
+                    .as_deref()
+                    .map(|v| self.render(&format!("network.{field}"), v))
+                    .transpose()
+            };
+        let proxy = one("proxy", &settings.proxy)?;
+        let ca_file = one("ca_file", &settings.ca_file)?;
+        let client_cert = one("client_cert", &settings.client_cert)?;
+        let client_key = one("client_key", &settings.client_key)?;
+        let client_pkcs12 = one("client_pkcs12", &settings.client_pkcs12)?;
+        let client_pkcs12_password =
+            one("client_pkcs12_password", &settings.client_pkcs12_password)?;
+        let mut no_proxy = Vec::new();
+        for (i, entry) in settings.no_proxy.iter().enumerate() {
+            no_proxy.push(self.render(&format!("network.no_proxy[{i}]"), entry)?);
+        }
+        Ok(RenderedNetwork {
+            proxy,
+            no_proxy,
+            ca_file,
+            client_cert,
+            client_key,
+            client_pkcs12,
+            client_pkcs12_password,
+        })
     }
 
     fn render_body(&mut self, content: &str) -> Result<PreparedBody, PrepareError> {

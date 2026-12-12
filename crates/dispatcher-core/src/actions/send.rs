@@ -334,6 +334,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                     let scope =
                         Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &*secrets)
                             .map_err(scope_error)?
+                            .with_root(handle.root())
                             .with_run_vars(scoped_run_vars);
                     (request, scope, handle.id().to_owned(), Some(id))
                 }
@@ -364,6 +365,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                                 &*secrets,
                             )
                             .map_err(scope_error)?
+                            .with_root(handle.root())
                             .with_run_vars(scoped_run_vars);
                             (request, scope, handle.id().to_owned(), None)
                         }
@@ -687,7 +689,7 @@ fn inline_body(
 /// default) and the local config under the caller's lock, so edits made
 /// outside the app are picked up before a send, and emits
 /// `WorkspaceChanged` for each file that changed.
-fn reload_scope_files(
+pub(super) fn reload_scope_files(
     cx: &ActionContext,
     handle: &WorkspaceHandle,
     ws: &mut Workspace,
@@ -888,6 +890,8 @@ pub(super) fn prepare_error(err: PrepareError) -> ActionError {
         PrepareError::InvalidUrl { url, reason } => ActionError::invalid_input(message)
             .with_details(json!({ "field": "url", "url": url, "reason": reason })),
         PrepareError::ProcessEnvNotAllowed(_) => ActionError::invalid_input(message),
+        PrepareError::Network { field, .. } => ActionError::invalid_input(message)
+            .with_details(json!({ "field": format!("network.{field}") })),
         PrepareError::UnsupportedDynamic(_) => ActionError::unsupported(message),
         PrepareError::Secret(_) => ActionError::failed(message),
     }

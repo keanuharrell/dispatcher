@@ -15,6 +15,7 @@ mod approval;
 mod capture;
 mod convert;
 mod environment;
+mod network;
 mod patch;
 mod policy;
 mod request;
@@ -45,6 +46,7 @@ pub use environment::{
     EnvironmentOutput, GetEnvironment, GetEnvironmentInput, SecretDeclaration, UpdateEnvironment,
     UpdateEnvironmentInput,
 };
+pub use network::{DiagnoseNetwork, DiagnoseNetworkInput};
 pub use patch::{KeyValueOp, RequestPatch, SettingsPatch};
 pub use policy::{
     AddRule, AddRuleInput, ListRules, ListRulesInput, ListRulesOutput, RemoveRule, RemoveRuleInput,
@@ -143,6 +145,7 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(ListTransports)?
         .register(ListCaptures)?
         .register(ClearCaptures)?
+        .register(DiagnoseNetwork)?
         .register(GetResponse)?
         .register(ListApprovals)?
         .register(RespondApproval)?
