@@ -12,6 +12,8 @@
 //!   `initialize`, and initialized as kind `mcp` with the MCP client's name,
 //!   because the daemon fixes a connection's caller at its own handshake.
 //!   One connection is kept per client name (normally one).
+//! - `--tools GROUPS`: the tool groups offered (default `core`; see
+//!   `dispatcher_mcp::ToolGroups`).
 //! - `--no-daemon`: an embedded host. Writes and sends need an approval
 //!   nobody can give there, so they are refused with a tool error.
 
@@ -19,7 +21,7 @@ use std::sync::Arc;
 
 use clap::{Args, Subcommand};
 use dispatcher_core::action::ActionError;
-use dispatcher_mcp::{Connect, DispatcherMcpServer, PerClientBackend};
+use dispatcher_mcp::{Connect, DispatcherMcpServer, PerClientBackend, ToolGroups};
 use dispatcher_protocol::{Backend, ClientInfo, ClientKind};
 use futures::FutureExt;
 
@@ -33,6 +35,11 @@ use crate::exit::Code;
 
 #[derive(Debug, Args)]
 pub struct McpArgs {
+    /// Tool groups to offer: a comma-separated list of core (the default:
+    /// workspaces, requests, send), extra (other workspace actions, imports
+    /// and exports), browser (the browser bridge), mcp-servers, or all.
+    #[arg(long, value_name = "GROUPS", default_value = "core")]
+    pub tools: ToolGroups,
     #[command(subcommand)]
     pub command: Option<McpCommand>,
 }
@@ -52,7 +59,7 @@ pub enum McpCommand {
 
 pub fn run(global: &GlobalArgs, args: &McpArgs) -> anyhow::Result<Code> {
     match &args.command {
-        None => block_on(global, serve(global)),
+        None => block_on(global, serve(global, args.tools)),
         Some(McpCommand::Config(config)) => mcp_config::run(global, config),
         Some(McpCommand::Servers(a)) => mcp_servers::servers(global, a),
         Some(McpCommand::Reload(a)) => mcp_servers::reload(global, a),
@@ -60,7 +67,7 @@ pub fn run(global: &GlobalArgs, args: &McpArgs) -> anyhow::Result<Code> {
     }
 }
 
-async fn serve(global: &GlobalArgs) -> anyhow::Result<Code> {
+async fn serve(global: &GlobalArgs, tools: ToolGroups) -> anyhow::Result<Code> {
     // Fix this process's identity now: if an upgrade replaces the binary
     // while the proxy runs, it must still know it is the old build.
     let _ = crate::daemon_spawn::local_build();
@@ -106,7 +113,7 @@ async fn serve(global: &GlobalArgs) -> anyhow::Result<Code> {
         });
         DispatcherMcpServer::new(PerClientBackend::new(connect))
     };
-    dispatcher_mcp::serve_stdio(server)
+    dispatcher_mcp::serve_stdio(server.tools(tools))
         .await
         .map_err(|e| anyhow::anyhow!("the MCP stdio server failed: {e}"))?;
     Ok(Code::OK)

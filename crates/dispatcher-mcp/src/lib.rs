@@ -1,7 +1,8 @@
 //! Dispatcher as an MCP server (ARCHITECTURE.md §8b), on rmcp 3.x.
 //!
-//! Every action a [`Backend`](dispatcher_protocol::Backend) offers becomes an
-//! MCP tool, except `approval.*` and `agent.*`. Calls run as
+//! The actions a [`Backend`](dispatcher_protocol::Backend) offers become MCP
+//! tools: the core set by default, more with [`ToolGroups`], never the ones
+//! an MCP client can't use (`approval.*`, `agent.*`, `secret.*`, `*.allow`). Calls run as
 //! `Caller::Mcp { client: <clientInfo.name> }`, so the approval policy and the
 //! audit log treat each MCP client separately.
 //!
@@ -20,8 +21,10 @@ pub mod test_server;
 pub mod tools;
 
 pub use server::{
-    BackendProvider, Connect, DispatcherMcpServer, PerClientBackend, SharedBackend, UNKNOWN_CLIENT,
+    BackendProvider, Connect, DispatcherMcpServer, INSTRUCTIONS, PerClientBackend, SharedBackend,
+    UNKNOWN_CLIENT,
 };
+pub use tools::{ToolGroup, ToolGroups};
 
 use rmcp::ServiceExt;
 

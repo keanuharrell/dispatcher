@@ -624,9 +624,9 @@ an empty `MemorySecretStore` is used (headless, tests).
 | `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
 | `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
 | `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
-| `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms }` |
+| `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch, max_body_bytes? }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms, headers?, body?, body_truncated?, secrets_masked }` |
 | `transport.list`  | read     | `{}`                                          | `{ transports: [{ mode, default_profile?, profiles?: [{ name, alias_of? }] }] }` (M4) |
-| `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes?, reveal_secrets? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated`, `secrets_masked` |
+| `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes?, offset?, reveal_secrets? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated`, `secrets_masked` |
 
 - **Many workspaces.** The `Workspaces` service holds every open workspace,
   keyed by canonical root, each behind a `std::sync::RwLock` (no extra
@@ -718,7 +718,17 @@ an empty `MemorySecretStore` is used (headless, tests).
 - **Responses.** The `ResponseStore` service keeps the last 20 per
   (workspace, request), ids time-ordered (ULID-like). `response.get` text mode
   is lossy UTF-8 (`body_encoding: "utf8" | "utf8_lossy"`), and truncation to
-  `max_bytes` (default 1 MiB) never splits a character.
+  `max_bytes` (default 1 MiB) never splits a character; `offset` pages
+  through a long body.
+- **Inline response.** `request.send` returns the response with it, so a
+  client tests an API in one call: `headers` (minus noise such as `date`,
+  `server`, CORS and security-policy headers) and `body` as text, up to
+  `max_body_bytes` (default 32 KiB; `body_truncated: true` when cut). Both are
+  built from the *stored* (masked) response, so they are masked exactly like
+  `response.get`'s, and `secrets_masked` says when masking replaced
+  anything. A body that isn't UTF-8 is left out (read it with
+  `response.get`, base64). `max_body_bytes: 0` returns the summary only; the
+  app and the CLI pass it, since they read the body with `response.get`.
 
 ### Import and export actions (M3)
 
@@ -2051,8 +2061,7 @@ user didn't allow.
     the service and account), not in `Debug`. There is no `secret.get`.
   - `InteractivePolicy` denies `secret.*` to `Agent` and `Mcp` callers
     before any rule (like `approval.*`), and the agent never offers it as a
-    tool. The MCP server still lists it (its exclusion list is
-    `approval.*`/`agent.*`); calls are denied.
+    tool. The MCP server doesn't list it either.
 - **Clients answering approvals** (app, `dispatch approvals`): subscribe to
   events, show each `approval_requested`, call `approval.respond` as a `Ui` or
   `Cli` caller, and drop the prompt on `approval_resolved` (another window may
@@ -2178,16 +2187,15 @@ each request's `_meta`). We read the client name with
     `A-Z a-z 0-9 _ - .`, 1–128 chars. `tools::tool_name`/`action_id` are the
     identity, kept as the one place to change it. (The built-in agent maps
     `.` → `_` because the Messages API forbids dots; MCP doesn't.)
-  - **Tools** come from `Backend::specs()` on every `tools/list`, minus
-    `approval.*` and `agent.*`. Description: `<title>. <description>`, plus
-    "(writes files; requires user approval)" or "(sends network requests;
-    requires user approval)". `inputSchema` is the input schema;
-    `outputSchema` the output schema when its root is `type: object`.
-    Annotations: read → `readOnlyHint`; write → `destructiveHint: false`
-    except `*.delete`; external → `openWorldHint`. `title` = action title.
+  - **Tools** come from `Backend::specs()` on every `tools/list`, filtered by
+    the server's tool groups (see "Slim tool list"). Description: the first
+    sentence of the action's description, plus "Needs the user's approval."
+    for writes and sends. `inputSchema` is the compacted input schema; no
+    `outputSchema`. Annotations: read → `readOnlyHint`; write →
+    `destructiveHint: false` except `*.delete`; external → `openWorldHint`.
   - **Calls** run as `Caller::Mcp { client: clientInfo.name }` (`unknown` if
-    absent). Success: `structuredContent` (when the output is an object) and
-    the same output as pretty JSON text. An `ActionError` (including
+    absent). Success: the output once, as compact JSON text, and no
+    `structuredContent`. An `ActionError` (including
     `approval_required`/`denied`) is a tool result with `isError: true` and
     text `<code>: <message>` + `details:` JSON, so the model can read it.
     Unknown or excluded tools are protocol errors (`-32602`).
@@ -2204,7 +2212,9 @@ each request's `_meta`). We read the client name with
     or removes an action this server offers (a lagged stream counts as a
     change); it ends when the client disconnects. Clients on `2026-07-28`
     without the `initialize` handshake don't get pushes yet.
-  - **Not offered:** `approval.*`, `agent.*`, `secret.*`, and the MCP client
+  - **Not offered:** `approval.*`, `agent.*`, `secret.*`, every `*.allow`
+    consent action, `browser.host.install`/`uninstall` (all denied to MCP
+    callers by the policy, so listing them only costs context), and the MCP client
     tools `mcp.<server>.<tool>` unless
     `DispatcherMcpServer::expose_mcp_client_tools(true)` (default false: a
     client such as Claude Code connected to Dispatcher would otherwise see a
@@ -2213,6 +2223,40 @@ each request's `_meta`). We read the client name with
   - **Backends.** A `BackendProvider` gives the backend for a client name:
     `SharedBackend` (in-process; the server sets `Invocation.caller`) or
     `PerClientBackend` (one lazily opened connection per client name).
+- **Slim tool list (#54).** Tool definitions cost the client's context on
+  every turn: before this, `tools/list` was 48 tools and 178 KB (101 KB of
+  it `outputSchema`). Now:
+  - **Groups** (`dispatcher_mcp::ToolGroups`): `core` (default:
+    `workspace.list`, `workspace.open`, `request.get`, `request.create`,
+    `request.update`, `request.from_curl`, `request.send`, `response.get`),
+    `extra` (every other action, including ones from modules that name no
+    group, so nothing lands in `core` by accident), `browser` (`browser.*`),
+    `mcp-servers` (`mcp.*`), or `all`. `dispatch mcp --tools core,browser`;
+    over HTTP, `?tools=...` on the endpoint URL (read from the request's
+    `http::request::Parts`, per session); `dispatch mcp config --tools ...`
+    writes either. A tool outside the groups is an unknown tool (`-32602`).
+    There is no `request.list`: `workspace.open` returns the request tree.
+    `request.from_curl` (saves, with credentials turned into variables) is
+    core rather than `import.curl` (parse only): an agent can already send
+    a parsed request inline.
+  - **Compact definitions** (`tools::compact_schema`): no `$schema`,
+    `title`, `format`, `examples`, `pattern`, `additionalProperties: false`,
+    `minimum: 0` on integers; `[T, null]` → `T`; `anyOf [S, null]` → `S`;
+    string-constant `oneOf` → `enum`; descriptions only down to the
+    arguments' fields. The registry still validates against the full
+    schema. `request.send`'s `overrides` lists only its description ("same
+    shape as request.update's `patch`"), and `response.get`'s
+    `reveal_secrets` (UI only) is left out. The workflow lives in the server
+    `instructions` (`dispatcher_mcp::INSTRUCTIONS`).
+  - **One call per request.** `request.send` returns headers and body
+    inline (§4, "Inline response").
+  - **One payload.** Clients differ in which result field reaches the model
+    (Cursor reads only `content`; Claude Code and Codex prefer
+    `structuredContent`), so a result is the output as compact JSON text
+    once, without `structuredContent` (allowed when no `outputSchema` is
+    declared).
+  - **Budget.** `dispatcher-mcp/tests/server.rs` fails when the default
+    `tools/list` exceeds 16 KiB (it is about 12.5 KB).
 - **stdio: `dispatch mcp`.** stdout is the MCP channel; all logs go to
   stderr (tested: stdout carries only JSON-RPC even at `-vv`).
   - Default: through the daemon, auto-started. The daemon fixes a
@@ -2241,7 +2285,7 @@ each request's `_meta`). We read the client name with
     mode 0600, created on first start and reused. It is a file, not a
     keychain entry: the daemon must start headless, and the file is as
     private as the socket directory.
-- **`dispatch mcp config [--client claude-code|codex|grok|cursor|vscode|claude-desktop|generic] [--http [--addr ADDR]] [--apply ...]`**
+- **`dispatch mcp config [--client claude-code|codex|grok|cursor|vscode|claude-desktop|generic] [--http [--addr ADDR]] [--tools GROUPS] [--apply ...]`**
   prints the snippet on stdout and where to paste it on stderr (`--apply`
   writes it: §8, "Harness setup"). Codex and Grok Build get TOML
   `[mcp_servers.dispatcher]`, VS Code `{"servers": ...}` with `type`. stdio:

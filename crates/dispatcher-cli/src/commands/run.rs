@@ -719,6 +719,8 @@ impl SendContext {
             "workspace": self.workspace,
             "id": planned.id,
             "vars": self.vars,
+            // The body, when shown, comes from response.get.
+            "max_body_bytes": 0,
         });
         if let Some(env) = &self.env {
             input["env"] = json!(env);
