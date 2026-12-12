@@ -1,0 +1,6 @@
+minimumReleaseAgeExclude:
+  - '@astrojs/starlight@0.43.3'
+allowBuilds:
+  esbuild: true
+  workerd: true
+  sharp: true

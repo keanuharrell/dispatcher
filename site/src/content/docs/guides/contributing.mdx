@@ -1,0 +1,53 @@
+---
+title: Contributing
+description: How to build Dispatcher, run its checks and send a pull request.
+---
+
+import { LinkButton } from '@astrojs/starlight/components';
+
+Contributions are welcome. Dispatcher is early, so small, focused pull requests are the
+easiest to review and merge.
+
+The full guide is
+[CONTRIBUTING.md](https://github.com/keanuharrell/dispatcher/blob/main/CONTRIBUTING.md): the
+development setup, the crate boundaries, and the DCO sign-off on commits. Before changing
+anything structural, read
+[ARCHITECTURE.md](https://github.com/keanuharrell/dispatcher/blob/main/ARCHITECTURE.md),
+which records each design decision and the reason for it.
+
+## The short version
+
+```sh
+git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
+cargo run -p dispatcher-cli -- --help                 # the dispatch CLI
+cargo run -p dispatcher-app -- tests/fixtures/basic   # the app on a sample workspace
+```
+
+Before you open a pull request, run the same checks as CI:
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Tests never touch your keychain or the network.
+
+## This website
+
+The site lives in `site/` and is built with Astro and Starlight. The reference pages are
+generated from the code: `scripts/docs-export.sh` exports every action, the CLI and the file
+schemas to `site/generated/`, and CI fails if that copy is out of date. If you change a doc
+comment on an action or a flag, run the script and commit the result.
+
+```sh
+./scripts/docs-export.sh
+cd site && pnpm install && pnpm dev
+```
+
+<LinkButton href="https://github.com/keanuharrell/dispatcher/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22" variant="secondary">
+  Good first issues
+</LinkButton>
+
+Report security problems privately, as described in
+[SECURITY.md](https://github.com/keanuharrell/dispatcher/blob/main/SECURITY.md).

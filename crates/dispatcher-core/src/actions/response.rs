@@ -89,6 +89,7 @@ pub struct ResponseView {
     pub timing: Timing,
     /// Redirects followed on the way, in order.
     pub redirects: Vec<RedirectHop>,
+    /// The server's IP address and port, when the transport knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_addr: Option<String>,
     /// Full body size in bytes (after decompression).

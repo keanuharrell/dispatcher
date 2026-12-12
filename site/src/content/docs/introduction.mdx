@@ -1,0 +1,61 @@
+---
+title: Introduction
+description: What Dispatcher is, what works today, and where it is going.
+---
+
+import { Aside, CardGrid, Card } from '@astrojs/starlight/components';
+import status from '../../data/status.json';
+
+Dispatcher is a developer workbench that runs as a native desktop app, written in Rust.
+Today it is an HTTP client. Over time it grows into an LLM playground and a container
+manager in the same window.
+
+Three ideas shape it:
+
+- **Workspaces are plain files.** A workspace is a folder of TOML files that you commit
+  next to your code. One file per request, readable diffs, comments kept when the app saves.
+- **Secrets stay out of the files.** Environment files list the *names* of the secrets they
+  need. The values live in your operating system's keychain, or in environment variables in CI.
+- **Everything you can do, an agent can do.** Every capability is an *action* with an id and
+  a JSON Schema. The app, the `dispatch` command line and AI agents all call the same actions,
+  the same way.
+
+<Aside type="caution" title="Early software">
+  {status.done} {status.inProgress} Nothing is stable yet. {status.releases} See the
+  [quickstart](/quickstart/) and the
+  [changelog](https://github.com/keanuharrell/dispatcher/blob/main/CHANGELOG.md).
+</Aside>
+
+## What works today
+
+<CardGrid>
+  <Card title="Requests in TOML" icon="document">
+    Requests, environments and variables in a folder you commit. See
+    [Workspaces and files](/guides/workspaces/).
+  </Card>
+  <Card title="The dispatch CLI" icon="seti:shell">
+    Run one request, a folder or a whole workspace, with exit codes made for CI. See
+    [CLI and daemon](/guides/cli-and-daemon/).
+  </Card>
+  <Card title="The desktop app" icon="laptop">
+    A request tree, an editor that saves as you type, a response viewer and a command palette.
+  </Card>
+  <Card title="One action registry" icon="puzzle">
+    Every action has a schema and a side effect level. Browse them in the
+    [action reference](/reference/actions/request/send/).
+  </Card>
+</CardGrid>
+
+## Where it is going
+
+| Milestone | Scope |
+| --- | --- |
+| M1 (done) | Workspace format, action registry, HTTP sending, `dispatch` CLI and daemon, desktop app |
+| M2 (done) | Agent panel, MCP server and client, approvals and an audit log for agent calls |
+| M3 | cURL and HAR import, a Chrome extension for capture and in-page requests |
+| M4 | Browser-impersonating requests, agent-driven browsing |
+| M5 | AI module: prompt playground, model comparison, tool-call inspection, evals |
+| M6 | Containers (Docker and Podman) |
+| M7 | A stable plugin API (WASM components) |
+
+Next: install Dispatcher and send your first request in the [quickstart](/quickstart/).

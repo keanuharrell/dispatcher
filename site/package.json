@@ -1,0 +1,30 @@
+{
+  "name": "dispatche-rs-site",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "gen": "node scripts/gen-reference.ts",
+    "dev": "pnpm gen && astro dev",
+    "build": "pnpm gen && astro build",
+    "preview": "astro preview",
+    "typecheck": "pnpm gen && astro check && tsc --noEmit",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.3",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "astro": "^7.5.0",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@types/node": "^24.19.5",
+    "typescript": "^6.0.3",
+    "wrangler": "^4.173.0"
+  }
+}

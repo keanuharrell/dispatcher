@@ -1,0 +1,253 @@
+{
+  "$id": "https://dispatche.rs/schema/request.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One HTTP request. Its id is the path under requests/ without the extension.",
+  "properties": {
+    "body": {
+      "description": "Request body. Defaults to no body.",
+      "oneOf": [
+        {
+          "description": "No body.",
+          "properties": {
+            "type": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A JSON body, stored as text so formatting, key order and `null` survive.",
+          "properties": {
+            "content": {
+              "description": "The JSON text. May contain `{{variables}}`.",
+              "type": "string"
+            },
+            "type": {
+              "const": "json",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A plain text body.",
+          "properties": {
+            "content": {
+              "description": "The text. May contain `{{variables}}`.",
+              "type": "string"
+            },
+            "content_type": {
+              "description": "`Content-Type` to send; defaults to `text/plain` when absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A URL-encoded form (`application/x-www-form-urlencoded`).",
+          "properties": {
+            "fields": {
+              "description": "Form fields, in order.",
+              "items": {
+                "description": "A name/value pair: a header, a query parameter or a form field.",
+                "properties": {
+                  "enabled": {
+                    "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "description": "Name. May contain `{{variables}}`.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "Value. May contain `{{variables}}`.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "form",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "cookies": {
+      "description": "Where cookies come from. `browser` adds the cookies synced from your\nbrowser for the URL's domain (only for domains you allowed cookie\nsync on); defaults to `none`. In-page requests always use the tab's\nown cookies.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Only `Cookie` headers written in the request.",
+          "type": "string"
+        },
+        {
+          "const": "browser",
+          "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+          "type": "string"
+        }
+      ]
+    },
+    "headers": {
+      "description": "Request headers, in order. Duplicates are allowed.",
+      "items": {
+        "description": "A name/value pair: a header, a query parameter or a form field.",
+        "properties": {
+          "enabled": {
+            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Name. May contain `{{variables}}`.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Value. May contain `{{variables}}`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "method": {
+      "description": "HTTP method, such as `GET` or `POST`. Any valid token is allowed.",
+      "examples": [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE",
+        "HEAD",
+        "OPTIONS"
+      ],
+      "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+      "type": "string"
+    },
+    "mode": {
+      "description": "How the request is sent. Defaults to `direct`.",
+      "oneOf": [
+        {
+          "const": "direct",
+          "description": "A plain HTTP client request from Dispatcher.",
+          "type": "string"
+        },
+        {
+          "const": "impersonated",
+          "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+          "type": "string"
+        },
+        {
+          "const": "in_page",
+          "description": "A request sent from inside a browser page, with its cookies.",
+          "type": "string"
+        }
+      ]
+    },
+    "name": {
+      "description": "Display name shown in the sidebar and palette.",
+      "type": "string"
+    },
+    "profile": {
+      "description": "The browser to impersonate with `mode = \"impersonated\"`: a family\nsuch as \"chrome\", \"firefox\", \"safari\" or \"edge\" (its newest version),\nor a versioned profile such as \"chrome_149\" (`transport.list` lists\nthem). Defaults to \"chrome\". Ignored by other modes.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "query": {
+      "description": "Query parameters, in order. Duplicates are allowed.",
+      "items": {
+        "description": "A name/value pair: a header, a query parameter or a form field.",
+        "properties": {
+          "enabled": {
+            "description": "Disabled entries stay in the file but aren't sent. Defaults to `true`.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Name. May contain `{{variables}}`.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Value. May contain `{{variables}}`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "settings": {
+      "description": "Per-request transport settings.",
+      "properties": {
+        "follow_redirects": {
+          "description": "Whether to follow redirects (up to 10).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "timeout_ms": {
+          "description": "Total timeout in milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "url": {
+      "description": "Request URL. May contain `{{variables}}`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "method",
+    "url"
+  ],
+  "title": "Request",
+  "type": "object",
+  "x-dispatcher-file": "requests/**/*.toml"
+}

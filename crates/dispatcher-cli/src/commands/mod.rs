@@ -12,6 +12,7 @@ pub mod browser_session;
 pub mod call;
 pub mod console;
 pub mod daemon;
+pub mod docs;
 pub mod export;
 pub mod import;
 pub mod init;

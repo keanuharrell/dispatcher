@@ -1,0 +1,248 @@
+/* Maps the dispatche.rs tokens onto Starlight's custom properties. */
+@import './tokens.css';
+
+:root {
+  --sl-font: var(--dr-font);
+  --sl-font-mono: var(--dr-font-mono);
+  --sl-line-height-headings: 1.1;
+  --sl-nav-height: 3.5rem;
+  --sl-content-width: 46rem;
+}
+
+/* Dark (default): near-black, hairlines, no accent colour but signal yellow. */
+:root {
+  --sl-color-white: var(--dr-text);
+  --sl-color-gray-1: #dadce0;
+  --sl-color-gray-2: #c4c7cc;
+  --sl-color-gray-3: var(--dr-muted);
+  --sl-color-gray-4: #5a5f69;
+  --sl-color-gray-5: var(--dr-hairline-strong);
+  --sl-color-gray-6: var(--dr-panel);
+  --sl-color-black: var(--dr-page);
+
+  --sl-color-accent-low: #1d1e24;
+  --sl-color-accent: var(--dr-text);
+  --sl-color-accent-high: var(--dr-text);
+  --sl-color-text: #c9ccd1;
+  --sl-color-text-accent: var(--dr-text);
+  --sl-color-text-invert: var(--dr-page);
+  --sl-color-bg: var(--dr-page);
+  --sl-color-bg-nav: var(--dr-page);
+  --sl-color-bg-sidebar: var(--dr-page);
+  --sl-color-bg-inline-code: var(--dr-panel-2);
+  --sl-color-bg-accent: var(--dr-text);
+  --sl-color-hairline: var(--dr-hairline);
+  --sl-color-hairline-light: var(--dr-hairline);
+  --sl-color-hairline-shade: var(--dr-hairline);
+  --sl-color-backdrop-overlay: rgb(10 11 13 / 0.7);
+  --sl-shadow-sm: none;
+  --sl-shadow-md: none;
+  --sl-shadow-lg: 0 16px 48px rgb(0 0 0 / 0.5);
+}
+
+/* Light: white, very light grey panels, the same hairlines. */
+:root[data-theme='light'] {
+  --sl-color-white: var(--dr-light-text);
+  --sl-color-gray-1: #1c1e22;
+  --sl-color-gray-2: #33363d;
+  --sl-color-gray-3: var(--dr-light-muted);
+  --sl-color-gray-4: #9a9ea6;
+  --sl-color-gray-5: #d6d8dc;
+  --sl-color-gray-6: var(--dr-light-panel);
+  --sl-color-gray-7: #fafafa;
+  --sl-color-black: var(--dr-light-page);
+
+  --sl-color-accent-low: #eff0f2;
+  --sl-color-accent: var(--dr-light-text);
+  --sl-color-accent-high: var(--dr-light-text);
+  --sl-color-text: #2a2d33;
+  --sl-color-text-accent: var(--dr-light-text);
+  --sl-color-text-invert: var(--dr-light-page);
+  --sl-color-bg: var(--dr-light-page);
+  --sl-color-bg-nav: var(--dr-light-page);
+  --sl-color-bg-sidebar: var(--dr-light-page);
+  --sl-color-bg-inline-code: var(--dr-light-panel);
+  --sl-color-bg-accent: var(--dr-light-text);
+  --sl-color-hairline: var(--dr-light-hairline);
+  --sl-color-hairline-light: var(--dr-light-hairline);
+  --sl-color-hairline-shade: var(--dr-light-hairline);
+  --sl-color-backdrop-overlay: rgb(255 255 255 / 0.7);
+  --dr-focus-color: var(--dr-light-text);
+}
+
+/* Header: transparent over the page, one hairline underneath. */
+.page > .header {
+  background: color-mix(in srgb, var(--sl-color-bg) 85%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--sl-color-hairline);
+}
+site-search button[data-open-modal] {
+  border-radius: var(--dr-radius-sm);
+  background: transparent;
+  border-color: var(--sl-color-hairline);
+}
+
+/* Headings: medium weight, tight, sentence case. */
+.sl-markdown-content :is(h1, h2, h3, h4, h5),
+h1#_top {
+  font-weight: var(--dr-heading-weight);
+  letter-spacing: var(--dr-heading-tracking);
+  color: var(--sl-color-white);
+}
+h1#_top {
+  font-size: clamp(2.25rem, 4vw, 3rem);
+  letter-spacing: -0.035em;
+}
+
+/* Links: text colour with a hairline underline; yellow on hover. */
+.sl-markdown-content a:not(:where(.not-content *)) {
+  color: var(--sl-color-white);
+  text-decoration-color: var(--sl-color-gray-4);
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover {
+  text-decoration-color: var(--dr-signal);
+}
+
+/* Inline code: mono on a raised hairline chip. */
+.sl-markdown-content :not(pre) > code {
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-size: 0.875em;
+}
+
+/* Visible focus. */
+:focus-visible {
+  outline: var(--dr-focus);
+  outline-offset: var(--dr-focus-offset);
+}
+
+/* Sidebar: hairline rule, the active item marked by a small yellow bar. */
+.sidebar-pane {
+  border-inline-end: 1px solid var(--sl-color-hairline);
+}
+.sidebar-content a {
+  font-size: var(--sl-text-sm);
+}
+.sidebar-content a[aria-current='page'] {
+  background: transparent;
+  color: var(--sl-color-white);
+  font-weight: 500;
+  box-shadow: inset 2px 0 0 var(--dr-signal);
+}
+.sidebar-content .group-label .large {
+  font-size: var(--sl-text-sm);
+  font-weight: 500;
+  color: var(--sl-color-white);
+}
+
+/* Active tab and table-of-contents entry: the yellow marker. */
+starlight-tabs [role='tab'][aria-selected='true'] {
+  border-color: var(--dr-signal);
+  color: var(--sl-color-white);
+}
+starlight-toc a[aria-current='true'] {
+  color: var(--sl-color-white);
+  box-shadow: inset 2px 0 0 var(--dr-signal);
+  padding-inline-start: calc(1rem + var(--depth, 0) * 1rem);
+}
+
+/* Asides: hairline boxes, no coloured fills. */
+.starlight-aside {
+  background: transparent;
+  border: 1px solid var(--sl-color-hairline);
+  border-inline-start: 2px solid var(--sl-color-gray-4);
+  border-radius: 0 var(--dr-radius-sm) var(--dr-radius-sm) 0;
+}
+.starlight-aside--caution,
+.starlight-aside--danger {
+  border-inline-start-color: var(--dr-signal);
+}
+.starlight-aside__title {
+  color: var(--sl-color-white);
+}
+
+/* Cards and link buttons: hairline, flat. */
+.card {
+  border: 1px solid var(--sl-color-hairline) !important;
+  background: transparent !important;
+  border-radius: var(--dr-radius-sm);
+}
+.card .icon {
+  color: var(--sl-color-gray-3) !important;
+  background: transparent !important;
+  border: 1px solid var(--sl-color-hairline);
+}
+
+/* Header Quickstart button. */
+.dr-header-cta {
+  display: inline-flex;
+  align-items: center;
+  height: 2rem;
+  padding: 0 0.85rem;
+  border-radius: var(--dr-radius-sm);
+  background: var(--sl-color-white);
+  color: var(--sl-color-black);
+  font-size: var(--sl-text-sm);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.dr-header-cta:hover {
+  background: var(--sl-color-gray-2);
+}
+
+/* Side effect on reference pages: mono label with a small lamp. External
+   (leaves the machine) is the one lit in signal yellow. */
+.dr-action-meta {
+  color: var(--sl-color-gray-3);
+}
+.dr-effect {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  margin-inline-end: 0.5em;
+  padding: 0.1em 0.55em;
+  border: 1px solid var(--sl-color-hairline);
+  border-radius: 999px;
+  font-family: var(--dr-font-mono);
+  font-size: var(--sl-text-xs);
+  color: var(--sl-color-white);
+}
+.dr-effect::before {
+  content: '';
+  width: 0.5em;
+  height: 0.5em;
+  border-radius: 50%;
+  border: 1px solid var(--sl-color-gray-3);
+}
+.dr-effect[data-effect='write']::before {
+  background: var(--sl-color-gray-3);
+}
+.dr-effect[data-effect='external']::before {
+  border-color: var(--dr-signal);
+  background: var(--dr-signal);
+}
+
+/* Field tables on reference pages: name and type stacked in the first column. */
+.sl-markdown-content table {
+  font-size: var(--sl-text-sm);
+}
+.sl-markdown-content td:first-child code {
+  white-space: nowrap;
+}
+.dr-type {
+  display: inline-block;
+  margin-block-start: 0.2em;
+  font-family: var(--dr-font-mono);
+  font-size: var(--sl-text-xs);
+  color: var(--sl-color-gray-3);
+}
+
+/* The one-sentence lead of an action page. */
+.dr-lead {
+  font-size: var(--sl-text-lg);
+  color: var(--sl-color-white);
+}

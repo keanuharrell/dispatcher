@@ -1,0 +1,43 @@
+{
+  "$id": "https://dispatche.rs/schema/manifest.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The workspace manifest. Its presence marks the workspace root.",
+  "properties": {
+    "default_environment": {
+      "description": "Environment selected when none is given.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "format": {
+      "description": "File-format version. Currently `1`; other values are rejected.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "id": {
+      "description": "Stable workspace id (a UUID). Namespaces keychain entries.",
+      "type": "string"
+    },
+    "name": {
+      "description": "Workspace display name.",
+      "type": "string"
+    },
+    "vars": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Workspace-wide variables, lowest precedence.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "format",
+    "name",
+    "id"
+  ],
+  "title": "Manifest",
+  "type": "object",
+  "x-dispatcher-file": "dispatcher.toml"
+}

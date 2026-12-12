@@ -2451,3 +2451,87 @@ cost money to run or serve teams:
     build compiles BoringSSL: Linux installs `cmake clang libclang-dev`.
     A separate step runs clippy and tests on `dispatcher-http` alone, which
     builds it without the feature, so both configurations stay green.
+
+## 12. Website and generated docs
+
+The website, dispatche.rs, is a static Astro + Starlight site in `site/`
+(pnpm, TypeScript strict), served from Cloudflare Workers static assets.
+
+- **Reference pages come from the code, so they can't go stale.** The hidden
+  `dispatch docs export --out DIR` (`dispatcher-cli/src/commands/docs.rs`)
+  writes:
+  - `actions.json`: every `ActionSpec` from an embedded host with in-memory
+    secrets, sorted by id (the same data as `dispatch actions list --json`).
+  - `cli.json`: the clap tree from `Cli::command()`, walked without building
+    it, so global flags appear once on the root and clap's own
+    `--help`/`--version` are left out. Hidden commands and args are skipped.
+  - `schemas/{manifest,request,environment,local}.json`: the deserialize
+    schemas of the core model types, with `$id`
+    `https://dispatche.rs/schema/<name>.json` and the file pattern in
+    `x-dispatcher-file`.
+  The output is deterministic (sorted keys, pretty, newline-terminated, no
+  paths or timestamps). `scripts/docs-export.sh` writes it to
+  `site/generated/`, which is committed.
+- **Pages are generated at build time.** `site/scripts/gen-reference.ts`
+  (run by `pnpm gen`, before `dev`, `build` and `typecheck`) turns the JSON
+  into one page per action (side effect, field tables built from the schema,
+  a `dispatch call` example, the raw schemas), one page per top-level CLI
+  command plus a `dispatch` overview, and one page per workspace file. It
+  copies the schemas to `public/schema/`, so editors can use
+  `#:schema https://dispatche.rs/schema/request.json`. Generated pages and
+  `public/schema/` are gitignored.
+- **Drift check.** `.github/workflows/site.yml` reruns the export and fails
+  if `site/generated/` changed, then typechecks and builds the site. When it
+  fails, run `scripts/docs-export.sh` and commit. Weak doc comments on
+  actions, schema fields and clap args show up directly on the site, so
+  write them for users.
+- **Design.** Dark first: a near-black page (`#0A0B0D`), raised panels,
+  1px hairlines, Geist and Geist Mono (self-hosted via `@fontsource-variable`),
+  very large medium-weight headlines with tight tracking. Signal yellow
+  (`#F2B705`) is the only accent and stays small (logo lamp, status dots,
+  focus rings, active markers). Cobalt appears only in the mark on light
+  backgrounds and in one blurred cobalt-to-violet gradient behind the product
+  screenshot. Docs have a light mode built from the same tokens; dark is the
+  default unless the reader picks light (`ThemeProvider` override). Tokens
+  live in `site/src/styles/tokens.css` and are mapped onto Starlight's
+  variables in `starlight.css`. No component library and no Tailwind; docs
+  pages ship only Starlight's own scripts. The landing page
+  (`src/pages/index.astro`) has one inline script that sends a yellow dot
+  along the registry diagram once, skipped under `prefers-reduced-motion`.
+  The logo (the "Signal d" mark from `brand/` and the wordmark as live text)
+  is referenced only from `src/components/Logo.astro`. Favicons, the
+  apple-touch icon and `site.webmanifest` are copies of `brand/` files in
+  `site/public/`.
+- **Build cache.** Astro caches rendered content between local builds, and
+  generated pages whose Markdown didn't change can keep a stale Expressive
+  Code stylesheet link after a config change. Delete `site/.astro` and
+  `site/node_modules/.astro` if code blocks lose their styling locally; CI
+  always builds clean.
+- **Status text** (landing page, introduction) lives in
+  `site/src/data/status.json`. Update it there when a milestone moves.
+- **Pull request CI.** GitHub runs no `pull_request` workflows while a pull
+  request has merge conflicts with its base, so a branch that has drifted
+  from its base shows no checks at all. Merge the base in to get CI back.
+- **Deployment.** `site/wrangler.jsonc` deploys `site/dist/` as the Worker
+  `dispatche-rs` (static assets only, no Worker code). Unknown paths serve
+  `404.html` with a 404 status. `site/public/_headers` caches `/_astro/*`
+  for a year (`immutable`, the file names are content hashes) and
+  `/schema/*` for five minutes, with CORS open so editors can fetch the
+  schemas. The `deploy` job in `site.yml` runs on pushes to `main` when the
+  site build ran, and on a manual `workflow_dispatch` from `main`; it
+  skips with a notice unless both secrets below exist. One-time setup, in
+  the Cloudflare dashboard and the GitHub repository settings:
+  1. Cloudflare dashboard, My Profile, API Tokens: create a token from the
+     "Edit Cloudflare Workers" template, scoped to the account that will host
+     the site (and the `dispatche.rs` zone).
+  2. GitHub, Settings, Secrets and variables, Actions: add
+     `CLOUDFLARE_API_TOKEN` (the token) and `CLOUDFLARE_ACCOUNT_ID` (shown on
+     the account's Workers overview page).
+  3. Push to `main` (or re-run the workflow) so the first deploy creates the
+     `dispatche-rs` Worker.
+  4. Cloudflare dashboard, Workers & Pages, `dispatche-rs`, Settings, Domains
+     & Routes: add the custom domain `dispatche.rs` (the zone must be on the
+     same account; Cloudflare creates the DNS record and certificate).
+     Optionally add `www.dispatche.rs` and redirect it to the apex.
+  To deploy by hand instead: `cd site && pnpm build && pnpm run deploy`
+  (after `npx wrangler login`).

@@ -1,0 +1,3593 @@
+{
+  "about": "The dispatch CLI: run Dispatcher workspace requests from the terminal or CI, and call any action",
+  "after_help": null,
+  "args": [
+    {
+      "defaults": [],
+      "env": "DISPATCHER_SOCKET",
+      "global": true,
+      "help": "The daemon socket. Defaults to the per-user socket",
+      "id": "socket",
+      "long": "socket",
+      "long_help": null,
+      "multiple": false,
+      "positional": false,
+      "possible_values": [],
+      "required": false,
+      "short": null,
+      "takes_value": true,
+      "value_names": [
+        "PATH"
+      ]
+    },
+    {
+      "defaults": [],
+      "env": null,
+      "global": true,
+      "help": "More logging on stderr (-v debug, -vv trace). RUST_LOG overrides it",
+      "id": "verbose",
+      "long": "verbose",
+      "long_help": null,
+      "multiple": true,
+      "positional": false,
+      "possible_values": [],
+      "required": false,
+      "short": "v",
+      "takes_value": false,
+      "value_names": []
+    },
+    {
+      "defaults": [],
+      "env": null,
+      "global": true,
+      "help": "Run actions in the daemon, starting it if needed. Without this flag or --no-daemon, a running daemon is used if one answers (so the app sees CLI sends live), otherwise actions run in this process; with $CI set, they always run in this process",
+      "id": "daemon",
+      "long": "daemon",
+      "long_help": null,
+      "multiple": false,
+      "positional": false,
+      "possible_values": [],
+      "required": false,
+      "short": null,
+      "takes_value": false,
+      "value_names": []
+    },
+    {
+      "defaults": [],
+      "env": null,
+      "global": true,
+      "help": "Run actions in this process, even if a daemon is running",
+      "id": "no_daemon",
+      "long": "no-daemon",
+      "long_help": null,
+      "multiple": false,
+      "positional": false,
+      "possible_values": [],
+      "required": false,
+      "short": null,
+      "takes_value": false,
+      "value_names": []
+    }
+  ],
+  "long_about": null,
+  "name": "dispatch",
+  "path": "dispatch",
+  "subcommands": [
+    {
+      "about": "Send requests: by id, file or folder",
+      "after_help": "Secrets:\n  Values for an environment's [secrets] come from the OS keychain\n  (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from\n  DISPATCHER_SECRET_<NAME> environment variables (name uppercased, other\n  characters as _), which is how CI provides them. Set DISPATCHER_SECRETS=env\n  to skip the keychain entirely (embedded mode only).\n\nExit codes:\n  0  every response had a status below --fail-on-status\n  1  a response had status >= --fail-on-status, or a transport error\n  2  usage or workspace error: unknown target, missing variable, bad file",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request ids (`users/create-user`), request files (`requests/users/create-user.toml`) or folders (`users`, `requests/users`; every request inside, recursively, in path order). Paths are resolved against the current directory, then the workspace",
+          "id": "targets",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "TARGET"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Environment (file stem under environments/). Default: the workspace's default_environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for this run; wins over every other source. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [
+            "400"
+          ],
+          "env": null,
+          "global": false,
+          "help": "A response with this status or higher counts as a failure",
+          "id": "fail_on_status",
+          "long": "fail-on-status",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "STATUS"
+          ]
+        },
+        {
+          "defaults": [
+            "human"
+          ],
+          "env": null,
+          "global": false,
+          "help": "Output format",
+          "id": "output",
+          "long": "output",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "One line per request, then a summary",
+              "name": "human"
+            },
+            {
+              "help": "One JSON document: `{ results, summary }`",
+              "name": "json"
+            }
+          ],
+          "required": false,
+          "short": "o",
+          "takes_value": true,
+          "value_names": [
+            "OUTPUT"
+          ]
+        },
+        {
+          "defaults": [
+            "1"
+          ],
+          "env": null,
+          "global": false,
+          "help": "Send up to N requests at once. Output keeps the input order",
+          "id": "parallel",
+          "long": "parallel",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "p",
+          "takes_value": true,
+          "value_names": [
+            "N"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print each response body (text, first 64 KiB)",
+          "id": "show_body",
+          "long": "show-body",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Send every request in this mode instead of its own `mode`. `impersonated` and `in-page` need per-domain enablement (`dispatch browser impersonate|in-page allow DOMAIN`)",
+          "id": "mode",
+          "long": "mode",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "A plain HTTP client request",
+              "name": "direct"
+            },
+            {
+              "help": "With a browser's TLS and HTTP/2 fingerprint (--profile picks it)",
+              "name": "impersonated"
+            },
+            {
+              "help": "From inside an open tab of the site, through the browser extension",
+              "name": "in-page"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The browser to impersonate: chrome, edge, firefox, opera, safari, okhttp, or a versioned profile such as chrome_149 (`dispatch call transport.list`). Implies `--mode impersonated` unless --mode is given",
+          "id": "profile",
+          "long": "profile",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Add the cookies synced from your browser for each URL's domain (`cookies = \"browser\"`; needs `dispatch browser cookies allow DOMAIN`)",
+          "id": "browser_cookies",
+          "long": "browser-cookies",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "run",
+      "path": "dispatch run",
+      "subcommands": []
+    },
+    {
+      "about": "Create a workspace",
+      "after_help": null,
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Where to create it (created if missing). Default: the current directory",
+          "id": "dir",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace name. Default: the directory name",
+          "id": "name",
+          "long": "name",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "init",
+      "path": "dispatch init",
+      "subcommands": []
+    },
+    {
+      "about": "List the actions the registry offers",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "actions",
+      "path": "dispatch actions",
+      "subcommands": [
+        {
+          "about": "List every action: id, side effect and title",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the full specs (descriptions, input and output schemas) as JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch actions list",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Invoke any action with JSON input",
+      "after_help": "If the action takes a `workspace` and the input has none, the workspace\ncontaining the current directory (or --workspace) is opened and used.\n\nOn error, the ActionError { code, message, details } is printed as JSON on\nstderr. Exit codes: 0 ok; 2 invalid_input or not_found; 1 anything else.",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The action id, e.g. `request.send` (see `dispatch actions list`)",
+          "id": "action",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ACTION_ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The input as JSON, or `-` to read it from stdin. Default: `{}`",
+          "id": "input",
+          "long": "input",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": true,
+          "value_names": [
+            "JSON|-"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Start the action as a background job in the daemon and print its id (see `dispatch jobs`). Needs the daemon",
+          "id": "detach",
+          "long": "detach",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace used to fill in a missing `workspace` input. Default: found by walking up from the current directory",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "call",
+      "path": "dispatch call",
+      "subcommands": []
+    },
+    {
+      "about": "Import requests from a cURL command or a HAR file",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "import",
+      "path": "dispatch import",
+      "subcommands": [
+        {
+          "about": "Save a cURL command (e.g. a browser's \"Copy as cURL\") as a request",
+          "after_help": "Credentials (Authorization, Cookie, API-key headers and parameters) are not\nwritten to request files by default: each value becomes a {{variable}}\n(`Bearer {{token}}`, `{{cookie}}`) and the variables are listed. Use\n--secret-env ENV to also store the values in the keychain as that\nenvironment's secrets, --credentials drop to remove them, or\n--credentials keep to write them verbatim.",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Folder under requests/ for the new request",
+              "id": "folder",
+              "long": "folder",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "f",
+              "takes_value": true,
+              "value_names": [
+                "FOLDER"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Display name. Default: the method and path, e.g. \"POST /users\"",
+              "id": "name",
+              "long": "name",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "n",
+              "takes_value": true,
+              "value_names": [
+                "NAME"
+              ]
+            },
+            {
+              "defaults": [
+                "variable"
+              ],
+              "env": null,
+              "global": false,
+              "help": "What to do with credentials",
+              "id": "credentials",
+              "long": "credentials",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": "Replace each value with a {{variable}}",
+                  "name": "variable"
+                },
+                {
+                  "help": "Remove them",
+                  "name": "drop"
+                },
+                {
+                  "help": "Write them verbatim",
+                  "name": "keep"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "CREDENTIALS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Store credential values as secrets of this environment (keychain) and declare them in its file",
+              "id": "secret_env",
+              "long": "secret-env",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ENV"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Show what would be imported without writing anything",
+              "id": "dry_run",
+              "long": "dry-run",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the action's JSON output",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+              "id": "workspace",
+              "long": "workspace",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "w",
+              "takes_value": true,
+              "value_names": [
+                "DIR"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The command: one quoted argument, the words after `--` (`dispatch import curl -- curl -X POST ...`), or `-`/nothing to read it from stdin (e.g. `pbpaste | dispatch import curl`)",
+              "id": "command",
+              "long": null,
+              "long_help": null,
+              "multiple": true,
+              "positional": true,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "COMMAND"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "curl",
+          "path": "dispatch import curl",
+          "subcommands": []
+        },
+        {
+          "about": "Create one request per entry of a HAR file",
+          "after_help": "Credentials (Authorization, Cookie, API-key headers and parameters) are not\nwritten to request files by default: each value becomes a {{variable}}\n(`Bearer {{token}}`, `{{cookie}}`) and the variables are listed. Use\n--secret-env ENV to also store the values in the keychain as that\nenvironment's secrets, --credentials drop to remove them, or\n--credentials keep to write them verbatim.",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The .har file, or `-` for stdin",
+              "id": "file",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "FILE"
+              ]
+            },
+            {
+              "defaults": [
+                "imported"
+              ],
+              "env": null,
+              "global": false,
+              "help": "Folder under requests/ for the new requests",
+              "id": "folder",
+              "long": "folder",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "f",
+              "takes_value": true,
+              "value_names": [
+                "FOLDER"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Only this host (subdomains match too). Repeatable",
+              "id": "hosts",
+              "long": "host",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "HOST"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Only this method. Repeatable",
+              "id": "methods",
+              "long": "method",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "METHOD"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Only entries whose response content type contains this (e.g. `json`). Repeatable",
+              "id": "content_types",
+              "long": "content-type",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "TYPE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also import scripts, styles, images, fonts and media",
+              "id": "include_static",
+              "long": "include-static",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also import exact repeats of an earlier entry",
+              "id": "keep_duplicates",
+              "long": "keep-duplicates",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Create at most N requests (default 200)",
+              "id": "limit",
+              "long": "limit",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "N"
+              ]
+            },
+            {
+              "defaults": [
+                "variable"
+              ],
+              "env": null,
+              "global": false,
+              "help": "What to do with credentials",
+              "id": "credentials",
+              "long": "credentials",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": "Replace each value with a {{variable}}",
+                  "name": "variable"
+                },
+                {
+                  "help": "Remove them",
+                  "name": "drop"
+                },
+                {
+                  "help": "Write them verbatim",
+                  "name": "keep"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "CREDENTIALS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Store credential values as secrets of this environment (keychain) and declare them in its file",
+              "id": "secret_env",
+              "long": "secret-env",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ENV"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Show what would be imported without writing anything",
+              "id": "dry_run",
+              "long": "dry-run",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the action's JSON output",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+              "id": "workspace",
+              "long": "workspace",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "w",
+              "takes_value": true,
+              "value_names": [
+                "DIR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "har",
+          "path": "dispatch import har",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Export a request (as a cURL command)",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "export",
+      "path": "dispatch export",
+      "subcommands": [
+        {
+          "about": "Print a saved request as a cURL command",
+          "after_help": "By default {{variables}} are kept as written. --resolve fills them in from\nthe environment (as `dispatch run` would) and masks secret values as ••••;\nadd --reveal-secrets to print them.",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The request id, e.g. `users/create-user`",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Resolve {{variables}}",
+              "id": "resolve",
+              "long": "resolve",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Environment for --resolve. Default: the workspace's default_environment",
+              "id": "env",
+              "long": "env",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "e",
+              "takes_value": true,
+              "value_names": [
+                "NAME"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A variable for --resolve; wins over every other source. Repeatable",
+              "id": "vars",
+              "long": "var",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME=VALUE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "With --resolve, print secret values instead of ••••",
+              "id": "reveal_secrets",
+              "long": "reveal-secrets",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the action's JSON output",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+              "id": "workspace",
+              "long": "workspace",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "w",
+              "takes_value": true,
+              "value_names": [
+                "DIR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "curl",
+          "path": "dispatch export curl",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "List, inspect or cancel background jobs (useful with the daemon)",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "jobs",
+      "path": "dispatch jobs",
+      "subcommands": [
+        {
+          "about": "List every known job, oldest first",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the jobs as JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch jobs list",
+          "subcommands": []
+        },
+        {
+          "about": "Print one job (state and result) as JSON",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The job id",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "get",
+          "path": "dispatch jobs get",
+          "subcommands": []
+        },
+        {
+          "about": "Ask a job to stop",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The job id",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "cancel",
+          "path": "dispatch jobs cancel",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Manage the background daemon",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "daemon",
+      "path": "dispatch daemon",
+      "subcommands": [
+        {
+          "about": "Run the daemon in the foreground",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Exit after this many seconds without clients or running jobs, or `never`. Default: 1800",
+              "id": "idle_timeout",
+              "long": "idle-timeout",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "SECS|never"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also serve MCP over streamable HTTP on this loopback address (default 127.0.0.1:7377; port 0 picks one, logged as `mcp http listening`). Clients need the bearer token in `mcp-token` next to the socket; `dispatch mcp config --http` prints it. Implies `--idle-timeout never` unless given",
+              "id": "mcp_http",
+              "long": "mcp-http",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ADDR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "run",
+          "path": "dispatch daemon run",
+          "subcommands": []
+        },
+        {
+          "about": "Start the daemon in the background (does nothing if it is running)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Exit after this many seconds without clients or running jobs, or `never`. Default: 1800",
+              "id": "idle_timeout",
+              "long": "idle-timeout",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "SECS|never"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "start",
+          "path": "dispatch daemon start",
+          "subcommands": []
+        },
+        {
+          "about": "Ask the daemon to exit and wait until it has",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "stop",
+          "path": "dispatch daemon stop",
+          "subcommands": []
+        },
+        {
+          "about": "Show whether the daemon runs, and what it is doing. Exits 3 if it isn't running",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the raw `daemon.status` result as JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "status",
+          "path": "dispatch daemon status",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Serve Dispatcher's actions to MCP clients over stdio, or print client config (`mcp config`)",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "mcp",
+      "path": "dispatch mcp",
+      "subcommands": [
+        {
+          "about": "Print a config snippet for an MCP client",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "generic"
+              ],
+              "env": null,
+              "global": false,
+              "help": "The MCP client to configure",
+              "id": "client",
+              "long": "client",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "claude-code"
+                },
+                {
+                  "help": null,
+                  "name": "claude-desktop"
+                },
+                {
+                  "help": null,
+                  "name": "cursor"
+                },
+                {
+                  "help": null,
+                  "name": "generic"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "CLIENT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Use the daemon's streamable HTTP endpoint (start it with `dispatch daemon run --mcp-http`) instead of stdio",
+              "id": "http",
+              "long": "http",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [
+                "127.0.0.1:7377"
+              ],
+              "env": null,
+              "global": false,
+              "help": "The daemon's MCP HTTP address, with --http",
+              "id": "addr",
+              "long": "addr",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ADDR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "config",
+          "path": "dispatch mcp config",
+          "subcommands": []
+        },
+        {
+          "about": "List the external MCP servers Dispatcher imports tools from",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON instead of a table",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "servers",
+          "path": "dispatch mcp servers",
+          "subcommands": []
+        },
+        {
+          "about": "Re-read mcp.toml and reconnect the external MCP servers (daemon)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "10000"
+              ],
+              "env": null,
+              "global": false,
+              "help": "How long to wait for the servers to connect, in milliseconds",
+              "id": "wait_ms",
+              "long": "wait-ms",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "MS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON instead of a table",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "reload",
+          "path": "dispatch mcp reload",
+          "subcommands": []
+        },
+        {
+          "about": "Add an external MCP server to mcp.toml: `add NAME -- CMD [ARGS...]` or `add NAME --url URL`",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The server's name, used in action ids (`mcp.<name>.<tool>`)",
+              "id": "name",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A streamable HTTP server's URL",
+              "id": "url",
+              "long": "url",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "URL"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "An HTTP header, `NAME=VALUE` (repeatable). Use `{{secret:NAME}}` for keys, e.g. `Authorization=Bearer {{secret:docs}}`",
+              "id": "headers",
+              "long": "header",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME=VALUE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "An environment variable for a stdio server, `NAME=VALUE` (repeatable); `{{secret:NAME}}` works here too",
+              "id": "env",
+              "long": "env",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME=VALUE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Add it disabled (`enabled = false`)",
+              "id": "disabled",
+              "long": "disabled",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The config file (default: `$DISPATCHER_MCP_CONFIG`, else `<config dir>/dispatcher/mcp.toml`)",
+              "id": "config",
+              "long": "config",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "PATH"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A stdio server's command and arguments, after `--`",
+              "id": "command",
+              "long": null,
+              "long_help": null,
+              "multiple": true,
+              "positional": true,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "COMMAND"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "add",
+          "path": "dispatch mcp add",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Ask the built-in agent (one prompt, stdin, or a REPL); manage its credentials and sessions",
+      "after_help": "Modes:\n  dispatch agent \"PROMPT\"      one turn, then exit\n  echo PROMPT | dispatch agent  the prompt from stdin (also `dispatch agent -`)\n  dispatch agent               a REPL on a terminal: `\\` at the end of a line\n                               continues it, /new starts a new session, /exit quits\n\nApprovals:\n  Write and network actions the agent calls wait for your approval. On a\n  terminal you are asked inline; otherwise approve in the Dispatcher app or\n  with `dispatch approvals`. The agent uses the daemon (started if needed);\n  with --no-daemon this process answers its own approvals, and without a\n  terminal they are denied.\n\nCredentials (first found wins):\n  1. the keychain: `dispatch agent login`\n  2. ANTHROPIC_API_KEY (OPENAI_API_KEY for --provider openai)\n  3. `ant auth login` (the Anthropic CLI, if `ant` is on PATH)\n  `dispatch agent status` shows which one would be used.\n\nExit codes:\n  0    the turn ended normally (end_turn)\n  1    refusal, max_tokens, max_iterations, or a failed run\n  2    usage error, or no credentials\n  130  cancelled with Ctrl-C",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The prompt. `-` reads it from stdin (so does piping into stdin); omit it on a terminal for a REPL",
+          "id": "prompt",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "PROMPT"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Continue this session (see `dispatch agent sessions`)",
+          "id": "session",
+          "long": "session",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The model. Default: the configured one (agent.toml)",
+          "id": "model",
+          "long": "model",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODEL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "low | medium | high | xhigh | max",
+          "id": "effort",
+          "long": "effort",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "LEVEL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The provider. Default: the session's, else the configured one",
+          "id": "provider",
+          "long": "provider",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "The Anthropic Messages API",
+              "name": "anthropic"
+            },
+            {
+              "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
+              "name": "openai"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "PROVIDER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace to focus on (or a directory inside it). Default: the workspace containing the current directory, if any",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print only the final `agent.run` output, as JSON, on stdout",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "agent",
+      "path": "dispatch agent",
+      "subcommands": [
+        {
+          "about": "Store a provider API key in the keychain (input hidden)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "anthropic"
+              ],
+              "env": null,
+              "global": false,
+              "help": null,
+              "id": "provider",
+              "long": "provider",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": "The Anthropic Messages API",
+                  "name": "anthropic"
+                },
+                {
+                  "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
+                  "name": "openai"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "PROVIDER"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Read the key from stdin instead of prompting (automatic when stdin is not a terminal)",
+              "id": "stdin",
+              "long": "stdin",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "login",
+          "path": "dispatch agent login",
+          "subcommands": []
+        },
+        {
+          "about": "Remove a stored provider API key from the keychain",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "anthropic"
+              ],
+              "env": null,
+              "global": false,
+              "help": null,
+              "id": "provider",
+              "long": "provider",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": "The Anthropic Messages API",
+                  "name": "anthropic"
+                },
+                {
+                  "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
+                  "name": "openai"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "PROVIDER"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "logout",
+          "path": "dispatch agent logout",
+          "subcommands": []
+        },
+        {
+          "about": "Show which credential the agent would use, without revealing it",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "status",
+          "path": "dispatch agent status",
+          "subcommands": []
+        },
+        {
+          "about": "List agent sessions, most recent first",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "sessions",
+          "path": "dispatch agent sessions",
+          "subcommands": []
+        },
+        {
+          "about": "Print a session's transcript",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The session id",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the transcript as JSON (`agent.session` output)",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "show",
+          "path": "dispatch agent show",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Answer approvals agents and MCP clients are waiting for (needs the daemon)",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "approvals",
+      "path": "dispatch approvals",
+      "subcommands": [
+        {
+          "about": "List pending approvals (the default)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch approvals list",
+          "subcommands": []
+        },
+        {
+          "about": "Prompt for each pending and new approval until Ctrl-C",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "watch",
+          "path": "dispatch approvals watch",
+          "subcommands": []
+        },
+        {
+          "about": "Allow a pending approval",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The approval id (from `list`)",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also allow this caller to run this action without asking, until the daemon restarts",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "allow",
+          "path": "dispatch approvals allow",
+          "subcommands": []
+        },
+        {
+          "about": "Deny a pending approval",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The approval id (from `list`)",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Told to the caller (the agent sees it)",
+              "id": "reason",
+              "long": "reason",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "TEXT"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "deny",
+          "path": "dispatch approvals deny",
+          "subcommands": []
+        },
+        {
+          "about": "List session grants (from `allow --session`)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "grants",
+          "path": "dispatch approvals grants",
+          "subcommands": []
+        },
+        {
+          "about": "Remove a session grant, so the caller is asked again",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The grant id (from `grants`)",
+              "id": "grant_id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "GRANT_ID"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "revoke",
+          "path": "dispatch approvals revoke",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "The Chrome extension bridge: status, per-domain consent, capture, and installing the native-messaging host",
+      "after_help": null,
+      "args": [],
+      "long_about": null,
+      "name": "browser",
+      "path": "dispatch browser",
+      "subcommands": [
+        {
+          "about": "Whether the extension is connected, the capture state and the per-domain settings",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "status",
+          "path": "dispatch browser status",
+          "subcommands": []
+        },
+        {
+          "about": "The per-domain settings in browser.toml",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "domains",
+          "path": "dispatch browser domains",
+          "subcommands": []
+        },
+        {
+          "about": "Cookie sync into the OS keychain, per domain",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "cookies",
+          "path": "dispatch browser cookies",
+          "subcommands": [
+            {
+              "about": "Domains whose cookies are synced (counts only, never values)",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Print JSON",
+                  "id": "json",
+                  "long": "json",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                }
+              ],
+              "long_about": null,
+              "name": "list",
+              "path": "dispatch browser cookies list",
+              "subcommands": []
+            },
+            {
+              "about": "Sync this domain's cookies into the keychain",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "allow",
+              "path": "dispatch browser cookies allow",
+              "subcommands": []
+            },
+            {
+              "about": "Stop syncing and delete the stored cookies",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "revoke",
+              "path": "dispatch browser cookies revoke",
+              "subcommands": []
+            },
+            {
+              "about": "Sync now (one domain, or every allowed one). Needs the daemon",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": null,
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "sync",
+              "path": "dispatch browser cookies sync",
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "about": "In-page requests (`mode = \"in_page\"`), per domain",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "in-page",
+          "path": "dispatch browser in-page",
+          "subcommands": [
+            {
+              "about": null,
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "allow",
+              "path": "dispatch browser in-page allow",
+              "subcommands": []
+            },
+            {
+              "about": null,
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "revoke",
+              "path": "dispatch browser in-page revoke",
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "about": "Impersonated requests (`mode = \"impersonated\"`: a browser's TLS and HTTP/2 fingerprint), per domain. For your own apps and authorized testing",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "impersonate",
+          "path": "dispatch browser impersonate",
+          "subcommands": [
+            {
+              "about": null,
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "allow",
+              "path": "dispatch browser impersonate allow",
+              "subcommands": []
+            },
+            {
+              "about": null,
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "revoke",
+              "path": "dispatch browser impersonate revoke",
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "about": "Whether agents and MCP clients may use the browser on a domain without asking",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "agents",
+          "path": "dispatch browser agents",
+          "subcommands": [
+            {
+              "about": null,
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "allow",
+              "path": "dispatch browser agents allow",
+              "subcommands": []
+            },
+            {
+              "about": null,
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "revoke",
+              "path": "dispatch browser agents revoke",
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "about": "Whether in-page requests over a Dispatcher browser session may borrow the Authorization header the page's own scripts computed (e.g. Google's SAPISIDHASH), in memory only",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "page-auth",
+          "path": "dispatch browser page-auth",
+          "subcommands": [
+            {
+              "about": null,
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "allow",
+              "path": "dispatch browser page-auth allow",
+              "subcommands": []
+            },
+            {
+              "about": null,
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "A domain such as example.com (covers its subdomains); a URL works too",
+                  "id": "domain",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "revoke",
+              "path": "dispatch browser page-auth revoke",
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "about": "Record the requests the browser makes, and save them as requests",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "capture",
+          "path": "dispatch browser capture",
+          "subcommands": [
+            {
+              "about": "Start recording (XHR and fetch requests)",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Only this domain and its subdomains (repeatable); default every site",
+                  "id": "domains",
+                  "long": "domain",
+                  "long_help": null,
+                  "multiple": true,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "How many captures to keep (default 500)",
+                  "id": "max",
+                  "long": "max",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "MAX"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "start",
+              "path": "dispatch browser capture start",
+              "subcommands": []
+            },
+            {
+              "about": "Stop recording; captures are kept",
+              "after_help": null,
+              "args": [],
+              "long_about": null,
+              "name": "stop",
+              "path": "dispatch browser capture stop",
+              "subcommands": []
+            },
+            {
+              "about": "List captures: status, method, host and path (credentials are masked; `--json` has full URLs, headers and bodies)",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [
+                    "50"
+                  ],
+                  "env": null,
+                  "global": false,
+                  "help": "At most this many (the newest)",
+                  "id": "limit",
+                  "long": "limit",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "LIMIT"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Only this domain and its subdomains",
+                  "id": "domain",
+                  "long": "domain",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DOMAIN"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Print JSON (with headers and bodies)",
+                  "id": "json",
+                  "long": "json",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                }
+              ],
+              "long_about": null,
+              "name": "list",
+              "path": "dispatch browser capture list",
+              "subcommands": []
+            },
+            {
+              "about": "Save a capture as a workspace request",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The capture id from `capture list`, e.g. c12",
+                  "id": "id",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ID"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Folder under requests/",
+                  "id": "folder",
+                  "long": "folder",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "FOLDER"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Display name (default \"<METHOD> <path>\")",
+                  "id": "name",
+                  "long": "name",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "NAME"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The workspace (default: the one around the current directory)",
+                  "id": "workspace",
+                  "long": "workspace",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "DIR"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "save",
+              "path": "dispatch browser capture save",
+              "subcommands": []
+            },
+            {
+              "about": "Forget every capture",
+              "after_help": null,
+              "args": [],
+              "long_about": null,
+              "name": "clear",
+              "path": "dispatch browser capture clear",
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "about": "Dispatcher-controlled Chrome sessions (their own profiles), for agent browsing. Uses the daemon, starting it if needed",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "session",
+          "path": "dispatch browser session",
+          "subcommands": [
+            {
+              "about": "Launch a Dispatcher-controlled Chrome with its own profile",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [
+                    "default"
+                  ],
+                  "env": null,
+                  "global": false,
+                  "help": "The profile: its cookies and logins are kept between sessions",
+                  "id": "profile",
+                  "long": "profile",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "PROFILE"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "No window",
+                  "id": "headless",
+                  "long": "headless",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Print JSON",
+                  "id": "json",
+                  "long": "json",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                }
+              ],
+              "long_about": null,
+              "name": "start",
+              "path": "dispatch browser session start",
+              "subcommands": []
+            },
+            {
+              "about": "Close a session's browser (its profile is kept)",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The session (e.g. s1); optional when one runs",
+                  "id": "session",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "SESSION"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "stop",
+              "path": "dispatch browser session stop",
+              "subcommands": []
+            },
+            {
+              "about": "The running sessions",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Print JSON",
+                  "id": "json",
+                  "long": "json",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                }
+              ],
+              "long_about": null,
+              "name": "list",
+              "path": "dispatch browser session list",
+              "subcommands": []
+            }
+          ]
+        },
+        {
+          "about": "Open a URL in a session's page",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "An http(s) URL",
+              "id": "url",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "URL"
+              ]
+            },
+            {
+              "defaults": [
+                "load"
+              ],
+              "env": null,
+              "global": false,
+              "help": "When to return",
+              "id": "wait",
+              "long": "wait",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "load"
+                },
+                {
+                  "help": null,
+                  "name": "domcontentloaded"
+                },
+                {
+                  "help": null,
+                  "name": "none"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "WAIT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Milliseconds to wait at most",
+              "id": "timeout",
+              "long": "timeout",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "TIMEOUT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The browser session (e.g. s1); optional when one runs",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "s",
+              "takes_value": true,
+              "value_names": [
+                "SESSION"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "navigate",
+          "path": "dispatch browser navigate",
+          "subcommands": []
+        },
+        {
+          "about": "Print the page as an accessibility outline with element refs",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Longest snapshot in characters (default 12000)",
+              "id": "max_chars",
+              "long": "max-chars",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "MAX_CHARS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The browser session (e.g. s1); optional when one runs",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "s",
+              "takes_value": true,
+              "value_names": [
+                "SESSION"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "snapshot",
+          "path": "dispatch browser snapshot",
+          "subcommands": []
+        },
+        {
+          "about": "Click an element by its ref (from `snapshot`)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "An element ref from `snapshot`, e.g. e42",
+              "id": "element",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "REF"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The browser session (e.g. s1); optional when one runs",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "s",
+              "takes_value": true,
+              "value_names": [
+                "SESSION"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "click",
+          "path": "dispatch browser click",
+          "subcommands": []
+        },
+        {
+          "about": "Type into a text field by its ref (never into password fields)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A text field's ref from `snapshot`, e.g. e57",
+              "id": "element",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "REF"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The text (never a password: those fields are refused)",
+              "id": "text",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "TEXT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Empty the field first",
+              "id": "clear",
+              "long": "clear",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Press Enter afterwards",
+              "id": "submit",
+              "long": "submit",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The browser session (e.g. s1); optional when one runs",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "s",
+              "takes_value": true,
+              "value_names": [
+                "SESSION"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "type",
+          "path": "dispatch browser type",
+          "subcommands": []
+        },
+        {
+          "about": "Save a screenshot of the page and print its path",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "JPEG instead of PNG",
+              "id": "jpeg",
+              "long": "jpeg",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The whole page, not only what is visible",
+              "id": "full_page",
+              "long": "full-page",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also copy the image here",
+              "id": "output",
+              "long": "output",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "o",
+              "takes_value": true,
+              "value_names": [
+                "OUTPUT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The browser session (e.g. s1); optional when one runs",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "s",
+              "takes_value": true,
+              "value_names": [
+                "SESSION"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "screenshot",
+          "path": "dispatch browser screenshot",
+          "subcommands": []
+        },
+        {
+          "about": "Wait for text, a CSS selector or a URL",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Text that must appear",
+              "id": "text",
+              "long": "text",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "TEXT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A CSS selector that must match",
+              "id": "selector",
+              "long": "selector",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "SELECTOR"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A substring of the URL",
+              "id": "url_contains",
+              "long": "url-contains",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "URL_CONTAINS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Milliseconds (default 10000)",
+              "id": "timeout",
+              "long": "timeout",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "TIMEOUT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The browser session (e.g. s1); optional when one runs",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "s",
+              "takes_value": true,
+              "value_names": [
+                "SESSION"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "wait",
+          "path": "dispatch browser wait",
+          "subcommands": []
+        },
+        {
+          "about": "Evaluate JavaScript in the page and print the value",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A JavaScript expression",
+              "id": "expression",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "EXPRESSION"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The browser session (e.g. s1); optional when one runs",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "s",
+              "takes_value": true,
+              "value_names": [
+                "SESSION"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "eval",
+          "path": "dispatch browser eval",
+          "subcommands": []
+        },
+        {
+          "about": "Install the native-messaging host for Chrome, Chromium, Brave and Edge, so the extension can reach Dispatcher",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Install for this browser (repeatable). Default: every installed one (Chrome if none is found)",
+              "id": "browsers",
+              "long": "browser",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "chrome"
+                },
+                {
+                  "help": null,
+                  "name": "chromium"
+                },
+                {
+                  "help": null,
+                  "name": "brave"
+                },
+                {
+                  "help": null,
+                  "name": "edge"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "BROWSER"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also allow and trust this extension id (repeatable): a fork or a build packed with another key. The published extension is always allowed",
+              "id": "extension_ids",
+              "long": "extension-id",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print what would be written instead of writing it",
+              "id": "print",
+              "long": "print",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "install",
+          "path": "dispatch browser install",
+          "subcommands": []
+        },
+        {
+          "about": "Remove the native-messaging host",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Remove only this browser's manifest (repeatable); default all",
+              "id": "browsers",
+              "long": "browser",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "chrome"
+                },
+                {
+                  "help": null,
+                  "name": "chromium"
+                },
+                {
+                  "help": null,
+                  "name": "brave"
+                },
+                {
+                  "help": null,
+                  "name": "edge"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "BROWSER"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "uninstall",
+          "path": "dispatch browser uninstall",
+          "subcommands": []
+        }
+      ]
+    }
+  ],
+  "version": "0.1.0"
+}

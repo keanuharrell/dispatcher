@@ -14,6 +14,7 @@ use crate::commands::approvals::ApprovalsArgs;
 use crate::commands::browser::BrowserArgs;
 use crate::commands::call::CallArgs;
 use crate::commands::daemon::DaemonArgs;
+use crate::commands::docs::DocsArgs;
 use crate::commands::export::ExportArgs;
 use crate::commands::import::ImportArgs;
 use crate::commands::init::InitArgs;
@@ -109,4 +110,7 @@ pub enum Command {
     /// The Chrome extension bridge: status, per-domain consent, capture,
     /// and installing the native-messaging host.
     Browser(BrowserArgs),
+    /// Export reference data for the website (hidden).
+    #[command(hide = true)]
+    Docs(DocsArgs),
 }

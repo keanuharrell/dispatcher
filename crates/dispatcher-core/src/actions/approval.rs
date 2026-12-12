@@ -80,6 +80,7 @@ pub struct RespondApprovalInput {
 /// Output of `approval.respond`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RespondApprovalOutput {
+    /// The approval that was answered.
     pub approval_id: String,
     pub decision: ApprovalDecision,
     /// Who was waiting.
