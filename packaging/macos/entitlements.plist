@@ -13,7 +13,7 @@
     the Metal framework, whose compiler runs out of process; that needs no
     entitlement.
   - com.apple.security.cs.disable-library-validation: we load only system
-    frameworks; every Rust dependency (BoringSSL included) is linked in.
+    frameworks; every Rust dependency is linked in.
   - com.apple.security.network.client / server: sandbox-only entitlements,
     meaningless without com.apple.security.app-sandbox.
   - keychain-access-groups: the keyring store uses the login keychain, which

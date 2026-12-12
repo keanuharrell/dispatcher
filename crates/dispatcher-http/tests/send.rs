@@ -870,6 +870,8 @@ async fn browser_features_need_the_session_service() {
         }))
         .await;
     assert_eq!(err.code, ErrorCode::Unsupported, "{err:?}");
+    #[cfg(not(feature = "impersonate"))]
+    assert_eq!(err.message, dispatcher_http::IMPERSONATE_UNAVAILABLE);
 }
 
 #[tokio::test]
