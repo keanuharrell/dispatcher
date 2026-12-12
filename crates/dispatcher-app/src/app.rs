@@ -1143,7 +1143,11 @@ impl DispatcherApp {
                     {
                         this.show_workspace(out, None, window, cx);
                     }
-                    let message = format!("{id}: {}", summarize(&output));
+                    let message = if id == "browser.capture.import" {
+                        present::capture_import_summary(&output)
+                    } else {
+                        format!("{id}: {}", summarize(&output))
+                    };
                     this.notify(NoticeKind::Success, message, window, cx);
                 }
                 Err(e) => {

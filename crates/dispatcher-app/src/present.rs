@@ -401,6 +401,32 @@ pub fn import_summary(id: &str, warnings: &[String], credentials: &[CredentialRe
     message
 }
 
+/// The notification after `browser.capture.import` (the palette's "Browser:
+/// Save Captured Requests"): how many requests were saved, in which
+/// environment, and the first thing to do next.
+pub fn capture_import_summary(output: &Value) -> String {
+    let saved = output["saved"].as_array().map_or(0, Vec::len);
+    let skipped = output["skipped"].as_array().map_or(0, Vec::len);
+    let mut message = match saved {
+        0 if skipped > 0 => format!("Nothing new: {skipped} captured endpoints are already saved"),
+        0 => "Nothing saved".to_owned(),
+        1 => "Saved 1 captured request".to_owned(),
+        n => format!("Saved {n} captured requests"),
+    };
+    if saved > 0 {
+        if let Some(env) = output["environment"]["name"].as_str() {
+            message.push_str(&format!(" (environment {env})"));
+        }
+        if skipped > 0 {
+            message.push_str(&format!("; {skipped} already saved"));
+        }
+    }
+    if let Some(hint) = output["hints"].get(0).and_then(Value::as_str) {
+        message.push_str(&format!(". {hint}"));
+    }
+    message
+}
+
 /// Whether the response's `Content-Type` says JSON (`application/json`,
 /// `application/problem+json`, ...).
 pub fn is_json_content_type(headers: &[Header]) -> bool {
@@ -492,6 +518,25 @@ mod tests {
         assert_eq!(
             format_phases(&timing).as_deref(),
             Some("DNS 3 ms · TCP 12 ms · TTFB 40 ms")
+        );
+    }
+
+    #[test]
+    fn capture_import_notifications() {
+        let out = json!({
+            "saved": [{"id": "a"}, {"id": "b"}],
+            "skipped": [{"key": "k"}],
+            "environment": {"name": "app-test"},
+            "hints": ["cookie sync is off for app.test"]
+        });
+        assert_eq!(
+            capture_import_summary(&out),
+            "Saved 2 captured requests (environment app-test); 1 already saved. \
+             cookie sync is off for app.test"
+        );
+        assert_eq!(
+            capture_import_summary(&json!({"saved": [], "skipped": [{}]})),
+            "Nothing new: 1 captured endpoints are already saved"
         );
     }
 
