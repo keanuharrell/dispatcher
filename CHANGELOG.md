@@ -9,6 +9,25 @@ pull requests (Conventional Commits); see `docs/releasing.md`.
 
 ## [Unreleased]
 
+## [0.1.1](https://github.com/keanuharrell/dispatcher/compare/v0.1.0...v0.1.1) - 2026-12-12
+
+### Added
+
+- Sample workspace and a public demo API at dispatche.rs/demo/api ([#38](https://github.com/keanuharrell/dispatcher/pull/38))
+- Import and export .http files (JetBrains / VS Code REST Client) ([#39](https://github.com/keanuharrell/dispatcher/pull/39))
+- **cli:** First-class setup for Claude Code, Codex, Grok Build and Rex ([#42](https://github.com/keanuharrell/dispatcher/pull/42))
+
+### Fixed
+
+- **daemon:** Restart an outdated daemon automatically after an upgrade ([#34](https://github.com/keanuharrell/dispatcher/pull/34))
+- **core:** Treat an empty DISPATCHER_SECRET_* variable as missing ([#36](https://github.com/keanuharrell/dispatcher/pull/36))
+- **mcp:** Let idle dispatch mcp proxies reconnect instead of pinning an outdated daemon ([#44](https://github.com/keanuharrell/dispatcher/pull/44))
+
+### Documentation
+
+- **app:** Document that occluded windows redraw when uncovered ([#35](https://github.com/keanuharrell/dispatcher/pull/35))
+- Lead install docs with the 0.1.0 release ([#28](https://github.com/keanuharrell/dispatcher/pull/28))
+
 ## [0.1.0] - 2026-12-12
 
 The first release: everything in the milestone sections below.
