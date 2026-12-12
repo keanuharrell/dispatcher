@@ -110,36 +110,30 @@ pub struct ResponseView {
     /// `max_bytes`).
     pub body_truncated: bool,
     /// Whether secret values of the send were replaced with "••••" in the
-    /// URL, headers or body (the server echoed one back).
+    /// URL, headers or body (the server echoed one back), in every body
+    /// mode.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub secrets_masked: bool,
 }
 
 impl ResponseView {
-    /// The view of `response`: masked, or as received with `reveal`.
+    /// The view of `response`: masked (as stored), or as received with
+    /// `reveal`. Every body mode, base64 included, returns the stored
+    /// masked bytes unless revealing.
     fn of(response: Response, mode: BodyMode, max_bytes: u64, reveal: bool) -> Self {
         let http = if reveal {
             response.revealed().clone()
         } else {
             response.http.clone()
         };
+        let secrets_masked = !reveal && response.masked;
         let Response {
             id,
             workspace_id,
             request_id,
             received_at_ms,
-            masker,
-            masked,
             ..
         } = response;
-        // A binary body is stored as received (masking never rewrites it);
-        // its text rendering is still masked. Base64 returns exact bytes.
-        let text_source: std::borrow::Cow<'_, [u8]> = if reveal || mode != BodyMode::Text {
-            std::borrow::Cow::Borrowed(http.body.as_ref())
-        } else {
-            masker.mask_bytes(http.body.as_ref())
-        };
-        let secrets_masked = !reveal && (masked || text_source.len() != http.body.len());
         let full = http.body.as_ref();
         let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
         let (body, body_encoding, body_truncated) = match mode {
@@ -154,9 +148,8 @@ impl ResponseView {
                 )
             }
             BodyMode::Text => {
-                let text = text_source.as_ref();
-                let mut shown = text.get(..limit).unwrap_or(text);
-                let truncated = shown.len() < text.len();
+                let mut shown = full.get(..limit).unwrap_or(full);
+                let truncated = shown.len() < full.len();
                 // Don't split a UTF-8 character at the cut.
                 if truncated
                     && let Err(e) = std::str::from_utf8(shown)

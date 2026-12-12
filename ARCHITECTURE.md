@@ -1018,33 +1018,52 @@ them as `••••` (`PreparedRequest::redact`).
 
 A server can echo a credential back (an `/echo` endpoint, a debug page, an
 error quoting the `Authorization` header). So the response is masked at the
-source, before it is stored (`dispatcher_core::mask::SecretMasker`, built by
-`request.send` from the prepared request and applied by
-`ResponseStore::insert_masked`):
+source, before it is stored (`dispatcher_core::mask`): `request.send` builds
+a `SecretMasker` from the prepared request, masks the response with it
+(`MaskedResponse::new_off_thread`: bodies of 1 MiB or more on a thread of
+their own, since core has no runtime) and stores the result
+(`ResponseStore::insert_masked`). Reads never mask again.
 - The guarantee: every value resolved from a secret source during a send is
   replaced with `••••` in the stored response's URL, redirect hops, headers
-  and text body. Everything that reads the store inherits it: `request.send`
-  and `response.get` outputs, jobs, MCP results, the CLI's `--json` and human
-  output, the app. Audit records hold inputs only (redacted, §8b) and error
-  messages go through `PreparedRequest::redact`.
-- Encodings: each value is matched raw, percent-encoded, form-encoded,
-  JSON-escaped and base64 (standard and URL-safe, padded or not); the token
-  of a `Basic` `Authorization` header whose credentials contain a secret is
-  masked too.
-- Values shorter than 6 characters (`MIN_MASKED_LEN`) are not matched in
-  responses, so short values don't mangle bodies (URLs and error messages
-  still mask them).
-- Only text bodies are rewritten (a textual `Content-Type`, or none and
-  valid UTF-8); binary bodies are stored byte for byte. `response.get`'s
-  text rendering of a binary body is masked, its base64 is the exact bytes.
+  and body. Sources: keychain and `DISPATCHER_SECRET_*` secrets, synced
+  browser cookies that look secret, and credentials a transport adds itself
+  and reports in `TransportResponse.secret_values` (the in-page transport's
+  borrowed page `Authorization` over CDP). Everything that reads the store
+  inherits it: `request.send` and `response.get` outputs (every body mode,
+  base64 included), jobs, MCP results, the CLI's `--json` and human output,
+  the app. Audit records hold inputs only (redacted, §8b).
+- Our own messages and URLs (transport and session errors, the output URL,
+  invalid-URL errors, the HTTP engine's errors) go through
+  `PreparedRequest::redact` (`mask::redact_message`): each value raw at any
+  length, plus its encodings, because HTTP clients quote the
+  percent-encoded URL.
+- Encodings: each value is matched raw, percent-encoded (upper- and
+  lowercase hex), form-encoded, JSON-escaped, HTML-escaped (`&amp;`, `&lt;`,
+  `&gt;`, `&quot;`, `&#39;`/`&#x27;`) and base64 (standard and URL-safe,
+  padded or not); the token of a `Basic` `Authorization` header whose
+  credentials contain a secret is masked too. Matching is one Aho-Corasick
+  pass over the bytes; overlapping matches merge into one `••••`, so
+  overlapping secrets leave no fragment.
+- False positives: secrets shorter than 6 characters (`MIN_MASKED_LEN`) are
+  masked only in response headers with a sensitive name (`Authorization`,
+  `Set-Cookie`, ...; from 3 characters). Synced cookie values are masked
+  only when they look secret (`looks_secret`: 16+ characters, or 8+ with
+  letters and digits), so `theme=dark` or `lang=english` don't mangle pages.
+- Bodies are rewritten only where a secret occurs; every other byte is kept,
+  so a binary body without a secret is byte for byte and one with a secret
+  keeps its other bytes.
 - The original is kept next to the masked copy (only when masking changed
   something) for the user: `response.get { reveal_secrets: true }` returns
   it to `Caller::Ui` only (the app's "Show secrets" toggle) and is `denied`
   to the CLI, agents and MCP clients. `secrets_masked` says whether anything
   was masked. `Debug` of a stored response never shows the original.
-- Limits: transformed secrets (hashes, signatures, HMACs, a base64 run that
-  starts mid-value, other encodings) are not caught, and nor are secrets
-  the request didn't use (a server returning another credential).
+- Limits: not caught are transformed secrets (hashes, signatures, HMACs,
+  case changes, UTF-16, a base64 run that starts mid-value, other
+  encodings), secrets the request didn't use (a server returning another
+  credential), short cookie values that don't look secret, and in-page
+  credentials Dispatcher never sees: the browser attaches the page's own
+  cookies (HttpOnly ones included) and the extension path's session
+  itself, so a page echoing those isn't masked.
 
 ### Secrets
 

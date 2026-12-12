@@ -204,6 +204,7 @@ impl InPageTransport {
                 },
                 redirects: Vec::new(),
                 remote_addr: None,
+                secret_values: Vec::new(),
             },
             via,
         ))

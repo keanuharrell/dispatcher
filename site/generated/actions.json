@@ -9080,7 +9080,7 @@
           ]
         },
         "secrets_masked": {
-          "description": "Whether secret values of the send were replaced with \"••••\" in the\nURL, headers or body (the server echoed one back).",
+          "description": "Whether secret values of the send were replaced with \"••••\" in the\nURL, headers or body (the server echoed one back), in every body\nmode.",
           "type": "boolean"
         },
         "status": {

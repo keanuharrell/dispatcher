@@ -25,7 +25,7 @@ use crate::action::{Action, ActionContext, ActionError, ProgressUpdate, SideEffe
 use crate::events::Event;
 use crate::id::RequestId;
 use crate::interpolate::{PrepareError, Scope, ScopeError, prepare};
-use crate::mask::SecretMasker;
+use crate::mask::{MaskedResponse, SecretMasker};
 use crate::model::{Body, CookieSource, KeyValue, Method, Request, RequestSettings, SendMode};
 use crate::secrets::SecretStore;
 use crate::session::{BrowserSession, DomainUse, SessionCookie, SessionError, cookie_header};
@@ -258,13 +258,14 @@ Secret values and cookies are masked as •••• in everything returned.";
                     .check(&host, DomainUse::Impersonate)
                     .map_err(|e| session_error(&prepared, e))?;
             }
+            let mut cookie_values = Vec::new();
             if request.cookies == CookieSource::Browser && prepared.mode != SendMode::InPage {
                 cx.progress(ProgressUpdate::message("reading browser cookies"));
                 let cookies = browser_session(&cx, "browser cookies")?
                     .cookies(&prepared.url, cx.caller())
                     .await
                     .map_err(|e| session_error(&prepared, e))?;
-                add_cookies(&mut prepared, &cookies);
+                cookie_values = add_cookies(&mut prepared, &cookies);
             }
 
             cx.progress(ProgressUpdate::message("sending"));
@@ -283,12 +284,11 @@ Secret values and cookies are masked as •••• in everything returned.";
             // Secrets the server echoes back are masked before the response
             // is stored, so every reader of the store gets the masked form.
             let response = redact_response(&prepared, response);
-            let stored = responses.insert_masked(
-                &workspace_id,
-                request_id.clone(),
-                response,
-                SecretMasker::for_request(&prepared),
-            );
+            let masker = SecretMasker::for_send(&prepared, &cookie_values);
+            let masked = MaskedResponse::new_off_thread(masker, response)
+                .await
+                .ok_or_else(|| ActionError::internal("masking the response failed"))?;
+            let stored = responses.insert_masked(&workspace_id, request_id.clone(), masked);
             let response_id = stored.id.clone();
             let http = &stored.http;
             let status = http.status;
@@ -389,7 +389,7 @@ fn host_of(prepared: &PreparedRequest) -> String {
 fn session_error(prepared: &PreparedRequest, err: SessionError) -> ActionError {
     match err {
         SessionError::NotEnabled { host, message } => {
-            ActionError::transport(format!("invalid_request: {message}"))
+            ActionError::transport(format!("invalid_request: {}", prepared.redact(&message)))
                 .with_details(json!({ "kind": TransportErrorKind::InvalidRequest, "host": host }))
         }
         SessionError::Failed(message) => ActionError::failed(prepared.redact(&message)),
@@ -398,10 +398,11 @@ fn session_error(prepared: &PreparedRequest, err: SessionError) -> ActionError {
 
 /// Adds the browser cookies to the request's `Cookie` header (after any the
 /// request wrote itself) and registers their values as secrets, so every
-/// message, record and log masks them.
-fn add_cookies(prepared: &mut PreparedRequest, cookies: &[SessionCookie]) {
+/// message, record and log masks them. Returns the values, so the response
+/// masker can keep only the secret-looking ones.
+fn add_cookies(prepared: &mut PreparedRequest, cookies: &[SessionCookie]) -> Vec<String> {
     if cookies.is_empty() {
-        return;
+        return Vec::new();
     }
     let value = cookie_header(cookies);
     match prepared
@@ -418,12 +419,13 @@ fn add_cookies(prepared: &mut PreparedRequest, cookies: &[SessionCookie]) {
             value,
         }),
     }
-    prepared.secret_values.extend(
-        cookies
-            .iter()
-            .map(|c| c.value.expose().to_owned())
-            .filter(|v| !v.is_empty()),
-    );
+    let values: Vec<String> = cookies
+        .iter()
+        .map(|c| c.value.expose().to_owned())
+        .filter(|v| !v.is_empty())
+        .collect();
+    prepared.secret_values.extend(values.iter().cloned());
+    values
 }
 
 /// Input of `transport.list`.

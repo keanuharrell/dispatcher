@@ -112,14 +112,19 @@ impl Harness {
     }
 
     async fn with_session(with_token: bool, session: Option<FakeSession>) -> Self {
+        Self::build(with_token.then_some(TOKEN), session).await
+    }
+
+    /// A harness whose `dev` `token` secret is `token`, if any.
+    async fn build(token: Option<&str>, session: Option<FakeSession>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         copy_dir(&fixture(), dir.path());
         let root = fs::canonicalize(dir.path()).unwrap();
 
         let mut builder = Registry::builder();
-        if with_token {
+        if let Some(token) = token {
             let store =
-                MemorySecretStore::new().with(SecretKey::new(FIXTURE_ID, "dev", "token"), TOKEN);
+                MemorySecretStore::new().with(SecretKey::new(FIXTURE_ID, "dev", "token"), token);
             builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(store));
         }
         if let Some(session) = session {
@@ -963,51 +968,118 @@ async fn echoed_secrets_are_masked_in_stored_responses() {
     assert!(revealed.get("secrets_masked").is_none(), "{revealed}");
 }
 
-/// Binary bodies are stored byte for byte (masking would corrupt them);
-/// only their text rendering is masked.
+/// A binary body echoing a secret is masked in every body mode (base64
+/// included); the bytes around the secret are kept exactly, a binary body
+/// without one is byte for byte, and only the user's reveal gets the
+/// original.
 #[tokio::test]
-async fn binary_bodies_are_not_rewritten() {
+async fn binary_bodies_are_masked_without_corruption() {
     use base64::Engine as _;
+    let b64 = |v: &Value| {
+        base64::engine::general_purpose::STANDARD
+            .decode(v["body"].as_str().unwrap())
+            .unwrap()
+    };
     let mut bytes = vec![0xff, 0x00, 0x89];
     bytes.extend_from_slice(TOKEN.as_bytes());
     bytes.push(0xfe);
+    let plain = vec![0xff, 0x00, 0x89, b'a', b'b', 0xfe];
     let server = MockServer::start().await;
     mock(
         &server,
         "GET",
-        "/health",
+        "/echo",
         ResponseTemplate::new(200).set_body_raw(bytes.clone(), "application/octet-stream"),
+    )
+    .await;
+    mock(
+        &server,
+        "GET",
+        "/plain",
+        ResponseTemplate::new(200).set_body_raw(plain.clone(), "application/octet-stream"),
     )
     .await;
     let mut h = Harness::new(true).await;
     let root = h.root.display().to_string();
-    let out = h
-        .send_ok(json!({
+    let send = async |h: &mut Harness, route: &str| {
+        h.send_ok(json!({
             "workspace": root,
             "env": "dev",
             "request": {
-                "url": "{{base_url}}/health",
+                "url": format!("{{{{base_url}}}}{route}"),
                 "headers": [{ "name": "Authorization", "value": "Bearer {{token}}" }]
             },
             "vars": vars(&server)
         }))
-        .await;
+        .await
+    };
+    let out = send(&mut h, "/echo").await;
     let id = out["response_id"].clone();
-    let raw = h
+    let masked = h
         .ok(
             "response.get",
             json!({ "response_id": id, "body": "base64" }),
         )
         .await;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(raw["body"].as_str().unwrap())
-        .unwrap();
-    assert_eq!(decoded, bytes, "binary body corrupted");
-    assert_eq!(out["body_size"], bytes.len());
-    // Don't count the exact base64 bytes as a leak: check the text view.
-    h.seen.clear();
+    assert_eq!(masked["secrets_masked"], true, "{masked}");
+    let mut expected = vec![0xff, 0x00, 0x89];
+    expected.extend_from_slice("••••".as_bytes());
+    expected.push(0xfe);
+    assert_eq!(b64(&masked), expected);
+    assert_eq!(out["body_size"], expected.len());
     let text = h.ok("response.get", json!({ "response_id": id })).await;
     assert!(text["body"].as_str().unwrap().contains("••••"), "{text}");
     assert_eq!(text["secrets_masked"], true);
     h.assert_no_leak();
+
+    let revealed = h
+        .registry
+        .invoke(Invocation::new(
+            "response.get",
+            json!({ "response_id": id, "body": "base64", "reveal_secrets": true }),
+            Caller::Ui {
+                client: "app".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    assert_eq!(b64(&revealed), bytes);
+
+    let out = send(&mut h, "/plain").await;
+    let untouched = h
+        .ok(
+            "response.get",
+            json!({ "response_id": out["response_id"], "body": "base64" }),
+        )
+        .await;
+    assert_eq!(b64(&untouched), plain, "binary body corrupted");
+    assert!(untouched.get("secrets_masked").is_none());
+}
+
+/// Transport errors quote the URL percent-encoded; a secret with `+/=` in
+/// it is masked in that form too.
+#[tokio::test]
+async fn encoded_secrets_are_masked_in_transport_errors() {
+    const KEY: &str = "k3y+with/slash=and+plus==";
+    let mut h = Harness::build(Some(KEY), None).await;
+    let root = h.root.display().to_string();
+    let err = h
+        .send_err(json!({
+            "workspace": root,
+            "env": "dev",
+            "request": { "url": "http://127.0.0.1:1/x?key={{token}}" }
+        }))
+        .await;
+    assert_eq!(err.code, ErrorCode::Transport, "{err:?}");
+    // The client's message names the URL; its key is masked.
+    assert!(err.message.contains("key=••••"), "{}", err.message);
+    let all = h.seen.join("\n");
+    let encoded: String = url::form_urlencoded::byte_serialize(KEY.as_bytes()).collect();
+    for form in [
+        KEY,
+        encoded.as_str(),
+        "k3y%2Bwith%2Fslash%3Dand%2Bplus%3D%3D",
+    ] {
+        assert!(!all.contains(form), "{form} leaked: {all}");
+    }
 }

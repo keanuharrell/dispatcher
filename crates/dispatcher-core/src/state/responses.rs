@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{now_ms, time_ordered_id};
 use crate::id::RequestId;
-use crate::mask::SecretMasker;
+use crate::mask::MaskedResponse;
 use crate::transport::TransportResponse;
 
 /// How many responses [`ResponseStore::new`] keeps per request.
@@ -89,12 +89,9 @@ pub struct Response {
     /// Status, headers, body, timing and redirects, with secret values
     /// masked.
     pub http: TransportResponse,
-    /// The send's secret values, for masking views derived from `http`
-    /// (such as a binary body shown as text). `Debug` shows only a count.
-    pub masker: SecretMasker,
     /// Whether masking replaced anything in `http`.
     pub masked: bool,
-    /// The response as received, when masking changed it.
+    /// The response as received, when masking changed it. `Debug` hides it.
     unmasked: Option<Unmasked>,
 }
 
@@ -163,32 +160,33 @@ impl ResponseStore {
         request_id: Option<RequestId>,
         response: TransportResponse,
     ) -> ResponseId {
-        self.insert_masked(workspace_id, request_id, response, SecretMasker::default())
+        self.insert_masked(workspace_id, request_id, MaskedResponse::plain(response))
             .id
     }
 
-    /// Masks `response` with `masker` ([`SecretMasker::mask_response`]),
-    /// stores it and returns the stored response (with its new id). Evicts
-    /// the oldest responses of the same request beyond the history limit.
+    /// Stores a masked response (built with the send's
+    /// [`SecretMasker`](crate::mask::SecretMasker),
+    /// see [`MaskedResponse::new`]) and returns the stored response, with
+    /// its new id. Reads never mask again: what is stored is already
+    /// masked. Evicts the oldest responses of the same request beyond the
+    /// history limit.
     pub fn insert_masked(
         &self,
         workspace_id: &str,
         request_id: Option<RequestId>,
-        response: TransportResponse,
-        masker: SecretMasker,
+        response: MaskedResponse,
     ) -> Response {
         let id = ResponseId::generate();
-        let mut http = response.clone();
-        let masked = masker.mask_response(&mut http);
+        let (http, unmasked) = response.into_parts();
+        let masked = unmasked.is_some();
         let stored = Response {
             id: id.clone(),
             workspace_id: workspace_id.to_owned(),
             request_id: request_id.clone(),
             received_at_ms: now_ms(),
             http,
-            masker,
             masked,
-            unmasked: masked.then(|| Unmasked(Arc::new(response))),
+            unmasked: unmasked.map(Unmasked),
         };
         let mut inner = self.lock();
         let Inner { by_id, history } = &mut *inner;
@@ -293,6 +291,7 @@ mod tests {
             timing: Timing::default(),
             redirects: vec![],
             remote_addr: None,
+            secret_values: vec![],
         }
     }
 
