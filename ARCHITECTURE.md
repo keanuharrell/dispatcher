@@ -2809,6 +2809,13 @@ checklist and every secret are in `docs/releasing.md`.
   nothing. `DISPATCH_DOWNLOAD_BASE` points it at a mirror or a local test
   server. It depends on the asset names above (`docs/releasing.md`). The
   app itself is installed with the cask or the DMG.
+- **Browser extension.** Each release builds the Chrome Web Store zip
+  (`pnpm build:store --version <version>`, no manifest `key`) and attaches
+  it with its `.sha256`. With the `CWS_*` secrets, stable releases are
+  uploaded and submitted for review through the Chrome Web Store API v2
+  (the `chrome-web-store` job; skipped with a notice otherwise). The
+  first version is submitted by hand, because the API can't create an
+  item; its id then goes into `STORE_EXTENSION_ID` (§8c).
 - **Publishing rules.** Stable tags publish the release and update the tap
   (the tap points at download URLs, which 404 while a release is a draft).
   Prerelease tags (`-rc.1`, …) publish a GitHub prerelease and leave the tap
