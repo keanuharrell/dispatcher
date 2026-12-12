@@ -155,7 +155,7 @@ pub enum Command {
     /// Serve Dispatcher's actions to MCP clients, or print client config.
     #[command(after_help = "Examples:\n  \
         dispatch mcp config --client claude-code\n  \
-        claude mcp add dispatcher -- dispatch mcp\n  \
+        dispatch mcp config --client codex --apply\n  \
         dispatch mcp add github -- npx -y @modelcontextprotocol/server-github")]
     Mcp(McpArgs),
     /// Ask the built-in agent; manage its credentials and sessions.
