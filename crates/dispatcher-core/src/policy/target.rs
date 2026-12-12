@@ -33,7 +33,7 @@ use super::host::normalize_host;
 use crate::action::{REDACTED, is_sensitive_key};
 use crate::actions::SendRequestInput;
 use crate::interpolate::{Candidate, Layer, Segment, VarLayers, parse};
-use crate::model::{KeyValue, Method, Request};
+use crate::model::{CookieSource, KeyValue, Method, Request, SendMode};
 use crate::state::{CaptureStore, RunVar, Workspaces};
 use crate::workspace::{ENVIRONMENTS_DIR, LOCAL_FILE, MANIFEST_FILE, Workspace};
 
@@ -81,6 +81,13 @@ pub struct RequestTarget {
     /// case where an environment `allow` rule vouches for it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub host_from_environment: bool,
+    /// How the request is sent (`direct` unless given): `impersonated` and
+    /// `in_page` use the user's browser session.
+    #[serde(default, skip_serializing_if = "SendMode::is_direct")]
+    pub mode: SendMode,
+    /// `browser` when the user's synced browser cookies are added.
+    #[serde(default, skip_serializing_if = "CookieSource::is_none")]
+    pub cookies: CookieSource,
 }
 
 impl RequestTarget {
@@ -383,6 +390,8 @@ fn build_target(
         workspace_id: workspace.map(|w| w.manifest().id.clone()),
         host_from_caller: parts.from_caller,
         host_from_environment: parts.from_environment,
+        mode: request.mode,
+        cookies: request.cookies,
     }
 }
 

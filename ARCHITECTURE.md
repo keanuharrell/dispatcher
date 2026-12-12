@@ -2658,7 +2658,12 @@ captures, `{{$dynamic}}` values and undefined variables stay `{{name}}`.
   refuses (`denied`, "changed after it was checked") when it differs from
   the checked one, or nothing was resolved, and it isn't allowed on its own
   (a rule or a session grant): a file edited or written while an approval
-  waited can't swap the request. An unresolved send's prompt is never
+  waited can't swap the request. The target carries how the browser
+  session is used (`mode`: `impersonated`/`in_page`, `cookies`:
+  `browser`); rules and grants don't look at those, so a change there is
+  refused even when the new target would be allowed on its own (an "Allow
+  for session" answer doesn't cover a request that started sending the
+  user's cookies while it waited). An unresolved send's prompt is never
   grantable.
 - **Redirects.** For agents and MCP clients, `request.send` sets
   `PreparedRequest::redirect_guard`: before following a redirect to another
@@ -2691,7 +2696,7 @@ they set (`save POST https://…`, `set the URL to …`), `workspace.create`
 its path, vars (credential-like values masked), environments and declared
 secrets. `context` (`ApprovalContext { rule, reason, request:
 RequestTarget { method, url, path, host, environment, workspace,
-workspace_id, host_from_caller, host_from_environment } }`) rides along in
+workspace_id, host_from_caller, host_from_environment, mode, cookies } }`) rides along in
 `PendingApproval` and `ApprovalRequested`.
 
 **Scoped grants.** For a request, "Allow for session" stores the grant key

@@ -864,6 +864,58 @@ fn a_request_edited_during_its_approval_is_refused() {
 }
 
 #[test]
+fn a_session_change_during_its_approval_is_refused_even_with_a_grant() {
+    // The policy ignores `mode` and `cookies`, so an "Allow for session"
+    // grant also covers the same host with the user's browser cookies or
+    // an impersonated send: the recheck must refuse a request that started
+    // using the browser session while its approval waited.
+    for edit in [
+        "cookies = \"browser\"\n",
+        "mode = \"impersonated\"\n",
+        "mode = \"in_page\"\n",
+    ] {
+        let (_dir, root) = workspace();
+        let reg = registry(
+            InteractivePolicy::new(),
+            Some(ApprovalBroker::interactive()),
+        );
+        open(&reg, &root);
+        let mut events = reg.events().subscribe();
+        let reg2 = Arc::clone(&reg);
+        let file = root.join("requests/list-users.toml");
+        let answer = std::thread::spawn(move || {
+            let id = loop {
+                if let Ok(Event::ApprovalRequested { approval_id, .. }) = events.blocking_recv() {
+                    break approval_id;
+                }
+            };
+            let text = fs::read_to_string(&file).unwrap();
+            let (head, rest) = text.split_once("url = ").unwrap();
+            fs::write(&file, format!("{head}{edit}url = {rest}")).unwrap();
+            block_on(reg2.invoke(Invocation::new(
+                "approval.respond",
+                json!({ "approval_id": id, "decision": "allow_session" }),
+                ui(),
+            )))
+            .unwrap()
+        });
+        let err = block_on(reg.invoke(Invocation::new(
+            "request.send",
+            json!({ "id": "list-users", "env": "prod" }),
+            mcp(),
+        )))
+        .unwrap_err();
+        answer.join().unwrap();
+        assert_eq!(err.code, ErrorCode::Denied, "{edit}: {err:?}");
+        assert!(
+            err.message.contains("browser session"),
+            "{edit}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
 fn request_edits_show_what_they_set_and_never_grant_the_whole_action() {
     let (_dir, _root, policy, reg) = setup("");
     let ask = |action: &str, input: Value| {
