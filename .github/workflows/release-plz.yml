@@ -1,0 +1,87 @@
+name: Release-plz
+
+# The release PR and the release tag (docs/releasing.md, release-plz.toml):
+# - release-pr: on every push to main, opens or updates one PR,
+#   "chore: release vX.Y.Z", that bumps [workspace.package] version (and
+#   Cargo.lock) and adds the CHANGELOG.md section, from the Conventional
+#   Commit titles of the PRs merged since the last v* tag.
+# - release: when that PR is merged, pushes the tag vX.Y.Z, which starts
+#   release.yml (build, sign, GitHub Release, Homebrew tap). Nothing goes to
+#   crates.io and release-plz creates no GitHub Release of its own.
+#
+# Both use the RELEASE_PLZ_TOKEN secret, not GITHUB_TOKEN: a tag pushed with
+# GITHUB_TOKEN doesn't start other workflows (release.yml would never run),
+# and neither does a PR it opens (CI wouldn't run on the release PR).
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Tag a merged release PR
+    if: github.repository == 'keanuharrell/dispatcher'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - &check-token
+        name: Check for RELEASE_PLZ_TOKEN
+        env:
+          RELEASE_PLZ_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+        run: |
+          if [ -z "$RELEASE_PLZ_TOKEN" ]; then
+            echo "::error::No RELEASE_PLZ_TOKEN secret. A tag pushed with GITHUB_TOKEN would not start release.yml, so release-plz does not run without it. Create it as described in docs/releasing.md (Secrets)."
+            exit 1
+          fi
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - &toolchain
+        name: Install toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Run release-plz release
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
+
+  release-pr:
+    name: Open or update the release PR
+    if: github.repository == 'keanuharrell/dispatcher'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-pr-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - *check-token
+      - *checkout
+      - name: Check for a first release tag
+        id: tags
+        run: |
+          # release-plz takes the last version from v* tags. Until v0.1.0 is
+          # tagged by hand (docs/releasing.md), it would propose 0.1.0 again.
+          if [ -z "$(git tag --list 'v*')" ]; then
+            echo "::notice::No v* tag yet: tag v0.1.0 by hand first (docs/releasing.md, First release). Skipping the release PR."
+            echo "found=false" >>"$GITHUB_OUTPUT"
+          else
+            echo "found=true" >>"$GITHUB_OUTPUT"
+          fi
+      - *toolchain
+      - name: Run release-plz release-pr
+        if: steps.tags.outputs.found == 'true'
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
