@@ -2,6 +2,7 @@
 // from the native host and the daemon. Chrome APIs are injected (Deps), so
 // this runs under node:test.
 
+import { originForHost, originsFor, type HasAccess } from "./access.ts";
 import { covers, entryFor, hostOf } from "./domains.ts";
 import {
   PROTOCOL_VERSION,
@@ -39,6 +40,11 @@ export interface Deps {
   getCookies(domain: string): Promise<Cookie[]>;
   /** Runs fetch in a tab; throws a BridgeFailure (e.g. `no_tab`). */
   runFetch(command: FetchCommand): Promise<FetchResult>;
+  /**
+   * Whether Chrome granted host access to these patterns
+   * (chrome.permissions.contains). Absent: always (tests, all-sites builds).
+   */
+  hasAccess?: HasAccess;
   /** The state or the configuration changed. */
   onChange(): void;
 }
@@ -52,6 +58,15 @@ const EMPTY_CONFIG: PeerConfig = {
   domains: [],
   capture: { active: false, domains: [], max_body_bytes: 256 * 1024 },
 };
+
+/** The error for a site the user hasn't granted the extension access to. */
+export function noHostAccess(site: string): BridgeFailure {
+  return new BridgeFailure(
+    "no_host_access",
+    `the Dispatcher extension has no access to ${site}: open its popup on that site and click ` +
+      `"Grant access" (or allow the site in chrome://extensions)`,
+  );
+}
 
 function toWireError(e: unknown): WireError {
   if (e instanceof BridgeFailure) return { code: e.code, message: e.message };
@@ -164,6 +179,7 @@ export class BridgeClient {
           if (!entry?.cookies) {
             throw new BridgeFailure("not_allowed", `cookie sync is not allowed for ${message.domain}`);
           }
+          if (!(await this.canRead(originsFor(message.domain)))) throw noHostAccess(message.domain);
           return { cookies: await this.cookiesFor(message.domain) };
         });
         return;
@@ -186,7 +202,17 @@ export class BridgeClient {
     if (!host || !entryFor(this.config.domains, host)?.in_page) {
       throw new BridgeFailure("not_allowed", `in-page requests are not enabled for ${host ?? command.url}`);
     }
+    if (!(await this.canRead([originForHost(host)]))) throw noHostAccess(host);
     return this.deps.runFetch(command);
+  }
+
+  private async canRead(origins: string[]): Promise<boolean> {
+    if (!this.deps.hasAccess) return true;
+    try {
+      return await this.deps.hasAccess(origins);
+    } catch {
+      return false;
+    }
   }
 
   private async cookiesFor(domain: string): Promise<Cookie[]> {
@@ -206,11 +232,20 @@ export class BridgeClient {
   /** Sends a snapshot of an allowed domain's cookies. */
   async syncCookies(domain: string): Promise<void> {
     if (!this.connected || !this.cookieDomains.has(domain)) return;
+    // Without site access Chrome returns no cookies: sending that empty
+    // list would wipe the stored ones. Wait for the user to grant access.
+    if (!(await this.canRead(originsFor(domain)))) return;
     try {
       this.deps.post({ type: "cookies", domain, cookies: await this.cookiesFor(domain) });
     } catch (e) {
       console.warn("dispatcher: cookie sync failed", domain, e);
     }
+  }
+
+  /** Chrome's granted site access changed: sync what just became readable. */
+  accessChanged(): void {
+    for (const domain of this.cookieDomains) void this.syncCookies(domain);
+    this.deps.onChange();
   }
 
   /** A cookie changed in the browser: re-sync the allowed entries covering it, debounced. */

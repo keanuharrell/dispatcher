@@ -168,3 +168,31 @@ test("cookie changes are debounced per allowed domain", async (t) => {
   await new Promise((r) => setImmediate(r));
   assert.equal(f.posted.filter((m) => m.type === "cookies").length, before + 1);
 });
+
+test("without site access, nothing is read and the empty jar isn't synced", async () => {
+  const granted = new Set<string>();
+  const f = fake({ hasAccess: async (origins) => origins.every((o) => granted.has(o)) });
+  await welcome(f);
+  assert.equal(
+    f.posted.find((m) => m.type === "cookies"),
+    undefined,
+    "no snapshot (it would wipe the stored cookies)",
+  );
+  await f.client.handle({ type: "cookies.get", id: "c", domain: "example.com" });
+  await f.client.handle({ type: "fetch", id: "f", url: "https://app.test/api", method: "GET", headers: [], redirect: "follow" });
+  const results = f.posted.filter((m) => m.type === "result");
+  assert.deepEqual(
+    results.map((r) => (r.type === "result" && !r.ok ? r.error.code : "ok")),
+    ["no_host_access", "no_host_access"],
+  );
+  assert.equal(f.fetches.length, 0);
+
+  // The user grants access in the popup: the allowed domain syncs at once.
+  for (const o of ["*://example.com/*", "*://*.example.com/*", "*://app.test/*"]) granted.add(o);
+  f.client.accessChanged();
+  await new Promise((r) => setImmediate(r));
+  const sync = f.posted.find((m) => m.type === "cookies");
+  assert.ok(sync && sync.type === "cookies" && sync.domain === "example.com");
+  await f.client.handle({ type: "fetch", id: "g", url: "https://app.test/api", method: "GET", headers: [], redirect: "follow" });
+  assert.equal(f.fetches.length, 1);
+});

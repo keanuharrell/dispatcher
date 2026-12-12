@@ -2142,6 +2142,7 @@ deferred with the Windows named pipe.
 | extension not connected | `browser.status` `connected: false`; in-page sends: `transport`, `kind: connect`; `capture.start`/`cookies.sync`: `failed`, "the browser extension is not connected" |
 | untrusted extension id | the bridge closes the connection and logs the id; `dispatch browser install --extension-id ID` trusts it |
 | protocol mismatch | the popup shows the versions; update the extension or `dispatch` |
+| no site access for a domain | the popup: "Grant access" with the domains; in-page sends and `cookies.sync`: `no_host_access` ("open its popup on that site and click Grant access"); capture records nothing there |
 | no tab for an in-page origin | `transport`, `kind: connect`, "open a tab on https://… first" |
 | service worker restarts | the extension reconnects with backoff; the daemon drops the old peer when its native host exits |
 
@@ -2168,12 +2169,58 @@ into `.js`).
   while capturing, `off` when not connected).
 - `popup.ts`: status, **Start daemon** / **Retry**, and for the current
   tab's site the cookie and in-page toggles and **Capture this site**.
-- Permissions: `nativeMessaging`, `cookies`, `webRequest`, `scripting`, and
-  `<all_urls>` host access. Capture, cookie reads and in-page fetches all
-  need site access; requesting it per site would need a click in the popup
-  for every domain an agent works on. `browser.toml` is the consent layer:
-  nothing is read or sent for a domain the user didn't allow (capture
-  only runs while the user or an approved agent started it).
+- `access.ts`: which sites the configuration needs and which Chrome
+  hasn't granted (see "Site access").
+- Permissions: `nativeMessaging`, `cookies`, `webRequest`, `scripting`,
+  `activeTab`, and `<all_urls>` as an **optional** host permission only.
+  `extension/store/listing.md` justifies each one for the store review;
+  `scripts/store.test.ts` fails when the manifest and that list differ.
+
+### Site access (optional host permissions)
+
+The extension is installed with no host access. Chrome grants it per
+site, when the user asks:
+
+- **Requested from the popup.** Turning on cookie sync or in-page requests,
+  or clicking **Capture this site**, first calls
+  `chrome.permissions.request` for that domain (`*://d/*` and
+  `*://*.d/*`, matching how a `browser.toml` entry covers subdomains; an IP
+  address gets only the first), straight from the click (Chrome requires a
+  user gesture), then runs the `browser.*` action. Refusing the prompt
+  leaves the setting off. `activeTab` lets the popup read the current tab's
+  URL before any access is granted.
+- **Settings made elsewhere.** A domain allowed from the CLI or the app, or a
+  capture an approved agent started, can't prompt (no gesture in the
+  browser). The popup compares the configuration (domains with `cookies` or
+  `in_page`, the capture filter) with `chrome.permissions.contains` and
+  shows **Grant access** for the missing ones. A capture with no filter
+  (every site) asks for `<all_urls>`, which is why that is the optional
+  pattern: a user who wants everything grants it once, explicitly.
+- **Without access, nothing is read and nothing is lost.** Chrome fires
+  `webRequest` events and returns cookies only for granted sites, so
+  capture simply sees nothing there. The bridge checks access before
+  `cookies.get` and `fetch` and answers `no_host_access` (the in-page
+  transport tries the next peer, then reports `invalid_request` with the
+  message). A cookie snapshot isn't sent without access: Chrome would
+  return an empty jar and the daemon would replace the stored cookies with
+  it. `chrome.permissions.onAdded`/`onRemoved` re-sync the allowed domains.
+- **Why not `<all_urls>` at install.** It was the first design (one grant,
+  no click per domain). The store treats broad host access as a reason for
+  in-depth review and shows "read and change all your data on all
+  websites" at install, for an extension that touches only the sites the
+  user enables. Every feature is already per domain and user-initiated in
+  `browser.toml`, so asking Chrome at the same moment costs one prompt per
+  site and makes Chrome's own site-access UI match Dispatcher's consent.
+  `browser.toml` stays the consent layer; host access is Chrome's
+  enforcement of it.
+- **What capture loses.** Chrome's `webRequest` needs access to both a
+  request's URL and its initiator. "Capture this site" grants the tab's
+  site, which covers the site's own and its subdomains' APIs; a request to
+  another site's API (from `app.example.com` to `api.other.io`) is seen
+  only once that site is granted too (capture it as well, or grant all
+  sites). Untested in a real browser so far: whether the popup stays open
+  across Chrome's permission prompt on every platform; if it closes, the
+  grant is kept and the user toggles again.
 
 ### Deferred
 

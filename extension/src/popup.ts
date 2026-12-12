@@ -1,7 +1,11 @@
 // The toolbar popup: connection status, and toggles for the current tab's
 // site. Every change is an action the daemon runs (browser.*), so the CLI,
-// the app and agents see the same state.
+// the app and agents see the same state. Turning something on for a site
+// first asks Chrome for access to it (the click is the user gesture
+// chrome.permissions.request needs); sites enabled elsewhere (the CLI, an
+// approved agent) get a "Grant access" button.
 
+import { ALL_SITES, missingSites, originsFor, originsForSites } from "./access.ts";
 import { entryFor, hostOf } from "./domains.ts";
 import type { PopupRequest, PopupResponse, PopupState, StateChanged } from "./messages.ts";
 import type { PopupAction } from "./protocol.ts";
@@ -23,9 +27,13 @@ const inPage = el<HTMLInputElement>("in-page");
 const capture = el<HTMLButtonElement>("capture");
 const captureNote = el<HTMLParagraphElement>("capture-note");
 const error = el<HTMLParagraphElement>("error");
+const access = el<HTMLElement>("access");
+const accessNote = el<HTMLParagraphElement>("access-note");
+const grant = el<HTMLButtonElement>("grant");
 
 let host: string | undefined;
 let last: PopupState | undefined;
+let missing: string[] = [];
 
 function send(request: PopupRequest): Promise<PopupResponse> {
   return chrome.runtime.sendMessage(request);
@@ -80,6 +88,27 @@ function render(s: PopupState): void {
   captureNote.textContent = active
     ? `Recording ${s.config.capture.domains.length ? s.config.capture.domains.join(", ") : "every site"} · ${s.captureSent} sent`
     : "";
+  void renderAccess(s);
+}
+
+async function renderAccess(s: PopupState): Promise<void> {
+  const found = await missingSites(s.config, (origins) => chrome.permissions.contains({ origins }));
+  if (s !== last) return; // a newer state is being rendered
+  missing = found;
+  access.hidden = found.length === 0;
+  const sites = found.includes(ALL_SITES) ? "every site (capture without a filter)" : found.join(", ");
+  accessNote.textContent = `Chrome hasn't given Dispatcher access to ${sites}. Until you grant it, nothing is read there.`;
+}
+
+/** Asks Chrome for access to `origins`; must run straight from a click. */
+async function requestAccess(origins: string[], why: string): Promise<boolean> {
+  try {
+    if (await chrome.permissions.request({ origins })) return true;
+    error.textContent = `Dispatcher needs access to the site to ${why}.`;
+  } catch (e) {
+    error.textContent = e instanceof Error ? e.message : String(e);
+  }
+  return false;
 }
 
 async function run(action: PopupAction, input: unknown): Promise<void> {
@@ -94,17 +123,40 @@ function settingDomain(): string | undefined {
   return entryFor(last.config.domains, host)?.domain ?? host;
 }
 
-cookies.addEventListener("change", () => {
+async function toggle(box: HTMLInputElement, allow: PopupAction, revoke: PopupAction, why: string): Promise<void> {
   const domain = settingDomain();
-  if (domain) void run(cookies.checked ? "browser.cookies.allow" : "browser.cookies.revoke", { domain });
+  if (!domain) return;
+  error.textContent = "";
+  if (box.checked && !(await requestAccess(originsFor(domain), why))) {
+    box.checked = false;
+    return;
+  }
+  await run(box.checked ? allow : revoke, { domain });
+}
+
+cookies.addEventListener("change", () => {
+  void toggle(cookies, "browser.cookies.allow", "browser.cookies.revoke", "read its cookies");
 });
 inPage.addEventListener("change", () => {
-  const domain = settingDomain();
-  if (domain) void run(inPage.checked ? "browser.in_page.allow" : "browser.in_page.revoke", { domain });
+  void toggle(inPage, "browser.in_page.allow", "browser.in_page.revoke", "run requests in its tabs");
 });
 capture.addEventListener("click", () => {
-  if (last?.config.capture.active) void run("browser.capture.stop", {});
-  else if (host) void run("browser.capture.start", { domains: [host] });
+  if (last?.config.capture.active) {
+    void run("browser.capture.stop", {});
+    return;
+  }
+  const site = host;
+  if (!site) return;
+  error.textContent = "";
+  void requestAccess(originsFor(site), "see its requests").then((ok) => {
+    if (ok) void run("browser.capture.start", { domains: [site] });
+  });
+});
+grant.addEventListener("click", () => {
+  error.textContent = "";
+  void requestAccess(originsForSites(missing), "use what you enabled for it").then(() => {
+    if (last) render(last);
+  });
 });
 startDaemon.addEventListener("click", () => {
   void send({ type: "start_daemon" }).then((r) => render(r.state));

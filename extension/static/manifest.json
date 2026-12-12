@@ -7,6 +7,6 @@
   "minimum_chrome_version": "116",
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_popup": "popup.html", "default_title": "Dispatcher" },
-  "permissions": ["nativeMessaging", "cookies", "webRequest", "scripting"],
-  "host_permissions": ["<all_urls>"]
+  "permissions": ["nativeMessaging", "cookies", "webRequest", "scripting", "activeTab"],
+  "optional_host_permissions": ["<all_urls>"]
 }

@@ -1,5 +1,6 @@
 // The service worker: the native port to Dispatcher, capture listeners,
-// cookie watching and in-page fetch. The logic lives in bridge.ts and
+// cookie watching and in-page fetch. Chrome only delivers events and data
+// for sites the user granted access to (access.ts). The logic lives in bridge.ts and
 // capture.ts; this file only wires Chrome's APIs to them.
 
 import { BridgeClient, BridgeFailure } from "./bridge.ts";
@@ -72,6 +73,7 @@ const client = new BridgeClient({
     return cookies.map(toWireCookie);
   },
   runFetch,
+  hasAccess: (origins) => chrome.permissions.contains({ origins }),
   onChange() {
     recorder.configure(client.config.capture);
     if (client.state.kind === "connected") backoffMs = 1000;
@@ -127,7 +129,8 @@ function connect(): void {
 }
 
 // Listeners are registered at the top level so they survive service
-// worker restarts. They do nothing unless capture is on.
+// worker restarts. They do nothing unless capture is on, and Chrome fires
+// them only for sites the user granted access to.
 const filter: chrome.webRequest.RequestFilter = { urls: ["<all_urls>"], types: ["xmlhttprequest"] };
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
@@ -151,6 +154,8 @@ chrome.webRequest.onErrorOccurred.addListener((d) =>
 );
 
 chrome.cookies.onChanged.addListener((info) => client.cookieChanged(info.cookie.domain));
+chrome.permissions.onAdded.addListener(() => client.accessChanged());
+chrome.permissions.onRemoved.addListener(() => client.accessChanged());
 
 chrome.runtime.onMessage.addListener((request: PopupRequest, sender, respond: (r: PopupResponse) => void) => {
   // Only our own pages (the popup) talk to the worker.
