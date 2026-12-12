@@ -1,0 +1,24 @@
+{
+  "$id": "https://dispatche.rs/schema/folder.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Folder metadata: the display name and the order of its children.",
+  "properties": {
+    "name": {
+      "description": "Display name in the tree; the directory name when absent. Ignored\nfor the top level.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "order": {
+      "description": "Children by slug (a request's file stem or a subfolder's directory\nname), in the order to show and run them. Unlisted children follow\nin the default order; unknown slugs are ignored.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "title": "Folder",
+  "type": "object",
+  "x-dispatcher-file": "requests/**/folder.toml"
+}

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{StoreError, WorkspaceError};
 use crate::id::{FOLDER_FILE, RequestId, validate_segment};
-use crate::model::{Environment, FORMAT_VERSION, LocalConfig, Manifest, Method, Request};
+use crate::model::{Environment, FORMAT_VERSION, Folder, LocalConfig, Manifest, Method, Request};
 use crate::store::{FsStore, WorkspaceStore};
 use crate::toml_merge;
 
@@ -217,11 +217,15 @@ fn line_column(input: &str, offset: usize) -> (usize, usize) {
 pub enum TreeNode {
     /// A folder under `requests/`.
     Folder {
-        /// Display name (the directory name).
+        /// Display name: `name` from its folder.toml, else the directory name.
         name: String,
         /// Path relative to `requests/`, such as `users`.
         path: String,
-        /// Folders first, then requests, each sorted by name.
+        /// The `order` from its folder.toml (child slugs), as written.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        order: Vec<String>,
+        /// The children listed in `order` first, in that order; then folders,
+        /// then requests, each sorted by name.
         children: Vec<TreeNode>,
     },
     /// A request.
@@ -242,6 +246,62 @@ impl TreeNode {
             Self::Request { id, name, .. } => (true, name.to_lowercase(), id.to_string()),
         }
     }
+
+    /// Its path under `requests/` (a request's id).
+    fn path(&self) -> &str {
+        match self {
+            Self::Folder { path, .. } => path,
+            Self::Request { id, .. } => id.as_str(),
+        }
+    }
+
+    /// The last segment of its path: what a folder.toml `order` lists.
+    fn slug(&self) -> &str {
+        let path = self.path();
+        path.rsplit('/').next().unwrap_or(path)
+    }
+}
+
+/// The position of `slug` in a folder.toml `order` (first occurrence), or
+/// `usize::MAX` for children it doesn't list.
+fn rank(order: &[String], slug: &str) -> usize {
+    order.iter().position(|s| s == slug).unwrap_or(usize::MAX)
+}
+
+/// The requests of `tree` in the order to run them (`dispatch run` on a
+/// folder): depth first, each folder's children ordered by its folder.toml
+/// `order` (`root_order` for the top level, see
+/// [`Workspace::root_order`]), then by path, so a workspace without
+/// folder.toml files runs in path order.
+pub fn run_order<'a>(
+    tree: &'a [TreeNode],
+    root_order: &[String],
+) -> Vec<(&'a RequestId, &'a Method)> {
+    fn walk<'a>(
+        nodes: &'a [TreeNode],
+        order: &[String],
+        out: &mut Vec<(&'a RequestId, &'a Method)>,
+    ) {
+        let mut nodes: Vec<&TreeNode> = nodes.iter().collect();
+        // Path order, segment by segment, after the listed children.
+        nodes.sort_by_cached_key(|n| {
+            (
+                rank(order, n.slug()),
+                n.path().split('/').collect::<Vec<_>>(),
+            )
+        });
+        for node in nodes {
+            match node {
+                TreeNode::Folder {
+                    order, children, ..
+                } => walk(children, order, out),
+                TreeNode::Request { id, method, .. } => out.push((id, method)),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(tree, root_order, &mut out);
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -272,6 +332,9 @@ pub struct Workspace {
     manifest: Manifest,
     environments: BTreeMap<String, Environment>,
     requests: BTreeMap<RequestId, Loaded<Request>>,
+    /// folder.toml files by folder path (relative to `requests/`, `""` for
+    /// the top level).
+    folders: BTreeMap<String, Folder>,
     local: Option<LocalConfig>,
     diagnostics: Vec<Diagnostic>,
 }
@@ -293,6 +356,7 @@ impl Workspace {
             manifest,
             environments: BTreeMap::new(),
             requests: BTreeMap::new(),
+            folders: BTreeMap::new(),
             local: None,
             diagnostics: warnings,
         };
@@ -417,6 +481,23 @@ impl Workspace {
         self.requests.get(id).map(|r| (&r.value, r.revision))
     }
 
+    /// The folder.toml of the folder at `path` (relative to `requests/`,
+    /// `""` for the top level), if present and valid.
+    pub fn folder(&self, path: &str) -> Option<&Folder> {
+        self.folders.get(path)
+    }
+
+    /// Every loaded folder.toml, by folder path (`""` for the top level).
+    pub fn folders(&self) -> impl Iterator<Item = (&str, &Folder)> {
+        self.folders.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// The top-level `order` (`requests/folder.toml`), which the tree's
+    /// roots follow. Pass it to [`run_order`].
+    pub fn root_order(&self) -> &[String] {
+        self.folder("").map_or(&[], |f| f.order.as_slice())
+    }
+
     /// `.dispatcher/local.toml`, if present and valid.
     pub fn local(&self) -> Option<&LocalConfig> {
         self.local.as_ref()
@@ -503,6 +584,31 @@ impl Workspace {
         Ok(())
     }
 
+    /// Writes the folder.toml of the folder at `path` (relative to
+    /// `requests/`, `""` for the top level), keeping the file's comments,
+    /// key order and unknown keys (it is created if missing). Each segment
+    /// of `path` must be a valid file name.
+    pub fn save_folder(&mut self, path: &str, folder: &Folder) -> Result<(), WorkspaceError> {
+        let invalid = |reason: String| WorkspaceError::Serialize {
+            what: format!("folder {path:?}"),
+            message: reason,
+        };
+        let mut file = PathBuf::from(REQUESTS_DIR);
+        for segment in path.split('/').filter(|s| !s.is_empty()) {
+            validate_segment(segment).map_err(|reason| invalid(reason.to_string()))?;
+            file.push(segment);
+        }
+        file.push(FOLDER_FILE);
+        let existing = self.read_optional(&file)?;
+        let content = render(existing.as_deref(), folder, "folder")?;
+        self.store.write_atomic(&file, &content)?;
+        self.diagnostics.retain(|d| d.path != file);
+        self.diagnostics
+            .extend(Diagnostic::unknown_keys::<Folder>(&file, &content));
+        self.folders.insert(path.to_owned(), folder.clone());
+        Ok(())
+    }
+
     /// Re-reads one file (a path relative to the workspace root), for example
     /// after a file watcher reported a change. A deleted file is dropped from
     /// the workspace; a broken one becomes a diagnostic. Paths that aren't
@@ -569,6 +675,12 @@ impl Workspace {
             FileKind::Local => {
                 self.local = content.and_then(|c| self.parse::<LocalConfig>(path, &c));
             }
+            FileKind::Folder(folder) => {
+                self.folders.remove(&folder);
+                if let Some(meta) = content.and_then(|c| self.parse::<Folder>(path, &c)) {
+                    self.folders.insert(folder, meta);
+                }
+            }
             FileKind::Manifest | FileKind::Other => {}
         }
         Ok(())
@@ -579,8 +691,10 @@ impl Workspace {
         self.reload_file(&id.to_workspace_path())
     }
 
-    /// The request tree: folders first, then requests, each group sorted by
-    /// display name (case-insensitive).
+    /// The request tree: in each folder, the children its folder.toml
+    /// `order` lists first, in that order; then folders, then requests, each
+    /// group sorted by display name (case-insensitive). Folders show their
+    /// folder.toml `name` when set.
     pub fn tree(&self) -> Vec<TreeNode> {
         #[derive(Default)]
         struct Dir {
@@ -588,26 +702,32 @@ impl Workspace {
             requests: Vec<TreeNode>,
         }
 
-        fn build(dir: Dir, prefix: &str) -> Vec<TreeNode> {
+        fn build(dir: Dir, prefix: &str, folders: &BTreeMap<String, Folder>) -> Vec<TreeNode> {
             let mut nodes: Vec<TreeNode> = dir
                 .folders
                 .into_iter()
-                .map(|(name, sub)| {
+                .map(|(dir_name, sub)| {
                     let path = if prefix.is_empty() {
-                        name.clone()
+                        dir_name.clone()
                     } else {
-                        format!("{prefix}/{name}")
+                        format!("{prefix}/{dir_name}")
                     };
-                    let children = build(sub, &path);
+                    let children = build(sub, &path, folders);
+                    let meta = folders.get(&path);
                     TreeNode::Folder {
-                        name,
+                        name: meta
+                            .and_then(|m| m.name.clone())
+                            .filter(|n| !n.trim().is_empty())
+                            .unwrap_or(dir_name),
+                        order: meta.map(|m| m.order.clone()).unwrap_or_default(),
                         path,
                         children,
                     }
                 })
                 .chain(dir.requests)
                 .collect();
-            nodes.sort_by_cached_key(TreeNode::sort_key);
+            let order = folders.get(prefix).map_or(&[][..], |m| m.order.as_slice());
+            nodes.sort_by_cached_key(|node| (rank(order, node.slug()), node.sort_key()));
             nodes
         }
 
@@ -625,7 +745,7 @@ impl Workspace {
                 method: loaded.value.method.clone(),
             });
         }
-        build(root, "")
+        build(root, "", &self.folders)
     }
 
     fn read_optional(&self, path: &Path) -> Result<Option<String>, WorkspaceError> {
@@ -679,6 +799,9 @@ enum FileKind {
     Environment(String),
     /// Path relative to `requests/`.
     Request(PathBuf),
+    /// A folder.toml: the folder's path relative to `requests/` (`/`
+    /// separators, `""` for the top level).
+    Folder(String),
     Local,
     Other,
 }
@@ -698,10 +821,17 @@ fn classify(path: &Path) -> FileKind {
     {
         return FileKind::Environment(stem.to_owned());
     }
-    if let Ok(rel) = path.strip_prefix(REQUESTS_DIR)
-        && rel.file_name().and_then(|n| n.to_str()) != Some(FOLDER_FILE)
-    {
-        return FileKind::Request(rel.to_path_buf());
+    if let Ok(rel) = path.strip_prefix(REQUESTS_DIR) {
+        if rel.file_name().and_then(|n| n.to_str()) != Some(FOLDER_FILE) {
+            return FileKind::Request(rel.to_path_buf());
+        }
+        let folder: Option<Vec<&str>> = rel
+            .parent()
+            .map(|p| p.components().map(|c| c.as_os_str().to_str()).collect())
+            .unwrap_or(Some(Vec::new()));
+        if let Some(segments) = folder {
+            return FileKind::Folder(segments.join("/"));
+        }
     }
     FileKind::Other
 }

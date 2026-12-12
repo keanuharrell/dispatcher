@@ -11,7 +11,7 @@ use gpui::{
     SharedString, Styled as _, Window, px,
 };
 
-use crate::present::{BadgeTone, StatusClass};
+use crate::present::{BadgeTone, StatusClass, TemplateVar, VarStatus};
 
 pub use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, IndexPath, Root, Selectable, Sizable, StyledExt,
@@ -25,12 +25,14 @@ pub use gpui_component::{
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     command::{Command, CommandItem, CommandState},
-    input::{Editor, EditorState, Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{
+        Editor, EditorState, Escape, Input, InputEvent, InputState, Search, Textarea, TextareaState,
+    },
     list::ListItem,
     notification::Notification,
     select::{Select, SelectEvent, SelectState},
     tab::{Tab, TabBar},
-    tree::{TreeItem, TreeState, tree},
+    tree::{TreeEvent, TreeItem, TreeState, tree},
 };
 
 /// The asset source that provides gpui-component's icons.
@@ -175,6 +177,51 @@ pub fn badge_color(tone: BadgeTone, cx: &App) -> Hsla {
         BadgeTone::Cyan => theme.cyan,
         BadgeTone::Muted => theme.muted_foreground,
     }
+}
+
+/// Colors the `{{variables}}` of a single-line input (the URL): defined
+/// ones tinted, missing or unsupported ones in the warning color with a
+/// wavy underline. Replaces the input's previous highlights.
+pub fn highlight_template(input: &Entity<InputState>, vars: &[TemplateVar], cx: &mut App) {
+    let theme = cx.theme();
+    let tinted = |color: Hsla| gpui::HighlightStyle {
+        color: Some(color),
+        background_color: Some(color.opacity(0.14)),
+        ..Default::default()
+    };
+    let (defined, dynamic) = (tinted(theme.cyan), tinted(theme.magenta));
+    let warning = gpui::HighlightStyle {
+        color: Some(theme.warning),
+        underline: Some(gpui::UnderlineStyle {
+            thickness: px(1.),
+            color: Some(theme.warning),
+            wavy: true,
+        }),
+        ..Default::default()
+    };
+    let decorations = vars
+        .iter()
+        .map(|var| {
+            let style = match var.status {
+                VarStatus::Defined => defined,
+                VarStatus::Dynamic => dynamic,
+                VarStatus::Missing | VarStatus::Unsupported => warning,
+            };
+            gpui_component::input::TextDecoration::new(var.range.clone(), style)
+        })
+        .collect();
+    input.update(cx, |state, cx| state.set_decorations(decorations, cx));
+}
+
+/// The ranges [`highlight_template`] colored, for tests.
+#[cfg(test)]
+pub fn highlighted_ranges(input: &Entity<InputState>, cx: &App) -> Vec<std::ops::Range<usize>> {
+    input
+        .read(cx)
+        .decorations()
+        .iter()
+        .map(|d| d.range.clone())
+        .collect()
 }
 
 /// The theme color for a response status code.
@@ -322,6 +369,27 @@ pub fn json_editor<V: 'static>(
             .line_number(true)
             .folding(true)
             .default_value(value)
+    })
+}
+
+/// A read-only body viewer (the response): JSON highlighted or plain text
+/// with soft wrap. Its built-in search panel is off, so ⌘F reaches the
+/// viewer's own search bar, which drives the editor's search engine
+/// (`set_search_query`, `next_search_match`, ...).
+pub fn body_viewer<V: 'static>(
+    json: bool,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Entity<EditorState> {
+    cx.new(|cx| {
+        let state = EditorState::new(window, cx)
+            .line_number(true)
+            .searchable(false);
+        if json {
+            state.language("json").folding(true)
+        } else {
+            state.soft_wrap(true)
+        }
     })
 }
 

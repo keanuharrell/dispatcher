@@ -35,6 +35,14 @@ pub struct EnvironmentSummary {
     pub key: String,
     /// Display name; the key when the file sets none.
     pub name: String,
+    /// Names of the environment's `[vars]`, sorted. Values are not
+    /// included; read them from the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vars: Vec<String>,
+    /// Names of the secrets the environment declares, sorted. Their values
+    /// live in the OS keychain and are never returned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
 }
 
 /// An open workspace, as `workspace.open` describes it.
@@ -50,6 +58,11 @@ pub struct WorkspaceSummary {
     pub default_environment: Option<String>,
     /// Environments, sorted by key.
     pub environments: Vec<EnvironmentSummary>,
+    /// Names of the workspace-wide variables (dispatcher.toml `[vars]` and
+    /// .dispatcher/local.toml `[vars]`), sorted. Values are not included. With an environment's `vars` and `secrets` these are the
+    /// names `{{variables}}` can use (besides invocation vars).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vars: Vec<String>,
     /// Files that could not be loaded and were skipped.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -67,19 +80,42 @@ impl WorkspaceSummary {
                 .map(|(key, env)| EnvironmentSummary {
                     key: key.to_owned(),
                     name: env.name.clone().unwrap_or_else(|| key.to_owned()),
+                    vars: sorted_names(env.vars.keys()),
+                    secrets: sorted_names(env.secrets.keys()),
                 })
                 .collect(),
+            vars: sorted_names(
+                manifest
+                    .vars
+                    .keys()
+                    .chain(ws.local().into_iter().flat_map(|l| l.vars.keys())),
+            ),
             diagnostics: ws.diagnostics().to_vec(),
         }
     }
+}
+
+/// Names, sorted and without duplicates.
+fn sorted_names<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
+    names
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Output of `workspace.open`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OpenWorkspaceOutput {
     pub workspace: WorkspaceSummary,
-    /// The request tree: folders first, then requests, each sorted by name.
+    /// The request tree. In each folder, the children its folder.toml
+    /// `order` lists come first, in that order; then folders, then
+    /// requests, each sorted by name. Folders show their folder.toml `name`.
     pub tree: Vec<TreeNode>,
+    /// The top-level `order` from requests/folder.toml (child slugs), which
+    /// the tree's roots follow.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
 }
 
 /// `workspace.open`: open (or re-attach to) a workspace.
@@ -110,6 +146,7 @@ The tree lists every request id (e.g. \"users/create-user\"); read one with requ
                 OpenWorkspaceOutput {
                     workspace: WorkspaceSummary::of(&handle, &ws),
                     tree: ws.tree(),
+                    order: ws.root_order().to_vec(),
                 }
             };
             if opened {
@@ -208,6 +245,7 @@ Returns the same summary and tree as workspace.open; add requests with request.c
                 OpenWorkspaceOutput {
                     workspace: WorkspaceSummary::of(&handle, &ws),
                     tree: ws.tree(),
+                    order: ws.root_order().to_vec(),
                 }
             };
             if opened {

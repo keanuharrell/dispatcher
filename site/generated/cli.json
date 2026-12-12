@@ -2967,7 +2967,7 @@
           "help": "Request ids, request files or folders (`.`: every request)",
           "id": "targets",
           "long": null,
-          "long_help": "Request ids, request files or folders (`.`: every request).\n\nRequest ids (`users/create-user`), request files (`requests/users/create-user.toml`) or folders (`users`, `requests/users`; every request inside, recursively, in path order). Paths are resolved against the current directory, then the workspace.",
+          "long_help": "Request ids, request files or folders (`.`: every request).\n\nRequest ids (`users/create-user`), request files (`requests/users/create-user.toml`) or folders (`users`, `requests/users`; every request inside, recursively, in path order, or the order a folder.toml gives its children). Paths are resolved against the current directory, then the workspace.",
           "multiple": true,
           "positional": true,
           "possible_values": [],

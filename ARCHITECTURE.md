@@ -191,12 +191,12 @@ which builds a multi-threaded runtime and a default `Host` on it with
      non-toml files are ignored; a directory event under `requests/` or
      `environments/` reloads every file loaded from or now in it.
      - An event is emitted only if the reload changed what is loaded: the
-       request's revision (`RequestChanged`), or the environment or manifest
-       value (`WorkspaceChanged { workspace_id, path }`). The daemon's own
-       saves already updated memory and emitted their event, so the watcher
-       stays silent for them: no duplicates.
-     - Not covered: `folder.toml` (folders aren't loaded yet) and
-       `.dispatcher/local.toml` (per-user, ignored on purpose).
+       request's revision (`RequestChanged`), or the environment, manifest
+       or folder.toml value (`WorkspaceChanged { workspace_id, path }`).
+       The daemon's own saves already updated memory and emitted their
+       event, so the watcher stays silent for them: no duplicates.
+     - Not covered: `.dispatcher/local.toml` (per-user, ignored on
+       purpose).
    - **Job GC.** Finished jobs are forgotten `job_retention` (default 1 h)
      after they finish (`JobManager::remove_finished_before`).
    - **Idle timer.** With no connected clients and no queued or running
@@ -617,7 +617,7 @@ an empty `MemorySecretStore` is used (headless, tests).
 
 | id                | effect   | input                                         | output                      |
 |-------------------|----------|-----------------------------------------------|-----------------------------|
-| `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name}], diagnostics }, tree }` |
+| `workspace.open`  | read     | `{ path }`                                    | `{ workspace: { id, name, root, default_environment, environments: [{key, name, vars?, secrets?}], vars?, diagnostics }, tree, order? }` (variable and secret names only, never values; `order`: requests/folder.toml) |
 | `workspace.list`  | read     | `{}`                                          | `{ workspaces: [{ id, name, root, request_count }] }` |
 | `workspace.create` | write  | `{ path, name?, vars?, environments?: {key: Environment}, default_environment? }` | same as `workspace.open` |
 | `request.get`     | read     | `{ workspace?, id }`                          | `{ request, revision }`     |
@@ -830,7 +830,7 @@ my-api/
   requests/
     health.toml
     users/
-      folder.toml            # optional: folder display name, ordering, defaults (later)
+      folder.toml            # optional: folder display name and ordering (defaults later)
       list-users.toml
       create-user.toml
   .dispatcher/               # local, gitignored: response history, local overrides, audit log
@@ -842,6 +842,33 @@ my-api/
 - They are stable, readable, and easy for an agent to guess and type.
 - Renaming a request means moving its file.
 - File names are slugs; the display name lives inside the file.
+
+### `folder.toml` (`requests/users/folder.toml`)
+
+```toml
+name = "Users"                                  # display name; the directory name when absent
+order = ["list-users", "create-user", "admin"]  # children by slug, shown and run first
+```
+
+- Both keys are optional. `requests/folder.toml` orders the top level (its
+  `name` is ignored), which is how "Auth" goes before "Users".
+- `order` lists children by slug: a request's file stem or a subfolder's
+  directory name. Listed children come first, in that order (the first
+  occurrence counts); unlisted ones follow in the default order, and
+  unknown slugs are ignored.
+- The default order differs by consumer, on purpose: the tree
+  (`workspace.open`) puts folders first, then requests, each sorted by
+  display name; runs (`dispatch run <folder>`, `dispatch ls`) go in path
+  order. Both apply `order` first (`core::run_order` for runs).
+- `workspace.open` reports it: `TreeNode::Folder` has the display `name`
+  (its `path` keeps the directory) and the folder's `order`; the top-level
+  `order` is the output's `order`.
+- Like other files, unknown keys are kept on save
+  (`Workspace::save_folder`) and reported as warnings, and a broken file
+  is a diagnostic: the folder keeps its defaults. The daemon's watcher
+  reloads it and emits `WorkspaceChanged`.
+- Defaults shared by the folder's requests (headers, auth) are out of
+  scope for now.
 
 ### `dispatcher.toml`
 
@@ -1326,6 +1353,23 @@ pub trait Transport: Send + Sync {
     "New request" button (`request.create`).
   - `RequestEditor`: method select, URL input, and tabs for query, headers
     (rows with enable checkboxes) and body (none / json / text / form).
+    - The method select lists the standard methods, the request's own
+      method when it is a custom one (`PROPFIND`), and "Custom…", which
+      swaps in a text field: Enter validates it with `Method::new` (an
+      invalid method shows a hint and is not saved), Escape or leaving
+      the field cancels. Sidebar badges show custom methods in a neutral
+      tone, cut to five characters (`PROP…`).
+    - The URL input colors its `{{variables}}` (`interpolate::parse`
+      ranges, drawn as input text decorations): names the workspace
+      `[vars]`, `local.toml` or the selected environment's `vars` and
+      declared `secrets` define are tinted; others (and unsupported
+      `{{$name}}`s) get the warning color, a wavy underline and a hint line
+      under the URL. An invalid template stays plain text with an
+      "Invalid template" hint. The names come from `workspace.open`
+      (`vars`, `environments[].vars`/`secrets`, names only) and are pushed
+      to the editor when the workspace, the environment select or the
+      workspace files change (`WorkspaceChanged` refreshes the tree and
+      the names).
     - Edits are debounced (400 ms) into `request.update`: a `RequestPatch`
       diffed against the last saved request (lists replaced whole) with
       `expected_revision`. The returned revision is kept.
@@ -1343,6 +1387,17 @@ pub trait Transport: Send + Sync {
     called with `body: "text"` and `max_bytes` 2 MiB; a truncated body shows
     a notice. Send errors are rendered readably (missing variables by name,
     transport errors by kind).
+    - **Search** (⌘F, context `ResponseViewer`): a bar over the body with
+      a query field, `n of m`, previous/next and close. Enter and
+      Shift-Enter step through matches, Esc closes and returns focus to
+      the body; matching is case-insensitive. The body editors are not
+      `searchable`, so their own ⌘F reaches the viewer instead of
+      gpui-component's built-in panel; the bar drives the editor's search
+      engine (`set_search_query`, `next_search_match`), which highlights
+      and scrolls. Its Aho-Corasick scan of a 2 MiB body runs on the
+      foreground per keystroke (about 70 ms for 2 MiB in a debug build,
+      layout included); move it off-thread if release builds stutter. The request editor's body editors keep
+      the built-in panel.
   - `CommandPalette`: lists `backend.specs()` (title, id, side effect) plus
     UI actions (Open Workspace, Toggle Sidebar, Focus URL), with our own
     fuzzy filter (gpui-component's `Command` with local filtering off). A
@@ -1485,8 +1540,10 @@ pub trait Transport: Send + Sync {
   `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
   the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B
   toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace, ⌘I toggles
-  the agent panel, ⌘, opens Settings and ⌘Q quits (both in every window). In a focused approval card (context `ApprovalCard`) ⌘↵
-  allows once and ⌘⌫ denies; in the agent panel (`AgentPanel`) ⌘↵ sends
+  the agent panel, ⌘, opens Settings and ⌘Q quits (both in every window).
+  ⌘F in the response viewer (`ResponseViewer`) searches the body. In a
+  focused approval card (context `ApprovalCard`) ⌘↵ allows once and ⌘⌫
+  denies; in the agent panel (`AgentPanel`) ⌘↵ sends
   the prompt. These nested contexts win over the app's ⌘↵. Ctrl replaces ⌘
   off macOS. A user keymap JSON file in the platform config directory loads
   later.
@@ -1609,8 +1666,9 @@ dispatch browser uninstall [--browser B]...
   `agent.config` plus the credential resolver (source only, 2 s cap); always
   exits 0. Suggestions depend on the state (no workspace, empty, has
   requests, broken).
-- **`ls`** prints `METHOD  id  name` in path order from `workspace.open`'s
-  tree. **`completions`** is `clap_complete` over `cli::command()`.
+- **`ls`** prints `METHOD  id  name` in run order (path order, with
+  folder.toml `order` first) from `workspace.open`'s tree.
+  **`completions`** is `clap_complete` over `cli::command()`.
   **`open`** runs `$DISPATCHER_APP`, else `open -a Dispatcher --args DIR` on
   macOS, else a sibling `dispatcher-app`, detached. **`setup`** asks before
   each step and runs it through `dispatcher_cli::dispatch`: `init`,
@@ -1707,7 +1765,8 @@ dispatch browser uninstall [--browser B]...
   workspaces in the daemon never make the choice ambiguous.
 - **Targets.** A request id (`users/create-user`), a request file (any path
   to `requests/**/*.toml`) or a folder (`users`, `requests/users`, `.` for
-  the whole workspace; recursive, in path order). Paths are resolved against
+  the whole workspace; recursive, in path order, except that a folder.toml
+  `order` puts its listed children first). Paths are resolved against
   the current directory first, then the workspace root; anything else is
   tried as an id or folder. Duplicates run once. An unknown target is a
   usage error listing up to five close matches (edit distance, same last

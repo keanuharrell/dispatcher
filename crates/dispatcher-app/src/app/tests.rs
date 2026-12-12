@@ -274,6 +274,276 @@ fn new_request_creates_a_file_and_selects_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn collapsed_folders_stay_collapsed_across_refreshes(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let sidebar = h.app.read_with(h.cx, |app, _| app.sidebar.clone());
+    h.cx.update(|window, cx| {
+        sidebar.update(cx, |s, cx| s.focus_folder("dir:users", window, cx));
+    });
+    h.cx.simulate_keystrokes("left");
+    let expanded =
+        |h: &mut Harness, id: &str| sidebar.read_with(h.cx, |s, cx| s.folder_expanded(id, cx));
+    assert_eq!(expanded(&mut h, "dir:users"), Some(false));
+    assert_eq!(
+        sidebar.read_with(h.cx, |s, _| s.collapsed_folders()),
+        ["dir:users"]
+    );
+
+    h.select("health");
+    // Something changed elsewhere: the tree is read again.
+    h.app
+        .update_in(h.cx, |app, window, cx| app.refresh_tree(window, cx));
+    let app = h.app.clone();
+    wait_until(h.cx, |cx| app.read_with(cx, |app, _| !app.refreshing));
+    assert_eq!(
+        expanded(&mut h, "dir:users"),
+        Some(false),
+        "still collapsed"
+    );
+    assert_eq!(expanded(&mut h, "dir:forms"), Some(true));
+    let selected = sidebar.read_with(h.cx, |s, cx| s.selected_row(cx));
+    assert_eq!(selected.as_deref(), Some("health"), "selection is kept");
+    assert_eq!(h.selected().as_deref(), Some("health"));
+}
+
+#[gpui::test]
+fn custom_methods_load_validate_and_save(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.select("health");
+    let path = h.file("health");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace(r#""GET""#, r#""PROPFIND""#)).unwrap();
+    h.emit_changed("health");
+    let app = h.app.clone();
+    wait_until(h.cx, |cx| {
+        app.read_with(cx, |app, cx| {
+            app.request_editor
+                .read(cx)
+                .draft(cx)
+                .is_some_and(|r| r.method.as_str() == "PROPFIND")
+        })
+    });
+    // A loaded custom method shows in the select and isn't "changed".
+    assert_eq!(
+        h.editor(|e, cx| e.method_select_value(cx)).as_deref(),
+        Some("PROPFIND")
+    );
+    assert_eq!(h.editor(|e, cx| e.unsaved_patch(cx)), None);
+
+    // "Custom…" opens a field; an invalid method is refused, not saved.
+    let editor = h.app.read_with(h.cx, |app, _| app.request_editor.clone());
+    h.cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.choose_method(present::CUSTOM_METHOD, window, cx)
+        });
+    });
+    let input = h.editor(|e, _| e.custom_method_input()).unwrap();
+    assert_eq!(
+        input.read_with(h.cx, |s, _| s.value().to_string()),
+        "PROPFIND"
+    );
+    h.cx.simulate_keystrokes("secondary-a");
+    h.cx.simulate_input("my method");
+    h.cx.simulate_keystrokes("enter");
+    assert!(h.editor(|e, _| e.method_error().is_some()));
+    assert!(
+        h.editor(|e, _| e.custom_method_input().is_some()),
+        "stays open"
+    );
+    assert_eq!(h.editor(|e, cx| e.unsaved_patch(cx)), None);
+    // Escape gives up: the select is back, unchanged.
+    h.cx.simulate_keystrokes("escape");
+    assert!(h.editor(|e, _| e.custom_method_input().is_none()));
+    assert_eq!(
+        h.editor(|e, cx| e.method_select_value(cx)).as_deref(),
+        Some("PROPFIND")
+    );
+
+    h.cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.choose_method(present::CUSTOM_METHOD, window, cx)
+        });
+    });
+    h.cx.simulate_keystrokes("secondary-a");
+    h.cx.simulate_input("purge");
+    h.cx.simulate_keystrokes("enter");
+    assert_eq!(h.editor(|e, _| e.method_error().map(str::to_owned)), None);
+    assert_eq!(
+        h.editor(|e, cx| e.method_select_value(cx)).as_deref(),
+        Some("PURGE")
+    );
+    h.cx.executor().advance_clock(SAVE_DEBOUNCE);
+    wait_until(h.cx, |cx| {
+        app.read_with(cx, |app, cx| {
+            !app.request_editor.read(cx).has_pending_edit()
+        })
+    });
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#"method = "PURGE""#), "{text}");
+}
+
+#[gpui::test]
+fn url_variables_are_highlighted_and_unknown_ones_flagged(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.select("users/list-users");
+    let url = h.editor(|e, _| e.url_input());
+    let ranges = |h: &mut Harness| url.read_with(h.cx, |_, cx| ui::highlighted_ranges(&url, cx));
+    // `{{base_url}}` is defined by the dev environment.
+    assert_eq!(ranges(&mut h), vec![(0..12)]);
+    assert_eq!(h.editor(|e, _| e.url_hint().map(str::to_owned)), None);
+
+    h.type_in_url("/{{user_idd}}");
+    assert_eq!(ranges(&mut h), [0..12, 19..31]);
+    assert_eq!(
+        h.editor(|e, _| e.url_hint().map(str::to_owned)).as_deref(),
+        Some("{{user_idd}} is not defined in the workspace or the dev environment")
+    );
+
+    // An unterminated `{{` is plain text with a hint, never a panic.
+    h.type_in_url("/{{oops");
+    assert!(ranges(&mut h).is_empty());
+    let hint = h.editor(|e, _| e.url_hint().map(str::to_owned));
+    assert!(hint.is_some_and(|h| h.starts_with("Invalid template")));
+}
+
+/// A JSON response with `body`, as `response.get` returns it.
+fn json_response(body: &str) -> ResponseView {
+    serde_json::from_value(json!({
+        "id": "r1",
+        "workspace_id": WORKSPACE_ID,
+        "received_at_ms": 0,
+        "status": 200,
+        "http_version": "HTTP/1.1",
+        "url": "http://localhost/users",
+        "headers": [{ "name": "content-type", "value": "application/json" }],
+        "timing": { "total_ms": 1.0 },
+        "redirects": [],
+        "body_size": body.len(),
+        "body": body,
+        "body_truncated": false,
+    }))
+    .unwrap()
+}
+
+#[gpui::test]
+fn cmd_f_searches_the_response_body(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let viewer = h.app.read_with(h.cx, |app, _| app.response_viewer.clone());
+    // About 2 MiB of JSON, the most the viewer loads.
+    let users: Vec<_> = (0..20_000)
+        .map(|i| json!({ "id": i, "name": format!("User {i}"), "email": format!("u{i}@example.com"), "bio": "x".repeat(40) }))
+        .collect();
+    let body = serde_json::to_string(&json!({ "users": users, "next": "Needle" })).unwrap();
+    assert!(body.len() > 1_500_000, "{}", body.len());
+    h.cx.update(|window, cx| {
+        viewer.update(cx, |v, cx| v.set_response(json_response(&body), window, cx));
+    });
+    let v = viewer.clone();
+    wait_until(h.cx, |cx| {
+        v.read_with(cx, |v, cx| v.body_focus(cx).is_some())
+    });
+    let focus = viewer.read_with(h.cx, |v, cx| v.body_focus(cx)).unwrap();
+    h.cx.update(|window, cx| focus.focus(window, cx));
+
+    // Cmd-F on macOS, Ctrl-F elsewhere.
+    h.cx.simulate_keystrokes("secondary-f");
+    assert!(viewer.read_with(h.cx, |v, _| v.search_is_open()));
+    h.cx.simulate_input("needle");
+    // Case-insensitive by default.
+    assert_eq!(viewer.read_with(h.cx, |v, cx| v.search_label(cx)), "1 of 1");
+
+    h.cx.simulate_keystrokes("secondary-a");
+    h.cx.simulate_input("user 1999");
+    // "User 1999" and "User 19990".."User 19999"; the first one shown is
+    // the one nearest the view (the last search scrolled to the end).
+    let label = viewer.read_with(h.cx, |v, cx| v.search_label(cx));
+    let (n, total) = label.split_once(" of ").unwrap();
+    assert_eq!(total, "11");
+    let n: usize = n.parse().unwrap();
+    let at = |k: usize| format!("{} of 11", (k + 10) % 11 + 1);
+    h.cx.simulate_keystrokes("enter");
+    assert_eq!(
+        viewer.read_with(h.cx, |v, cx| v.search_label(cx)),
+        at(n + 1)
+    );
+    h.cx.simulate_keystrokes("shift-enter shift-enter");
+    assert_eq!(
+        viewer.read_with(h.cx, |v, cx| v.search_label(cx)),
+        at(n + 10)
+    );
+
+    h.cx.simulate_keystrokes("escape");
+    assert!(!viewer.read_with(h.cx, |v, _| v.search_is_open()));
+    let back = viewer.read_with(h.cx, |v, cx| v.body_focus(cx)).unwrap();
+    assert!(
+        h.cx.update(|window, _| back.is_focused(window)),
+        "focus returns to the body"
+    );
+}
+
+#[gpui::test]
+fn cmd_f_in_the_request_editor_is_not_the_response_search(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    let viewer = h.app.read_with(h.cx, |app, _| app.response_viewer.clone());
+    h.cx.update(|window, cx| {
+        viewer.update(cx, |v, cx| {
+            v.set_response(json_response(r#"{"a":1}"#), window, cx)
+        });
+    });
+    h.type_in_url("");
+    // Cmd-F on macOS, Ctrl-F elsewhere.
+    h.cx.simulate_keystrokes("secondary-f");
+    assert!(!viewer.read_with(h.cx, |v, _| v.search_is_open()));
+}
+
+#[gpui::test]
+fn folder_toml_names_and_orders_the_sidebar(cx: &mut TestAppContext) {
+    let h = open(cx);
+    let sidebar = h.app.read_with(h.cx, |app, _| app.sidebar.clone());
+    std::fs::write(
+        h.dir.path().join("requests/folder.toml"),
+        "order = [\"users\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        h.dir.path().join("requests/users/folder.toml"),
+        "name = \"People\"\norder = [\"list-users\"]\n",
+    )
+    .unwrap();
+    // What the daemon's watcher does: reload the files, then tell clients.
+    let workspaces = h
+        .host
+        .registry()
+        .services()
+        .get::<dispatcher_core::state::Workspaces>()
+        .unwrap();
+    let handle = workspaces.resolve(Some(WORKSPACE_ID)).unwrap();
+    for file in ["requests/folder.toml", "requests/users/folder.toml"] {
+        handle.write().reload_file(Path::new(file)).unwrap();
+        h.host.events().emit(Event::WorkspaceChanged {
+            workspace_id: WORKSPACE_ID.into(),
+            path: file.into(),
+        });
+    }
+    let expected = [
+        "People",
+        "List users",
+        "Create user",
+        "forms",
+        "Log in",
+        "Health",
+    ];
+    wait_until(h.cx, |cx| {
+        sidebar.read_with(cx, |s, cx| s.row_labels(cx)) == expected
+    });
+    // Folder ids keep the directory: expansion state and selection hold.
+    assert_eq!(
+        sidebar.read_with(h.cx, |s, cx| s.folder_expanded("dir:users", cx)),
+        Some(true)
+    );
+}
+
+#[gpui::test]
 fn toggle_sidebar_flips_visibility(cx: &mut TestAppContext) {
     let h = open(cx);
     h.app.update_in(h.cx, |app, window, cx| {

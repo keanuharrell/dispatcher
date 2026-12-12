@@ -327,6 +327,22 @@ pub struct SecretSpec {
     pub description: Option<String>,
 }
 
+/// Folder metadata, `requests/<folder>/folder.toml` (`requests/folder.toml`
+/// for the top level). Both keys are optional; defaults (headers, auth) may
+/// come later.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Folder {
+    /// Display name in the tree; the directory name when absent. Ignored
+    /// for the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Children by slug (a request's file stem or a subfolder's directory
+    /// name), in the order to show and run them. Unlisted children follow
+    /// in the default order; unknown slugs are ignored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+}
+
 /// Per-developer overrides, `.dispatcher/local.toml` (gitignored).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LocalConfig {

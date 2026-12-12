@@ -215,6 +215,8 @@ enum FileKind {
     Manifest,
     Environment(String),
     Request(RequestId),
+    /// A folder.toml: the folder's path under `requests/` (`""` for the top).
+    Folder(String),
     Other,
 }
 
@@ -230,11 +232,17 @@ fn classify(rel: &Path) -> FileKind {
     {
         return FileKind::Environment(stem.to_owned());
     }
-    if let Ok(sub) = rel.strip_prefix(REQUESTS_DIR)
-        && sub.file_name() != Some(OsStr::new(FOLDER_FILE))
-        && let Ok(id) = RequestId::from_path(sub)
-    {
-        return FileKind::Request(id);
+    if let Ok(sub) = rel.strip_prefix(REQUESTS_DIR) {
+        if sub.file_name() == Some(OsStr::new(FOLDER_FILE)) {
+            let segments: Option<Vec<&str>> = sub
+                .parent()
+                .map_or(Some(Vec::new()), |p| p.iter().map(OsStr::to_str).collect());
+            if let Some(segments) = segments {
+                return FileKind::Folder(segments.join("/"));
+            }
+        } else if let Ok(id) = RequestId::from_path(sub) {
+            return FileKind::Request(id);
+        }
     }
     FileKind::Other
 }
@@ -261,6 +269,11 @@ fn reload(handle: &WorkspaceHandle, rel: &Path) -> Option<Event> {
             let before = ws.manifest().clone();
             reload_file(&mut ws, rel)?;
             before != *ws.manifest()
+        }
+        FileKind::Folder(path) => {
+            let before = ws.folder(path).cloned();
+            reload_file(&mut ws, rel)?;
+            before.as_ref() != ws.folder(path)
         }
         FileKind::Other => false,
     };
@@ -305,6 +318,11 @@ fn rescan(handle: &WorkspaceHandle, rel: &Path, abs: &Path) -> Vec<Event> {
         files.extend(
             ws.environments()
                 .map(|(key, _)| Path::new(ENVIRONMENTS_DIR).join(format!("{key}.toml")))
+                .filter(|p| p.starts_with(rel)),
+        );
+        files.extend(
+            ws.folders()
+                .map(|(path, _)| Path::new(REQUESTS_DIR).join(path).join(FOLDER_FILE))
                 .filter(|p| p.starts_with(rel)),
         );
     }
@@ -368,7 +386,11 @@ mod tests {
         ));
         assert!(matches!(
             classify(Path::new("requests/users/folder.toml")),
-            FileKind::Other
+            FileKind::Folder(p) if p == "users"
+        ));
+        assert!(matches!(
+            classify(Path::new("requests/folder.toml")),
+            FileKind::Folder(p) if p.is_empty()
         ));
         assert!(matches!(classify(Path::new("notes.md")), FileKind::Other));
     }
