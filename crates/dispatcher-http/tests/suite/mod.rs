@@ -25,6 +25,7 @@ pub fn req_in(mode: SendMode, m: &str, url: impl Into<String>) -> PreparedReques
         body: PreparedBody::None,
         timeout_ms: None,
         follow_redirects: true,
+        trace: false,
         mode,
         profile: None,
         secret_values: Vec::new(),

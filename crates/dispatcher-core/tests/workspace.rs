@@ -355,6 +355,26 @@ fn editing_url_keeps_comments() {
 }
 
 #[test]
+fn trace_setting_round_trips() {
+    let (dir, mut ws) = scratch();
+    let id = id("health");
+    let before = read(dir.path(), "requests/health.toml");
+    let mut request = ws.request(&id).unwrap().0.clone();
+    request.settings.trace = Some(true);
+    ws.save_request(&id, &request, None).unwrap();
+
+    let after = read(dir.path(), "requests/health.toml");
+    assert_eq!(after, format!("{before}\n[settings]\ntrace = true\n"));
+    let reloaded = Workspace::load(Arc::new(FsStore::new(dir.path()))).unwrap();
+    assert_eq!(reloaded.request(&id).unwrap().0.settings.trace, Some(true));
+
+    // Unset again: the table goes away and the file is as it was.
+    request.settings.trace = None;
+    ws.save_request(&id, &request, None).unwrap();
+    assert_eq!(read(dir.path(), "requests/health.toml"), before);
+}
+
+#[test]
 fn adding_and_removing_headers() {
     let (dir, mut ws) = scratch();
     let id = id("users/create-user");

@@ -120,6 +120,14 @@ pub struct SettingsPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub follow_redirects: Option<Option<bool>>,
+    /// Whether to trace the send (time DNS, TCP and TLS on a fresh
+    /// connection; direct mode only); `null` resets to the default (off).
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trace: Option<Option<bool>>,
 }
 
 /// Distinguishes a field given as `null` (`Some(None)`) from an absent one
@@ -189,6 +197,9 @@ impl RequestPatch {
             }
             if let Some(follow_redirects) = settings.follow_redirects {
                 request.settings.follow_redirects = follow_redirects;
+            }
+            if let Some(trace) = settings.trace {
+                request.settings.trace = trace;
             }
         }
     }
@@ -270,6 +281,16 @@ mod tests {
         patch.apply(&mut req);
         assert_eq!(req.settings.timeout_ms, None);
         assert_eq!(req.settings.follow_redirects, Some(false));
+
+        let patch: RequestPatch =
+            serde_json::from_value(json!({"settings": {"trace": true}})).unwrap();
+        patch.apply(&mut req);
+        assert_eq!(req.settings.trace, Some(true));
+        assert_eq!(req.settings.follow_redirects, Some(false), "absent keeps");
+        let patch: RequestPatch =
+            serde_json::from_value(json!({"settings": {"trace": null}})).unwrap();
+        patch.apply(&mut req);
+        assert_eq!(req.settings.trace, None);
     }
 
     #[test]

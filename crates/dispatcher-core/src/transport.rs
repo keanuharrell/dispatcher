@@ -38,6 +38,10 @@ pub struct PreparedRequest {
     pub body: PreparedBody,
     pub timeout_ms: Option<u64>,
     pub follow_redirects: bool,
+    /// Trace mode (`settings.trace`): the direct transport opens a fresh
+    /// connection per hop and fills [`Timing`]'s connection phases. Other
+    /// transports ignore it.
+    pub trace: bool,
     pub mode: SendMode,
     /// The impersonation profile (`mode = "impersonated"`); `None` is the
     /// transport's default. Other transports ignore it.
@@ -96,27 +100,46 @@ impl PreparedBody {
     }
 }
 
-/// Phase timings in milliseconds. M1 transports fill `total`, `ttfb` and
-/// `download`; `dns`, `connect` and `tls` are for the later trace path.
+/// Phase timings in milliseconds.
+///
+/// Every transport fills `total`, `ttfb` and `download`. A traced direct
+/// send (`settings.trace = true`, ARCHITECTURE.md §6) also fills `dns`,
+/// `connect` and `tls` (`tls` only for https), plus `redirect` after
+/// redirects; then `redirect + dns + connect + tls + ttfb + download` adds up
+/// to `total` (minus a little bookkeeping).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Timing {
     /// From sending the request to the end of the body.
     pub total_ms: f64,
-    /// Time to first byte: until the response headers arrived.
+    /// Time to first byte: until the response headers arrived. Without
+    /// connection phases it runs from the start of the send (connecting and
+    /// any redirect hops included); in a trace it runs from writing the
+    /// final request on its ready connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttfb_ms: Option<f64>,
     /// Reading the body, after the headers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_ms: Option<f64>,
-    /// DNS lookup. Not measured yet.
+    /// DNS lookup of the final hop's host. Trace only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_ms: Option<f64>,
-    /// TCP connect. Not measured yet.
+    /// TCP connect of the final hop. Trace only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_ms: Option<f64>,
-    /// TLS handshake. Not measured yet.
+    /// TLS handshake of the final hop (https only). Trace only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_ms: Option<f64>,
+    /// Redirect hops before the final request, all phases included. Trace
+    /// only, when a redirect was followed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_ms: Option<f64>,
+}
+
+impl Timing {
+    /// Whether connection phases were measured (a traced send).
+    pub fn has_phases(&self) -> bool {
+        self.dns_ms.is_some() || self.connect_ms.is_some()
+    }
 }
 
 /// One redirect that was followed on the way to the final response.
@@ -307,6 +330,7 @@ mod tests {
             body: PreparedBody::None,
             timeout_ms: None,
             follow_redirects: true,
+            trace: false,
             mode: SendMode::Direct,
             profile: None,
             secret_values: vec!["s3cret".into()],

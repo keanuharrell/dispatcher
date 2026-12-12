@@ -274,6 +274,10 @@ pub struct RequestSettings {
     /// Whether to follow redirects (up to 10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_redirects: Option<bool>,
+    /// Trace the send: open a fresh connection and time its DNS, TCP and
+    /// TLS phases (direct mode only; default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<bool>,
 }
 
 impl RequestSettings {
