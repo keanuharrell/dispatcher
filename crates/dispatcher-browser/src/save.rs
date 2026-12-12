@@ -613,6 +613,16 @@ async fn save(
              (or run `dispatch browser cookies allow {host}`); until then sends with browser cookies fail"
         ));
     }
+    if opts.cookies == CookieChoice::Auto
+        && !saved.is_empty()
+        && saved.iter().all(|s| !s.browser_cookies)
+    {
+        hints.push(format!(
+            "saved without your browser session (cookie sync is off for {}): if the site needs \
+             your login, turn on cookie sync for it and use cookies \"browser\" (`--cookies browser`)",
+            primary.1
+        ));
+    }
     let unset: Vec<String> = secrets
         .iter()
         .filter(|s| !s.existing)
