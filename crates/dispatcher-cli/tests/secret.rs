@@ -333,3 +333,56 @@ fn secret_env_vars_come_from_the_caller_not_the_daemon() {
         .success();
     assert_eq!(sb.files_containing("caller-value"), Vec::<PathBuf>::new());
 }
+
+#[test]
+fn values_pasted_into_names_or_bodies_stay_out_of_output_and_files() {
+    let sb = Sandbox::new();
+    let out = sb
+        .dispatch(&["--no-daemon", "secret", "set", "token=SEKRIT3"])
+        .env("DISPATCHER_SECRETS", "memory")
+        .assert()
+        .code(2);
+    let err = stderr(&out);
+    assert!(!err.contains("SEKRIT3"), "{err}");
+    assert!(err.contains("dispatch secret set token"), "{err}");
+
+    // Nothing listens on port 9: the save happens before the send fails.
+    let out = sb
+        .dispatch(&[
+            "--no-daemon",
+            "post",
+            "http://u:pw123@127.0.0.1:9/login",
+            "username=a",
+            "password=hunter2",
+            "--save",
+            "login",
+        ])
+        .env("DISPATCHER_SECRETS", "memory")
+        .assert()
+        .code(1);
+    let err = stderr(&out);
+    assert!(!err.contains("pw123"), "{err}");
+    assert!(
+        err.contains("saved body password as {{password}} (not stored)"),
+        "{err}"
+    );
+    sb.dispatch(&[
+        "--no-daemon",
+        "post",
+        "http://127.0.0.1:9/token",
+        "-d",
+        "grant_type=cc&client_secret=SEKRIT",
+        "--save",
+        "token",
+    ])
+    .env("DISPATCHER_SECRETS", "memory")
+    .assert()
+    .code(1);
+    for leaked in ["hunter2", "pw123", "SEKRIT"] {
+        assert_eq!(
+            sb.files_containing(leaked),
+            Vec::<PathBuf>::new(),
+            "{leaked}"
+        );
+    }
+}

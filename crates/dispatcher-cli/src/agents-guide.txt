@@ -37,8 +37,9 @@ environment (--env, default from dispatcher.toml) and the OS keychain for secret
 Secrets: never put a real token in a command, file or --var. Write {{token}} instead
 (-H 'Authorization: Bearer {{token}}') and ask the user to run `dispatch secret set token`
 once (it prompts; the value goes to the keychain, never to you). `dispatch secret list`
-shows which are set. --save turns literal Authorization, Cookie and API-key values into
-{{variables}} and the host into {{base_url}}, so saved files are safe to commit.
+shows which are set. --save turns credentials it recognizes (Authorization, Cookie,
+API-key headers, URL user:password, password/token/secret keys in JSON and form bodies)
+into {{variables}} and the host into {{base_url}}; check other values before committing.
 
 Discover: `dispatch` (status and next steps), `dispatch --help`, `dispatch <command> --help`,
 `dispatch actions list` and `dispatch call <action> --input JSON` (every capability as JSON).

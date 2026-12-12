@@ -398,6 +398,83 @@ fn from_inline_scrubs_credentials_and_templates_the_base_url() {
 }
 
 #[test]
+fn agents_cannot_test_guesses_against_stored_secrets() {
+    let s = setup();
+    s.secrets
+        .set(
+            &SecretKey::new(FIXTURE_ID, "dev", "token"),
+            &"right-guess".into(),
+        )
+        .unwrap();
+    let try_guess = |guess: &str, dry_run: bool| {
+        s.call_as(
+            mcp(),
+            "request.from_inline",
+            json!({
+                "request": { "url": "https://x.io/a", "headers": [{ "name": "Authorization", "value": format!("Bearer {guess}") }] },
+                "dry_run": dry_run,
+            }),
+        )
+        .unwrap()
+    };
+    for dry_run in [true, false] {
+        let mut right = try_guess("right-guess", dry_run);
+        let mut wrong = try_guess("wrong-guess", dry_run);
+        assert_eq!(
+            right["credentials"], wrong["credentials"],
+            "dry_run {dry_run}"
+        );
+        assert_eq!(right["credentials"][0].get("existing"), None);
+        assert_eq!(right["request"]["headers"], wrong["request"]["headers"]);
+        assert_eq!(right["warnings"], wrong["warnings"]);
+        // Only ids and revisions may differ (two saves).
+        for out in [&mut right, &mut wrong] {
+            out.as_object_mut().unwrap().remove("id");
+            out.as_object_mut().unwrap().remove("revision");
+        }
+        if dry_run {
+            assert_eq!(right, wrong);
+        }
+    }
+    // The user's own client does get the comparison.
+    let out = s.ok(
+        "request.from_inline",
+        json!({ "request": { "url": "https://x.io/a", "headers": [{ "name": "Authorization", "value": "Bearer right-guess" }] }, "dry_run": true }),
+    );
+    assert_eq!(out["credentials"][0]["existing"], true);
+}
+
+#[test]
+fn from_inline_scrubs_bodies_and_userinfo() {
+    let s = setup();
+    let out = s.ok(
+        "request.from_inline",
+        json!({
+            "name": "login",
+            "request": {
+                "method": "POST",
+                "url": "http://u:pw123@host.io/x",
+                "body": { "type": "text", "content_type": "application/x-www-form-urlencoded",
+                          "content": "grant_type=cc&client_secret=SEKRIT" },
+            },
+        }),
+    );
+    let file = s.file(&format!("requests/{}.toml", out["id"].as_str().unwrap()));
+    assert!(
+        !file.contains("pw123") && !file.contains("SEKRIT"),
+        "{file}"
+    );
+    let out = s.ok(
+        "request.from_inline",
+        json!({ "name": "json", "request": { "method": "POST", "url": "http://h.io/l",
+                "body": { "type": "json", "content": "{\"username\":\"a\",\"password\":\"hunter2\"}" } } }),
+    );
+    let file = s.file(&format!("requests/{}.toml", out["id"].as_str().unwrap()));
+    assert!(!file.contains("hunter2"), "{file}");
+    assert!(file.contains("{{password}}"), "{file}");
+}
+
+#[test]
 fn agents_cannot_keep_or_store_credentials() {
     let s = setup();
     for input in [

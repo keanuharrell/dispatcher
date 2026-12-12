@@ -17,7 +17,6 @@ use base64::Engine as _;
 use clap::Args;
 use dispatcher_core::action::{ActionError, ErrorCode};
 use dispatcher_core::actions::{InlineRequest, SendRequestOutput};
-use dispatcher_core::convert::credentials::{is_credential_header, is_credential_param};
 use dispatcher_core::model::{Body, CookieSource, KeyValue, Method, RequestSettings, SendMode};
 use dispatcher_core::{EnvSecretStore, RequestId, find_root};
 use dispatcher_protocol::Backend;
@@ -681,7 +680,7 @@ async fn run_async(
 /// `request.from_inline`: saves the request with its credentials replaced
 /// by `{{variables}}` and its URL by `{{base_url}}/...` when it starts with
 /// the environment's `base_url` (the same scrubber as `import curl`), so the
-/// file is safe to commit. New credential values are stored as secrets
+/// known credentials stay out of the file. New credential values are stored as secrets
 /// after a confirmation on a terminal; otherwise a hint names the
 /// `dispatch secret set` command. Returns the new id.
 async fn save_request(
@@ -735,17 +734,10 @@ async fn save_request(
     Ok(id)
 }
 
-/// Whether any header or query parameter carries a literal credential.
+/// Whether the scrubber would replace anything (the same check
+/// `request.from_inline` runs).
 fn has_credentials(request: &InlineRequest) -> bool {
-    let literal = |kv: &KeyValue| !kv.value.trim().is_empty() && !kv.value.contains("{{");
-    request
-        .headers
-        .iter()
-        .any(|h| literal(h) && is_credential_header(&h.name))
-        || request
-            .query
-            .iter()
-            .any(|q| literal(q) && is_credential_param(&q.name))
+    dispatcher_core::convert::has_credentials(&request.clone().into())
 }
 
 /// Questions only when both stdin and stderr are terminals.
@@ -877,7 +869,12 @@ fn report_error(
         println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
     }
     let mut stderr = anstream::stderr();
-    let _ = writeln!(stderr, "{RED}error:{RED:#} {}: {}", e.code, e.message);
+    let _ = writeln!(
+        stderr,
+        "{RED}error:{RED:#} {}: {}",
+        e.code,
+        redact_userinfo(&e.message)
+    );
     if let Some(hint) = hint {
         let _ = writeln!(stderr, "{YELLOW}hint:{YELLOW:#} {hint}");
     }
@@ -887,6 +884,7 @@ fn report_error(
 /// `daemon`: the request went through the daemon; `in_workspace`: it was
 /// sent with a workspace's variables.
 fn error_hint(url: &str, e: &ActionError, daemon: bool, in_workspace: bool) -> Option<String> {
+    let url = &redact_userinfo(url);
     let details = e.details.as_ref();
     match e.code {
         ErrorCode::InvalidInput => {
@@ -943,6 +941,28 @@ fn error_hint(url: &str, e: &ActionError, daemon: bool, in_workspace: bool) -> O
         },
         _ => None,
     }
+}
+
+/// `text` with every URL's `user:password@` (or `token@`) shown as `••••@`.
+fn redact_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        let authority_end = tail
+            .find(|c: char| matches!(c, '/' | '?' | '#' | ')' | '"') || c.is_whitespace())
+            .unwrap_or(tail.len());
+        match tail[..authority_end].rfind('@') {
+            Some(at) => {
+                out.push_str("••••");
+                rest = &tail[at..];
+            }
+            None => rest = tail,
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn header<'a>(view: &'a Value, name: &str) -> Option<&'a str> {
@@ -1228,6 +1248,15 @@ pub fn reason(status: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn userinfo_is_redacted_in_messages() {
+        assert_eq!(
+            redact_userinfo("nothing answered at http://u:pw123@host:9/x (and https://t0k@a.io)"),
+            "nothing answered at http://••••@host:9/x (and https://••••@a.io)"
+        );
+        assert_eq!(redact_userinfo("http://host/a@b"), "http://host/a@b");
+    }
 
     #[test]
     fn normalizes_urls() {

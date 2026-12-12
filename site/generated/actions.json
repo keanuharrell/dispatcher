@@ -7083,7 +7083,7 @@
     "title": "Import cURL Command"
   },
   {
-    "description": "Save an inline request (request.send's `request` shape) as a new request file, safe to commit: credentials (Authorization, Cookie, API-key headers and parameters) become {{variables}} as in request.from_curl, reusing a secret of the environment that already holds the same value, and a URL starting with the environment's `base_url` becomes {{base_url}}/... `secret_env` also stores new credential values as that environment's secrets (not available to agents). `dry_run` reports the result without writing.",
+    "description": "Save an inline request (request.send's `request` shape) as a new request file, with known credentials (Authorization, Cookie, API-key headers and parameters, URL userinfo, credential-like keys in JSON and form bodies) turned into {{variables}} as in request.from_curl, and a URL starting with the environment's `base_url` becomes {{base_url}}/... `secret_env` also stores new credential values as that environment's secrets (not available to agents). `dry_run` reports the result without writing.",
     "id": "request.from_inline",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

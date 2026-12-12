@@ -22,6 +22,7 @@ mod to_curl;
 
 pub use credentials::{
     CredentialMode, CredentialReport, CredentialScrubber, Existing, ExtractedSecret,
+    has_credentials,
 };
 pub use curl::{CurlError, CurlImport, from_curl};
 pub use har::{HarError, HarFilter, HarImport, ImportedEntry, from_har};

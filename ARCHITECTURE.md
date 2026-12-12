@@ -817,6 +817,17 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
   the default environment; then the manifest's `base_url`), at a path
   boundary only. `dry_run` reports the result without writing, so the CLI
   can ask before storing values.
+- **What the scrubber covers.** Credential headers, query parameters and
+  form fields; the URL's userinfo (the password, or a lone user, which is
+  often a token: `url_password`, `url_user`); in JSON bodies (and text
+  bodies typed JSON) the string values of keys `is_sensitive_key` matches,
+  at any depth, edited in the text so formatting survives; in
+  form-encoded text bodies (`-d 'a=b'`) the values of credential
+  parameters. The stored value is the raw text (escaped or
+  percent-encoded), which interpolation puts back verbatim.
+  `convert::has_credentials` runs it on a copy, so the CLI warns for
+  exactly what will be replaced. Anything else (a token in a path, an
+  unusual key name) is written as typed.
 - **Credentials** are handled as described in §9. When a variable name
   collides with a secret the environment declares, the scrubber asks the
   store (lazily, only for that name): a secret that already holds the same
@@ -825,6 +836,9 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
   `secret_env`), and only another value moves on to `token_2`. So repeated
   imports or saves of one session don't pile up variables, and a fresh
   workspace's declared `token` is filled rather than shadowed.
+  The comparison is only for the user's own clients: for agents and MCP
+  clients names are reserved but values never compared, so the output
+  (`existing`, `token` vs `token_2`) can't confirm a guessed secret.
 
 ### Environment and secret actions
 
@@ -840,6 +854,17 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
   kept), re-reads the file first, validates names against the
   interpolation grammar and emits `WorkspaceChanged` for the file. It never
   takes a value for a secret: values go only through `secret.set`.
+  Changing where requests go (a var whose name looks like a URL or host,
+  `base_url`, `api_host`, ..., or whose value contains `://`) or which
+  secrets are declared could send a stored secret somewhere else, so for
+  agents and MCP clients it is asked every time, with no session grant,
+  even when a policy rule allows the action. This is the action's own hook,
+  `Action::always_ask(&input) -> Option<String>`: the registry applies it
+  after the policy (a deny still wins) and turns the decision into
+  `AskScoped { scope: None }` with the changes in the prompt (`set var
+  base_url = "https://..."`, `undeclare secret token`; values of
+  sensitive-looking vars masked). Error messages never echo past an `=` in
+  a name, so `token=VALUE` pasted as a name isn't repeated back.
 - `secret.list` lists what the environments declare and, per name, which
   store holds a value (`SecretStore::locate`, which uses `contains`, so the
   keychain isn't asked for the value): `keychain`, `environment variable`

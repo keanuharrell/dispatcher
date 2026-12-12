@@ -149,16 +149,205 @@ impl CredentialScrubber {
         self.existing = Some(existing);
     }
 
-    /// Scrubs `request`'s headers, query parameters and form fields.
+    /// Scrubs `request`'s URL userinfo (`https://user:pass@host`), headers,
+    /// query parameters, form fields, and the values of credential-like keys
+    /// in JSON bodies (at any depth) and form-encoded text bodies.
     pub fn scrub(&mut self, request: &mut Request) {
+        self.scrub_userinfo(&mut request.url);
+        let form_header = request.headers.iter().any(|h| {
+            h.enabled
+                && h.name.eq_ignore_ascii_case("content-type")
+                && h.value.contains("x-www-form-urlencoded")
+        });
         let headers = std::mem::take(&mut request.headers);
         request.headers = self.scrub_list("header", headers, is_credential_header);
         let query = std::mem::take(&mut request.query);
         request.query = self.scrub_list("query", query, is_credential_param);
-        if let Body::Form { fields } = &mut request.body {
-            let taken = std::mem::take(fields);
-            *fields = self.scrub_list("form", taken, is_credential_param);
+        match &mut request.body {
+            Body::Form { fields } => {
+                let taken = std::mem::take(fields);
+                *fields = self.scrub_list("form", taken, is_credential_param);
+            }
+            Body::Json { content } => *content = self.scrub_json(content),
+            Body::Text {
+                content,
+                content_type,
+            } => {
+                let kind = content_type.as_deref().unwrap_or_default();
+                if kind.contains("json") {
+                    *content = self.scrub_json(content);
+                } else if kind.contains("x-www-form-urlencoded")
+                    || (content_type.is_none() && form_header)
+                {
+                    *content = self.scrub_form_text(content);
+                }
+            }
+            Body::None => {}
         }
+    }
+
+    /// What replaces `secret` where it can't simply be removed (`None`:
+    /// keep it): a `{{variable}}`, or nothing in `drop` mode.
+    fn replacement(&mut self, location: &str, name: &str, secret: &str) -> Option<String> {
+        if secret.trim().is_empty() || secret.contains("{{") {
+            return None;
+        }
+        match self.mode {
+            CredentialMode::Keep => {
+                self.report(location, name, None, "kept");
+                None
+            }
+            CredentialMode::Drop => {
+                self.report(location, name, None, "dropped");
+                Some(String::new())
+            }
+            CredentialMode::Variable => Some(format!(
+                "{{{{{}}}}}",
+                self.variable_report(location, name, "", secret)
+            )),
+        }
+    }
+
+    /// A variable for `secret`, reported (and marked `existing` when an
+    /// existing secret holds it).
+    fn variable_report(
+        &mut self,
+        location: &str,
+        name: &str,
+        prefix: &str,
+        secret: &str,
+    ) -> String {
+        let (variable, existing) = self.variable_for(location, name, prefix, secret);
+        self.report(location, name, Some(variable.clone()), "variable");
+        if existing {
+            for report in &mut self.reports {
+                if report.variable.as_deref() == Some(variable.as_str()) {
+                    report.existing = true;
+                }
+            }
+        }
+        variable
+    }
+
+    /// `https://user:pass@host/...`: the password (or a lone user, often a
+    /// token) becomes a variable.
+    fn scrub_userinfo(&mut self, url: &mut String) {
+        let Some(scheme_end) = url.find("://") else {
+            return;
+        };
+        let start = scheme_end + 3;
+        let authority_end = url[start..]
+            .find(['/', '?', '#'])
+            .map_or(url.len(), |i| start + i);
+        let Some(at) = url[start..authority_end].rfind('@').map(|i| start + i) else {
+            return;
+        };
+        let userinfo = url[start..at].to_owned();
+        let (range, name, secret) = match userinfo.split_once(':') {
+            Some((user, pass)) => (start + user.len() + 1..at, "url_password", pass.to_owned()),
+            None => (start..at, "url_user", userinfo.clone()),
+        };
+        let Some(replacement) = self.replacement("url", name, &secret) else {
+            return;
+        };
+        if replacement.is_empty() {
+            // Dropped: remove the whole userinfo.
+            url.replace_range(start..at + 1, "");
+        } else {
+            url.replace_range(range, &replacement);
+        }
+    }
+
+    /// `a=1&password=x`: values of credential-like keys become variables.
+    fn scrub_form_text(&mut self, text: &str) -> String {
+        text.split('&')
+            .map(|pair| {
+                let Some((key, value)) = pair.split_once('=') else {
+                    return pair.to_owned();
+                };
+                let name = key.replace('+', " ");
+                if !is_credential_param(&name) {
+                    return pair.to_owned();
+                }
+                match self.replacement("body", &name, value) {
+                    Some(replacement) => format!("{key}={replacement}"),
+                    None => pair.to_owned(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    }
+
+    /// String values of credential-like keys, at any depth, become
+    /// variables. The text is edited in place, so formatting and key order
+    /// stay; text that isn't JSON is scanned the same way, harmlessly.
+    fn scrub_json(&mut self, text: &str) -> String {
+        enum Ctx {
+            Object {
+                expect_key: bool,
+                key: Option<String>,
+            },
+            Array,
+        }
+        let bytes = text.as_bytes();
+        let mut stack: Vec<Ctx> = Vec::new();
+        let mut out = String::with_capacity(text.len());
+        let mut copied = 0;
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'"' => {
+                    let start = i + 1;
+                    let mut j = start;
+                    while j < bytes.len() && bytes[j] != b'"' {
+                        j += if bytes[j] == b'\\' { 2 } else { 1 };
+                    }
+                    let end = j.min(bytes.len());
+                    let raw = &text[start..end];
+                    match stack.last_mut() {
+                        Some(Ctx::Object {
+                            expect_key: expect_key @ true,
+                            key,
+                        }) => {
+                            *key = Some(
+                                serde_json::from_str::<String>(&format!("\"{raw}\""))
+                                    .unwrap_or_else(|_| raw.to_owned()),
+                            );
+                            *expect_key = false;
+                        }
+                        Some(Ctx::Object { key: Some(key), .. }) if is_sensitive_key(key) => {
+                            let key = key.clone();
+                            if let Some(replacement) = self.replacement("body", &key, raw) {
+                                out.push_str(&text[copied..start]);
+                                out.push_str(&replacement);
+                                copied = end;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i = end + 1;
+                    continue;
+                }
+                b'{' => stack.push(Ctx::Object {
+                    expect_key: true,
+                    key: None,
+                }),
+                b'[' => stack.push(Ctx::Array),
+                b'}' | b']' => {
+                    stack.pop();
+                }
+                b',' => {
+                    if let Some(Ctx::Object { expect_key, key }) = stack.last_mut() {
+                        *expect_key = true;
+                        *key = None;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out.push_str(&text[copied.min(text.len())..]);
+        out
     }
 
     fn scrub_list(
@@ -187,16 +376,7 @@ impl CredentialScrubber {
                 }
                 CredentialMode::Drop => self.report(location, &item.name, None, "dropped"),
                 CredentialMode::Variable => {
-                    let (variable, existing) =
-                        self.variable_for(location, &item.name, &prefix, secret);
-                    self.report(location, &item.name, Some(variable.clone()), "variable");
-                    if existing {
-                        for report in &mut self.reports {
-                            if report.variable.as_deref() == Some(variable.as_str()) {
-                                report.existing = true;
-                            }
-                        }
-                    }
+                    let variable = self.variable_report(location, &item.name, &prefix, secret);
                     item.value = format!("{prefix}{{{{{variable}}}}}");
                     out.push(item);
                 }
@@ -284,6 +464,13 @@ impl CredentialScrubber {
     pub fn finish(self) -> (Vec<CredentialReport>, Vec<ExtractedSecret>) {
         (self.reports, self.secrets)
     }
+}
+
+/// Whether scrubbing `request` would find a credential to replace.
+pub fn has_credentials(request: &Request) -> bool {
+    let mut scrubber = CredentialScrubber::new(CredentialMode::Variable);
+    scrubber.scrub(&mut request.clone());
+    !scrubber.reports().is_empty()
 }
 
 /// Splits an auth scheme off `Authorization`-style values: `Bearer abc` →
@@ -467,5 +654,68 @@ mod tests {
         assert!(is_credential_header("x-csrf-token"));
         assert!(is_credential_header("X-Auth-User"));
         assert!(!is_credential_header("Accept"));
+    }
+
+    fn scrubbed(request: &mut Request) -> CredentialScrubber {
+        let mut s = CredentialScrubber::new(CredentialMode::Variable);
+        s.scrub(request);
+        s
+    }
+
+    #[test]
+    fn json_bodies_at_any_depth() {
+        let mut r = Request::new("x", Method::post(), "https://x.io");
+        r.body = Body::Json {
+            content: "{\n  \"username\": \"ada\",\n  \"password\": \"hunter2\",\n  \"auth\": { \"client_secret\": \"s\\\"q\", \"n\": [1, {\"api_key\": \"k\"}] },\n  \"token\": 5,\n  \"x\": \"{{token}}\"\n}".into(),
+        };
+        let s = scrubbed(&mut r);
+        let Body::Json { content } = &r.body else {
+            panic!()
+        };
+        assert_eq!(
+            content,
+            "{\n  \"username\": \"ada\",\n  \"password\": \"{{password}}\",\n  \"auth\": { \"client_secret\": \"{{client_secret}}\", \"n\": [1, {\"api_key\": \"{{api_key}}\"}] },\n  \"token\": 5,\n  \"x\": \"{{token}}\"\n}"
+        );
+        // The raw (escaped) text is what goes back in at send time.
+        assert_eq!(s.secrets()[1].value.expose(), "s\\\"q");
+    }
+
+    #[test]
+    fn form_text_and_url_userinfo() {
+        let mut r = Request::new("x", Method::post(), "http://u:pw123@host.io:8/x?a=1");
+        r.body = Body::Text {
+            content: "grant_type=cc&client_secret=SEKRIT&scope=a+b".into(),
+            content_type: Some("application/x-www-form-urlencoded".into()),
+        };
+        scrubbed(&mut r);
+        assert_eq!(r.url, "http://u:{{url_password}}@host.io:8/x?a=1");
+        let Body::Text { content, .. } = &r.body else {
+            panic!()
+        };
+        assert_eq!(
+            content,
+            "grant_type=cc&client_secret={{client_secret}}&scope=a+b"
+        );
+
+        let mut r = Request::new("x", Method::get(), "https://ghp_abc@github.com/x");
+        scrubbed(&mut r);
+        assert_eq!(r.url, "https://{{url_user}}@github.com/x");
+
+        let mut r = Request::new("x", Method::get(), "https://u:p@x.io/");
+        let mut s = CredentialScrubber::new(CredentialMode::Drop);
+        s.scrub(&mut r);
+        assert_eq!(r.url, "https://x.io/");
+        // Plain text isn't parsed as a form.
+        let mut r = Request::new("x", Method::post(), "https://x.io");
+        r.body = Body::Text {
+            content: "password=x".into(),
+            content_type: Some("text/plain".into()),
+        };
+        assert!(scrubbed(&mut r).reports().is_empty());
+        assert!(has_credentials(&Request::new(
+            "x",
+            Method::get(),
+            "https://a:b@x.io"
+        )));
     }
 }

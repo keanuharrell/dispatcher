@@ -102,9 +102,11 @@ fn environment_names(
     Ok((ws.manifest().id.clone(), names, secrets))
 }
 
-/// A scrubber in `mode`. With a `secret_env` target (environment, then
-/// workspace id and the names it uses), new variables stay off those names,
-/// except that a secret already holding the same value is reused.
+/// A scrubber in `mode`. With a target environment (its key, then the
+/// workspace id, the names it uses and its declared secrets), new variables
+/// stay off those names, except that for the user's own clients a secret
+/// already holding the same value, or declared without one, is reused.
+/// Agents and MCP clients never get that comparison.
 fn scrubber_for(
     cx: &ActionContext,
     mode: CredentialMode,
@@ -113,6 +115,11 @@ fn scrubber_for(
     let mut scrubber = CredentialScrubber::new(mode);
     if let Some((env, (workspace_id, names, secrets))) = target {
         scrubber.reserve(names.clone());
+        // Comparing with stored values would let an agent test guesses
+        // (`existing`, `token` vs `token_2`): agents get names only.
+        if is_agent(cx.caller()) {
+            return Ok(scrubber);
+        }
         let store = cx.secret_store()?;
         let (workspace_id, env, secrets) = (workspace_id.clone(), env.clone(), secrets.clone());
         scrubber.reuse_existing(Box::new(move |name, value| {
@@ -452,8 +459,8 @@ impl Action for FromInline {
     const ID: &'static str = "request.from_inline";
     const TITLE: &'static str = "Save Inline Request";
     const DESCRIPTION: &'static str = "Save an inline request (request.send's `request` shape) as a new request file, \
-safe to commit: credentials (Authorization, Cookie, API-key headers and parameters) become {{variables}} as in \
-request.from_curl, reusing a secret of the environment that already holds the same value, and a URL starting with \
+with known credentials (Authorization, Cookie, API-key headers and parameters, URL userinfo, credential-like keys in \
+JSON and form bodies) turned into {{variables}} as in request.from_curl, and a URL starting with \
 the environment's `base_url` becomes {{base_url}}/... `secret_env` also stores new credential values as that \
 environment's secrets (not available to agents). `dry_run` reports the result without writing.";
     const SIDE_EFFECT: SideEffect = SideEffect::Write;

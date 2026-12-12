@@ -196,10 +196,12 @@ dispatch get :8080/me -H 'Authorization: Bearer {{token}}'
 dispatch secret list                   # names and where each value comes from
 ```
 
-`--save` keeps credentials out of the files it writes: a literal
-`Authorization`, `Cookie` or API-key value becomes `{{token}}`-style variables
-(reusing a stored secret with the same value, or offering to store it), and a
-URL starting with the environment's `base_url` becomes `{{base_url}}/...`.
+`--save` keeps the credentials it recognizes out of the files it writes:
+`Authorization`, `Cookie` and API-key headers and parameters, a URL's
+`user:password@`, and password/token/secret-like keys in JSON and form bodies
+become `{{token}}`-style variables (reusing a stored secret with the same
+value, or offering to store it), and a URL starting with the environment's
+`base_url` becomes `{{base_url}}/...`. Anything else is written as typed.
 
 Variables resolve from `--var`, then `.dispatcher/local.toml`, then secrets,
 then the environment, then the manifest. An unresolved variable fails the send
@@ -397,8 +399,9 @@ environment (--env, default from dispatcher.toml) and the OS keychain for secret
 Secrets: never put a real token in a command, file or --var. Write {{token}} instead
 (-H 'Authorization: Bearer {{token}}') and ask the user to run `dispatch secret set token`
 once (it prompts; the value goes to the keychain, never to you). `dispatch secret list`
-shows which are set. --save turns literal Authorization, Cookie and API-key values into
-{{variables}} and the host into {{base_url}}, so saved files are safe to commit.
+shows which are set. --save turns credentials it recognizes (Authorization, Cookie,
+API-key headers, URL user:password, password/token/secret keys in JSON and form bodies)
+into {{variables}} and the host into {{base_url}}; check other values before committing.
 
 Discover: `dispatch` (status and next steps), `dispatch --help`, `dispatch <command> --help`,
 `dispatch actions list` and `dispatch call <action> --input JSON` (every capability as JSON).
