@@ -7,6 +7,7 @@
 //! [`PreparedRequest::redact`], and the stored response's URLs are redacted
 //! too, so `response.get` can't leak them either.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -28,6 +29,7 @@ use crate::state::{ResponseId, ResponseStore};
 use crate::transport::{
     PreparedRequest, Timing, TransportError, TransportErrorKind, TransportResponse, Transports,
 };
+use crate::workspace::{ENVIRONMENTS_DIR, LOCAL_FILE, MANIFEST_FILE};
 
 /// Input of `request.send`.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -113,6 +115,43 @@ Secret values are masked as •••• in everything returned.";
                 let (mut request, _) = refresh(&cx, &handle, &mut ws, &input.id)?;
                 if let Some(overrides) = &input.overrides {
                     overrides.apply(&mut request);
+                }
+                // Re-read the manifest, the selected environment and the
+                // local config under the same lock, so edits made outside
+                // the app are picked up like the request file just was.
+                let before_manifest = ws.manifest().clone();
+                ws.reload_file(Path::new(MANIFEST_FILE))?;
+                let env_key = input
+                    .env
+                    .as_deref()
+                    .or(ws.manifest().default_environment.as_deref())
+                    .map(str::to_owned);
+                let before_env = env_key.as_deref().and_then(|k| ws.environment(k)).cloned();
+                let before_local = ws.local().cloned();
+                if let Some(key) = &env_key {
+                    ws.reload_file(&Path::new(ENVIRONMENTS_DIR).join(format!("{key}.toml")))?;
+                }
+                ws.reload_file(Path::new(LOCAL_FILE))?;
+                let workspace_id = handle.id().to_owned();
+                if before_manifest != *ws.manifest() {
+                    cx.events().emit(Event::WorkspaceChanged {
+                        workspace_id: workspace_id.clone(),
+                        path: MANIFEST_FILE.to_owned(),
+                    });
+                }
+                if let Some(key) = &env_key
+                    && before_env != ws.environment(key).cloned()
+                {
+                    cx.events().emit(Event::WorkspaceChanged {
+                        workspace_id: workspace_id.clone(),
+                        path: format!("{ENVIRONMENTS_DIR}/{key}.toml"),
+                    });
+                }
+                if before_local != ws.local().cloned() {
+                    cx.events().emit(Event::WorkspaceChanged {
+                        workspace_id,
+                        path: LOCAL_FILE.to_owned(),
+                    });
                 }
                 let scope = Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &**secrets)
                     .map_err(scope_error)?;
