@@ -1397,6 +1397,7 @@ dispatch help [COMMAND...|agents]            # `help agents`: the guide for codi
 dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--fail-on-status 400] [--output human|json | --json] [--parallel N] [--show-body]
              [--mode direct|impersonated|in-page] [--profile NAME] [--browser-cookies]   # M4: overrides for every target
+             [--watch]                       # re-run on workspace changes until Ctrl-C
 dispatch init [DIR] [--name NAME] [--example]   # workspace.create (or the demo workspace), then next steps
 dispatch actions list [--json]               # id, side effect, title; --json: full specs
 dispatch call <ACTION_ID> [--input JSON|-] [--detach] [--workspace DIR]
@@ -1598,6 +1599,23 @@ dispatch browser uninstall [--browser B]...
   `--parallel N` runs up to N at once through `buffered(N)`, so results are
   printed in input order as soon as their predecessors are done. `--env` is
   checked against the workspace's environments up front.
+- **`run --watch`** (`commands/run.rs`, `watch`). It needs the daemon,
+  because only the daemon watches files (§2b): it opens the backend with
+  `BackendMode::Daemon` (`connect_or_start`, so the daemon is started if
+  needed, even with `$CI` set); `--no-daemon` is a usage error. Rather than
+  watching files itself, the CLI subscribes to the daemon's events before
+  the first run, then re-runs after `RequestChanged` or `WorkspaceChanged`
+  for its workspace (or a `Lagged` gap). That also catches edits made
+  through actions (the app, an agent). Changes are debounced: the re-run
+  starts 200 ms after the last one. Each run reopens the workspace and
+  re-resolves the targets, so a new file in a watched folder is picked up;
+  an error in a run (unknown target, bad file) is printed and the watch goes
+  on. Runs are separated by a `── changed: <ids or paths> ──` line on
+  stdout; the status line goes to stderr. `--output json` is a usage error
+  (one document per run isn't a useful stream). Ctrl-C, even mid-run, exits
+  with the last finished run's exit code (130 only if none finished), so a
+  script can tell how the final state looked; if the daemon goes away, it
+  exits 1.
 - **Output.**
   - Human: `✓ 200 GET  users/list-users  123 ms  1.2 KB`, `✗ 500 ...`,
     `✗ ERR GET health  transport: connect: ...`, or
@@ -1619,7 +1637,8 @@ dispatch browser uninstall [--browser B]...
     (missing variables, bad template). Wins over `1`.
   - `3`: the daemon is not running (`daemon status`, `daemon stop`, `jobs`
     without `--daemon`/`--no-daemon`, `approvals`).
-  - `130`: cancelled with Ctrl-C (`agent`, `approvals watch`).
+  - `130`: cancelled with Ctrl-C (`agent`, `approvals watch`). `run --watch`
+    exits with its last run's code instead.
   - `dispatch agent`: `0` for `end_turn`; `1` for `refusal`, `max_tokens`,
     `max_iterations` or a failed run; `2` for usage errors and
     `no_credentials`; `130` for Ctrl-C.
