@@ -35,6 +35,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Release binaries carry the bare commit as their build id (build_info.rs).
+  DISPATCHER_RELEASE_BUILD: "1"
 
 jobs:
   version:

@@ -1,16 +1,21 @@
 //! Records the git commit this crate is built from, for the daemon's build
 //! identity (`build_info.rs`, ARCHITECTURE.md §2b "Upgrades").
 //!
-//! Sets `DISPATCHER_GIT_COMMIT` (12 hex digits, empty without git) and
-//! `DISPATCHER_GIT_DIRTY` (`1` if tracked files differ from the commit).
-//! Builds without git (a source tarball, a vendored copy) get empty values;
-//! the runtime then falls back to a fingerprint of the executable.
+//! Sets `DISPATCHER_GIT_COMMIT` (12 hex digits, empty without git),
+//! `DISPATCHER_GIT_DIRTY` (`1` if tracked files differed from the commit) and
+//! `DISPATCHER_RELEASE` (`1` when `$DISPATCHER_RELEASE_BUILD` is `1`, which
+//! only the release workflow sets).
+//!
+//! The commit is used only if this file is tracked by the repository git
+//! finds: a source tarball unpacked inside some unrelated repository must not
+//! pick up that repository's `HEAD`. Builds without git get empty values; the
+//! runtime then uses a fingerprint of the executable.
 //!
 //! The script reruns when `HEAD` or the branch it points at moves, not on
 //! every edit: watching the index or the tree would rebuild every crate that
 //! depends on this one after each `git status`. The dirty flag can therefore
-//! be stale in a working tree, which is why debug and dirty builds also carry
-//! the executable's fingerprint.
+//! be stale, which is why every build but a release one also carries the
+//! executable's fingerprint.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -30,8 +35,19 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=DISPATCHER_RELEASE_BUILD");
+    let release = std::env::var("DISPATCHER_RELEASE_BUILD").is_ok_and(|v| v == "1");
+    println!(
+        "cargo:rustc-env=DISPATCHER_RELEASE={}",
+        if release { "1" } else { "0" }
+    );
     let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let commit = git(&dir, &["rev-parse", "--short=12", "HEAD"]).unwrap_or_default();
+    let ours = git(&dir, &["ls-files", "--error-unmatch", "build.rs"]).is_some();
+    let commit = if ours {
+        git(&dir, &["rev-parse", "--short=12", "HEAD"]).unwrap_or_default()
+    } else {
+        String::new()
+    };
     let dirty = !commit.is_empty()
         && git(&dir, &["status", "--porcelain", "--untracked-files=no"])
             .is_some_and(|s| !s.is_empty());

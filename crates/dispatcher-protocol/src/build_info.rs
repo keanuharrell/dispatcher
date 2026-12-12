@@ -4,10 +4,11 @@
 //! "Upgrades").
 //!
 //! A build id is, in order of preference:
-//! - `<commit>`: a clean release build from a git checkout (12 hex digits);
-//! - `<commit>-dirty-<fp>` or `<commit>-dev-<fp>`: a build from a modified
-//!   tree, or any debug build. The commit alone can't tell two of those
-//!   apart, so the executable's fingerprint is appended;
+//! - `<commit>`: a release build (the release workflow sets
+//!   `DISPATCHER_RELEASE_BUILD=1`) from a clean checkout (12 hex digits);
+//! - `<commit>-dirty-<fp>` or `<commit>-dev-<fp>`: any other build from a
+//!   checkout. The commit alone can't tell two local builds apart (the dirty
+//!   flag can be stale), so the executable's fingerprint is appended;
 //! - `exe-<fp>`: a build without git (a source tarball).
 //!
 //! `<fp>` is a hash of the executable file's size and modification time,
@@ -35,10 +36,12 @@ pub const TEST_VERSION_ENV: &str = "DISPATCHER_TEST_VERSION";
 const GIT_COMMIT: &str = env!("DISPATCHER_GIT_COMMIT");
 /// `1` if the tree had uncommitted changes when `build.rs` last ran.
 const GIT_DIRTY: &str = env!("DISPATCHER_GIT_DIRTY");
+/// `1` for builds made by the release workflow.
+const RELEASE: &str = env!("DISPATCHER_RELEASE");
 
 /// One build of Dispatcher: its version, its build id and the executable it
 /// runs from (or would start the daemon from).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildInfo {
     pub version: String,
     pub build_id: String,
@@ -53,9 +56,8 @@ impl BuildInfo {
         Self::for_exe(exe)
     }
 
-    /// The build of this source tree as installed at `exe`. The app passes
-    /// its bundled `dispatch`, which is built from the same tree, so the
-    /// fingerprint is that of the binary that will run the daemon.
+    /// The build of this source tree as installed at `exe` (whose
+    /// fingerprint goes into a non-release id).
     pub fn for_exe(exe: Option<PathBuf>) -> Self {
         Self {
             version: version(),
@@ -91,7 +93,7 @@ pub fn build_id(exe: Option<&Path>) -> String {
     }
     if GIT_DIRTY == "1" {
         format!("{GIT_COMMIT}-dirty-{}", fp())
-    } else if cfg!(debug_assertions) {
+    } else if RELEASE != "1" || cfg!(debug_assertions) {
         format!("{GIT_COMMIT}-dev-{}", fp())
     } else {
         GIT_COMMIT.to_owned()
@@ -187,8 +189,10 @@ pub fn freshness(local: &BuildInfo, server: &ServerInfo) -> Freshness {
     }
 }
 
-/// Orders `MAJOR.MINOR.PATCH[-pre][+build]` versions; a pre-release sorts
-/// before its release. `None` if either doesn't parse.
+/// Orders `MAJOR.MINOR.PATCH[-pre][+build]` versions by semver precedence:
+/// a pre-release sorts before its release, and pre-release identifiers
+/// compare numerically when numeric (`rc.9 < rc.10`), numeric before
+/// alphanumeric, a shorter list first. `None` if either doesn't parse.
 pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
     fn parse(v: &str) -> Option<([u64; 3], Option<&str>)> {
         let v = v.split('+').next()?;
@@ -200,13 +204,36 @@ pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
         let triple = [parts.next()??, parts.next()??, parts.next()??];
         parts.next().is_none().then_some((triple, pre))
     }
+    fn identifier(a: &str, b: &str) -> Ordering {
+        match (a.parse::<u64>(), b.parse::<u64>()) {
+            (Ok(a), Ok(b)) => a.cmp(&b),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => a.cmp(b),
+        }
+    }
+    fn pre_release(a: &str, b: &str) -> Ordering {
+        let mut a = a.split('.');
+        let mut b = b.split('.');
+        loop {
+            match (a.next(), b.next()) {
+                (None, None) => return Ordering::Equal,
+                (None, Some(_)) => return Ordering::Less,
+                (Some(_), None) => return Ordering::Greater,
+                (Some(x), Some(y)) => match identifier(x, y) {
+                    Ordering::Equal => {}
+                    other => return other,
+                },
+            }
+        }
+    }
     let (a_core, a_pre) = parse(a)?;
     let (b_core, b_pre) = parse(b)?;
     Some(a_core.cmp(&b_core).then_with(|| match (a_pre, b_pre) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Greater,
         (Some(_), None) => Ordering::Less,
-        (Some(a), Some(b)) => a.cmp(b),
+        (Some(a), Some(b)) => pre_release(a, b),
     }))
 }
 
@@ -258,6 +285,30 @@ mod tests {
         );
         assert_eq!(
             compare_versions("1.0.0+abc", "1.0.0+def"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-rc.9", "1.0.0-rc.10"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha", "1.0.0-alpha.1"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha.1", "1.0.0-alpha.beta"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-beta.2", "1.0.0-beta.11"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-rc.1", "1.0.0-beta.11"),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(
+            compare_versions("1.0.0-rc.1", "1.0.0-rc.1"),
             Some(Ordering::Equal)
         );
         assert_eq!(compare_versions("1.0", "1.0.0"), None);
