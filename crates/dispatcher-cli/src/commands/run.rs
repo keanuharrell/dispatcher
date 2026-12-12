@@ -27,7 +27,18 @@ use crate::exit::{Code, Exit};
 /// Bodies shown by `--show-body` are cut after this many bytes.
 pub const SHOW_BODY_MAX_BYTES: u64 = 64 * 1024;
 
+const RUN_EXAMPLES: &str = "\
+Examples:
+  dispatch run users/list                  # one request by id (`dispatch ls` lists them)
+  dispatch run users --env prod            # every request in a folder
+  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report";
+
 const SECRETS_HELP: &str = "\
+Examples:
+  dispatch run users/list                  # one request by id (`dispatch ls` lists them)
+  dispatch run users --env prod            # every request in a folder
+  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report
+
 Secrets:
   Values for an environment's [secrets] come from the OS keychain
   (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from
@@ -41,8 +52,10 @@ Exit codes:
   2  usage or workspace error: unknown target, missing variable, bad file";
 
 #[derive(Debug, Args)]
-#[command(after_long_help = SECRETS_HELP)]
+#[command(after_help = RUN_EXAMPLES, after_long_help = SECRETS_HELP)]
 pub struct RunArgs {
+    /// Request ids, request files or folders (`.`: every request).
+    ///
     /// Request ids (`users/create-user`), request files
     /// (`requests/users/create-user.toml`) or folders (`users`,
     /// `requests/users`; every request inside, recursively, in path order).
@@ -102,6 +115,16 @@ pub enum ModeArg {
 }
 
 impl ModeArg {
+    /// The request model's mode.
+    pub fn send_mode(self) -> dispatcher_core::model::SendMode {
+        use dispatcher_core::model::SendMode;
+        match self {
+            Self::Direct => SendMode::Direct,
+            Self::Impersonated => SendMode::Impersonated,
+            Self::InPage => SendMode::InPage,
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Direct => "direct",
@@ -342,7 +365,7 @@ impl Index {
 }
 
 /// A target as an id: no trailing `/`, `.toml` or leading `requests/`.
-fn normalize(target: &str) -> String {
+pub(crate) fn normalize(target: &str) -> String {
     let t = target.trim().trim_end_matches('/');
     let t = t.strip_prefix("./").unwrap_or(t);
     let t = t.strip_suffix(".toml").unwrap_or(t);
@@ -465,7 +488,7 @@ fn unknown_target(target: &str, root: &Path, index: &Index) -> Exit {
     );
     let suggestions = index.suggestions(target);
     if suggestions.is_empty() {
-        message.push_str("\n  list the requests with `dispatch call workspace.open`");
+        message.push_str("\n  list the requests with `dispatch ls`");
     } else {
         message.push_str("\n  did you mean:");
         for s in suggestions {
@@ -772,7 +795,7 @@ fn print_summary(w: &mut impl Write, s: &Summary) -> std::io::Result<()> {
 }
 
 /// `123 ms`, `1.23 s`.
-fn format_duration(ms: u64) -> String {
+pub(crate) fn format_duration(ms: u64) -> String {
     if ms < 1000 {
         format!("{ms} ms")
     } else {
@@ -783,7 +806,7 @@ fn format_duration(ms: u64) -> String {
 }
 
 /// `512 B`, `1.2 KB`, `3.4 MB` (powers of 1024).
-fn format_size(bytes: u64) -> String {
+pub(crate) fn format_size(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)] // display only
     let b = bytes as f64;
     if bytes < 1024 {

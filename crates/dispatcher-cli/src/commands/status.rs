@@ -1,0 +1,303 @@
+//! `dispatch` with no arguments (or `dispatch status`): where am I, what is
+//! running, and what to type next.
+//!
+//! Read-only and quick: it connects to a daemon if one answers but never
+//! starts one, and otherwise reads through an embedded host.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anstream::println;
+use anstyle::{AnsiColor, Style};
+use clap::Args;
+use dispatcher_core::find_root;
+use dispatcher_protocol::Backend;
+use serde_json::{Value, json};
+
+use crate::backend::embedded_host;
+use crate::cli::GlobalArgs;
+use crate::commands::{agent, block_on, invoke, open_workspace, stdout_is_tty, to_json};
+use crate::daemon_spawn::connect;
+use crate::exit::Code;
+
+/// How long the agent credential check may take (it can ask `ant`).
+const CREDENTIAL_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Default, Args)]
+#[command(after_help = "Examples:\n  dispatch\n  dispatch status --json")]
+pub struct StatusArgs {
+    /// Print the status as one JSON object.
+    #[arg(long)]
+    pub json: bool,
+}
+
+const GREEN: Style = AnsiColor::Green.on_default();
+const YELLOW: Style = AnsiColor::Yellow.on_default();
+const DIM: Style = Style::new().dimmed();
+const BOLD: Style = Style::new().bold();
+
+pub fn run(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Code> {
+    block_on(global, run_async(global, args))
+}
+
+async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Code> {
+    let socket = global.socket_path()?;
+    let daemon = connect(&socket).await.ok().flatten();
+    let daemon_pid = daemon.as_ref().map(|(_, init)| init.server.pid);
+    let backend: Arc<dyn Backend> = match daemon {
+        Some((client, _)) => Arc::new(client),
+        None => Arc::new(embedded_host()?),
+    };
+
+    let cwd = std::env::current_dir()?;
+    let workspace = match find_root(&cwd) {
+        Some(root) => Some(workspace_status(&*backend, root).await),
+        None => None,
+    };
+    let browser = if daemon_pid.is_some() {
+        invoke(&*backend, "browser.status", json!({})).await.ok()
+    } else {
+        None
+    };
+    let extensions: Vec<String> = browser
+        .as_ref()
+        .and_then(|b| b["peers"].as_array())
+        .map(|peers| {
+            peers
+                .iter()
+                .map(|p| p["version"].as_str().unwrap_or("?").to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let (provider, credential) =
+        match tokio::time::timeout(CREDENTIAL_TIMEOUT, agent::configured_credential(&*backend))
+            .await
+        {
+            Ok(Ok((provider, source))) => (provider, source),
+            _ => ("anthropic".to_owned(), None),
+        };
+
+    let next = suggestions(workspace.as_ref());
+    if args.json {
+        let doc = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "workspace": workspace.as_ref().map(WorkspaceStatus::to_json),
+            "daemon": {
+                "running": daemon_pid.is_some(),
+                "pid": daemon_pid,
+                "socket": socket,
+            },
+            "browser": {
+                "connected": !extensions.is_empty(),
+                "checked": daemon_pid.is_some(),
+            },
+            "agent": { "provider": provider, "credential": credential },
+            "next": next.iter().map(|(cmd, what)| json!({ "command": cmd, "description": what })).collect::<Vec<_>>(),
+        });
+        println!("{}", to_json(&doc, stdout_is_tty())?);
+        return Ok(Code::OK);
+    }
+
+    println!(
+        "{BOLD}dispatch {}{BOLD:#} {DIM}· HTTP client for you and your coding agent{DIM:#}\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    match &workspace {
+        Some(WorkspaceStatus::Open {
+            name,
+            root,
+            requests,
+            default_env,
+            ..
+        }) => {
+            let env = default_env
+                .as_deref()
+                .map_or_else(String::new, |e| format!(" · default env {e}"));
+            let noun = if *requests == 1 {
+                "request"
+            } else {
+                "requests"
+            };
+            println!(
+                "  workspace  {GREEN}{name}{GREEN:#} {DIM}{}{DIM:#} · {requests} {noun}{env}",
+                root.display()
+            );
+        }
+        Some(WorkspaceStatus::Broken { root, error }) => println!(
+            "  workspace  {YELLOW}cannot open {}{YELLOW:#}: {error}",
+            root.display()
+        ),
+        None => println!(
+            "  workspace  {DIM}none here (one-off requests don't need one; `dispatch init` creates one){DIM:#}"
+        ),
+    }
+    match daemon_pid {
+        Some(pid) => println!("  daemon     {GREEN}running{GREEN:#} {DIM}(pid {pid}){DIM:#}"),
+        None => println!(
+            "  daemon     {DIM}not running (fine: commands run in-process; `dispatch daemon start` for live app sync){DIM:#}"
+        ),
+    }
+    match (daemon_pid, extensions.is_empty()) {
+        (Some(_), false) => println!(
+            "  browser    {GREEN}extension connected{GREEN:#} {DIM}({}){DIM:#}",
+            extensions.join(", ")
+        ),
+        (Some(_), true) => println!(
+            "  browser    {DIM}extension not connected (`dispatch browser install`){DIM:#}"
+        ),
+        (None, _) => {
+            println!("  browser    {DIM}unknown (the daemon talks to the extension){DIM:#}")
+        }
+    }
+    match &credential {
+        Some(source) => {
+            println!("  agent      {GREEN}{provider}{GREEN:#} {DIM}credential from {source}{DIM:#}")
+        }
+        None => println!(
+            "  agent      {DIM}{provider}: no credential (`dispatch agent login`; only needed for `dispatch agent`){DIM:#}"
+        ),
+    }
+    println!("\n{BOLD}Try:{BOLD:#}");
+    let width = next.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
+    for (cmd, what) in &next {
+        println!("  {cmd:<width$}  {DIM}{what}{DIM:#}");
+    }
+    println!(
+        "\n{DIM}`dispatch --help` lists every command; `dispatch help agents` is the guide for coding agents.{DIM:#}"
+    );
+    Ok(Code::OK)
+}
+
+#[derive(Debug)]
+enum WorkspaceStatus {
+    Open {
+        name: String,
+        id: String,
+        root: PathBuf,
+        requests: usize,
+        default_env: Option<String>,
+        environments: Vec<String>,
+        first_request: Option<String>,
+    },
+    Broken {
+        root: PathBuf,
+        error: String,
+    },
+}
+
+impl WorkspaceStatus {
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Open {
+                name,
+                id,
+                root,
+                requests,
+                default_env,
+                environments,
+                ..
+            } => json!({
+                "name": name,
+                "id": id,
+                "root": root,
+                "requests": requests,
+                "default_environment": default_env,
+                "environments": environments,
+            }),
+            Self::Broken { root, error } => json!({ "root": root, "error": error }),
+        }
+    }
+}
+
+async fn workspace_status(backend: &dyn Backend, root: PathBuf) -> WorkspaceStatus {
+    match open_workspace(backend, &root).await {
+        Ok(ws) => {
+            let mut ids = Vec::new();
+            collect_ids(&ws.tree, &mut ids);
+            ids.sort_by(|a, b| a.segments().cmp(b.segments()));
+            WorkspaceStatus::Open {
+                name: ws.workspace.name,
+                id: ws.workspace.id,
+                root: PathBuf::from(ws.workspace.root),
+                requests: ids.len(),
+                default_env: ws.workspace.default_environment,
+                environments: ws
+                    .workspace
+                    .environments
+                    .into_iter()
+                    .map(|e| e.key)
+                    .collect(),
+                first_request: ids.first().map(ToString::to_string),
+            }
+        }
+        Err(e) => WorkspaceStatus::Broken {
+            root,
+            error: format!("{e:#}"),
+        },
+    }
+}
+
+fn collect_ids(nodes: &[dispatcher_core::TreeNode], out: &mut Vec<dispatcher_core::RequestId>) {
+    for node in nodes {
+        match node {
+            dispatcher_core::TreeNode::Folder { children, .. } => collect_ids(children, out),
+            dispatcher_core::TreeNode::Request { id, .. } => out.push(id.clone()),
+        }
+    }
+}
+
+/// Two or three commands that make sense from here.
+fn suggestions(workspace: Option<&WorkspaceStatus>) -> Vec<(String, &'static str)> {
+    match workspace {
+        Some(WorkspaceStatus::Open { requests: 0, .. }) => vec![
+            (
+                "dispatch get localhost:3000/health".into(),
+                "send a one-off request",
+            ),
+            (
+                "dispatch get localhost:3000/health --save health".into(),
+                "... and save it in this workspace",
+            ),
+            (
+                "dispatch import curl 'curl ...'".into(),
+                "import a cURL command",
+            ),
+        ],
+        Some(WorkspaceStatus::Open { first_request, .. }) => vec![
+            ("dispatch ls".into(), "list the saved requests"),
+            (
+                format!(
+                    "dispatch run {}",
+                    first_request.as_deref().unwrap_or("<id>")
+                ),
+                "send one (or a folder: `dispatch run .`)",
+            ),
+            (
+                "dispatch get localhost:3000/health".into(),
+                "send a one-off request",
+            ),
+        ],
+        Some(WorkspaceStatus::Broken { .. }) => vec![
+            (
+                "dispatch get localhost:3000/health".into(),
+                "one-off requests still work",
+            ),
+            ("dispatch --help".into(), "every command"),
+        ],
+        None => vec![
+            (
+                "dispatch get localhost:3000/health".into(),
+                "send a one-off request (no setup needed)",
+            ),
+            (
+                "dispatch post :3000/users name=ada".into(),
+                "POST a JSON body",
+            ),
+            (
+                "dispatch init".into(),
+                "create a workspace here to save requests",
+            ),
+        ],
+    }
+}

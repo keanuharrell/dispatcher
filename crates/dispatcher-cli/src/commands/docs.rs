@@ -159,9 +159,11 @@ fn cli() -> Value {
 fn command(cmd: &clap::Command, parents: &[&str]) -> Value {
     let mut path: Vec<&str> = parents.to_vec();
     path.push(cmd.get_name());
+    // The global options are hidden from each command's help but listed
+    // once at the top; keep them on the root.
     let args: Vec<Value> = cmd
         .get_arguments()
-        .filter(|a| !a.is_hide_set())
+        .filter(|a| !a.is_hide_set() || (parents.is_empty() && a.is_global_set()))
         .map(arg)
         .collect();
     let subcommands: Vec<Value> = cmd

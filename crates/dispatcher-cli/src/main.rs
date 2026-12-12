@@ -3,9 +3,6 @@
 
 use std::process::ExitCode;
 
-use clap::Parser;
-use dispatcher_cli::cli::Cli;
-
 fn main() -> ExitCode {
-    dispatcher_cli::run(Cli::parse())
+    dispatcher_cli::run(dispatcher_cli::cli::parse())
 }

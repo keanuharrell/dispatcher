@@ -1,6 +1,6 @@
 {
-  "about": "The dispatch CLI: run Dispatcher workspace requests from the terminal or CI, and call any action",
-  "after_help": null,
+  "about": "Send HTTP requests from the terminal, CI or a coding agent: one-off like curl, or saved in a workspace of plain TOML files",
+  "after_help": "Examples:\n  dispatch get localhost:3000/health                # body on stdout, `200 OK · 3 ms` on stderr\n  dispatch post :3000/users name=ada age:=36        # JSON body from fields (or -d '{...}')\n  dispatch get :3000/users -H 'Authorization: Bearer x' --json   # one JSON object\n  dispatch get :3000/users --save users/list        # save it in the workspace\n  dispatch ls && dispatch run users/list --env dev  # re-send saved requests\n  dispatch run . --output json                      # every request, CI-style report\n\nExit codes: 0 ok · 1 status >= 400 or connection error · 2 usage error · 3 daemon not running\nCoding agents: `dispatch help agents` prints a compact usage guide.",
   "args": [
     {
       "defaults": [],
@@ -40,7 +40,7 @@
       "defaults": [],
       "env": null,
       "global": true,
-      "help": "Run actions in the daemon, starting it if needed. Without this flag or --no-daemon, a running daemon is used if one answers (so the app sees CLI sends live), otherwise actions run in this process; with $CI set, they always run in this process",
+      "help": "Run actions in the daemon, starting it if needed (see `dispatch daemon --help`)",
       "id": "daemon",
       "long": "daemon",
       "long_help": null,
@@ -67,6 +67,22 @@
       "short": null,
       "takes_value": false,
       "value_names": []
+    },
+    {
+      "defaults": [],
+      "env": null,
+      "global": false,
+      "help": "With no command: print the status as JSON",
+      "id": "json",
+      "long": "json",
+      "long_help": null,
+      "multiple": false,
+      "positional": false,
+      "possible_values": [],
+      "required": false,
+      "short": null,
+      "takes_value": false,
+      "value_names": []
     }
   ],
   "long_about": null,
@@ -74,17 +90,2772 @@
   "path": "dispatch",
   "subcommands": [
     {
-      "about": "Send requests: by id, file or folder",
-      "after_help": "Secrets:\n  Values for an environment's [secrets] come from the OS keychain\n  (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from\n  DISPATCHER_SECRET_<NAME> environment variables (name uppercased, other\n  characters as _), which is how CI provides them. Set DISPATCHER_SECRETS=env\n  to skip the keychain entirely (embedded mode only).\n\nExit codes:\n  0  every response had a status below --fail-on-status\n  1  a response had status >= --fail-on-status, or a transport error\n  2  usage or workspace error: unknown target, missing variable, bad file",
+      "about": "One-off GET request (no workspace needed)",
+      "after_help": "httpie-style shorthand, after the URL:\n  Header:value        a header          (same as -H 'Header: value')\n  name==value         a query parameter (same as -q name=value)\n  field=value         a JSON body field, as a string\n  field:=json         a JSON body field, raw: age:=36 admin:=true tags:='[\"a\"]'\n\nOutput:\n  The response body goes to stdout (JSON is pretty-printed; --raw keeps it as sent),\n  a one-line summary (`200 OK · 34 ms · 1.2 KB`) to stderr. -i adds the status line\n  and headers to stdout. --json prints one object instead: status, headers, body,\n  json (the parsed body, when it is JSON), timing, response_id.\n\nExit codes:\n  0  status below --fail-on-status (default 400)\n  1  status >= --fail-on-status, or a connection/transport error\n  2  usage error: bad URL, missing {{variable}}, unknown environment\n\nExamples:\n  dispatch get localhost:3000/users\n  dispatch get :3000/users page==2 -H 'Authorization: Bearer x'\n  dispatch get https://api.example.com/health --json",
       "args": [
         {
           "defaults": [],
           "env": null,
           "global": false,
-          "help": "Request ids (`users/create-user`), request files (`requests/users/create-user.toml`) or folders (`users`, `requests/users`; every request inside, recursively, in path order). Paths are resolved against the current directory, then the workspace",
-          "id": "targets",
+          "help": "The URL. `localhost:3000/users` and `:3000/users` (localhost) default to http://, other hosts to https://. May contain {{variables}}",
+          "id": "url",
           "long": null,
           "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "URL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Shorthand: `Header:value`, `name==value` (query), `field=value` or `field:=json` (JSON body fields). See below",
+          "id": "items",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ITEM"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request body. `@file` reads a file, `@-` stdin. Valid JSON is sent as application/json",
+          "id": "data",
+          "long": "data",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "d",
+          "takes_value": true,
+          "value_names": [
+            "BODY"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A header, `Name: value`. Repeatable",
+          "id": "headers",
+          "long": "header",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "H",
+          "takes_value": true,
+          "value_names": [
+            "HEADER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A query parameter, `name=value`. Repeatable",
+          "id": "query",
+          "long": "query",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "q",
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Use this method instead (curl's -X)",
+          "id": "request_method",
+          "long": "request",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "X",
+          "takes_value": true,
+          "value_names": [
+            "METHOD"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Give up after this many seconds",
+          "id": "timeout",
+          "long": "timeout",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "m",
+          "takes_value": true,
+          "value_names": [
+            "SECS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Don't follow redirects",
+          "id": "no_follow",
+          "long": "no-follow",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the status line and response headers before the body",
+          "id": "include",
+          "long": "include",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print one JSON object (status, headers, body, timing) instead",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the body exactly as received (no JSON pretty-printing)",
+          "id": "raw",
+          "long": "raw",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Write the body to FILE instead of stdout (curl's -o; `-o json` is --json)",
+          "id": "output",
+          "long": "output",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "o",
+          "takes_value": true,
+          "value_names": [
+            "FILE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "No summary line on stderr",
+          "id": "quiet",
+          "long": "quiet",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "s",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [
+            "400"
+          ],
+          "env": null,
+          "global": false,
+          "help": "A status at or above this exits 1",
+          "id": "fail_on_status",
+          "long": "fail-on-status",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "STATUS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Environment for {{variables}} (needs a workspace). Default: the workspace's default environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for {{name}}. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace. Default: the one around the current directory, if any; none is needed",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Also save the request in the workspace, as ID (`users/list`; default: from the method and path). Then `dispatch run ID` sends it again",
+          "id": "save",
+          "long": "save",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Send mode: direct (default), impersonated, in-page",
+          "id": "mode",
+          "long": "mode",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "A plain HTTP client request",
+              "name": "direct"
+            },
+            {
+              "help": "With a browser's TLS and HTTP/2 fingerprint (--profile picks it)",
+              "name": "impersonated"
+            },
+            {
+              "help": "From inside an open tab of the site, through the browser extension",
+              "name": "in-page"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The browser to impersonate (chrome, firefox, safari, ...). Implies --mode impersonated",
+          "id": "profile",
+          "long": "profile",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Add the cookies synced from your browser for the URL's domain",
+          "id": "browser_cookies",
+          "long": "browser-cookies",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "get",
+      "path": "dispatch get",
+      "subcommands": []
+    },
+    {
+      "about": "One-off POST request",
+      "after_help": "httpie-style shorthand, after the URL:\n  Header:value        a header          (same as -H 'Header: value')\n  name==value         a query parameter (same as -q name=value)\n  field=value         a JSON body field, as a string\n  field:=json         a JSON body field, raw: age:=36 admin:=true tags:='[\"a\"]'\n\nOutput:\n  The response body goes to stdout (JSON is pretty-printed; --raw keeps it as sent),\n  a one-line summary (`200 OK · 34 ms · 1.2 KB`) to stderr. -i adds the status line\n  and headers to stdout. --json prints one object instead: status, headers, body,\n  json (the parsed body, when it is JSON), timing, response_id.\n\nExit codes:\n  0  status below --fail-on-status (default 400)\n  1  status >= --fail-on-status, or a connection/transport error\n  2  usage error: bad URL, missing {{variable}}, unknown environment\n\nExamples:\n  dispatch post :3000/users -d '{\"name\":\"ada\"}'\n  dispatch post :3000/users name=ada age:=36\n  dispatch post :3000/users -d @user.json --save users/create",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The URL. `localhost:3000/users` and `:3000/users` (localhost) default to http://, other hosts to https://. May contain {{variables}}",
+          "id": "url",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "URL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Shorthand: `Header:value`, `name==value` (query), `field=value` or `field:=json` (JSON body fields). See below",
+          "id": "items",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ITEM"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request body. `@file` reads a file, `@-` stdin. Valid JSON is sent as application/json",
+          "id": "data",
+          "long": "data",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "d",
+          "takes_value": true,
+          "value_names": [
+            "BODY"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A header, `Name: value`. Repeatable",
+          "id": "headers",
+          "long": "header",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "H",
+          "takes_value": true,
+          "value_names": [
+            "HEADER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A query parameter, `name=value`. Repeatable",
+          "id": "query",
+          "long": "query",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "q",
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Use this method instead (curl's -X)",
+          "id": "request_method",
+          "long": "request",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "X",
+          "takes_value": true,
+          "value_names": [
+            "METHOD"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Give up after this many seconds",
+          "id": "timeout",
+          "long": "timeout",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "m",
+          "takes_value": true,
+          "value_names": [
+            "SECS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Don't follow redirects",
+          "id": "no_follow",
+          "long": "no-follow",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the status line and response headers before the body",
+          "id": "include",
+          "long": "include",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print one JSON object (status, headers, body, timing) instead",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the body exactly as received (no JSON pretty-printing)",
+          "id": "raw",
+          "long": "raw",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Write the body to FILE instead of stdout (curl's -o; `-o json` is --json)",
+          "id": "output",
+          "long": "output",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "o",
+          "takes_value": true,
+          "value_names": [
+            "FILE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "No summary line on stderr",
+          "id": "quiet",
+          "long": "quiet",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "s",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [
+            "400"
+          ],
+          "env": null,
+          "global": false,
+          "help": "A status at or above this exits 1",
+          "id": "fail_on_status",
+          "long": "fail-on-status",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "STATUS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Environment for {{variables}} (needs a workspace). Default: the workspace's default environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for {{name}}. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace. Default: the one around the current directory, if any; none is needed",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Also save the request in the workspace, as ID (`users/list`; default: from the method and path). Then `dispatch run ID` sends it again",
+          "id": "save",
+          "long": "save",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Send mode: direct (default), impersonated, in-page",
+          "id": "mode",
+          "long": "mode",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "A plain HTTP client request",
+              "name": "direct"
+            },
+            {
+              "help": "With a browser's TLS and HTTP/2 fingerprint (--profile picks it)",
+              "name": "impersonated"
+            },
+            {
+              "help": "From inside an open tab of the site, through the browser extension",
+              "name": "in-page"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The browser to impersonate (chrome, firefox, safari, ...). Implies --mode impersonated",
+          "id": "profile",
+          "long": "profile",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Add the cookies synced from your browser for the URL's domain",
+          "id": "browser_cookies",
+          "long": "browser-cookies",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "post",
+      "path": "dispatch post",
+      "subcommands": []
+    },
+    {
+      "about": "One-off PUT request",
+      "after_help": "httpie-style shorthand, after the URL:\n  Header:value        a header          (same as -H 'Header: value')\n  name==value         a query parameter (same as -q name=value)\n  field=value         a JSON body field, as a string\n  field:=json         a JSON body field, raw: age:=36 admin:=true tags:='[\"a\"]'\n\nOutput:\n  The response body goes to stdout (JSON is pretty-printed; --raw keeps it as sent),\n  a one-line summary (`200 OK · 34 ms · 1.2 KB`) to stderr. -i adds the status line\n  and headers to stdout. --json prints one object instead: status, headers, body,\n  json (the parsed body, when it is JSON), timing, response_id.\n\nExit codes:\n  0  status below --fail-on-status (default 400)\n  1  status >= --fail-on-status, or a connection/transport error\n  2  usage error: bad URL, missing {{variable}}, unknown environment\n\nExamples:\n  dispatch put :3000/users/1 -d '{\"name\":\"ada\"}'\n  dispatch put :3000/users/1 name=ada admin:=true",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The URL. `localhost:3000/users` and `:3000/users` (localhost) default to http://, other hosts to https://. May contain {{variables}}",
+          "id": "url",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "URL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Shorthand: `Header:value`, `name==value` (query), `field=value` or `field:=json` (JSON body fields). See below",
+          "id": "items",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ITEM"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request body. `@file` reads a file, `@-` stdin. Valid JSON is sent as application/json",
+          "id": "data",
+          "long": "data",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "d",
+          "takes_value": true,
+          "value_names": [
+            "BODY"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A header, `Name: value`. Repeatable",
+          "id": "headers",
+          "long": "header",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "H",
+          "takes_value": true,
+          "value_names": [
+            "HEADER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A query parameter, `name=value`. Repeatable",
+          "id": "query",
+          "long": "query",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "q",
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Use this method instead (curl's -X)",
+          "id": "request_method",
+          "long": "request",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "X",
+          "takes_value": true,
+          "value_names": [
+            "METHOD"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Give up after this many seconds",
+          "id": "timeout",
+          "long": "timeout",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "m",
+          "takes_value": true,
+          "value_names": [
+            "SECS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Don't follow redirects",
+          "id": "no_follow",
+          "long": "no-follow",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the status line and response headers before the body",
+          "id": "include",
+          "long": "include",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print one JSON object (status, headers, body, timing) instead",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the body exactly as received (no JSON pretty-printing)",
+          "id": "raw",
+          "long": "raw",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Write the body to FILE instead of stdout (curl's -o; `-o json` is --json)",
+          "id": "output",
+          "long": "output",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "o",
+          "takes_value": true,
+          "value_names": [
+            "FILE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "No summary line on stderr",
+          "id": "quiet",
+          "long": "quiet",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "s",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [
+            "400"
+          ],
+          "env": null,
+          "global": false,
+          "help": "A status at or above this exits 1",
+          "id": "fail_on_status",
+          "long": "fail-on-status",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "STATUS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Environment for {{variables}} (needs a workspace). Default: the workspace's default environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for {{name}}. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace. Default: the one around the current directory, if any; none is needed",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Also save the request in the workspace, as ID (`users/list`; default: from the method and path). Then `dispatch run ID` sends it again",
+          "id": "save",
+          "long": "save",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Send mode: direct (default), impersonated, in-page",
+          "id": "mode",
+          "long": "mode",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "A plain HTTP client request",
+              "name": "direct"
+            },
+            {
+              "help": "With a browser's TLS and HTTP/2 fingerprint (--profile picks it)",
+              "name": "impersonated"
+            },
+            {
+              "help": "From inside an open tab of the site, through the browser extension",
+              "name": "in-page"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The browser to impersonate (chrome, firefox, safari, ...). Implies --mode impersonated",
+          "id": "profile",
+          "long": "profile",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Add the cookies synced from your browser for the URL's domain",
+          "id": "browser_cookies",
+          "long": "browser-cookies",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "put",
+      "path": "dispatch put",
+      "subcommands": []
+    },
+    {
+      "about": "One-off PATCH request",
+      "after_help": "httpie-style shorthand, after the URL:\n  Header:value        a header          (same as -H 'Header: value')\n  name==value         a query parameter (same as -q name=value)\n  field=value         a JSON body field, as a string\n  field:=json         a JSON body field, raw: age:=36 admin:=true tags:='[\"a\"]'\n\nOutput:\n  The response body goes to stdout (JSON is pretty-printed; --raw keeps it as sent),\n  a one-line summary (`200 OK · 34 ms · 1.2 KB`) to stderr. -i adds the status line\n  and headers to stdout. --json prints one object instead: status, headers, body,\n  json (the parsed body, when it is JSON), timing, response_id.\n\nExit codes:\n  0  status below --fail-on-status (default 400)\n  1  status >= --fail-on-status, or a connection/transport error\n  2  usage error: bad URL, missing {{variable}}, unknown environment\n\nExamples:\n  dispatch patch :3000/users/1 name=grace",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The URL. `localhost:3000/users` and `:3000/users` (localhost) default to http://, other hosts to https://. May contain {{variables}}",
+          "id": "url",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "URL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Shorthand: `Header:value`, `name==value` (query), `field=value` or `field:=json` (JSON body fields). See below",
+          "id": "items",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ITEM"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request body. `@file` reads a file, `@-` stdin. Valid JSON is sent as application/json",
+          "id": "data",
+          "long": "data",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "d",
+          "takes_value": true,
+          "value_names": [
+            "BODY"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A header, `Name: value`. Repeatable",
+          "id": "headers",
+          "long": "header",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "H",
+          "takes_value": true,
+          "value_names": [
+            "HEADER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A query parameter, `name=value`. Repeatable",
+          "id": "query",
+          "long": "query",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "q",
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Use this method instead (curl's -X)",
+          "id": "request_method",
+          "long": "request",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "X",
+          "takes_value": true,
+          "value_names": [
+            "METHOD"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Give up after this many seconds",
+          "id": "timeout",
+          "long": "timeout",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "m",
+          "takes_value": true,
+          "value_names": [
+            "SECS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Don't follow redirects",
+          "id": "no_follow",
+          "long": "no-follow",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the status line and response headers before the body",
+          "id": "include",
+          "long": "include",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print one JSON object (status, headers, body, timing) instead",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the body exactly as received (no JSON pretty-printing)",
+          "id": "raw",
+          "long": "raw",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Write the body to FILE instead of stdout (curl's -o; `-o json` is --json)",
+          "id": "output",
+          "long": "output",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "o",
+          "takes_value": true,
+          "value_names": [
+            "FILE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "No summary line on stderr",
+          "id": "quiet",
+          "long": "quiet",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "s",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [
+            "400"
+          ],
+          "env": null,
+          "global": false,
+          "help": "A status at or above this exits 1",
+          "id": "fail_on_status",
+          "long": "fail-on-status",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "STATUS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Environment for {{variables}} (needs a workspace). Default: the workspace's default environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for {{name}}. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace. Default: the one around the current directory, if any; none is needed",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Also save the request in the workspace, as ID (`users/list`; default: from the method and path). Then `dispatch run ID` sends it again",
+          "id": "save",
+          "long": "save",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Send mode: direct (default), impersonated, in-page",
+          "id": "mode",
+          "long": "mode",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "A plain HTTP client request",
+              "name": "direct"
+            },
+            {
+              "help": "With a browser's TLS and HTTP/2 fingerprint (--profile picks it)",
+              "name": "impersonated"
+            },
+            {
+              "help": "From inside an open tab of the site, through the browser extension",
+              "name": "in-page"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The browser to impersonate (chrome, firefox, safari, ...). Implies --mode impersonated",
+          "id": "profile",
+          "long": "profile",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Add the cookies synced from your browser for the URL's domain",
+          "id": "browser_cookies",
+          "long": "browser-cookies",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "patch",
+      "path": "dispatch patch",
+      "subcommands": []
+    },
+    {
+      "about": "One-off DELETE request",
+      "after_help": "httpie-style shorthand, after the URL:\n  Header:value        a header          (same as -H 'Header: value')\n  name==value         a query parameter (same as -q name=value)\n  field=value         a JSON body field, as a string\n  field:=json         a JSON body field, raw: age:=36 admin:=true tags:='[\"a\"]'\n\nOutput:\n  The response body goes to stdout (JSON is pretty-printed; --raw keeps it as sent),\n  a one-line summary (`200 OK · 34 ms · 1.2 KB`) to stderr. -i adds the status line\n  and headers to stdout. --json prints one object instead: status, headers, body,\n  json (the parsed body, when it is JSON), timing, response_id.\n\nExit codes:\n  0  status below --fail-on-status (default 400)\n  1  status >= --fail-on-status, or a connection/transport error\n  2  usage error: bad URL, missing {{variable}}, unknown environment\n\nExamples:\n  dispatch delete :3000/users/1 -H 'Authorization: Bearer x'",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The URL. `localhost:3000/users` and `:3000/users` (localhost) default to http://, other hosts to https://. May contain {{variables}}",
+          "id": "url",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "URL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Shorthand: `Header:value`, `name==value` (query), `field=value` or `field:=json` (JSON body fields). See below",
+          "id": "items",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ITEM"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request body. `@file` reads a file, `@-` stdin. Valid JSON is sent as application/json",
+          "id": "data",
+          "long": "data",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "d",
+          "takes_value": true,
+          "value_names": [
+            "BODY"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A header, `Name: value`. Repeatable",
+          "id": "headers",
+          "long": "header",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "H",
+          "takes_value": true,
+          "value_names": [
+            "HEADER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A query parameter, `name=value`. Repeatable",
+          "id": "query",
+          "long": "query",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "q",
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Use this method instead (curl's -X)",
+          "id": "request_method",
+          "long": "request",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "X",
+          "takes_value": true,
+          "value_names": [
+            "METHOD"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Give up after this many seconds",
+          "id": "timeout",
+          "long": "timeout",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "m",
+          "takes_value": true,
+          "value_names": [
+            "SECS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Don't follow redirects",
+          "id": "no_follow",
+          "long": "no-follow",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the status line and response headers before the body",
+          "id": "include",
+          "long": "include",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print one JSON object (status, headers, body, timing) instead",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the body exactly as received (no JSON pretty-printing)",
+          "id": "raw",
+          "long": "raw",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Write the body to FILE instead of stdout (curl's -o; `-o json` is --json)",
+          "id": "output",
+          "long": "output",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "o",
+          "takes_value": true,
+          "value_names": [
+            "FILE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "No summary line on stderr",
+          "id": "quiet",
+          "long": "quiet",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "s",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [
+            "400"
+          ],
+          "env": null,
+          "global": false,
+          "help": "A status at or above this exits 1",
+          "id": "fail_on_status",
+          "long": "fail-on-status",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "STATUS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Environment for {{variables}} (needs a workspace). Default: the workspace's default environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for {{name}}. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace. Default: the one around the current directory, if any; none is needed",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Also save the request in the workspace, as ID (`users/list`; default: from the method and path). Then `dispatch run ID` sends it again",
+          "id": "save",
+          "long": "save",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Send mode: direct (default), impersonated, in-page",
+          "id": "mode",
+          "long": "mode",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "A plain HTTP client request",
+              "name": "direct"
+            },
+            {
+              "help": "With a browser's TLS and HTTP/2 fingerprint (--profile picks it)",
+              "name": "impersonated"
+            },
+            {
+              "help": "From inside an open tab of the site, through the browser extension",
+              "name": "in-page"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The browser to impersonate (chrome, firefox, safari, ...). Implies --mode impersonated",
+          "id": "profile",
+          "long": "profile",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Add the cookies synced from your browser for the URL's domain",
+          "id": "browser_cookies",
+          "long": "browser-cookies",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "delete",
+      "path": "dispatch delete",
+      "subcommands": []
+    },
+    {
+      "about": "One-off HEAD request",
+      "after_help": "httpie-style shorthand, after the URL:\n  Header:value        a header          (same as -H 'Header: value')\n  name==value         a query parameter (same as -q name=value)\n  field=value         a JSON body field, as a string\n  field:=json         a JSON body field, raw: age:=36 admin:=true tags:='[\"a\"]'\n\nOutput:\n  The response body goes to stdout (JSON is pretty-printed; --raw keeps it as sent),\n  a one-line summary (`200 OK · 34 ms · 1.2 KB`) to stderr. -i adds the status line\n  and headers to stdout. --json prints one object instead: status, headers, body,\n  json (the parsed body, when it is JSON), timing, response_id.\n\nExit codes:\n  0  status below --fail-on-status (default 400)\n  1  status >= --fail-on-status, or a connection/transport error\n  2  usage error: bad URL, missing {{variable}}, unknown environment\n\nExamples:\n  dispatch head https://example.com -i",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The URL. `localhost:3000/users` and `:3000/users` (localhost) default to http://, other hosts to https://. May contain {{variables}}",
+          "id": "url",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "URL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Shorthand: `Header:value`, `name==value` (query), `field=value` or `field:=json` (JSON body fields). See below",
+          "id": "items",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ITEM"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request body. `@file` reads a file, `@-` stdin. Valid JSON is sent as application/json",
+          "id": "data",
+          "long": "data",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "d",
+          "takes_value": true,
+          "value_names": [
+            "BODY"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A header, `Name: value`. Repeatable",
+          "id": "headers",
+          "long": "header",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "H",
+          "takes_value": true,
+          "value_names": [
+            "HEADER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A query parameter, `name=value`. Repeatable",
+          "id": "query",
+          "long": "query",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "q",
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Use this method instead (curl's -X)",
+          "id": "request_method",
+          "long": "request",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "X",
+          "takes_value": true,
+          "value_names": [
+            "METHOD"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Give up after this many seconds",
+          "id": "timeout",
+          "long": "timeout",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "m",
+          "takes_value": true,
+          "value_names": [
+            "SECS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Don't follow redirects",
+          "id": "no_follow",
+          "long": "no-follow",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the status line and response headers before the body",
+          "id": "include",
+          "long": "include",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print one JSON object (status, headers, body, timing) instead",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the body exactly as received (no JSON pretty-printing)",
+          "id": "raw",
+          "long": "raw",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Write the body to FILE instead of stdout (curl's -o; `-o json` is --json)",
+          "id": "output",
+          "long": "output",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "o",
+          "takes_value": true,
+          "value_names": [
+            "FILE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "No summary line on stderr",
+          "id": "quiet",
+          "long": "quiet",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "s",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [
+            "400"
+          ],
+          "env": null,
+          "global": false,
+          "help": "A status at or above this exits 1",
+          "id": "fail_on_status",
+          "long": "fail-on-status",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "STATUS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Environment for {{variables}} (needs a workspace). Default: the workspace's default environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for {{name}}. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace. Default: the one around the current directory, if any; none is needed",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Also save the request in the workspace, as ID (`users/list`; default: from the method and path). Then `dispatch run ID` sends it again",
+          "id": "save",
+          "long": "save",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Send mode: direct (default), impersonated, in-page",
+          "id": "mode",
+          "long": "mode",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "A plain HTTP client request",
+              "name": "direct"
+            },
+            {
+              "help": "With a browser's TLS and HTTP/2 fingerprint (--profile picks it)",
+              "name": "impersonated"
+            },
+            {
+              "help": "From inside an open tab of the site, through the browser extension",
+              "name": "in-page"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The browser to impersonate (chrome, firefox, safari, ...). Implies --mode impersonated",
+          "id": "profile",
+          "long": "profile",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Add the cookies synced from your browser for the URL's domain",
+          "id": "browser_cookies",
+          "long": "browser-cookies",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "head",
+      "path": "dispatch head",
+      "subcommands": []
+    },
+    {
+      "about": "One-off request with any method: `send METHOD URL`",
+      "after_help": "httpie-style shorthand, after the URL:\n  Header:value        a header          (same as -H 'Header: value')\n  name==value         a query parameter (same as -q name=value)\n  field=value         a JSON body field, as a string\n  field:=json         a JSON body field, raw: age:=36 admin:=true tags:='[\"a\"]'\n\nOutput:\n  The response body goes to stdout (JSON is pretty-printed; --raw keeps it as sent),\n  a one-line summary (`200 OK · 34 ms · 1.2 KB`) to stderr. -i adds the status line\n  and headers to stdout. --json prints one object instead: status, headers, body,\n  json (the parsed body, when it is JSON), timing, response_id.\n\nExit codes:\n  0  status below --fail-on-status (default 400)\n  1  status >= --fail-on-status, or a connection/transport error\n  2  usage error: bad URL, missing {{variable}}, unknown environment\n\nExamples:\n  dispatch send OPTIONS :3000/users -i\n  dispatch send PURGE https://cdn.example.com/img.png",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Any HTTP method: GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS, ...",
+          "id": "method",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "METHOD"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The URL. `localhost:3000/users` and `:3000/users` (localhost) default to http://, other hosts to https://. May contain {{variables}}",
+          "id": "url",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "URL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Shorthand: `Header:value`, `name==value` (query), `field=value` or `field:=json` (JSON body fields). See below",
+          "id": "items",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ITEM"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request body. `@file` reads a file, `@-` stdin. Valid JSON is sent as application/json",
+          "id": "data",
+          "long": "data",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "d",
+          "takes_value": true,
+          "value_names": [
+            "BODY"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A header, `Name: value`. Repeatable",
+          "id": "headers",
+          "long": "header",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "H",
+          "takes_value": true,
+          "value_names": [
+            "HEADER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A query parameter, `name=value`. Repeatable",
+          "id": "query",
+          "long": "query",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "q",
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Use this method instead (curl's -X)",
+          "id": "request_method",
+          "long": "request",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "X",
+          "takes_value": true,
+          "value_names": [
+            "METHOD"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Give up after this many seconds",
+          "id": "timeout",
+          "long": "timeout",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "m",
+          "takes_value": true,
+          "value_names": [
+            "SECS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Don't follow redirects",
+          "id": "no_follow",
+          "long": "no-follow",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the status line and response headers before the body",
+          "id": "include",
+          "long": "include",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print one JSON object (status, headers, body, timing) instead",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the body exactly as received (no JSON pretty-printing)",
+          "id": "raw",
+          "long": "raw",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Write the body to FILE instead of stdout (curl's -o; `-o json` is --json)",
+          "id": "output",
+          "long": "output",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "o",
+          "takes_value": true,
+          "value_names": [
+            "FILE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "No summary line on stderr",
+          "id": "quiet",
+          "long": "quiet",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "s",
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [
+            "400"
+          ],
+          "env": null,
+          "global": false,
+          "help": "A status at or above this exits 1",
+          "id": "fail_on_status",
+          "long": "fail-on-status",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "STATUS"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Environment for {{variables}} (needs a workspace). Default: the workspace's default environment",
+          "id": "env",
+          "long": "env",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "e",
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A variable for {{name}}. Repeatable",
+          "id": "vars",
+          "long": "var",
+          "long_help": null,
+          "multiple": true,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME=VALUE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace. Default: the one around the current directory, if any; none is needed",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Also save the request in the workspace, as ID (`users/list`; default: from the method and path). Then `dispatch run ID` sends it again",
+          "id": "save",
+          "long": "save",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Send mode: direct (default), impersonated, in-page",
+          "id": "mode",
+          "long": "mode",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "A plain HTTP client request",
+              "name": "direct"
+            },
+            {
+              "help": "With a browser's TLS and HTTP/2 fingerprint (--profile picks it)",
+              "name": "impersonated"
+            },
+            {
+              "help": "From inside an open tab of the site, through the browser extension",
+              "name": "in-page"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODE"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The browser to impersonate (chrome, firefox, safari, ...). Implies --mode impersonated",
+          "id": "profile",
+          "long": "profile",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "NAME"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Add the cookies synced from your browser for the URL's domain",
+          "id": "browser_cookies",
+          "long": "browser-cookies",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "send",
+      "path": "dispatch send",
+      "subcommands": []
+    },
+    {
+      "about": "Send saved requests: by id, file or folder",
+      "after_help": "Examples:\n  dispatch run users/list                  # one request by id (`dispatch ls` lists them)\n  dispatch run users --env prod            # every request in a folder\n  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report\n\nSecrets:\n  Values for an environment's [secrets] come from the OS keychain\n  (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from\n  DISPATCHER_SECRET_<NAME> environment variables (name uppercased, other\n  characters as _), which is how CI provides them. Set DISPATCHER_SECRETS=env\n  to skip the keychain entirely (embedded mode only).\n\nExit codes:\n  0  every response had a status below --fail-on-status\n  1  a response had status >= --fail-on-status, or a transport error\n  2  usage or workspace error: unknown target, missing variable, bad file",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Request ids, request files or folders (`.`: every request)",
+          "id": "targets",
+          "long": null,
+          "long_help": "Request ids, request files or folders (`.`: every request).\n\nRequest ids (`users/create-user`), request files (`requests/users/create-user.toml`) or folders (`users`, `requests/users`; every request inside, recursively, in path order). Paths are resolved against the current directory, then the workspace.",
           "multiple": true,
           "positional": true,
           "possible_values": [],
@@ -306,8 +3077,70 @@
       "subcommands": []
     },
     {
-      "about": "Create a workspace",
-      "after_help": null,
+      "about": "List the saved requests in the workspace",
+      "after_help": "Examples:\n  dispatch ls\n  dispatch ls users\n  dispatch ls --json",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Only requests under this folder (`users`, `requests/users`)",
+          "id": "folder",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "FOLDER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print `{ workspace, requests: [{ id, method, name }] }`",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "ls",
+      "path": "dispatch ls",
+      "subcommands": []
+    },
+    {
+      "about": "Create a workspace (a folder of TOML request files)",
+      "after_help": "Examples:\n  dispatch init\n  dispatch init my-api --name \"My API\"",
       "args": [
         {
           "defaults": [],
@@ -352,124 +3185,8 @@
       "subcommands": []
     },
     {
-      "about": "List the actions the registry offers",
-      "after_help": null,
-      "args": [],
-      "long_about": null,
-      "name": "actions",
-      "path": "dispatch actions",
-      "subcommands": [
-        {
-          "about": "List every action: id, side effect and title",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Print the full specs (descriptions, input and output schemas) as JSON",
-              "id": "json",
-              "long": "json",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "list",
-          "path": "dispatch actions list",
-          "subcommands": []
-        }
-      ]
-    },
-    {
-      "about": "Invoke any action with JSON input",
-      "after_help": "If the action takes a `workspace` and the input has none, the workspace\ncontaining the current directory (or --workspace) is opened and used.\n\nOn error, the ActionError { code, message, details } is printed as JSON on\nstderr. Exit codes: 0 ok; 2 invalid_input or not_found; 1 anything else.",
-      "args": [
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "The action id, e.g. `request.send` (see `dispatch actions list`)",
-          "id": "action",
-          "long": null,
-          "long_help": null,
-          "multiple": false,
-          "positional": true,
-          "possible_values": [],
-          "required": true,
-          "short": null,
-          "takes_value": true,
-          "value_names": [
-            "ACTION_ID"
-          ]
-        },
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "The input as JSON, or `-` to read it from stdin. Default: `{}`",
-          "id": "input",
-          "long": "input",
-          "long_help": null,
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": "i",
-          "takes_value": true,
-          "value_names": [
-            "JSON|-"
-          ]
-        },
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "Start the action as a background job in the daemon and print its id (see `dispatch jobs`). Needs the daemon",
-          "id": "detach",
-          "long": "detach",
-          "long_help": null,
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": null,
-          "takes_value": false,
-          "value_names": []
-        },
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "The workspace used to fill in a missing `workspace` input. Default: found by walking up from the current directory",
-          "id": "workspace",
-          "long": "workspace",
-          "long_help": null,
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": "w",
-          "takes_value": true,
-          "value_names": [
-            "DIR"
-          ]
-        }
-      ],
-      "long_about": null,
-      "name": "call",
-      "path": "dispatch call",
-      "subcommands": []
-    },
-    {
       "about": "Import requests from a cURL command or a HAR file",
-      "after_help": null,
+      "after_help": "Examples:\n  dispatch import curl 'curl https://api.example.com/users -H \"Accept: application/json\"'\n  pbpaste | dispatch import curl --folder users\n  dispatch import har session.har --host api.example.com --dry-run",
       "args": [],
       "long_about": null,
       "name": "import",
@@ -896,8 +3613,8 @@
       ]
     },
     {
-      "about": "Export a request (as a cURL command)",
-      "after_help": null,
+      "about": "Export a saved request as a cURL command",
+      "after_help": "Examples:\n  dispatch export curl users/create-user\n  dispatch export curl users/create-user --resolve --env dev",
       "args": [],
       "long_about": null,
       "name": "export",
@@ -1036,1024 +3753,8 @@
       ]
     },
     {
-      "about": "List, inspect or cancel background jobs (useful with the daemon)",
-      "after_help": null,
-      "args": [],
-      "long_about": null,
-      "name": "jobs",
-      "path": "dispatch jobs",
-      "subcommands": [
-        {
-          "about": "List every known job, oldest first",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Print the jobs as JSON",
-              "id": "json",
-              "long": "json",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "list",
-          "path": "dispatch jobs list",
-          "subcommands": []
-        },
-        {
-          "about": "Print one job (state and result) as JSON",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "The job id",
-              "id": "id",
-              "long": null,
-              "long_help": null,
-              "multiple": false,
-              "positional": true,
-              "possible_values": [],
-              "required": true,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "ID"
-              ]
-            }
-          ],
-          "long_about": null,
-          "name": "get",
-          "path": "dispatch jobs get",
-          "subcommands": []
-        },
-        {
-          "about": "Ask a job to stop",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "The job id",
-              "id": "id",
-              "long": null,
-              "long_help": null,
-              "multiple": false,
-              "positional": true,
-              "possible_values": [],
-              "required": true,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "ID"
-              ]
-            }
-          ],
-          "long_about": null,
-          "name": "cancel",
-          "path": "dispatch jobs cancel",
-          "subcommands": []
-        }
-      ]
-    },
-    {
-      "about": "Manage the background daemon",
-      "after_help": null,
-      "args": [],
-      "long_about": null,
-      "name": "daemon",
-      "path": "dispatch daemon",
-      "subcommands": [
-        {
-          "about": "Run the daemon in the foreground",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Exit after this many seconds without clients or running jobs, or `never`. Default: 1800",
-              "id": "idle_timeout",
-              "long": "idle-timeout",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "SECS|never"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Also serve MCP over streamable HTTP on this loopback address (default 127.0.0.1:7377; port 0 picks one, logged as `mcp http listening`). Clients need the bearer token in `mcp-token` next to the socket; `dispatch mcp config --http` prints it. Implies `--idle-timeout never` unless given",
-              "id": "mcp_http",
-              "long": "mcp-http",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "ADDR"
-              ]
-            }
-          ],
-          "long_about": null,
-          "name": "run",
-          "path": "dispatch daemon run",
-          "subcommands": []
-        },
-        {
-          "about": "Start the daemon in the background (does nothing if it is running)",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Exit after this many seconds without clients or running jobs, or `never`. Default: 1800",
-              "id": "idle_timeout",
-              "long": "idle-timeout",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "SECS|never"
-              ]
-            }
-          ],
-          "long_about": null,
-          "name": "start",
-          "path": "dispatch daemon start",
-          "subcommands": []
-        },
-        {
-          "about": "Ask the daemon to exit and wait until it has",
-          "after_help": null,
-          "args": [],
-          "long_about": null,
-          "name": "stop",
-          "path": "dispatch daemon stop",
-          "subcommands": []
-        },
-        {
-          "about": "Show whether the daemon runs, and what it is doing. Exits 3 if it isn't running",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Print the raw `daemon.status` result as JSON",
-              "id": "json",
-              "long": "json",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "status",
-          "path": "dispatch daemon status",
-          "subcommands": []
-        }
-      ]
-    },
-    {
-      "about": "Serve Dispatcher's actions to MCP clients over stdio, or print client config (`mcp config`)",
-      "after_help": null,
-      "args": [],
-      "long_about": null,
-      "name": "mcp",
-      "path": "dispatch mcp",
-      "subcommands": [
-        {
-          "about": "Print a config snippet for an MCP client",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [
-                "generic"
-              ],
-              "env": null,
-              "global": false,
-              "help": "The MCP client to configure",
-              "id": "client",
-              "long": "client",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [
-                {
-                  "help": null,
-                  "name": "claude-code"
-                },
-                {
-                  "help": null,
-                  "name": "claude-desktop"
-                },
-                {
-                  "help": null,
-                  "name": "cursor"
-                },
-                {
-                  "help": null,
-                  "name": "generic"
-                }
-              ],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "CLIENT"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Use the daemon's streamable HTTP endpoint (start it with `dispatch daemon run --mcp-http`) instead of stdio",
-              "id": "http",
-              "long": "http",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            },
-            {
-              "defaults": [
-                "127.0.0.1:7377"
-              ],
-              "env": null,
-              "global": false,
-              "help": "The daemon's MCP HTTP address, with --http",
-              "id": "addr",
-              "long": "addr",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "ADDR"
-              ]
-            }
-          ],
-          "long_about": null,
-          "name": "config",
-          "path": "dispatch mcp config",
-          "subcommands": []
-        },
-        {
-          "about": "List the external MCP servers Dispatcher imports tools from",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Print JSON instead of a table",
-              "id": "json",
-              "long": "json",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "servers",
-          "path": "dispatch mcp servers",
-          "subcommands": []
-        },
-        {
-          "about": "Re-read mcp.toml and reconnect the external MCP servers (daemon)",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [
-                "10000"
-              ],
-              "env": null,
-              "global": false,
-              "help": "How long to wait for the servers to connect, in milliseconds",
-              "id": "wait_ms",
-              "long": "wait-ms",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "MS"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Print JSON instead of a table",
-              "id": "json",
-              "long": "json",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "reload",
-          "path": "dispatch mcp reload",
-          "subcommands": []
-        },
-        {
-          "about": "Add an external MCP server to mcp.toml: `add NAME -- CMD [ARGS...]` or `add NAME --url URL`",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "The server's name, used in action ids (`mcp.<name>.<tool>`)",
-              "id": "name",
-              "long": null,
-              "long_help": null,
-              "multiple": false,
-              "positional": true,
-              "possible_values": [],
-              "required": true,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "NAME"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "A streamable HTTP server's URL",
-              "id": "url",
-              "long": "url",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "URL"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "An HTTP header, `NAME=VALUE` (repeatable). Use `{{secret:NAME}}` for keys, e.g. `Authorization=Bearer {{secret:docs}}`",
-              "id": "headers",
-              "long": "header",
-              "long_help": null,
-              "multiple": true,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "NAME=VALUE"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "An environment variable for a stdio server, `NAME=VALUE` (repeatable); `{{secret:NAME}}` works here too",
-              "id": "env",
-              "long": "env",
-              "long_help": null,
-              "multiple": true,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "NAME=VALUE"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Add it disabled (`enabled = false`)",
-              "id": "disabled",
-              "long": "disabled",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "The config file (default: `$DISPATCHER_MCP_CONFIG`, else `<config dir>/dispatcher/mcp.toml`)",
-              "id": "config",
-              "long": "config",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "PATH"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "A stdio server's command and arguments, after `--`",
-              "id": "command",
-              "long": null,
-              "long_help": null,
-              "multiple": true,
-              "positional": true,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "COMMAND"
-              ]
-            }
-          ],
-          "long_about": null,
-          "name": "add",
-          "path": "dispatch mcp add",
-          "subcommands": []
-        }
-      ]
-    },
-    {
-      "about": "Ask the built-in agent (one prompt, stdin, or a REPL); manage its credentials and sessions",
-      "after_help": "Modes:\n  dispatch agent \"PROMPT\"      one turn, then exit\n  echo PROMPT | dispatch agent  the prompt from stdin (also `dispatch agent -`)\n  dispatch agent               a REPL on a terminal: `\\` at the end of a line\n                               continues it, /new starts a new session, /exit quits\n\nApprovals:\n  Write and network actions the agent calls wait for your approval. On a\n  terminal you are asked inline; otherwise approve in the Dispatcher app or\n  with `dispatch approvals`. The agent uses the daemon (started if needed);\n  with --no-daemon this process answers its own approvals, and without a\n  terminal they are denied.\n\nCredentials (first found wins):\n  1. the keychain: `dispatch agent login`\n  2. ANTHROPIC_API_KEY (OPENAI_API_KEY for --provider openai)\n  3. `ant auth login` (the Anthropic CLI, if `ant` is on PATH)\n  `dispatch agent status` shows which one would be used.\n\nExit codes:\n  0    the turn ended normally (end_turn)\n  1    refusal, max_tokens, max_iterations, or a failed run\n  2    usage error, or no credentials\n  130  cancelled with Ctrl-C",
-      "args": [
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "The prompt. `-` reads it from stdin (so does piping into stdin); omit it on a terminal for a REPL",
-          "id": "prompt",
-          "long": null,
-          "long_help": null,
-          "multiple": false,
-          "positional": true,
-          "possible_values": [],
-          "required": false,
-          "short": null,
-          "takes_value": true,
-          "value_names": [
-            "PROMPT"
-          ]
-        },
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "Continue this session (see `dispatch agent sessions`)",
-          "id": "session",
-          "long": "session",
-          "long_help": null,
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": null,
-          "takes_value": true,
-          "value_names": [
-            "ID"
-          ]
-        },
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "The model. Default: the configured one (agent.toml)",
-          "id": "model",
-          "long": "model",
-          "long_help": null,
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": null,
-          "takes_value": true,
-          "value_names": [
-            "MODEL"
-          ]
-        },
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "low | medium | high | xhigh | max",
-          "id": "effort",
-          "long": "effort",
-          "long_help": null,
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": null,
-          "takes_value": true,
-          "value_names": [
-            "LEVEL"
-          ]
-        },
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "The provider. Default: the session's, else the configured one",
-          "id": "provider",
-          "long": "provider",
-          "long_help": null,
-          "multiple": false,
-          "positional": false,
-          "possible_values": [
-            {
-              "help": "The Anthropic Messages API",
-              "name": "anthropic"
-            },
-            {
-              "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
-              "name": "openai"
-            }
-          ],
-          "required": false,
-          "short": null,
-          "takes_value": true,
-          "value_names": [
-            "PROVIDER"
-          ]
-        },
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "The workspace to focus on (or a directory inside it). Default: the workspace containing the current directory, if any",
-          "id": "workspace",
-          "long": "workspace",
-          "long_help": null,
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": "w",
-          "takes_value": true,
-          "value_names": [
-            "DIR"
-          ]
-        },
-        {
-          "defaults": [],
-          "env": null,
-          "global": false,
-          "help": "Print only the final `agent.run` output, as JSON, on stdout",
-          "id": "json",
-          "long": "json",
-          "long_help": null,
-          "multiple": false,
-          "positional": false,
-          "possible_values": [],
-          "required": false,
-          "short": null,
-          "takes_value": false,
-          "value_names": []
-        }
-      ],
-      "long_about": null,
-      "name": "agent",
-      "path": "dispatch agent",
-      "subcommands": [
-        {
-          "about": "Store a provider API key in the keychain (input hidden)",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [
-                "anthropic"
-              ],
-              "env": null,
-              "global": false,
-              "help": null,
-              "id": "provider",
-              "long": "provider",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [
-                {
-                  "help": "The Anthropic Messages API",
-                  "name": "anthropic"
-                },
-                {
-                  "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
-                  "name": "openai"
-                }
-              ],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "PROVIDER"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Read the key from stdin instead of prompting (automatic when stdin is not a terminal)",
-              "id": "stdin",
-              "long": "stdin",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "login",
-          "path": "dispatch agent login",
-          "subcommands": []
-        },
-        {
-          "about": "Remove a stored provider API key from the keychain",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [
-                "anthropic"
-              ],
-              "env": null,
-              "global": false,
-              "help": null,
-              "id": "provider",
-              "long": "provider",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [
-                {
-                  "help": "The Anthropic Messages API",
-                  "name": "anthropic"
-                },
-                {
-                  "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
-                  "name": "openai"
-                }
-              ],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "PROVIDER"
-              ]
-            }
-          ],
-          "long_about": null,
-          "name": "logout",
-          "path": "dispatch agent logout",
-          "subcommands": []
-        },
-        {
-          "about": "Show which credential the agent would use, without revealing it",
-          "after_help": null,
-          "args": [],
-          "long_about": null,
-          "name": "status",
-          "path": "dispatch agent status",
-          "subcommands": []
-        },
-        {
-          "about": "List agent sessions, most recent first",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Print JSON",
-              "id": "json",
-              "long": "json",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "sessions",
-          "path": "dispatch agent sessions",
-          "subcommands": []
-        },
-        {
-          "about": "Print a session's transcript",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "The session id",
-              "id": "id",
-              "long": null,
-              "long_help": null,
-              "multiple": false,
-              "positional": true,
-              "possible_values": [],
-              "required": true,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "ID"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Print the transcript as JSON (`agent.session` output)",
-              "id": "json",
-              "long": "json",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "show",
-          "path": "dispatch agent show",
-          "subcommands": []
-        }
-      ]
-    },
-    {
-      "about": "Answer approvals agents and MCP clients are waiting for (needs the daemon)",
-      "after_help": null,
-      "args": [],
-      "long_about": null,
-      "name": "approvals",
-      "path": "dispatch approvals",
-      "subcommands": [
-        {
-          "about": "List pending approvals (the default)",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Print JSON",
-              "id": "json",
-              "long": "json",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "list",
-          "path": "dispatch approvals list",
-          "subcommands": []
-        },
-        {
-          "about": "Prompt for each pending and new approval until Ctrl-C",
-          "after_help": null,
-          "args": [],
-          "long_about": null,
-          "name": "watch",
-          "path": "dispatch approvals watch",
-          "subcommands": []
-        },
-        {
-          "about": "Allow a pending approval",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "The approval id (from `list`)",
-              "id": "id",
-              "long": null,
-              "long_help": null,
-              "multiple": false,
-              "positional": true,
-              "possible_values": [],
-              "required": true,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "ID"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Also allow this caller to run this action without asking, until the daemon restarts",
-              "id": "session",
-              "long": "session",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "allow",
-          "path": "dispatch approvals allow",
-          "subcommands": []
-        },
-        {
-          "about": "Deny a pending approval",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "The approval id (from `list`)",
-              "id": "id",
-              "long": null,
-              "long_help": null,
-              "multiple": false,
-              "positional": true,
-              "possible_values": [],
-              "required": true,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "ID"
-              ]
-            },
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Told to the caller (the agent sees it)",
-              "id": "reason",
-              "long": "reason",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "TEXT"
-              ]
-            }
-          ],
-          "long_about": null,
-          "name": "deny",
-          "path": "dispatch approvals deny",
-          "subcommands": []
-        },
-        {
-          "about": "List session grants (from `allow --session`)",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "Print JSON",
-              "id": "json",
-              "long": "json",
-              "long_help": null,
-              "multiple": false,
-              "positional": false,
-              "possible_values": [],
-              "required": false,
-              "short": null,
-              "takes_value": false,
-              "value_names": []
-            }
-          ],
-          "long_about": null,
-          "name": "grants",
-          "path": "dispatch approvals grants",
-          "subcommands": []
-        },
-        {
-          "about": "Remove a session grant, so the caller is asked again",
-          "after_help": null,
-          "args": [
-            {
-              "defaults": [],
-              "env": null,
-              "global": false,
-              "help": "The grant id (from `grants`)",
-              "id": "grant_id",
-              "long": null,
-              "long_help": null,
-              "multiple": false,
-              "positional": true,
-              "possible_values": [],
-              "required": true,
-              "short": null,
-              "takes_value": true,
-              "value_names": [
-                "GRANT_ID"
-              ]
-            }
-          ],
-          "long_about": null,
-          "name": "revoke",
-          "path": "dispatch approvals revoke",
-          "subcommands": []
-        }
-      ]
-    },
-    {
-      "about": "The Chrome extension bridge: status, per-domain consent, capture, and installing the native-messaging host",
-      "after_help": null,
+      "about": "The Chrome extension bridge: cookies, capture, in-page sends",
+      "after_help": "Examples:\n  dispatch browser install\n  dispatch browser status\n  dispatch browser cookies allow app.example.com",
       "args": [],
       "long_about": null,
       "name": "browser",
@@ -3587,6 +5288,1295 @@
           "subcommands": []
         }
       ]
+    },
+    {
+      "about": "Serve Dispatcher's actions to MCP clients, or print client config",
+      "after_help": "Examples:\n  dispatch mcp config --client claude-code\n  claude mcp add dispatcher -- dispatch mcp\n  dispatch mcp add github -- npx -y @modelcontextprotocol/server-github",
+      "args": [],
+      "long_about": null,
+      "name": "mcp",
+      "path": "dispatch mcp",
+      "subcommands": [
+        {
+          "about": "Print a config snippet for an MCP client",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "generic"
+              ],
+              "env": null,
+              "global": false,
+              "help": "The MCP client to configure",
+              "id": "client",
+              "long": "client",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": null,
+                  "name": "claude-code"
+                },
+                {
+                  "help": null,
+                  "name": "claude-desktop"
+                },
+                {
+                  "help": null,
+                  "name": "cursor"
+                },
+                {
+                  "help": null,
+                  "name": "generic"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "CLIENT"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Use the daemon's streamable HTTP endpoint (start it with `dispatch daemon run --mcp-http`) instead of stdio",
+              "id": "http",
+              "long": "http",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [
+                "127.0.0.1:7377"
+              ],
+              "env": null,
+              "global": false,
+              "help": "The daemon's MCP HTTP address, with --http",
+              "id": "addr",
+              "long": "addr",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ADDR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "config",
+          "path": "dispatch mcp config",
+          "subcommands": []
+        },
+        {
+          "about": "List the external MCP servers Dispatcher imports tools from",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON instead of a table",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "servers",
+          "path": "dispatch mcp servers",
+          "subcommands": []
+        },
+        {
+          "about": "Re-read mcp.toml and reconnect the external MCP servers (daemon)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "10000"
+              ],
+              "env": null,
+              "global": false,
+              "help": "How long to wait for the servers to connect, in milliseconds",
+              "id": "wait_ms",
+              "long": "wait-ms",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "MS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON instead of a table",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "reload",
+          "path": "dispatch mcp reload",
+          "subcommands": []
+        },
+        {
+          "about": "Add an external MCP server to mcp.toml: `add NAME -- CMD [ARGS...]` or `add NAME --url URL`",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The server's name, used in action ids (`mcp.<name>.<tool>`)",
+              "id": "name",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A streamable HTTP server's URL",
+              "id": "url",
+              "long": "url",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "URL"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "An HTTP header, `NAME=VALUE` (repeatable). Use `{{secret:NAME}}` for keys, e.g. `Authorization=Bearer {{secret:docs}}`",
+              "id": "headers",
+              "long": "header",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME=VALUE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "An environment variable for a stdio server, `NAME=VALUE` (repeatable); `{{secret:NAME}}` works here too",
+              "id": "env",
+              "long": "env",
+              "long_help": null,
+              "multiple": true,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "NAME=VALUE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Add it disabled (`enabled = false`)",
+              "id": "disabled",
+              "long": "disabled",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The config file (default: `$DISPATCHER_MCP_CONFIG`, else `<config dir>/dispatcher/mcp.toml`)",
+              "id": "config",
+              "long": "config",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "PATH"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "A stdio server's command and arguments, after `--`",
+              "id": "command",
+              "long": null,
+              "long_help": null,
+              "multiple": true,
+              "positional": true,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "COMMAND"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "add",
+          "path": "dispatch mcp add",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Ask the built-in agent; manage its credentials and sessions",
+      "after_help": "Examples:\n  dispatch agent \"create a request that lists users and send it\"\n  dispatch agent login\n  dispatch agent status\n\nModes:\n  dispatch agent \"PROMPT\"      one turn, then exit\n  echo PROMPT | dispatch agent  the prompt from stdin (also `dispatch agent -`)\n  dispatch agent               a REPL on a terminal: `\\` at the end of a line\n                               continues it, /new starts a new session, /exit quits\n\nApprovals:\n  Write and network actions the agent calls wait for your approval. On a\n  terminal you are asked inline; otherwise approve in the Dispatcher app or\n  with `dispatch approvals`. The agent uses the daemon (started if needed);\n  with --no-daemon this process answers its own approvals, and without a\n  terminal they are denied.\n\nCredentials (first found wins):\n  1. the keychain: `dispatch agent login`\n  2. ANTHROPIC_API_KEY (OPENAI_API_KEY for --provider openai)\n  3. `ant auth login` (the Anthropic CLI, if `ant` is on PATH)\n  `dispatch agent status` shows which one would be used.\n\nExit codes:\n  0    the turn ended normally (end_turn)\n  1    refusal, max_tokens, max_iterations, or a failed run\n  2    usage error, or no credentials\n  130  cancelled with Ctrl-C",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The prompt. `-` reads it from stdin (so does piping into stdin); omit it on a terminal for a REPL",
+          "id": "prompt",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "PROMPT"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Continue this session (see `dispatch agent sessions`)",
+          "id": "session",
+          "long": "session",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The model. Default: the configured one (agent.toml)",
+          "id": "model",
+          "long": "model",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "MODEL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "low | medium | high | xhigh | max",
+          "id": "effort",
+          "long": "effort",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "LEVEL"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The provider. Default: the session's, else the configured one",
+          "id": "provider",
+          "long": "provider",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [
+            {
+              "help": "The Anthropic Messages API",
+              "name": "anthropic"
+            },
+            {
+              "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
+              "name": "openai"
+            }
+          ],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "PROVIDER"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace to focus on (or a directory inside it). Default: the workspace containing the current directory, if any",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print only the final `agent.run` output, as JSON, on stdout",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "agent",
+      "path": "dispatch agent",
+      "subcommands": [
+        {
+          "about": "Store a provider API key in the keychain (input hidden)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "anthropic"
+              ],
+              "env": null,
+              "global": false,
+              "help": null,
+              "id": "provider",
+              "long": "provider",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": "The Anthropic Messages API",
+                  "name": "anthropic"
+                },
+                {
+                  "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
+                  "name": "openai"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "PROVIDER"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Read the key from stdin instead of prompting (automatic when stdin is not a terminal)",
+              "id": "stdin",
+              "long": "stdin",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "login",
+          "path": "dispatch agent login",
+          "subcommands": []
+        },
+        {
+          "about": "Remove a stored provider API key from the keychain",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [
+                "anthropic"
+              ],
+              "env": null,
+              "global": false,
+              "help": null,
+              "id": "provider",
+              "long": "provider",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": "The Anthropic Messages API",
+                  "name": "anthropic"
+                },
+                {
+                  "help": "OpenAI-compatible chat completions (OpenAI, Ollama, LM Studio)",
+                  "name": "openai"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "PROVIDER"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "logout",
+          "path": "dispatch agent logout",
+          "subcommands": []
+        },
+        {
+          "about": "Show which credential the agent would use, without revealing it",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "status",
+          "path": "dispatch agent status",
+          "subcommands": []
+        },
+        {
+          "about": "List agent sessions, most recent first",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "sessions",
+          "path": "dispatch agent sessions",
+          "subcommands": []
+        },
+        {
+          "about": "Print a session's transcript",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The session id",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the transcript as JSON (`agent.session` output)",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "show",
+          "path": "dispatch agent show",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Answer approvals agents and MCP clients are waiting for",
+      "after_help": "Examples:\n  dispatch approvals\n  dispatch approvals watch\n  dispatch approvals allow 3f2a --session",
+      "args": [],
+      "long_about": null,
+      "name": "approvals",
+      "path": "dispatch approvals",
+      "subcommands": [
+        {
+          "about": "List pending approvals (the default)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch approvals list",
+          "subcommands": []
+        },
+        {
+          "about": "Prompt for each pending and new approval until Ctrl-C",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "watch",
+          "path": "dispatch approvals watch",
+          "subcommands": []
+        },
+        {
+          "about": "Allow a pending approval",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The approval id (from `list`)",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also allow this caller to run this action without asking, until the daemon restarts",
+              "id": "session",
+              "long": "session",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "allow",
+          "path": "dispatch approvals allow",
+          "subcommands": []
+        },
+        {
+          "about": "Deny a pending approval",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The approval id (from `list`)",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Told to the caller (the agent sees it)",
+              "id": "reason",
+              "long": "reason",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "TEXT"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "deny",
+          "path": "dispatch approvals deny",
+          "subcommands": []
+        },
+        {
+          "about": "List session grants (from `allow --session`)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "grants",
+          "path": "dispatch approvals grants",
+          "subcommands": []
+        },
+        {
+          "about": "Remove a session grant, so the caller is asked again",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The grant id (from `grants`)",
+              "id": "grant_id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "GRANT_ID"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "revoke",
+          "path": "dispatch approvals revoke",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Workspace, daemon, browser and agent status (same as bare `dispatch`)",
+      "after_help": "Examples:\n  dispatch\n  dispatch status --json",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the status as one JSON object",
+          "id": "json",
+          "long": "json",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "status",
+      "path": "dispatch status",
+      "subcommands": []
+    },
+    {
+      "about": "Guided first-run setup: workspace, browser host, MCP, agent login",
+      "after_help": "Examples:\n  dispatch setup\n  dispatch setup --print",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Print the steps instead of asking (the default without a terminal)",
+          "id": "print",
+          "long": "print",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        }
+      ],
+      "long_about": null,
+      "name": "setup",
+      "path": "dispatch setup",
+      "subcommands": []
+    },
+    {
+      "about": "Open the desktop app",
+      "after_help": "Examples:\n  dispatch open\n  dispatch open ~/code/my-api",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace to open (or a directory inside it). Default: the one around the current directory, else the app's last one",
+          "id": "workspace",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "WORKSPACE"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "open",
+      "path": "dispatch open",
+      "subcommands": []
+    },
+    {
+      "about": "Help for a command, or a topic: `dispatch help agents`",
+      "after_help": "Topics:\n  agents   compact usage guide for coding agents (paste it into CLAUDE.md or AGENTS.md)\n\nExamples:\n  dispatch help agents\n  dispatch help get\n  dispatch help browser cookies",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "A command (`get`, `browser cookies`) or a topic (`agents`)",
+          "id": "topic",
+          "long": null,
+          "long_help": null,
+          "multiple": true,
+          "positional": true,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "COMMAND|TOPIC"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "help",
+      "path": "dispatch help",
+      "subcommands": []
+    },
+    {
+      "about": "Invoke any action with JSON input",
+      "after_help": "Examples:\n  dispatch call workspace.open --input '{\"path\": \".\"}'\n  dispatch call request.get --input '{\"id\": \"users/list\"}'\n  echo '{\"request\": {\"url\": \"http://localhost:3000/health\"}}' | dispatch call request.send --input -\n\nIf the action takes a `workspace` and the input has none, the workspace\ncontaining the current directory (or --workspace) is opened and used.\n\nOn error, the ActionError { code, message, details } is printed as JSON on\nstderr. Exit codes: 0 ok; 2 invalid_input or not_found; 1 anything else.",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The action id, e.g. `request.send` (see `dispatch actions list`)",
+          "id": "action",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "ACTION_ID"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The input as JSON, or `-` to read it from stdin. Default: `{}`",
+          "id": "input",
+          "long": "input",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "i",
+          "takes_value": true,
+          "value_names": [
+            "JSON|-"
+          ]
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "Start the action as a background job in the daemon and print its id (see `dispatch jobs`). Needs the daemon",
+          "id": "detach",
+          "long": "detach",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": null,
+          "takes_value": false,
+          "value_names": []
+        },
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "The workspace used to fill in a missing `workspace` input. Default: found by walking up from the current directory",
+          "id": "workspace",
+          "long": "workspace",
+          "long_help": null,
+          "multiple": false,
+          "positional": false,
+          "possible_values": [],
+          "required": false,
+          "short": "w",
+          "takes_value": true,
+          "value_names": [
+            "DIR"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "call",
+      "path": "dispatch call",
+      "subcommands": []
+    },
+    {
+      "about": "List the actions the registry offers",
+      "after_help": "Examples:\n  dispatch actions list\n  dispatch actions list --json",
+      "args": [],
+      "long_about": null,
+      "name": "actions",
+      "path": "dispatch actions",
+      "subcommands": [
+        {
+          "about": "List every action: id, side effect and title",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the full specs (descriptions, input and output schemas) as JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch actions list",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "List, inspect or cancel background jobs (daemon)",
+      "after_help": "Examples:\n  dispatch jobs list\n  dispatch jobs cancel <ID>",
+      "args": [],
+      "long_about": null,
+      "name": "jobs",
+      "path": "dispatch jobs",
+      "subcommands": [
+        {
+          "about": "List every known job, oldest first",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the jobs as JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "list",
+          "path": "dispatch jobs list",
+          "subcommands": []
+        },
+        {
+          "about": "Print one job (state and result) as JSON",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The job id",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "get",
+          "path": "dispatch jobs get",
+          "subcommands": []
+        },
+        {
+          "about": "Ask a job to stop",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The job id",
+              "id": "id",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "cancel",
+          "path": "dispatch jobs cancel",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Manage the background daemon",
+      "after_help": "Examples:\n  dispatch daemon start\n  dispatch daemon status\n  dispatch daemon run -v",
+      "args": [],
+      "long_about": "Manage the background daemon.\n\nThe daemon keeps workspaces, responses and jobs in one place, so the\ndesktop app sees CLI and agent sends live, approvals have someone to ask,\nand the browser extension has something to talk to. Nothing else needs it:\n\n  (default)    a running daemon is used if one answers on the socket;\n               otherwise actions run in this process. With $CI set they\n               always run in this process. Never starts one.\n  --daemon     use the daemon, starting it if needed.\n  --no-daemon  always run in this process.\n  --socket P   the socket (default: per user; env DISPATCHER_SOCKET).\n\n`dispatch agent` and `dispatch approvals` are the exceptions: the agent\nstarts the daemon (approvals need a responder) and approvals only\nconnect.",
+      "name": "daemon",
+      "path": "dispatch daemon",
+      "subcommands": [
+        {
+          "about": "Run the daemon in the foreground",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Exit after this many seconds without clients or running jobs, or `never`. Default: 1800",
+              "id": "idle_timeout",
+              "long": "idle-timeout",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "SECS|never"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Also serve MCP over streamable HTTP on this loopback address (default 127.0.0.1:7377; port 0 picks one, logged as `mcp http listening`). Clients need the bearer token in `mcp-token` next to the socket; `dispatch mcp config --http` prints it. Implies `--idle-timeout never` unless given",
+              "id": "mcp_http",
+              "long": "mcp-http",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ADDR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "run",
+          "path": "dispatch daemon run",
+          "subcommands": []
+        },
+        {
+          "about": "Start the daemon in the background (does nothing if it is running)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Exit after this many seconds without clients or running jobs, or `never`. Default: 1800",
+              "id": "idle_timeout",
+              "long": "idle-timeout",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "SECS|never"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "start",
+          "path": "dispatch daemon start",
+          "subcommands": []
+        },
+        {
+          "about": "Ask the daemon to exit and wait until it has",
+          "after_help": null,
+          "args": [],
+          "long_about": null,
+          "name": "stop",
+          "path": "dispatch daemon stop",
+          "subcommands": []
+        },
+        {
+          "about": "Show whether the daemon runs, and what it is doing. Exits 3 if it isn't running",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the raw `daemon.status` result as JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "status",
+          "path": "dispatch daemon status",
+          "subcommands": []
+        }
+      ]
+    },
+    {
+      "about": "Print shell completions: `completions zsh > ~/.zfunc/_dispatch`",
+      "after_help": "Examples:\n  dispatch completions zsh > \"${fpath[1]}/_dispatch\"\n  dispatch completions bash > ~/.local/share/bash-completion/completions/dispatch\n  dispatch completions fish > ~/.config/fish/completions/dispatch.fish",
+      "args": [
+        {
+          "defaults": [],
+          "env": null,
+          "global": false,
+          "help": "bash, zsh, fish, elvish or powershell",
+          "id": "shell",
+          "long": null,
+          "long_help": null,
+          "multiple": false,
+          "positional": true,
+          "possible_values": [
+            {
+              "help": null,
+              "name": "bash"
+            },
+            {
+              "help": null,
+              "name": "elvish"
+            },
+            {
+              "help": null,
+              "name": "fish"
+            },
+            {
+              "help": null,
+              "name": "powershell"
+            },
+            {
+              "help": null,
+              "name": "zsh"
+            }
+          ],
+          "required": true,
+          "short": null,
+          "takes_value": true,
+          "value_names": [
+            "SHELL"
+          ]
+        }
+      ],
+      "long_about": null,
+      "name": "completions",
+      "path": "dispatch completions",
+      "subcommands": []
     }
   ],
   "version": "0.1.0"

@@ -10,16 +10,23 @@ pub mod browser_host;
 pub mod browser_page;
 pub mod browser_session;
 pub mod call;
+pub mod completions;
 pub mod console;
 pub mod daemon;
 pub mod docs;
 pub mod export;
+pub mod help;
 pub mod import;
 pub mod init;
 pub mod jobs;
+pub mod ls;
 pub mod mcp;
 pub mod mcp_servers;
+pub mod oneoff;
+pub mod open;
 pub mod run;
+pub mod setup;
+pub mod status;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -97,7 +104,8 @@ pub fn workspace_root(explicit: Option<&Path>, cwd: &Path) -> anyhow::Result<Pat
         return find_root(cwd).ok_or_else(|| {
             Exit::usage(format!(
                 "no Dispatcher workspace here: no dispatcher.toml in {} or any parent. \
-                 Pass --workspace DIR, or create one with `dispatch init`",
+                 Pass --workspace DIR, or create one with `dispatch init` \
+                 (one-off requests need none: `dispatch get localhost:3000/health`)",
                 cwd.display()
             ))
             .into()

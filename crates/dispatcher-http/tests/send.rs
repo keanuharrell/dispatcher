@@ -474,6 +474,123 @@ async fn error_status_is_a_successful_send() {
 }
 
 #[tokio::test]
+async fn sends_inline_requests_with_and_without_a_workspace() {
+    let server = MockServer::start().await;
+    mock(
+        &server,
+        "POST",
+        "/users",
+        ResponseTemplate::new(201).set_body_json(json!({ "id": 7 })),
+    )
+    .await;
+    mock(&server, "GET", "/health", ResponseTemplate::new(204)).await;
+    let mut h = Harness::new(true).await;
+    // Drain the workspace.open events.
+    while h.events.try_recv().is_ok() {}
+
+    // Outside any workspace: only `vars` interpolate, nothing is saved.
+    let out = h
+        .send_ok(json!({
+            "request": {
+                "method": "POST",
+                "url": format!("{}/users", server.uri()),
+                "headers": [{ "name": "X-Who", "value": "{{who}}" }],
+                "body": { "type": "json", "content": "{\"name\":\"ada\"}" }
+            },
+            "vars": { "who": "cli" }
+        }))
+        .await;
+    assert_eq!(out["status"], 201);
+    let stored = h
+        .ok("response.get", json!({ "response_id": out["response_id"] }))
+        .await;
+    assert_eq!(stored["workspace_id"], "");
+    assert!(stored.get("request_id").is_none(), "{stored}");
+    assert_eq!(stored["body"], r#"{"id":7}"#);
+
+    // In the workspace: its environment and secrets apply; method defaults
+    // to GET.
+    let root = h.root.display().to_string();
+    let out = h
+        .send_ok(json!({
+            "workspace": root,
+            "env": "dev",
+            "request": {
+                "url": "{{base_url}}/health",
+                "headers": [{ "name": "Authorization", "value": "Bearer {{token}}" }]
+            },
+            "vars": vars(&server)
+        }))
+        .await;
+    assert_eq!(out["status"], 204);
+    let stored = h
+        .ok("response.get", json!({ "response_id": out["response_id"] }))
+        .await;
+    assert_eq!(stored["workspace_id"], FIXTURE_ID);
+
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0].headers.get("x-who").unwrap(), "cli");
+    assert_eq!(
+        received[0].headers.get("content-type").unwrap(),
+        "application/json"
+    );
+    assert_eq!(
+        received[0].body_json::<Value>().unwrap(),
+        json!({ "name": "ada" })
+    );
+    assert_eq!(received[1].method.as_str(), "GET");
+    assert_eq!(
+        received[1].headers.get("authorization").unwrap(),
+        &format!("Bearer {TOKEN}")
+    );
+
+    // Inline sends announce no ResponseReceived (there is no request id)
+    // and save no file.
+    while let Ok(event) = h.events.try_recv() {
+        assert!(
+            !matches!(event, Event::ResponseReceived { .. }),
+            "unexpected {event:?}"
+        );
+    }
+    assert!(!h.root.join("requests/health-2.toml").exists());
+    h.assert_no_leak();
+}
+
+#[tokio::test]
+async fn inline_request_input_errors() {
+    let mut h = Harness::new(true).await;
+    let err = h.send_err(json!({})).await;
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    assert!(err.message.contains("`id`"), "{err:?}");
+
+    let err = h
+        .send_err(json!({ "id": "health", "request": { "url": "http://x" } }))
+        .await;
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    assert!(err.message.contains("not both"), "{err:?}");
+
+    let err = h
+        .send_err(json!({ "request": { "url": "http://x" }, "env": "dev" }))
+        .await;
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    assert!(err.message.contains("needs a workspace"), "{err:?}");
+
+    // Outside a workspace, workspace variables are not in scope.
+    let err = h
+        .send_err(json!({ "request": { "url": "{{base_url}}/health" } }))
+        .await;
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    assert_eq!(err.details, Some(json!({ "missing": ["base_url"] })));
+
+    // The schema rejects fields a request doesn't have.
+    let err = h
+        .send_err(json!({ "request": { "url": "http://x", "verb": "GET" } }))
+        .await;
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+}
+
+#[tokio::test]
 async fn unsupported_mode_and_transport_errors() {
     let mut h = Harness::new(true).await;
     let err = h
