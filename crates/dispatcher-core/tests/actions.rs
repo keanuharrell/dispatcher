@@ -138,6 +138,8 @@ fn register_installs_services_and_actions() {
             "approval.list",
             "approval.respond",
             "approval.revoke",
+            "capture.clear",
+            "capture.list",
             "environment.get",
             "environment.update",
             "export.http",

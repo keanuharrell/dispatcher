@@ -53,8 +53,34 @@ pub fn render_with<T: Serialize + ?Sized>(
     value: &T,
     known: &KnownKeys,
 ) -> Result<String, RenderError> {
+    render_styled(existing, value, known, &[])
+}
+
+/// A table whose entries are written inline, in a given order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InlineEntries<'a> {
+    /// Dotted path of the table, such as `expect.json`.
+    pub path: &'a str,
+    /// Its keys in the order to write them (the serializer puts plain
+    /// values before tables); keys not listed keep their place at the end.
+    pub order: Vec<&'a str>,
+}
+
+/// [`render_with`], writing the entries of each table in `inline` as inline
+/// tables (`"$.id" = { exists = true }` under `[expect.json]` rather than a
+/// `[expect.json."$.id"]` header), in the given order. Only new entries are
+/// affected: the merge keeps whatever style and order the file already has.
+pub fn render_styled<T: Serialize + ?Sized>(
+    existing: Option<&str>,
+    value: &T,
+    known: &KnownKeys,
+    inline: &[InlineEntries<'_>],
+) -> Result<String, RenderError> {
     let serialized = toml::to_string_pretty(value)?;
     let mut new_doc: DocumentMut = serialized.parse()?;
+    for table in inline {
+        inline_children(&mut new_doc, table);
+    }
     MultilineLiterals.visit_document_mut(&mut new_doc);
 
     match existing.and_then(|s| s.parse::<DocumentMut>().ok()) {
@@ -64,6 +90,45 @@ pub fn render_with<T: Serialize + ?Sized>(
         }
         None => Ok(new_doc.to_string()),
     }
+}
+
+/// Turns the child tables of the table at `inline.path` into inline tables
+/// and orders its entries.
+fn inline_children(doc: &mut DocumentMut, inline: &InlineEntries<'_>) {
+    // `Table::get_mut`, not `Item::get_mut`: the latter inserts missing keys.
+    let mut table = doc.as_table_mut();
+    for segment in inline.path.split('.') {
+        match table.get_mut(segment).and_then(Item::as_table_mut) {
+            Some(child) => table = child,
+            None => return,
+        }
+    }
+    let keys: Vec<String> = table
+        .iter()
+        .filter(|(_, child)| child.is_table())
+        .map(|(key, _)| key.to_owned())
+        .collect();
+    let rank = |key: &str| {
+        inline
+            .order
+            .iter()
+            .position(|k| *k == key)
+            .unwrap_or(usize::MAX)
+    };
+    table.set_implicit(false);
+    for key in keys {
+        if let Some(slot) = table.get_mut(&key)
+            && let Item::Table(child) = std::mem::take(slot)
+        {
+            let mut inline = child.into_inline_table();
+            inline.fmt();
+            *slot = Item::Value(Value::InlineTable(inline));
+            if let Some(mut k) = table.key_mut(&key) {
+                k.fmt();
+            }
+        }
+    }
+    table.sort_values_by(|a, _, b, _| rank(a.get()).cmp(&rank(b.get())));
 }
 
 /// Merges `new` into `old` (see the module docs for the rules). Keys of `old`

@@ -33,6 +33,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use crate::model::{Body, KeyValue, NetworkSettings, Request};
 use crate::network::{ClientIdentity, NetworkConfig, ProxyConfig};
 use crate::secrets::{Secret, SecretError, SecretKey, SecretStore};
+use crate::state::RunVar;
 use crate::transport::{Header, PreparedBody, PreparedRequest};
 use crate::workspace::Workspace;
 
@@ -173,6 +174,8 @@ fn is_name(s: &str) -> bool {
 pub enum Layer {
     /// Passed to this invocation (`--var`, `request.send` vars, agents).
     Invocation,
+    /// Captured by an earlier request of the same run (`[capture]`).
+    Run,
     /// `.dispatcher/local.toml` `[vars]`.
     Local,
     /// A secret declared by the environment, from the [`SecretStore`].
@@ -242,10 +245,12 @@ struct SecretLayer<'a> {
 /// Resolves variable names through the precedence layers, highest first:
 ///
 /// 1. invocation vars
-/// 2. `.dispatcher/local.toml` `[vars]`
-/// 3. the environment's secrets, from a [`SecretStore`]
-/// 4. the environment's `[vars]`
-/// 5. the manifest's `[vars]`
+/// 2. run vars: values captured by earlier requests of the same run
+///    (secret ones resolve as secrets)
+/// 3. `.dispatcher/local.toml` `[vars]`
+/// 4. the environment's secrets, from a [`SecretStore`]
+/// 5. the environment's `[vars]`
+/// 6. the manifest's `[vars]`
 ///
 /// A declared secret with no stored value doesn't resolve (it is never an
 /// empty string); lookup falls through to the lower layers. Values are not
@@ -256,6 +261,7 @@ struct SecretLayer<'a> {
 #[derive(Debug, Default)]
 pub struct Scope<'a> {
     invocation: IndexMap<String, String>,
+    run: IndexMap<String, RunVar>,
     local: IndexMap<String, String>,
     secrets: Option<SecretLayer<'a>>,
     environment_vars: IndexMap<String, String>,
@@ -324,6 +330,13 @@ impl<'a> Scope<'a> {
         }
     }
 
+    /// Adds values captured earlier in the run, below invocation vars and
+    /// above everything else.
+    pub fn with_run_vars(mut self, run: IndexMap<String, RunVar>) -> Self {
+        self.run = run;
+        self
+    }
+
     /// The workspace root: relative paths in the environment's `[network]`
     /// table (`ca_file`, client certificates) are resolved against it.
     pub fn with_root(mut self, root: impl Into<PathBuf>) -> Self {
@@ -358,6 +371,16 @@ impl<'a> Scope<'a> {
         };
         if let Some(v) = self.invocation.get(name) {
             return plain(v, Layer::Invocation);
+        }
+        if let Some(var) = self.run.get(name) {
+            return Ok(Some(if var.secret {
+                Resolved::Secret(var.value.clone())
+            } else {
+                Resolved::Plain {
+                    value: var.value.expose().to_owned(),
+                    layer: Layer::Run,
+                }
+            }));
         }
         if let Some(v) = self.local.get(name) {
             return plain(v, Layer::Local);

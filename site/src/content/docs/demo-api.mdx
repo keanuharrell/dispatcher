@@ -39,8 +39,11 @@ dispatch run .
 
 It has two environments: `demo` (the default) points at `https://dispatche.rs/demo/api`, and
 `local` at `http://localhost:8787/demo/api`, for a Worker running under `wrangler dev`. The
-demo credentials, bearer token, session cookie and a few ids are variables in
-`dispatcher.toml`. Override any of them for one run:
+demo credentials and a few ids are variables in `dispatcher.toml`. The bearer token and the
+session cookie are not: `auth/log-in` and `session/session-log-in` capture them from their
+responses (`[capture]`), and later requests of the same run use them as `{{token}}` and
+`{{session}}`. Most requests also check their response (`[expect]`), so `dispatch run .`
+fails when the API answers something else. Override any variable for one run:
 
 ```sh
 dispatch run playground/status --var status_code=418
@@ -59,9 +62,16 @@ dispatch post dispatche.rs/demo/api/auth/login email=demo@dispatche.rs password=
 ```
 
 The response has a `token`. Routes marked **bearer** below need it in an
-`Authorization: Bearer <token>` header. The token is the same for everyone and never expires,
-which is why the sample workspace can keep it in its `token` variable; `auth/log-in` shows
-where it comes from.
+`Authorization: Bearer <token>` header. In the sample workspace, `auth/log-in` captures it:
+
+```toml
+[capture]
+token = "$.token"
+```
+
+so `dispatch run auth users` logs in first and the `users/` requests send `Bearer {{token}}`.
+The captured token is treated as a secret: masked in every output and never written to a
+file.
 
 ```sh
 dispatch get dispatche.rs/demo/api/me -H "Authorization: Bearer $TOKEN"

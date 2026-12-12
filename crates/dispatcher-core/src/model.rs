@@ -12,6 +12,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::MethodError;
+use crate::expect::{Capture, Expect};
 
 /// The workspace file-format version this build reads and writes.
 pub const FORMAT_VERSION: u32 = 1;
@@ -52,6 +53,15 @@ pub struct Request {
     /// Per-request transport settings.
     #[serde(default, skip_serializing_if = "RequestSettings::is_default")]
     pub settings: RequestSettings,
+    /// What the response must look like (`[expect]`): status, max_ms,
+    /// body_contains, headers, json. A failed check fails the request in
+    /// `dispatch run`.
+    #[serde(default, skip_serializing_if = "Expect::is_empty")]
+    pub expect: Expect,
+    /// Values to take from the response (`[capture]`), by variable name:
+    /// later requests of the same run use them as `{{name}}`.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub capture: IndexMap<String, Capture>,
 }
 
 impl Request {
@@ -68,6 +78,8 @@ impl Request {
             headers: Vec::new(),
             body: Body::None,
             settings: RequestSettings::default(),
+            expect: Expect::default(),
+            capture: IndexMap::new(),
         }
     }
 }

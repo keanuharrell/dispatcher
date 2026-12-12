@@ -12,6 +12,7 @@
 //! where that is acceptable; see [`crate::state::workspaces`].
 
 mod approval;
+mod capture;
 mod convert;
 mod environment;
 mod network;
@@ -31,6 +32,9 @@ pub use approval::{
     ListApprovals, ListApprovalsInput, ListApprovalsOutput, ListGrants, ListGrantsInput,
     ListGrantsOutput, RespondApproval, RespondApprovalInput, RespondApprovalOutput, RevokeGrant,
     RevokeGrantInput, RevokeGrantOutput,
+};
+pub use capture::{
+    CaptureRunInput, ClearCaptures, ClearCapturesOutput, ListCaptures, ListCapturesOutput,
 };
 pub use convert::{
     ExportHttp, ExportHttpInput, ExportHttpOutput, FromCurl, FromCurlInput, FromCurlOutput,
@@ -61,8 +65,8 @@ pub use secret::{
     ListSecretsOutput, SecretEntry, SetSecret, SetSecretInput, SetSecretOutput,
 };
 pub use send::{
-    InlineRequest, ListTransports, ListTransportsInput, ListTransportsOutput, SendRequest,
-    SendRequestInput, SendRequestOutput, TransportInfo,
+    CaptureOutput, InlineRequest, ListTransports, ListTransportsInput, ListTransportsOutput,
+    SendRequest, SendRequestInput, SendRequestOutput, TransportInfo,
 };
 pub use workspace::{
     CreateWorkspace, CreateWorkspaceInput, EnvironmentSummary, ListWorkspaces, ListWorkspacesInput,
@@ -76,7 +80,9 @@ use crate::events::Event;
 use crate::id::RequestId;
 use crate::policy::{KnownWorkspaces, PolicyService};
 use crate::secrets::{MemorySecretStore, SecretStore};
-use crate::state::{ResponseStore, WorkspaceHandle, WorkspaceRef, Workspaces, WorkspacesError};
+use crate::state::{
+    CaptureStore, ResponseStore, WorkspaceHandle, WorkspaceRef, Workspaces, WorkspacesError,
+};
 use crate::transport::Transports;
 
 /// Installs the [`Workspaces`], [`ResponseStore`], [`Transports`] and secret
@@ -99,6 +105,9 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
     }
     if builder.get_service::<ResponseStore>().is_none() {
         builder.insert_service(ResponseStore::new());
+    }
+    if builder.get_service::<CaptureStore>().is_none() {
+        builder.insert_service(CaptureStore::new());
     }
     if builder.get_service::<Transports>().is_none() {
         builder.insert_service(Transports::new());
@@ -134,6 +143,8 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(DeleteRequest)?
         .register(SendRequest)?
         .register(ListTransports)?
+        .register(ListCaptures)?
+        .register(ClearCaptures)?
         .register(DiagnoseNetwork)?
         .register(GetResponse)?
         .register(ListApprovals)?

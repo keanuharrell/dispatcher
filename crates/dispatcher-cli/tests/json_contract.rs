@@ -224,6 +224,7 @@ fn run_json() {
                 "errors",
                 "duration_ms",
                 "exit_code",
+                "assertions",
                 "fail_on_status",
                 "backend",
                 "env",

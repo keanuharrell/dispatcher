@@ -1,3 +1,10 @@
 name = "Get user"
 method = "GET"
 url = "{{base_url}}/users/{{user_id}}"
+
+[expect]
+status = 200
+
+[expect.json]
+"$.id" = { type = "integer" }
+"$.name" = { type = "string" }

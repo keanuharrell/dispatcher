@@ -6,6 +6,7 @@ pub mod convert;
 pub mod entitlements;
 pub mod error;
 pub mod events;
+pub mod expect;
 pub mod id;
 pub mod interpolate;
 pub mod mask;

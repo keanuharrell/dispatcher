@@ -631,7 +631,9 @@ an empty `MemorySecretStore` is used (headless, tests).
 | `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
 | `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
 | `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
-| `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch, max_body_bytes? }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms, headers?, body?, body_truncated?, secrets_masked }` |
+| `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch, max_body_bytes?, run? }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms, headers?, body?, body_truncated?, secrets_masked, assertions?: { passed, failed, results }, captures?: [{ name, secret?, value? }] }` |
+| `capture.list`    | read     | `{ run }`                                     | `{ captures: [{ name, secret?, value? }] }` (no value for secrets) |
+| `capture.clear`   | read     | `{ run }`                                     | `{ cleared }` (`read`: it only forgets in-memory values, so an agent's `dispatch run` never waits on it) |
 | `transport.list`  | read     | `{}`                                          | `{ transports: [{ mode, default_profile?, profiles?: [{ name, alias_of? }] }] }` (M4) |
 | `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes?, offset?, reveal_secrets? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated`, `secrets_masked` |
 
@@ -999,6 +1001,12 @@ content = '''
 timeout_ms = 30000
 follow_redirects = true
 trace = false                     # time DNS/TCP/TLS on a fresh connection (direct mode, §6)
+
+[expect]                          # checks on the response (see below)
+status = 201
+
+[capture]                         # values for later requests of the same run
+user_id = "$.id"
 ```
 
 **Headers and query params are arrays, not maps.** Order matters, duplicate
@@ -1009,6 +1017,104 @@ formatting and key order, keeps `null` (which TOML can't express) and diffs like
 the JSON people paste.
 
 `form` bodies use `[[body.fields]]` entries with `name`, `value` and `enabled`.
+
+### Assertions and captures (`[expect]`, `[capture]`)
+
+Issue #56. A request file says what its response must look like and what
+to take from it, in two small tables meant to be written by hand or by an
+agent:
+
+```toml
+[expect]
+status = 201                  # or [200, 201], or "2xx" / "20x"
+max_ms = 500                  # wall time of the send
+body_contains = "ok"
+
+[expect.headers]              # by name, case-insensitive
+content-type = "~json"        # exact value, or "~regex" (searched, not anchored)
+
+[expect.json]                 # by JSONPath (RFC 9535)
+"$.id" = { exists = true }
+"$.name" = "ada"              # shorthand for { equals = "ada" }
+"$.items" = { type = "array", length = 3 }
+"$.email" = { matches = "@" }
+
+[capture]
+token = "$.token"             # JSONPath into the JSON body
+location = "header.Location"
+session = "cookie.session"    # from Set-Cookie
+id = { from = "$.id", secret = false }   # say whether it is a secret
+```
+
+- **JSON checks.** A table with any of `exists`, `equals`, `type`
+  (`string`, `number`, `integer`, `boolean`, `array`, `object`, `null`),
+  `matches` or `length` is a table of checks (every key must be one, so a
+  typo is an error, and each key is its own result); any other value is
+  compared with `equals` (to compare an object holding those keys, write
+  `{ equals = { ... } }`). Numbers compare by value (`1` = `1.0`). A
+  singular path (names and indexes only) compares the one value it
+  selects; any other path (wildcards, filters, slices, `..`) compares the
+  array of every node, so `"$.items[*].id" = [1, 2]` works. `null` can't
+  be written in TOML: `type = "null"`. Expected values are literal (no
+  `{{variables}}` yet).
+- **Validation on load.** Bad status patterns, regexes, JSONPaths and
+  capture sources fail the file's parse, so they show as diagnostics with
+  a line and column (and as `invalid_input` from `request.update` or an
+  inline send), never at send time.
+- **Format.** New entries are written as `[expect.headers]` /
+  `[expect.json]` / `[capture]` tables with inline values
+  (`toml_merge::render_styled`, `InlineEntries`); hand-written inline
+  tables (`json = { ... }`) keep their style through saves, like every
+  other key. The `toml` crate has `preserve_order`, so checks run and
+  report in file order. Maps that cross a JSON boundary (protocol,
+  `request.update`) are ordered by key, since `serde_json` doesn't
+  preserve order: that only affects where new entries land in a file.
+- **Evaluation** (`dispatcher_core::expect::evaluate`) runs in
+  `request.send` on the response as received (before masking, so a
+  capture gets the real value), and its results are masked with the send's
+  masker plus every secret capture of the run before they leave the
+  action. `assertions` lists every check in file order (status, max_ms,
+  body_contains, headers, json, then captures) as
+  `{ check, target?, expected, ok, actual? }`; `actual` is only on
+  failures, cut at 120 characters. A capture whose source has no value is a
+  failed `capture` result. HTTP statuses stay successful sends: the action
+  never errors on a failed check; callers decide (`dispatch run` exits 1).
+- **Runs.** `request.send { run }` names a run (any string): the
+  `CaptureStore` service keeps each run's captures in memory (64 runs at
+  most, least recently used dropped; never on disk), and a send with the
+  same `run` resolves them as `{{name}}`, just below invocation vars.
+  `dispatch run` uses a fresh `dispatch-run-<uuid>` per run and calls
+  `capture.clear` at the end; the app keeps one run per window until the
+  environment changes. Without `run`, captures are reported but not kept.
+- **Secrets.** A capture is a secret when `secret = true`, or, without
+  `secret`, when its name or source looks like a credential
+  (`action::is_sensitive_key` plus `session`, `jwt`, `auth` (not
+  `author`), `credential`, `bearer`, `apikey`, `refresh`, ...), and every
+  cookie. A secret capture resolves as `Resolved::Secret` (so it is in
+  `PreparedRequest.secret_values`, redacted in messages), is added to the
+  masker of every later send of the run whether used or not, and is masked
+  in the very response it came from (the login's `"token": "••••"`).
+  Outputs (`captures`, `capture.list`) never carry its value. An agent can
+  therefore log in and use the token without seeing it. Same limits as
+  §5 "Secret masking" (values under 6 characters are masked only in
+  sensitive headers). A run's captures are usable by any caller that
+  knows its name, like keychain secrets are usable by any send the policy
+  allows. The approval policy resolves a send's target without run vars,
+  so a URL whose host comes from a capture is an unresolved host to it
+  (no host rule matches it, not even `*`).
+- **App.** The request editor's Expect tab shows both tables as
+  `check / expected` rows (`status`, `max_ms`, `body_contains`,
+  `header.<Name>`, `$.json.path` with a JSON value or plain text,
+  `capture.<name>` with a source; `expect_rows.rs`), saved through
+  `request.update`'s `expect` and `capture` (rows that don't parse aren't
+  saved, and the tab says why). The response viewer shows the last send's
+  results in its status line and a Checks tab; responses loaded from
+  history have none (results aren't stored with responses).
+- **JSONPath library: `serde_json_path`** (MIT, RFC 9535 compliant,
+  maintained; nom + regex, both small, regex already in the tree). Nothing
+  JSONPath-shaped was in `Cargo.lock`. `jsonpath-rust` pulls pest and
+  predates the RFC's semantics; a hand-written subset would surprise
+  agents writing filters such as `$.items[?@.id == 1]`.
 
 ### Environment file (`environments/dev.toml`)
 
@@ -1084,10 +1190,11 @@ every missing name, never a request sent with `{{token}}` in it.
 
 **Precedence, highest first:**
 1. Invocation vars: CLI `--var k=v`, `request.send.vars`, agent overrides.
-2. `.dispatcher/local.toml` `[vars]`: per-developer, gitignored.
-3. Environment secrets: keychain, or env var `DISPATCHER_SECRET_<NAME>` for CI.
-4. Environment `[vars]`.
-5. Workspace `[vars]`.
+2. Run vars: values `[capture]` took earlier in the same run (`request.send.run`).
+3. `.dispatcher/local.toml` `[vars]`: per-developer, gitignored.
+4. Environment secrets: keychain, or env var `DISPATCHER_SECRET_<NAME>` for CI.
+5. Environment `[vars]`.
+6. Workspace `[vars]`.
 
 The environment is the one passed in, else the manifest's
 `default_environment`, else none; an unknown environment name is an error.
@@ -1921,6 +2028,9 @@ dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--mode direct|impersonated|in-page] [--profile NAME] [--browser-cookies]   # M4: overrides for every target
              [--watch]                       # re-run on workspace changes until Ctrl-C
              [--trace]                       # settings.trace for every target: phase line on stderr
+             [--report junit=PATH]           # JUnit XML: a test case per request, failed checks as failures
+             # [expect] failures fail a request (exit 1; an expected status replaces --fail-on-status);
+             # human output lists each failed check, --output json carries `assertions` and `captures`
 dispatch init [DIR] [--name NAME] [--example]   # workspace.create (or the demo workspace), then next steps
 dispatch actions list [--json]               # id, side effect, title; --json: full specs
 dispatch call <ACTION_ID> [--input JSON|-] [--detach] [--workspace DIR]

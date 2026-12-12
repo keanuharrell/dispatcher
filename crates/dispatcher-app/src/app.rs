@@ -257,6 +257,9 @@ pub struct DispatcherApp {
     env: Entity<SelectState<Vec<SharedString>>>,
     /// Tells the editor which variables the newly picked environment defines.
     _env_changed: Option<Subscription>,
+    /// The `run` of this window's sends: values `[capture]` takes stay
+    /// available to later sends until the environment or workspace changes.
+    run: String,
     sidebar_visible: bool,
     agent_visible: bool,
     /// The session the agent panel shows, remembered with its visibility.
@@ -390,6 +393,7 @@ impl DispatcherApp {
             approvals,
             env,
             _env_changed: None,
+            run: format!("app-{}", uuid::Uuid::new_v4()),
             sidebar_visible: true,
             agent_visible: false,
             agent_session: None,
@@ -713,6 +717,7 @@ impl DispatcherApp {
             // `Confirm` is the select's only event.
             |this, _, SelectEvent::Confirm(_): &SelectEvent<Vec<SharedString>>, _, cx| {
                 this.push_variables(cx);
+                this.clear_captures(cx);
             },
         ));
         self.sidebar.update(cx, |s, cx| {
@@ -724,6 +729,7 @@ impl DispatcherApp {
         self.workspace = Some(summary);
         self.push_variables(cx);
         if !same {
+            self.clear_captures(cx);
             self.request_editor.update(cx, |e, cx| e.clear(window, cx));
             self.response_viewer.update(cx, |v, cx| v.clear(cx));
             let workspace_id = self
@@ -741,6 +747,17 @@ impl DispatcherApp {
             }
         }
         cx.notify();
+    }
+
+    /// Forgets the values this window's sends captured (another environment
+    /// or workspace must not get the previous one's token).
+    fn clear_captures(&self, cx: &mut Context<Self>) {
+        let clear = self.api.invoke("capture.clear", json!({ "run": self.run }));
+        // Errors don't matter: the store also drops old runs by itself.
+        cx.background_spawn(async move {
+            let _ = clear.await;
+        })
+        .detach();
     }
 
     /// Tells the editor which `{{variables}}` the workspace and the selected
@@ -997,7 +1014,12 @@ impl DispatcherApp {
             return;
         };
         // The viewer reads the full response with response.get.
-        let mut input = json!({ "workspace": workspace, "id": id, "max_body_bytes": 0 });
+        let mut input = json!({
+            "workspace": workspace,
+            "id": id,
+            "max_body_bytes": 0,
+            "run": self.run,
+        });
         if let Some(env) = self.selected_env(cx) {
             input["env"] = Value::String(env);
         }
@@ -1014,18 +1036,20 @@ impl DispatcherApp {
         self.request_editor
             .update(cx, |e, cx| e.set_sending(true, cx));
         let task = cx.spawn_in(window, async move |this, cx| {
-            let result: Result<ResponseView, ActionError> = async {
+            let result: Result<(ResponseView, SendRequestOutput), ActionError> = async {
                 let sent: SendRequestOutput = decode(send.await?)?;
-                api.call(
-                    "response.get",
-                    json!({
-                        "response_id": sent.response_id,
-                        "workspace": workspace,
-                        "body": "text",
-                        "max_bytes": MAX_BODY_BYTES,
-                    }),
-                )
-                .await
+                let view = api
+                    .call(
+                        "response.get",
+                        json!({
+                            "response_id": sent.response_id,
+                            "workspace": workspace,
+                            "body": "text",
+                            "max_bytes": MAX_BODY_BYTES,
+                        }),
+                    )
+                    .await?;
+                Ok((view, sent))
             }
             .await;
             this.update_in(cx, |this, window, cx| {
@@ -1033,7 +1057,10 @@ impl DispatcherApp {
                 this.request_editor
                     .update(cx, |e, cx| e.set_sending(false, cx));
                 this.response_viewer.update(cx, |v, cx| match result {
-                    Ok(response) => v.set_response(response, window, cx),
+                    Ok((response, sent)) => {
+                        v.set_response(response, window, cx);
+                        v.set_checks(sent.assertions, cx);
+                    }
                     Err(e) => v.set_error(present::describe_error(&e), cx),
                 });
             })
@@ -1068,7 +1095,9 @@ impl DispatcherApp {
                         if reveal {
                             v.set_revealed_response(response, window, cx);
                         } else {
+                            // A response from history: its checks weren't kept.
                             v.set_response(response, window, cx);
+                            v.set_checks(None, cx);
                         }
                     });
                 })

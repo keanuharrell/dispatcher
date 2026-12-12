@@ -53,6 +53,10 @@ impl Env {
     fn dispatch_in(&self, cwd: &Path, args: &[&str]) -> Command {
         let mut cmd = Command::cargo_bin("dispatch").unwrap();
         cmd.current_dir(cwd);
+        // Run as the user, whatever harness runs the tests.
+        for var in dispatcher_cli::agent_caller::DETECTION_VARS {
+            cmd.env_remove(var);
+        }
         for var in dispatcher_core::network::PROXY_ENV_VARS {
             cmd.env_remove(var);
         }

@@ -25,8 +25,10 @@ Saved requests (a workspace is a folder with dispatcher.toml, TOML files in git)
   dispatch init                                          # create one in the current directory
   dispatch get :3000/users --save users/list             # save a request while sending it
   dispatch ls [FOLDER] [--json]                          # list saved request ids
-  dispatch run users/list [--env dev] [--var k=v]        # send by id, file or folder (`run .` = all)
-{{variables}} come from --var, the environment (--env) and, for secrets, the user's keychain.
+  dispatch run auth users/list [--env dev] [--var k=v]   # ids, files or folders, in order (`.` = all)
+{{variables}} come from --var, earlier [capture]s of the run, the environment (--env) and, for
+secrets, the user's keychain. Request files may also hold [expect] checks (failures exit 1;
+--report junit=r.xml for CI) and [capture] values (token = "$.token", kept secret).
 
 Secrets: never put a real credential in a command, file, --var or your reply, and never ask
 the user to paste one to you. Write {{token}} (inside a workspace) and ask the user to run

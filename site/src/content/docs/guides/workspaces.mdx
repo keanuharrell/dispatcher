@@ -93,16 +93,54 @@ A few choices worth knowing:
 
 All fields: [request file reference](/reference/files/request/).
 
+## Checks and captures
+
+`[expect]` says what the response must look like; `dispatch run` fails the request (exit 1)
+when a check fails, and prints each one: `✗ $.id: expected to exist, got missing`.
+`[capture]` takes values from the response for the requests after it in the same run.
+
+```toml
+[expect]
+status = 201                  # or [200, 201], or "2xx"
+max_ms = 500
+body_contains = "ok"
+
+[expect.headers]
+content-type = "~json"        # exact, or ~regex
+
+[expect.json]
+"$.id" = { exists = true }
+"$.name" = "ada"              # shorthand for { equals = "ada" }
+"$.items" = { type = "array", length = 3 }
+
+[capture]
+token = "$.token"             # JSONPath into the body
+location = "header.Location"
+session = "cookie.session"
+```
+
+JSON checks take `exists`, `equals`, `type`, `matches` (a regex) and `length`. Captured
+values become variables: a later request writes `Bearer {{token}}`. Run the request that
+captures first (`dispatch run auth users`; folders run in `folder.toml` order, then path
+order). A capture whose name or source looks like a credential (token, session, cookie,
+authorization, ...) is a secret: masked in every output and never written to a file. Write
+`id = { from = "$.id", secret = false }` to decide yourself. In the app, captures last until
+you switch environments.
+
+For CI, `dispatch run . --report junit=report.xml` writes a JUnit report, and
+`--output json` lists every check with its result.
+
 ## Variables
 
 Write `{{name}}` anywhere in a URL, query, header or body. Dispatcher resolves it from these
 sources, highest first:
 
 1. `--var name=value` on the command line, or `vars` passed to `request.send`.
-2. `.dispatcher/local.toml`: your own overrides, never committed.
-3. The environment's secrets, from the keychain.
-4. The environment's `[vars]`.
-5. The manifest's `[vars]`.
+2. Values captured earlier in the same run (`[capture]`).
+3. `.dispatcher/local.toml`: your own overrides, never committed.
+4. The environment's secrets, from the keychain.
+5. The environment's `[vars]`.
+6. The manifest's `[vars]`.
 
 If a variable can't be resolved, the send fails and names every missing variable.
 Dispatcher never sends `{{token}}` literally. Write `\{{` for a literal `{{`.
