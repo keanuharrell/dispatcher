@@ -1098,6 +1098,14 @@ id = { from = "$.id", secret = false }   # say whether it is a secret
   sensitive headers). A run's captures are usable by any caller that
   knows its name, like keychain secrets are usable by any send the policy
   allows.
+- **App.** The request editor's Expect tab shows both tables as
+  `check / expected` rows (`status`, `max_ms`, `body_contains`,
+  `header.<Name>`, `$.json.path` with a JSON value or plain text,
+  `capture.<name>` with a source; `expect_rows.rs`), saved through
+  `request.update`'s `expect` and `capture` (rows that don't parse aren't
+  saved, and the tab says why). The response viewer shows the last send's
+  results in its status line and a Checks tab; responses loaded from
+  history have none (results aren't stored with responses).
 - **JSONPath library: `serde_json_path`** (MIT, RFC 9535 compliant,
   maintained; nom + regex, both small, regex already in the tree). Nothing
   JSONPath-shaped was in `Cargo.lock`. `jsonpath-rust` pulls pest and
