@@ -306,6 +306,9 @@ pub trait Transport: Send + Sync + 'static {
 #[derive(Default)]
 pub struct Transports {
     by_mode: RwLock<HashMap<SendMode, Arc<dyn Transport>>>,
+    /// Why a mode has no transport in this build (a cargo feature left out),
+    /// so a send in that mode fails with something actionable.
+    unavailable: RwLock<HashMap<SendMode, String>>,
 }
 
 impl fmt::Debug for Transports {
@@ -331,6 +334,15 @@ impl Transports {
         }
     }
 
+    /// Records why `mode` has no transport in this build (e.g. a cargo
+    /// feature left out); [`get`](Self::get) reports it. An installed
+    /// transport still wins.
+    pub fn set_unavailable(&self, mode: SendMode, reason: impl Into<String>) {
+        if let Ok(mut map) = self.unavailable.write() {
+            map.insert(mode, reason.into());
+        }
+    }
+
     /// The installed transports, in mode order.
     pub fn list(&self) -> Vec<Arc<dyn Transport>> {
         let mut list: Vec<(SendMode, Arc<dyn Transport>)> = self
@@ -348,9 +360,14 @@ impl Transports {
             .ok()
             .and_then(|m| m.get(&mode).cloned())
             .ok_or_else(|| {
+                let reason = self
+                    .unavailable
+                    .read()
+                    .ok()
+                    .and_then(|m| m.get(&mode).cloned());
                 TransportError::new(
                     TransportErrorKind::UnsupportedMode,
-                    format!("no transport installed for mode {mode:?}"),
+                    reason.unwrap_or_else(|| format!("no transport installed for mode {mode:?}")),
                 )
             })
     }
@@ -388,5 +405,19 @@ mod tests {
         let t = Transports::new();
         let err = t.get(SendMode::InPage).err().map(|e| e.kind);
         assert_eq!(err, Some(TransportErrorKind::UnsupportedMode));
+    }
+
+    #[test]
+    fn unavailable_mode_says_why() {
+        let t = Transports::new();
+        t.set_unavailable(SendMode::Impersonated, "built without it");
+        let err = t.get(SendMode::Impersonated).err();
+        assert_eq!(
+            err.map(|e| (e.kind, e.message)),
+            Some((
+                TransportErrorKind::UnsupportedMode,
+                "built without it".into()
+            ))
+        );
     }
 }

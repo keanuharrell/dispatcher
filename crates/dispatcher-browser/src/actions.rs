@@ -539,7 +539,7 @@ pub struct StartCapture;
 impl Action for StartCapture {
     const ID: &'static str = "browser.capture.start";
     const TITLE: &'static str = "Browser: Start Capture";
-    const DESCRIPTION: &'static str = "Record the XHR/fetch requests the browser makes (for the given domains, or every site) so they can be listed with browser.captures and saved as workspace requests with browser.capture.save. Captures come from the Dispatcher extension and from Dispatcher browser sessions (browser.session.start; these also record response bodies). Cookie, Authorization and other credential values are masked as ••••.";
+    const DESCRIPTION: &'static str = "Record the XHR/fetch requests the browser makes (for the given domains, or every site) so they can be listed with browser.captures and saved as workspace requests with browser.capture.save. Captures come from the Dispatcher extension (and from Dispatcher browser sessions, when agent browsing is on). Cookie, Authorization and other credential values are masked as ••••.";
     const SIDE_EFFECT: SideEffect = SideEffect::External;
     type Input = StartCaptureInput;
     type Output = CaptureStateOutput;

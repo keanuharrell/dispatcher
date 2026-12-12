@@ -116,6 +116,8 @@ if ! $skip_build; then
     # The toolchain comes from rust-toolchain.toml; it lists no targets.
     rustup target add "${targets[@]}" >&2
   fi
+  # Default features: no `impersonate` (BoringSSL) in the shipped binaries
+  # (ARCHITECTURE.md §6).
   for target in "${targets[@]}"; do
     log "building $target"
     cargo build --release --locked --target "$target" -p dispatcher-app -p dispatcher-cli

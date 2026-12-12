@@ -754,7 +754,8 @@ fn bare_dispatch_prints_a_status_screen() {
         "{text}"
     );
     assert!(text.contains("dispatch init --example"), "{text}");
-    assert!(text.contains("no credential"), "{text}");
+    // The parked built-in agent isn't mentioned without a credential.
+    assert!(!text.contains("  agent "), "{text}");
     // It never starts a daemon.
     assert!(!env.dir.path().join("unused.sock").exists());
 
@@ -946,10 +947,10 @@ fn setup_without_a_terminal_prints_the_steps() {
         "dispatch init",
         "dispatch browser install",
         "dispatch mcp config",
-        "dispatch agent login",
     ] {
         assert!(text.contains(step), "{step} missing:\n{text}");
     }
+    assert!(!text.contains("dispatch agent"), "{text}");
     // Nothing was done.
     assert!(!env.plain().join("dispatcher.toml").exists());
     let text = stdout(&env.dispatch_in(&env.ws(), &["setup"]).assert().success());

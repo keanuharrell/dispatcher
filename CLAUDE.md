@@ -7,13 +7,14 @@ Dispatcher is an AI-native, local-first developer workbench (HTTP client + brows
 ```sh
 cargo fmt --all                                            # format
 cargo clippy --workspace --all-targets -- -D warnings      # lint (also our "typecheck")
-cargo test --workspace                                     # tests
+cargo test --workspace                                     # tests (default features: no impersonate)
+cargo test -p dispatcher-http -p dispatcher-host -p dispatcher-cli --features dispatcher-cli/impersonate  # the parked impersonate feature (needs cmake; CI job `impersonate`)
 cargo run -p dispatcher-cli --                             # status screen + next steps (binary name: dispatch)
 cargo run -p dispatcher-cli -- get localhost:3000/users     # one-off request (post/put/patch/delete/head; send METHOD URL)
 cargo run -p dispatcher-cli -- post :3000/users name=ada --json  # -d/-H/-q, httpie items, --json, --save ID
 cargo run -p dispatcher-cli -- run <id|file|folder>... --env dev  # saved requests; `ls [FOLDER]` lists ids
 cargo run -p dispatcher-cli -- help agents                  # the guide for coding agents (src/agents-guide.txt = README section)
-cargo run -p dispatcher-cli -- run <id> --profile chrome [--browser-cookies]  # impersonated send (also --mode direct|impersonated|in-page); profiles: `call transport.list`
+cargo run -p dispatcher-cli -- run <id> --mode in-page [--browser-cookies]  # send modes (impersonated: only with --features impersonate)
 cargo run -p dispatcher-cli -- init my-api                 # new workspace
 cargo run -p dispatcher-cli -- actions list                # every action; `call <id> --input JSON` invokes one
 cargo run -p dispatcher-cli -- daemon start|status|stop    # background daemon (--socket PATH for a private one)
@@ -22,16 +23,14 @@ cargo run -p dispatcher-cli -- daemon run --mcp-http       # ... also serving MC
 cargo run -p dispatcher-cli -- mcp                         # MCP server on stdio (proxies to the daemon; --no-daemon embeds; --tools core,extra,browser,mcp-servers|all)
 cargo run -p dispatcher-cli -- mcp config --client claude-code|codex|grok|cursor|vscode [--http] [--apply [--project] [--yes]]  # client config; --apply merges it (diff first)
 cargo run -p dispatcher-cli -- skill install [--harness claude-code|codex|grok] [--project] [--agents-md] [--force]  # dispatch skill / AGENTS.md section (replaces only files it wrote)
-cargo run -p dispatcher-cli -- setup [--yes|--print]           # detects harnesses, offers MCP config + skill (built-in agent last)
+cargo run -p dispatcher-cli -- setup [--yes|--print]           # detects harnesses, offers MCP config + skill
 cargo run -p dispatcher-cli -- mcp add github -- npx -y @modelcontextprotocol/server-github  # external MCP server (mcp.toml)
 cargo run -p dispatcher-cli -- mcp servers | reload       # external servers' status / reconnect (daemon)
-cargo run -p dispatcher-cli -- agent "PROMPT"              # built-in agent, one turn (no prompt: REPL; `-`: stdin; --json)
-cargo run -p dispatcher-cli -- agent login|logout|status   # provider key in the keychain (secret.set); which credential is used
-cargo run -p dispatcher-cli -- agent sessions | show <id>  # transcripts
-cargo run -p dispatcher-cli -- browser session start|stop|list [--headless]  # CDP sessions; then navigate URL / snapshot / click REF / type REF TEXT / screenshot / wait / eval (daemon)
+cargo run -p dispatcher-cli -- agent "PROMPT"              # parked built-in agent (hidden from help), one turn (no prompt: REPL; `-`: stdin; --json); also login|logout|status, sessions | show <id>
+DISPATCHER_AGENT_BROWSING=1 cargo run -p dispatcher-cli -- browser session start  # parked CDP agent browsing (or `agent_browsing = true` in browser.toml); then navigate / snapshot / click / type / screenshot / wait / eval
 cargo run -p dispatcher-cli -- approvals [watch [--rex]|allow <id>|deny <id>|grants|revoke <id>]  # answer approvals (needs the daemon; --rex: a Rex split)
 cargo run -p dispatcher-cli -- import curl|har ...        # import.curl / request.from_curl / import.har; `export curl <id>`: request.to_curl
-cargo run -p dispatcher-cli -- browser status|install     # browser bridge (also domains, cookies, in-page, impersonate, agents, page-auth, capture)
+cargo run -p dispatcher-cli -- browser status|install     # browser bridge (also domains, cookies, in-page, impersonate, agents, capture)
 cargo run -p dispatcher-cli -- completions zsh|bash|fish   # also: open [WORKSPACE] (desktop app), setup (guided first run)
 cargo run -p dispatcher-app                                # desktop app (uses or starts the daemon)
 DISPATCHER_NO_DAEMON=1 cargo run -p dispatcher-app         # ... embedded host, interactive approvals
@@ -118,6 +117,6 @@ ARCHITECTURE.md            decisions and reasons
 ## Local setup notes
 
 - On macOS, gpui uses the `runtime_shaders` feature, so the Xcode Metal Toolchain isn't required to build.
-- On Linux, CI installs these packages: `libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1`, plus `cmake clang libclang-dev` for BoringSSL.
-- The impersonated transport (`dispatcher-http` feature `impersonate`, wreq + BoringSSL) needs cmake; the CLI and app enable it by default (`--no-default-features` to skip). Never use wreq-util 0.1 or the (L)GPL 2.x/3.0 RCs.
+- On Linux, CI installs these packages: `libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1` (the `impersonate` job adds `cmake clang libclang-dev` for BoringSSL).
+- Parked features (ARCHITECTURE.md §14) stay hidden and off by default; don't put them back on the main path (help groups, README, MCP groups, the app's default UI) without a decision there. The impersonated transport (`dispatcher-http` feature `impersonate`, wreq + BoringSSL) is a non-default feature, not in release builds; it needs cmake. Never use wreq-util 0.1 or the (L)GPL 2.x/3.0 RCs. Agent browsing: `agent_browsing` in browser.toml. Built-in agent in the app: Settings → Advanced.
 - The Chrome extension (`extension/`) uses pnpm and Node ≥ 23.6 (tests run the `.ts` files directly): `pnpm install`, then `pnpm typecheck`, `pnpm test`, `pnpm build`. Typecheck and tests must pass before commits.
