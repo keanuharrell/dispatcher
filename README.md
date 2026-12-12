@@ -6,12 +6,13 @@ Dispatcher is an HTTP client with a bridge to your browser, in one fast native
 app that your coding agent can drive safely. Workspaces are plain TOML files you
 commit next to your code, secrets stay in your OS keychain, and **everything
 you can do, an AI agent can do too**: every capability is a typed action that
-the app, the `dispatch` CLI and (soon) agents over MCP all call the same way.
+the app, the `dispatch` CLI and agents over MCP all call the same way.
 
-> **Status:** Milestones 1–3 are done: workspace format, action registry, direct
-> HTTP sending, the `dispatch` CLI, a background daemon, the desktop app, the
-> built-in agent and MCP, cURL/HAR import and the browser extension.
-> It's early and nothing is stable yet.
+> **Status:** 0.1.0 is out, as a signed macOS app and a CLI for macOS and Linux.
+> It covers workspaces, HTTP, the `dispatch` CLI and daemon, the desktop app, MCP
+> and the built-in agent, cURL/HAR import, the Chrome extension bridge,
+> impersonated browser fingerprints and CDP agent browsing. It's early: expect
+> changes before 1.0.
 
 ![The Dispatcher desktop app showing the Acme API workspace](docs/screenshot.png)
 
