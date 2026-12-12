@@ -336,7 +336,22 @@ pub fn embedded_host_with(approvals: ApprovalMode) -> anyhow::Result<Host> {
     if let Some(choice) = secrets_from_env()? {
         builder = builder.secrets(choice);
     }
+    if let (Some(exe), Ok(socket)) = (
+        native_host_exe(),
+        dispatcher_protocol::default_socket_path(),
+    ) {
+        builder = builder.native_host(exe, socket);
+    }
     Ok(builder.build()?)
+}
+
+/// This `dispatch`, as a path that survives upgrades: what a
+/// native-messaging host installed by `browser.host.install` runs.
+pub fn native_host_exe() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(crate::stable_exe::stabilize(
+        &exe.canonicalize().unwrap_or(exe),
+    ))
 }
 
 /// The secret store `$DISPATCHER_SECRETS` asks for: `None` for the default

@@ -1,4 +1,4 @@
-//! `dispatch daemon run|start|stop|status`.
+//! `dispatch daemon run|start|stop|restart|status`.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -8,13 +8,12 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Args, Subcommand};
-use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging, run_blocking};
-use dispatcher_host::SecretStoreChoice;
+use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging};
 use dispatcher_protocol::build_info::freshness;
 use dispatcher_protocol::{BuildInfo, DaemonStatus, Freshness, Outcome, prepare_socket_dir};
 use tracing::level_filters::LevelFilter;
 
-use crate::backend::{outcome_message, secrets_from_env};
+use crate::backend::{native_host_exe, outcome_message, secrets_from_env};
 use crate::cli::GlobalArgs;
 use crate::commands::block_on;
 use crate::daemon_spawn::{SpawnOptions, connect, connect_or_start, local_build};
@@ -37,6 +36,10 @@ pub enum DaemonCommand {
     Start(StartArgs),
     /// Ask the daemon to exit and wait until it has.
     Stop,
+    /// Stop the daemon (if it runs) and start this dispatch's build. Running
+    /// jobs are cancelled. The app's Settings window uses this to finish an
+    /// update.
+    Restart(StartArgs),
     /// Show whether the daemon runs, and what it is doing. Exits 3 if it
     /// isn't running.
     Status(StatusArgs),
@@ -76,9 +79,11 @@ pub struct StartArgs {
 
 #[derive(Debug, Args)]
 pub struct StatusArgs {
-    /// Print the raw `daemon.status` result as JSON, plus a `cli` object:
+    /// Print the raw `daemon.status` result as JSON, plus `running`,
+    /// `socket`, `log` (the detached daemon's log file) and a `cli` object:
     /// this dispatch's `version`, `build_id` and `exe`, and how the daemon
-    /// compares (`freshness`: current, outdated, newer or unordered).
+    /// compares (`freshness`: current, outdated, newer or unordered). When
+    /// it isn't running: `{ running: false, socket, log, cli }`, exit 3.
     #[arg(long)]
     pub json: bool,
 }
@@ -115,6 +120,7 @@ pub fn run(global: &GlobalArgs, args: &DaemonArgs) -> anyhow::Result<Code> {
         DaemonCommand::Run(run) => run_foreground(global, &socket, run),
         DaemonCommand::Start(start) => block_on(global, start_daemon(global, &socket, start)),
         DaemonCommand::Stop => block_on(global, stop_daemon(&socket)),
+        DaemonCommand::Restart(start) => block_on(global, restart_daemon(global, &socket, start)),
         DaemonCommand::Status(status) => block_on(global, show_status(&socket, status)),
     }
 }
@@ -145,10 +151,19 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     }
     // Errors are printed by `crate::run`; a detached daemon's stderr is its
     // log file, so they land there too.
-    match secrets_from_env()? {
-        None => run_blocking(config)?,
-        Some(secrets) => run_with_secrets(config, secrets)?,
-    }
+    let secrets = secrets_from_env()?;
+    let native_host = native_host_exe().map(|exe| (exe, socket.to_owned()));
+    dispatcher_daemon::run_blocking_with(config, |mut builder| {
+        // `DISPATCHER_SECRETS=env` or `memory`: tests and CI daemons never
+        // touch the keychain.
+        if let Some(secrets) = secrets {
+            builder = builder.secrets(secrets);
+        }
+        if let Some((exe, socket)) = native_host {
+            builder = builder.native_host(exe, socket);
+        }
+        builder
+    })?;
     Ok(Code::OK)
 }
 
@@ -165,15 +180,6 @@ fn test_exit_delay() -> Duration {
 #[cfg(not(debug_assertions))]
 fn test_exit_delay() -> Duration {
     Duration::ZERO
-}
-
-/// `run_blocking` with another secret store (`DISPATCHER_SECRETS=env` or
-/// `memory`), so tests and CI daemons never touch the keychain. Everything
-/// else comes from `dispatcher_daemon::daemon_host_builder`.
-fn run_with_secrets(config: DaemonConfig, secrets: SecretStoreChoice) -> anyhow::Result<()> {
-    Ok(dispatcher_daemon::run_blocking_with(config, |builder| {
-        builder.secrets(secrets)
-    })?)
 }
 
 async fn start_daemon(
@@ -225,16 +231,47 @@ async fn stop_daemon(socket: &Path) -> anyhow::Result<Code> {
     Ok(Code::OK)
 }
 
+/// `daemon stop` (if it runs), then `daemon start`.
+async fn restart_daemon(
+    global: &GlobalArgs,
+    socket: &Path,
+    args: &StartArgs,
+) -> anyhow::Result<Code> {
+    let stopped = stop_daemon(socket).await?;
+    if stopped != Code::OK && stopped != Code::NOT_RUNNING {
+        return Ok(stopped);
+    }
+    start_daemon(global, socket, args).await
+}
+
 async fn show_status(socket: &Path, args: &StatusArgs) -> anyhow::Result<Code> {
+    let local = local_build();
+    let paths = serde_json::json!({
+        "socket": socket,
+        "log": DaemonConfig::new(socket).log_path(),
+    });
     let Some((client, _)) = connect(socket).await? else {
-        println!("not running");
+        if args.json {
+            let mut doc = paths;
+            doc["running"] = false.into();
+            doc["cli"] = serde_json::json!({
+                "version": local.version,
+                "build_id": local.build_id,
+                "exe": local.exe,
+            });
+            println!("{}", serde_json::to_string_pretty(&doc)?);
+        } else {
+            println!("not running");
+        }
         return Ok(Code::NOT_RUNNING);
     };
     let status = client.status().await?;
-    let local = local_build();
     let fresh = freshness(&local, &status.server);
     if args.json {
         let mut doc = serde_json::to_value(&status)?;
+        doc["running"] = true.into();
+        doc["socket"] = paths["socket"].clone();
+        doc["log"] = paths["log"].clone();
         doc["cli"] = serde_json::json!({
             "version": local.version,
             "build_id": local.build_id,

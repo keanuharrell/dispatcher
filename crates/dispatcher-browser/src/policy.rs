@@ -22,6 +22,8 @@ pub const USER_ONLY_ACTIONS: &[&str] = &[
     "browser.impersonate.allow",
     "browser.agents.allow",
     "browser.page_auth.allow",
+    "browser.host.install",
+    "browser.host.uninstall",
 ];
 
 /// Browser actions that touch the browser session: always asked for agents

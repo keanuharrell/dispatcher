@@ -7101,6 +7101,34 @@
           "subcommands": []
         },
         {
+          "about": "Stop the daemon (if it runs) and start this dispatch's build. Running jobs are cancelled. The app's Settings window uses this to finish an update",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Exit after this many seconds without clients or running jobs, or `never`. Default: 1800",
+              "id": "idle_timeout",
+              "long": "idle-timeout",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "SECS|never"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "restart",
+          "path": "dispatch daemon restart",
+          "subcommands": []
+        },
+        {
           "about": "Show whether the daemon runs, and what it is doing. Exits 3 if it isn't running",
           "after_help": null,
           "args": [
@@ -7108,7 +7136,7 @@
               "defaults": [],
               "env": null,
               "global": false,
-              "help": "Print the raw `daemon.status` result as JSON, plus a `cli` object: this dispatch's `version`, `build_id` and `exe`, and how the daemon compares (`freshness`: current, outdated, newer or unordered)",
+              "help": "Print the raw `daemon.status` result as JSON, plus `running`, `socket`, `log` (the detached daemon's log file) and a `cli` object: this dispatch's `version`, `build_id` and `exe`, and how the daemon compares (`freshness`: current, outdated, newer or unordered). When it isn't running: `{ running: false, socket, log, cli }`, exit 3",
               "id": "json",
               "long": "json",
               "long_help": null,

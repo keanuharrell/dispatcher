@@ -72,6 +72,7 @@ async fn fixture(interactive: bool) -> Fixture {
         BrowserOptions {
             config_path: Some(dir.path().join("browser.toml")),
             audit: Some(audit.clone()),
+            native_host: Default::default(),
         },
     )
     .unwrap();

@@ -11,6 +11,7 @@ mod palette;
 mod present;
 mod request_editor;
 mod response_viewer;
+mod settings;
 mod sidebar;
 mod transcript;
 mod ui;

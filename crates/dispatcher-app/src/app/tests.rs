@@ -329,4 +329,48 @@ fn cmd_enter_sends_the_selected_request(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn follows_a_new_backend(cx: &mut TestAppContext) {
+    let mut h = open(cx);
+    h.select("users/list-users");
+    // Settings restarted the daemon: every view now talks to another host.
+    let other = Host::builder()
+        .memory_secrets()
+        .http(false)
+        .build()
+        .unwrap();
+    let api = h.app.read_with(h.cx, |app, _| app.api.clone());
+    api.replace_backend(Arc::new(other.clone()), "restarted");
+    assert_eq!(api.note(), "restarted");
+    // The workspace is reopened there...
+    let app = h.app.clone();
+    wait_until(h.cx, |_| {
+        futures::executor::block_on(other.invoke(dispatcher_core::action::Invocation::new(
+            "workspace.list",
+            json!({}),
+            dispatcher_core::action::Caller::Cli { client: "t".into() },
+        )))
+        .is_ok_and(|out| out["workspaces"].as_array().is_some_and(|w| w.len() == 1))
+    });
+    // ...and its events reach the window.
+    let path = h.file("users/list-users");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("/users\"", "/people\"")).unwrap();
+    let emit = || {
+        other.events().emit(Event::RequestChanged {
+            workspace_id: WORKSPACE_ID.into(),
+            id: "users/list-users".into(),
+        })
+    };
+    emit();
+    wait_until(h.cx, |cx| {
+        // Re-emit until the new subscription is in place.
+        emit();
+        app.read_with(cx, |app, cx| {
+            app.request_editor.read(cx).draft(cx).map(|r| r.url)
+                == Some("{{base_url}}/people".into())
+        })
+    });
+}
+
 mod agent;

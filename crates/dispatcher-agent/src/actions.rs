@@ -452,3 +452,124 @@ impl Action for AgentConfigureAction {
         .boxed()
     }
 }
+
+// --- agent.credential_status -------------------------------------------------
+
+/// Where a provider's credential comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialSourceName {
+    /// The keychain entry `dispatcher:providers` / `api-key/<provider>`.
+    Keychain,
+    /// `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in the environment of the
+    /// process running the action (the daemon, when there is one).
+    Environment,
+    /// `ant auth login` (Anthropic only).
+    AntCli,
+    /// Nothing found.
+    None,
+}
+
+/// One provider's credential, without its value.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProviderCredential {
+    pub provider: ProviderKind,
+    /// The provider's configured model.
+    pub model: Option<String>,
+    /// This is the configured default provider.
+    pub configured: bool,
+    pub source: CredentialSourceName,
+    /// The environment variable the provider reads.
+    pub env_var: String,
+    /// `secret.set` input that stores this provider's key in the keychain
+    /// (`workspace_id`, `environment` and `name`; add `value`).
+    pub secret: SecretLocation,
+    /// A run with this provider would find a credential (an
+    /// OpenAI-compatible server may need none).
+    pub ready: bool,
+}
+
+/// A keychain entry, as `secret.set` / `secret.delete` address it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SecretLocation {
+    pub workspace_id: String,
+    pub environment: String,
+    pub name: String,
+}
+
+/// Output of `agent.credential_status`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CredentialStatusOutput {
+    /// The configured default provider.
+    pub provider: ProviderKind,
+    pub providers: Vec<ProviderCredential>,
+}
+
+/// `agent.credential_status`.
+#[derive(Debug, Clone, Copy)]
+pub struct AgentCredentialStatusAction;
+
+impl Action for AgentCredentialStatusAction {
+    const ID: &'static str = "agent.credential_status";
+    const TITLE: &'static str = "Show Agent Credentials";
+    const DESCRIPTION: &'static str = "Where each provider's credential would come from for the built-in agent (keychain, environment, `ant auth login`, or none), checked in the process that runs the agent. Never includes the value.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Read;
+    type Input = EmptyInput;
+    type Output = CredentialStatusOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        _input: EmptyInput,
+    ) -> BoxFuture<'static, Result<CredentialStatusOutput, ActionError>> {
+        async move {
+            let runtime = cx.service::<AgentRuntime>()?;
+            let store = cx
+                .service::<Arc<dyn SecretStore>>()
+                .ok()
+                .map(|s| Arc::clone(&*s));
+            let config = AgentConfig::load(&runtime.options.config_path)
+                .map_err(|e| ActionError::failed(e.to_string()))?;
+            let mut providers = Vec::new();
+            for (provider, kind) in [
+                (ProviderKind::Anthropic, CredentialKind::Anthropic),
+                (ProviderKind::OpenaiCompat, CredentialKind::OpenAi),
+            ] {
+                // A fresh resolver: the status must not reuse (or fill) the
+                // runs' cache.
+                let resolver =
+                    CredentialResolver::new(kind, store.clone(), runtime.options.env.clone());
+                use crate::credentials::CredentialSource as S;
+                let source = match resolver.resolve().await {
+                    Ok((_, S::SecretStore)) => CredentialSourceName::Keychain,
+                    Ok((_, S::Env)) => CredentialSourceName::Environment,
+                    Ok((_, S::AntCli)) => CredentialSourceName::AntCli,
+                    Ok((_, S::None)) | Err(_) => CredentialSourceName::None,
+                };
+                let (env_var, name) = match kind {
+                    CredentialKind::Anthropic => ("ANTHROPIC_API_KEY", "anthropic"),
+                    CredentialKind::OpenAi => ("OPENAI_API_KEY", "openai"),
+                };
+                providers.push(ProviderCredential {
+                    provider,
+                    model: config.model_for(provider),
+                    configured: config.provider == provider,
+                    source,
+                    env_var: env_var.to_owned(),
+                    secret: SecretLocation {
+                        workspace_id: "providers".to_owned(),
+                        environment: "api-key".to_owned(),
+                        name: name.to_owned(),
+                    },
+                    ready: source != CredentialSourceName::None
+                        || provider == ProviderKind::OpenaiCompat,
+                });
+            }
+            Ok(CredentialStatusOutput {
+                provider: config.provider,
+                providers,
+            })
+        }
+        .boxed()
+    }
+}
