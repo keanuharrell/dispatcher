@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use dispatcher_core::action::{ActionError, ActionSpec, SideEffect};
+use dispatcher_core::action::{APPROVAL_HINT, ActionError, ActionSpec, ErrorCode, SideEffect};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
 use serde_json::Value;
 
@@ -122,6 +122,10 @@ pub fn error_result(error: &ActionError) -> CallToolResult {
         let details = serde_json::to_string_pretty(details).unwrap_or_else(|_| details.to_string());
         text.push_str("\ndetails: ");
         text.push_str(&details);
+    }
+    if error.code == ErrorCode::ApprovalRequired {
+        text.push_str("\nhint: ");
+        text.push_str(APPROVAL_HINT);
     }
     CallToolResult::error(vec![ContentBlock::text(text)])
 }
@@ -231,6 +235,14 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("\"token\""), "{text}");
+    }
+
+    #[test]
+    fn approval_errors_say_how_to_approve() {
+        let result = error_result(&ActionError::approval_required("send it?"));
+        let text = serde_json::to_value(&result.content[0]).unwrap();
+        let text = text["text"].as_str().unwrap();
+        assert!(text.contains("dispatch approvals watch"), "{text}");
     }
 
     #[test]

@@ -35,5 +35,7 @@ environment (--env, default from dispatcher.toml) and the OS keychain for secret
 
 Discover: `dispatch` (status and next steps), `dispatch --help`, `dispatch <command> --help`,
 `dispatch actions list` and `dispatch call <action> --input JSON` (every capability as JSON).
-MCP: `dispatch mcp config --client claude-code` prints the server config.
+MCP: `dispatch mcp config --client claude-code|codex|grok|cursor|vscode` prints the server
+config. Writes and sends through MCP wait for the user's approval; if one is denied as
+unanswered, ask the user to run `dispatch approvals watch` (or open the Dispatcher app).
 Errors name the fix (did-you-mean for ids and commands); read stderr and retry.

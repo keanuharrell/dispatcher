@@ -194,6 +194,19 @@ fn command_text(words: &[String]) -> anyhow::Result<String> {
         [] => read_stdin("cURL command"),
         [one] if one == "-" => read_stdin("cURL command"),
         [one] => Ok(one.clone()),
+        // `import curl 'curl URL' --json`: the trailing words are our
+        // options, misplaced (everything after COMMAND belongs to it).
+        [first, rest @ ..]
+            if first.trim().contains(char::is_whitespace)
+                && rest.iter().any(|w| w.starts_with('-')) =>
+        {
+            let options = rest.join(" ");
+            Err(Exit::usage(format!(
+                "`{options}` after the quoted command would become part of it: put options \
+                 first, e.g. `dispatch import curl {options} 'curl ...'`"
+            ))
+            .into())
+        }
         many => Ok(many.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ")),
     }
 }

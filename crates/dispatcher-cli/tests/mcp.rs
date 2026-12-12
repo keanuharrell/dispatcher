@@ -371,7 +371,10 @@ fn mcp_config_prints_snippets() {
         .assert()
         .success();
     let text = String::from_utf8_lossy(&out.get_output().stdout);
-    assert!(text.starts_with("claude mcp add dispatcher -- "), "{text}");
+    assert!(
+        text.starts_with("claude mcp add --scope user dispatcher -- "),
+        "{text}"
+    );
 
     // --http needs the token the daemon creates.
     sb.dispatch(&["mcp", "config", "--http"]).assert().code(2);

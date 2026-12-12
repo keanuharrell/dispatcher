@@ -85,6 +85,10 @@ impl Env {
             .env_remove("ANTHROPIC_API_KEY")
             .env_remove("OPENAI_API_KEY")
             .env_remove("DISPATCHER_APP")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("GROK_HOME")
+            .env_remove("REX_SESSION")
             .env("HOME", self.dir.path().join("home"))
             .env("XDG_CONFIG_HOME", self.dir.path().join("home/.config"))
             .env("PATH", "")
@@ -767,7 +771,7 @@ fn setup_without_a_terminal_prints_the_steps() {
     for step in [
         "dispatch init",
         "dispatch browser install",
-        "dispatch mcp config --client claude-code",
+        "dispatch mcp config",
         "dispatch agent login",
     ] {
         assert!(text.contains(step), "{step} missing:\n{text}");

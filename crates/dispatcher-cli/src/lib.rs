@@ -50,6 +50,7 @@ pub fn dispatch(cli: Cli) -> exit::Code {
             Command::Jobs(args) => commands::jobs::run(global, args),
             Command::Daemon(args) => commands::daemon::run(global, args),
             Command::Mcp(args) => commands::mcp::run(global, args),
+            Command::Skill(args) => commands::skill::run(args),
             Command::Agent(args) => commands::agent::run(global, args),
             Command::Approvals(args) => commands::approvals::run(global, args),
             Command::Browser(args) => commands::browser::run(global, args),

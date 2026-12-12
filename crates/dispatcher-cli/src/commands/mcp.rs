@@ -1,5 +1,5 @@
 //! `dispatch mcp`: serve Dispatcher's actions to an MCP client over stdio.
-//! `dispatch mcp config`: print a client config snippet.
+//! `dispatch mcp config`: see [`super::mcp_config`].
 //!
 //! # stdio
 //!
@@ -15,30 +15,21 @@
 //! - `--no-daemon`: an embedded host. Writes and sends need an approval
 //!   nobody can give there, so they are refused with a tool error.
 
-use std::net::SocketAddr;
-use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::Context;
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Args, Subcommand};
 use dispatcher_core::action::ActionError;
-use dispatcher_daemon::mcp_http::read_token;
-use dispatcher_daemon::{DEFAULT_MCP_HTTP_ADDR, mcp_token_path};
-use dispatcher_mcp::http::url;
 use dispatcher_mcp::{Connect, DispatcherMcpServer, PerClientBackend};
 use dispatcher_protocol::{Backend, ClientInfo, ClientKind};
 use futures::FutureExt;
-use serde_json::{Value, json};
 
 use crate::backend::embedded_host;
 use crate::cli::GlobalArgs;
 use crate::commands::block_on;
+use crate::commands::mcp_config::{self, ConfigArgs};
 use crate::commands::mcp_servers;
 use crate::daemon_spawn::{SpawnOptions, connect_or_start_as};
-use crate::exit::{Code, Exit};
-
-/// The server name used in config snippets.
-pub const SERVER_NAME: &str = "dispatcher";
+use crate::exit::Code;
 
 #[derive(Debug, Args)]
 pub struct McpArgs {
@@ -48,7 +39,7 @@ pub struct McpArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum McpCommand {
-    /// Print a config snippet for an MCP client.
+    /// Print an MCP client's config for Dispatcher, or write it (--apply).
     Config(ConfigArgs),
     /// List the external MCP servers Dispatcher imports tools from.
     Servers(mcp_servers::ServersArgs),
@@ -59,32 +50,10 @@ pub enum McpCommand {
     Add(mcp_servers::AddArgs),
 }
 
-#[derive(Debug, Args)]
-pub struct ConfigArgs {
-    /// The MCP client to configure.
-    #[arg(long, value_enum, default_value_t = McpClient::Generic)]
-    pub client: McpClient,
-    /// Use the daemon's streamable HTTP endpoint (start it with
-    /// `dispatch daemon run --mcp-http`) instead of stdio.
-    #[arg(long)]
-    pub http: bool,
-    /// The daemon's MCP HTTP address, with --http.
-    #[arg(long, value_name = "ADDR", default_value_t = DEFAULT_MCP_HTTP_ADDR, requires = "http")]
-    pub addr: SocketAddr,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum McpClient {
-    ClaudeCode,
-    ClaudeDesktop,
-    Cursor,
-    Generic,
-}
-
 pub fn run(global: &GlobalArgs, args: &McpArgs) -> anyhow::Result<Code> {
     match &args.command {
         None => block_on(global, serve(global)),
-        Some(McpCommand::Config(config)) => print_config(global, config),
+        Some(McpCommand::Config(config)) => mcp_config::run(global, config),
         Some(McpCommand::Servers(a)) => mcp_servers::servers(global, a),
         Some(McpCommand::Reload(a)) => mcp_servers::reload(global, a),
         Some(McpCommand::Add(a)) => mcp_servers::add(global, a),
@@ -141,178 +110,4 @@ async fn serve(global: &GlobalArgs) -> anyhow::Result<Code> {
         .await
         .map_err(|e| anyhow::anyhow!("the MCP stdio server failed: {e}"))?;
     Ok(Code::OK)
-}
-
-fn print_config(global: &GlobalArgs, args: &ConfigArgs) -> anyhow::Result<Code> {
-    let snippet = if args.http {
-        let token_file = mcp_token_path(&global.socket_path()?);
-        let token = read_token(&token_file)
-            .with_context(|| format!("cannot read {}", token_file.display()))?
-            .ok_or_else(|| {
-                Exit::usage(format!(
-                    "no MCP token at {}: start the daemon with `dispatch daemon run --mcp-http` \
-                     once to create it",
-                    token_file.display()
-                ))
-            })?;
-        http_snippet(args.client, &url(args.addr), &token)
-    } else {
-        let exe = std::env::current_exe().context("cannot find the dispatch binary")?;
-        let exe = crate::stable_exe::stabilize(&exe);
-        stdio_snippet(args.client, &exe)
-    };
-    if let Some(hint) = snippet.hint {
-        eprintln!("{hint}");
-    }
-    print!("{}", snippet.text);
-    Ok(Code::OK)
-}
-
-/// What to paste (stdout) and where (stderr, so stdout stays pasteable).
-#[derive(Debug, PartialEq, Eq)]
-pub struct Snippet {
-    pub hint: Option<String>,
-    pub text: String,
-}
-
-fn servers(entry: Value) -> String {
-    let config = json!({ "mcpServers": { SERVER_NAME: entry } });
-    // Serializing a `Value` can't fail.
-    let mut text = serde_json::to_string_pretty(&config).unwrap_or_default();
-    text.push('\n');
-    text
-}
-
-/// The stdio snippet: run `<exe> mcp`.
-pub fn stdio_snippet(client: McpClient, exe: &Path) -> Snippet {
-    let command = exe.display().to_string();
-    let entry = json!({ "command": command, "args": ["mcp"] });
-    match client {
-        McpClient::ClaudeCode => Snippet {
-            hint: Some("# Run this, or put the JSON in .mcp.json at the project root:".to_owned()),
-            text: format!(
-                "claude mcp add {SERVER_NAME} -- {} mcp\n\n{}",
-                shell_quote(&command),
-                servers(json!({ "type": "stdio", "command": command, "args": ["mcp"] }))
-            ),
-        },
-        McpClient::ClaudeDesktop => Snippet {
-            hint: Some(
-                "# Add to claude_desktop_config.json (Settings > Developer > Edit Config), \
-                 then restart Claude Desktop:"
-                    .to_owned(),
-            ),
-            text: servers(entry),
-        },
-        McpClient::Cursor => Snippet {
-            hint: Some(
-                "# Add to ~/.cursor/mcp.json (or .cursor/mcp.json in a project):".to_owned(),
-            ),
-            text: servers(entry),
-        },
-        McpClient::Generic => Snippet {
-            hint: None,
-            text: servers(entry),
-        },
-    }
-}
-
-/// The HTTP snippet: the endpoint URL with the bearer token header.
-pub fn http_snippet(client: McpClient, url: &str, token: &str) -> Snippet {
-    let auth = format!("Bearer {token}");
-    match client {
-        McpClient::ClaudeCode => Snippet {
-            hint: Some(
-                "# Run this, or put the JSON in .mcp.json at the project root \
-                 (it contains the token: don't commit it):"
-                    .to_owned(),
-            ),
-            text: format!(
-                "claude mcp add --transport http {SERVER_NAME} {url} --header {}\n\n{}",
-                shell_quote(&format!("Authorization: {auth}")),
-                servers(
-                    json!({ "type": "http", "url": url, "headers": { "Authorization": auth } })
-                )
-            ),
-        },
-        McpClient::ClaudeDesktop => Snippet {
-            hint: Some(
-                "# Claude Desktop's config file only launches stdio servers; use \
-                 `dispatch mcp config --client claude-desktop` (stdio, through the same daemon). \
-                 For reference, the HTTP endpoint:"
-                    .to_owned(),
-            ),
-            text: servers(
-                json!({ "type": "http", "url": url, "headers": { "Authorization": auth } }),
-            ),
-        },
-        McpClient::Cursor => Snippet {
-            hint: Some(
-                "# Add to ~/.cursor/mcp.json (or .cursor/mcp.json in a project):".to_owned(),
-            ),
-            text: servers(json!({ "url": url, "headers": { "Authorization": auth } })),
-        },
-        McpClient::Generic => Snippet {
-            hint: None,
-            text: servers(
-                json!({ "type": "http", "url": url, "headers": { "Authorization": auth } }),
-            ),
-        },
-    }
-}
-
-/// Single-quotes `s` for a POSIX shell when it needs quoting.
-fn shell_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"/._-+:=@".contains(&b))
-    {
-        s.to_owned()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use super::*;
-
-    #[test]
-    fn stdio_snippets() {
-        let exe = Path::new("/opt/dispatch/bin/dispatch");
-        let generic = stdio_snippet(McpClient::Generic, exe);
-        let value: Value = serde_json::from_str(&generic.text).unwrap();
-        assert_eq!(
-            value["mcpServers"]["dispatcher"],
-            json!({ "command": "/opt/dispatch/bin/dispatch", "args": ["mcp"] })
-        );
-
-        let code = stdio_snippet(McpClient::ClaudeCode, exe);
-        assert!(
-            code.text
-                .starts_with("claude mcp add dispatcher -- /opt/dispatch/bin/dispatch mcp\n"),
-            "{}",
-            code.text
-        );
-
-        let spaced = stdio_snippet(McpClient::ClaudeCode, Path::new("/Apps/My App/dispatch"));
-        assert!(spaced.text.contains("-- '/Apps/My App/dispatch' mcp"));
-    }
-
-    #[test]
-    fn http_snippets() {
-        let s = http_snippet(McpClient::ClaudeCode, "http://127.0.0.1:7377/mcp", "abc");
-        assert!(s.text.starts_with(
-            "claude mcp add --transport http dispatcher http://127.0.0.1:7377/mcp \
-             --header 'Authorization: Bearer abc'\n"
-        ));
-        let generic = http_snippet(McpClient::Generic, "http://127.0.0.1:7377/mcp", "abc");
-        let value: Value = serde_json::from_str(&generic.text).unwrap();
-        assert_eq!(
-            value["mcpServers"]["dispatcher"]["headers"]["Authorization"],
-            "Bearer abc"
-        );
-    }
 }

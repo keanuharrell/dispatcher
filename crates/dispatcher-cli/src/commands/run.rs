@@ -79,6 +79,9 @@ pub struct RunArgs {
     /// Output format.
     #[arg(long, short, value_enum, default_value_t = OutputFormat::Human)]
     pub output: OutputFormat,
+    /// Same as `--output json` (as in one-off requests).
+    #[arg(long, conflicts_with = "output")]
+    pub json: bool,
     /// Send up to N requests at once. Output keeps the input order.
     #[arg(long, short, default_value = "1", value_name = "N")]
     pub parallel: NonZeroUsize,
@@ -238,7 +241,7 @@ async fn run_async(global: &GlobalArgs, args: &RunArgs) -> anyhow::Result<Code> 
     }))
     .buffered(args.parallel.get());
 
-    let human = args.output == OutputFormat::Human;
+    let human = args.output == OutputFormat::Human && !args.json;
     let mut stdout = anstream::stdout();
     let mut outcomes = Vec::new();
     while let Some(outcome) = results.next().await {

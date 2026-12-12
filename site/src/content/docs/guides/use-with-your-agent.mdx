@@ -1,0 +1,176 @@
+---
+title: Use with your agent
+description: Connect Claude Code, Codex, Grok Build, Cursor or VS Code to Dispatcher over MCP, teach them the dispatch CLI, and answer their approvals from a terminal.
+---
+
+import { Aside, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Dispatcher works with the coding agent you already use. It gives that agent two ways in:
+
+- **MCP tools.** `dispatch mcp` serves every action (`request.send`, `request.get`,
+  `workspace.open`, ...) to any MCP client. Writes and sends wait for your approval.
+- **The CLI.** `dispatch get :3000/users --json` works like curl, never prompts, and has
+  stable exit codes. A skill (or an `AGENTS.md` section) tells the agent how to use it.
+
+## The quick way
+
+```sh
+dispatch setup          # finds your agents and asks before each step
+dispatch setup --yes    # the same, without asking (MCP config and skill for each agent found)
+dispatch setup --print  # only print the steps
+```
+
+`setup` looks for `claude`, `codex` and `grok` on your `PATH`, and for `~/.claude`,
+`~/.codex`, `~/.grok` and `~/.cursor`. Every write shows a diff first. Your own content in
+those files stays as it is: Dispatcher only adds or updates its `dispatcher` entry. The
+built-in agent (`dispatch agent`) comes last and is off unless you say yes.
+
+## Per agent
+
+`dispatch mcp config --client <agent>` prints the config. Add `--apply` to write it: the
+command shows a diff and asks, `--yes` skips the question, and `--project` writes the
+project's file (at the git root) instead of your user config. Without a terminal, `--apply`
+only prints unless you pass `--yes`.
+
+<Tabs syncKey="harness">
+  <TabItem label="Claude Code">
+    ```sh
+    dispatch mcp config --client claude-code --apply    # runs: claude mcp add --scope user dispatcher -- <dispatch> mcp
+    dispatch skill install --harness claude-code        # ~/.claude/skills/dispatch/SKILL.md
+    ```
+
+    With the `claude` CLI installed, `--apply` runs `claude mcp add` (`--scope project` with
+    `--project`, which writes `.mcp.json`). Without it, or with `--http` (so the token isn't
+    on a command line), Dispatcher adds the entry to `~/.claude.json` itself. By hand, in `.mcp.json` at the project root:
+
+    ```json title=".mcp.json"
+    {
+      "mcpServers": {
+        "dispatcher": { "type": "stdio", "command": "dispatch", "args": ["mcp"] }
+      }
+    }
+    ```
+
+    `$CLAUDE_CONFIG_DIR` is honoured for both the server and the skill. Start a new session,
+    then `/mcp` lists `dispatcher`.
+  </TabItem>
+  <TabItem label="Codex">
+    ```sh
+    dispatch mcp config --client codex --apply      # ~/.codex/config.toml ($CODEX_HOME)
+    dispatch skill install --harness codex          # ~/.agents/skills/dispatch/SKILL.md
+    dispatch skill install --harness codex --agents-md   # or a section in ~/.codex/AGENTS.md
+    ```
+
+    ```toml title="~/.codex/config.toml"
+    [mcp_servers.dispatcher]
+    command = "/opt/homebrew/bin/dispatch"
+    args = ["mcp"]
+    ```
+
+    `--project` writes `.codex/config.toml` (Codex reads it in trusted projects),
+    `.agents/skills/dispatch/SKILL.md` and `AGENTS.md`.
+  </TabItem>
+  <TabItem label="Grok Build">
+    ```sh
+    dispatch mcp config --client grok --apply       # ~/.grok/config.toml ($GROK_HOME)
+    dispatch skill install --harness grok           # ~/.grok/skills/dispatch/SKILL.md
+    dispatch skill install --harness grok --agents-md --project   # a section in ./AGENTS.md
+    ```
+
+    ```toml title="~/.grok/config.toml"
+    [mcp_servers.dispatcher]
+    command = "/opt/homebrew/bin/dispatch"
+    args = ["mcp"]
+    ```
+
+    Grok Build also reads Claude Code's configs and skills (`.mcp.json`, `~/.claude.json`,
+    `.claude/skills`). If you set up both, it may list Dispatcher twice; either copy works.
+    Grok has no user-level `AGENTS.md`, so `--agents-md` needs `--project`.
+  </TabItem>
+  <TabItem label="Cursor">
+    ```sh
+    dispatch mcp config --client cursor --apply     # ~/.cursor/mcp.json (--project: .cursor/mcp.json)
+    ```
+
+    ```json title="~/.cursor/mcp.json"
+    {
+      "mcpServers": {
+        "dispatcher": { "command": "dispatch", "args": ["mcp"] }
+      }
+    }
+    ```
+
+    For the CLI, add the output of `dispatch help agents` to your project rules.
+  </TabItem>
+  <TabItem label="VS Code">
+    ```sh
+    dispatch mcp config --client vscode --apply --project   # .vscode/mcp.json
+    ```
+
+    ```json title=".vscode/mcp.json"
+    {
+      "servers": {
+        "dispatcher": { "type": "stdio", "command": "dispatch", "args": ["mcp"] }
+      }
+    }
+    ```
+
+    VS Code reads MCP servers per workspace, so `--apply` needs `--project`.
+  </TabItem>
+  <TabItem label="Other">
+    ```sh
+    dispatch mcp config                 # { "mcpServers": { "dispatcher": { "command": ..., "args": ["mcp"] } } }
+    dispatch help agents                # the CLI guide: paste it into your agent's instructions
+    ```
+
+    Any MCP client that launches stdio servers works with `<dispatch> mcp`. Clients that
+    only speak HTTP can use the daemon's endpoint: start it with
+    `dispatch daemon run --mcp-http`, then `dispatch mcp config --http` prints the URL and
+    the bearer token. Don't commit a config that holds the token.
+  </TabItem>
+</Tabs>
+
+`dispatch skill uninstall` removes what `skill install` wrote; `dispatch skill show` prints
+the skill. The skill's text is the output of `dispatch help agents`. Its frontmatter has a
+`# generated-by: dispatch skill install` line: a `SKILL.md` without it is yours, and
+Dispatcher won't replace or remove it unless you pass `--force`.
+
+Config files that are symbolic links (stow, chezmoi, home-manager) are written through to
+their target. If a file changes while Dispatcher waits for your answer, it re-reads it and
+applies its entry to the new content instead of overwriting it.
+
+## Approvals from a terminal
+
+An agent can read freely, but every write and network send waits for you. If the desktop app
+isn't open, answer from a terminal:
+
+```sh
+dispatch approvals watch    # prompts for each request: [y]es once / [s]ession / [n]o
+dispatch approvals          # list pending; allow <id> [--session] | deny <id>
+```
+
+Approvals live in the daemon, which `dispatch mcp` starts. A request nobody answers is denied
+after 10 minutes, and the agent's tool result says to run `dispatch approvals watch`.
+
+<Tabs>
+  <TabItem label="Rex">
+    Inside Rex, open the console beside your agent's pane:
+
+    ```sh
+    dispatch approvals watch --rex
+    ```
+
+    It runs `rex split --split=right` next to the current pane (`$REX_SESSION`,
+    `$REX_BLOCK`) without taking focus, and returns. Outside Rex, or without the `rex` CLI,
+    it says so and watches in place. `dispatch setup` mentions it when you run it inside Rex.
+  </TabItem>
+  <TabItem label="Any terminal">
+    Run `dispatch approvals watch` in a second terminal tab or split next to your agent. It
+    keeps prompting until Ctrl-C.
+  </TabItem>
+</Tabs>
+
+<Aside>
+Rules in `policy.toml` can allow trusted actions up front. Agents and MCP clients can never
+answer approvals or write stored secrets.
+</Aside>

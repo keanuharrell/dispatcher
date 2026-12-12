@@ -34,6 +34,11 @@ pub const NO_RESPONDER_MESSAGE: &str = "this action needs your approval, but nob
 approvals in embedded mode: approve it in the Dispatcher app or with `dispatch approvals` \
 (both require the daemon: `dispatch daemon start`)";
 
+/// Where to answer approvals, appended to the error of an approval that
+/// expired unanswered, so an agent can tell its user.
+pub const APPROVAL_HINT: &str = "answer approvals in the Dispatcher app, or from a terminal with \
+`dispatch approvals watch` (`dispatch approvals` lists them)";
+
 /// Sleeps without tying the core to a runtime. The host implements it with
 /// tokio's timer; closures `Fn(Duration) -> BoxFuture<'static, ()>` implement
 /// it too.
@@ -491,7 +496,8 @@ impl ApprovalBroker {
             });
             return Err(match outcome {
                 ApprovalOutcome::Cancelled => ActionError::cancelled(reason),
-                _ => ActionError::denied(reason).with_details(json!({ "approval_id": id })),
+                _ => ActionError::denied(format!("{reason}; {APPROVAL_HINT}"))
+                    .with_details(json!({ "approval_id": id })),
             });
         }
         match answer {
