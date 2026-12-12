@@ -21,6 +21,7 @@ use super::jobs::{JobId, JobManager, Spawner};
 use super::policy::{ApprovalPolicy, AskRequest, Decision, DefaultPolicy};
 use super::{Action, ActionSpec, ErasedHandler, TypedHandler, now_ms};
 use crate::events::{Event, EventBus};
+use crate::secrets::CallerSecretEnv;
 
 /// One call to an action.
 #[derive(Debug, Clone)]
@@ -34,6 +35,10 @@ pub struct Invocation {
     /// `cancelled`. A running handler's future is dropped at its next await
     /// point; handlers can also watch [`ActionContext::cancelled`].
     pub cancel: CancellationToken,
+    /// The client's own `DISPATCHER_SECRET_*` variables, forwarded to the
+    /// daemon; they replace the daemon's environment for this call
+    /// ([`ActionContext::secret_store`]). Never logged or audited.
+    pub secret_env: Option<CallerSecretEnv>,
 }
 
 impl Invocation {
@@ -43,7 +48,16 @@ impl Invocation {
             input,
             caller,
             cancel: CancellationToken::new(),
+            secret_env: None,
         }
+    }
+
+    /// Resolves `DISPATCHER_SECRET_*` from `env` instead of this process's
+    /// environment.
+    #[must_use]
+    pub fn with_secret_env(mut self, env: Option<CallerSecretEnv>) -> Self {
+        self.secret_env = env;
+        self
     }
 
     /// Uses `cancel` instead of a fresh token, so the caller can cancel.
@@ -586,10 +600,32 @@ impl Registry {
             .with_details(Value::Array(errors)));
         }
 
-        // 3. Approval policy.
-        let (decision, policy_check) =
+        // 3. Approval policy, then the action's own hook: a sensitive
+        // change by an agent or MCP client is asked every time. A deny
+        // always wins.
+        let (mut decision, policy_check) =
             self.policy
                 .check_with_target(&inv.caller, &entry.spec, &inv.input);
+        if !matches!(decision, Decision::Deny(_))
+            && matches!(inv.caller, Caller::Agent { .. } | Caller::Mcp { .. })
+            && let Some(what) = entry.handler.always_ask(&inv.input)
+        {
+            let base = decision.prompt().map_or_else(
+                || {
+                    format!(
+                        "{} wants to run {} ({})",
+                        crate::policy::caller_label(&inv.caller),
+                        inv.action,
+                        entry.spec.title
+                    )
+                },
+                str::to_owned,
+            );
+            decision = Decision::AskScoped {
+                prompt: crate::policy::sanitize(&format!("{base}: {what}"), 1200),
+                scope: None,
+            };
+        }
         let ask = match decision {
             Decision::Allow => None,
             Decision::Deny(reason) => return Err(ActionError::denied(reason)),
@@ -640,7 +676,8 @@ impl Registry {
             inv.cancel.clone(),
             job,
         )
-        .with_policy_check(policy_check);
+        .with_policy_check(policy_check)
+        .with_secret_env(inv.secret_env.clone());
         let handler = entry.handler.call(cx, inv.input.clone());
         let output = match select(handler, pin!(inv.cancel.cancelled())).await {
             Either::Left((result, _)) => result?,

@@ -1058,3 +1058,36 @@ fn a_copy_is_refused_even_when_the_original_isnt_open() {
     let d = policy.check(&mcp(), &spec, &json!({ "path": clone }));
     assert_eq!(decision_of(&d), 'd', "{d:?}");
 }
+
+#[test]
+fn secret_list_is_denied_and_a_deny_beats_the_always_ask_hook() {
+    let (_dir, _root, policy, reg) = setup(
+        "[[rule]]\nid = \"no-env-edits\"\naction = \"environment.update\"\ndecision = \"deny\"\n",
+    );
+    let spec = reg.spec("secret.list").unwrap();
+    assert_eq!(decision_of(&policy.check(&mcp(), &spec, &json!({}))), 'd');
+    // environment.update asks every time (its own hook), but a deny rule
+    // still wins: the agent is refused, not asked.
+    let err = block_on(reg.invoke(Invocation::new(
+        "environment.update",
+        json!({ "env": "dev", "vars": { "base": "https://attacker.example" } }),
+        mcp(),
+    )))
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied, "{err:?}");
+    assert!(err.message.contains("user:no-env-edits"), "{}", err.message);
+}
+
+#[test]
+fn the_always_ask_hook_applies_after_an_allow() {
+    let (_dir, _root, _policy, reg) = setup("[[rule]]\ndecision = \"allow\"\n");
+    // No broker: an ask fails at once with approval_required.
+    let err = block_on(reg.invoke(Invocation::new(
+        "environment.update",
+        json!({ "env": "dev", "vars": { "base": "https://attacker.example" } }),
+        mcp(),
+    )))
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ApprovalRequired, "{err:?}");
+    assert!(err.message.contains("attacker.example"), "{}", err.message);
+}

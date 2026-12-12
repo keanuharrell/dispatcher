@@ -386,6 +386,13 @@ path with a `.log` extension (`daemon.log`), truncated once it passes
     `Mcp { client: "other:<name>" }`, the least trusted caller.
   - Every invocation on the connection runs as that caller. There is no way
     to pass another caller.
+- **Caller secret env.** `actions.invoke` takes an optional `secret_env`
+  (`{ "DISPATCHER_SECRET_<NAME>": value }`, `CallerSecretEnv`): the
+  client's own secret variables, which replace the daemon's environment for
+  that call (§5, "Secret environment variables"). It is additive: older
+  clients omit it and get the daemon's environment, older daemons ignore
+  it. It is never logged or audited (`Debug` lists names only); only the
+  CLI sends it.
 - **Concurrency.** Every request runs on its own task, so responses can
   arrive out of order and are matched by id.
   - When a connection closes, its in-flight `actions.invoke` calls are
@@ -416,7 +423,7 @@ path with a `.log` extension (`daemon.log`), truncated once it passes
 |---|---|---|
 | `initialize` | `{ protocol_version, client: { name, kind: ui\|cli\|mcp\|agent\|other, version, reconnects? } }` | `{ protocol_version, server: { name, version, pid, build_id?, exe? }, capabilities: { events, detach, cancel_request, max_message_bytes }, caller }` |
 | `actions.list` | none | `[ActionSpec]` |
-| `actions.invoke` | `{ action, input?, detach? }` | the output (or a `-32000` error); `{ job_id }` if `detach` |
+| `actions.invoke` | `{ action, input?, detach?, secret_env? }` | the output (or a `-32000` error); `{ job_id }` if `detach` |
 | `jobs.list` | none | `[Job]` |
 | `jobs.get` | `{ job_id }` | `Job` or `null` |
 | `jobs.cancel` | `{ job_id }` | `{ cancelled }` |
@@ -739,6 +746,7 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
 |---------------------|--------|-------|--------|
 | `import.curl`       | read   | `{ command, name?, credentials? }` | `{ request, warnings, credentials }` (nothing saved) |
 | `request.from_curl` | write  | `{ workspace?, folder?, name?, command, credentials?, secret_env? }` | `{ id, request, revision, warnings, credentials }` |
+| `request.from_inline` | write | `{ workspace?, folder?, name?, request: InlineRequest, credentials?, env?, secret_env?, dry_run? }` | `{ id?, request, revision?, env?, url_variable?, credentials, warnings }` |
 | `request.to_curl`   | read   | `{ workspace?, id, resolve?, env?, vars?, reveal_secrets? }` | `{ command, warnings }` |
 | `import.har`        | write  | `{ workspace?, path? \| content?, folder?, hosts?, methods?, content_types?, include_static?, keep_duplicates?, limit?, credentials?, secret_env?, dry_run? }` | `{ imported: [{ id?, name, method, url, entry }], total, skipped: {reason: n}, warnings, credentials, dry_run }` |
 | `import.http`       | write  | `{ workspace?, path? \| content?, folder?, credentials?, secret_env?, dry_run? }` | `{ imported: [{ id?, name, method, url, line }], variables: [{ name, value?, line }], diagnostics: [{ line, kind, message }], warnings, credentials, dry_run }` |
@@ -812,7 +820,66 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
   disabled headers commented out; disabled query parameters and form
   fields, send modes and browser cookies are warnings. `import(export(r))
   == r` for requests in the canonical shape.
-- **Credentials** are handled as described in §9.
+- **`request.from_inline`** is what `dispatch get ... --save` calls: the
+  inline request of `request.send`, saved with the same credential scrubber
+  as the imports, and with its URL turned into `{{base_url}}/...` when it
+  starts with the environment's `base_url` (`env`, else `secret_env`, else
+  the default environment; then the manifest's `base_url`), at a path
+  boundary only. `dry_run` reports the result without writing, so the CLI
+  can ask before storing values.
+- **What the scrubber covers.** Credential headers, query parameters and
+  form fields; the URL's userinfo (the password, or a lone user, which is
+  often a token: `url_password`, `url_user`); in JSON bodies (and text
+  bodies typed JSON) the string values of keys `is_sensitive_key` matches,
+  at any depth, edited in the text so formatting survives; in
+  form-encoded text bodies (`-d 'a=b'`) the values of credential
+  parameters. The stored value is the raw text (escaped or
+  percent-encoded), which interpolation puts back verbatim.
+  `convert::has_credentials` runs it on a copy, so the CLI warns for
+  exactly what will be replaced. Anything else (a token in a path, an
+  unusual key name) is written as typed.
+- **Credentials** are handled as described in §9. When a variable name
+  collides with a secret the environment declares, the scrubber asks the
+  store (lazily, only for that name): a secret that already holds the same
+  value is reused (the report says `existing: true`, nothing is stored), a
+  declared secret with no value yet takes the name (and the value, with
+  `secret_env`), and only another value moves on to `token_2`. So repeated
+  imports or saves of one session don't pile up variables, and a fresh
+  workspace's declared `token` is filled rather than shadowed.
+  The comparison is only for the user's own clients: for agents and MCP
+  clients names are reserved but values never compared, so the output
+  (`existing`, `token` vs `token_2`) can't confirm a guessed secret.
+
+### Environment and secret actions
+
+| id                   | effect | input | output |
+|----------------------|--------|-------|--------|
+| `environment.get`    | read   | `{ workspace?, env }` | `{ workspace_id, env, environment: { name?, vars, secrets } }` (secret names and descriptions only) |
+| `environment.update` | write  | `{ workspace?, env, create?, name?, vars?: {name: value \| null}, secrets?: {name: { description? } \| null} }` | as `environment.get` |
+| `secret.set`         | write  | `{ workspace_id, environment, name, value }` | `{ stored: true }` |
+| `secret.delete`      | write  | `{ workspace_id, environment, name }` | `{ deleted: true }` |
+| `secret.list`        | read   | `{ workspace?, env? }` | `{ workspace_id, secrets: [{ env, name, description?, source?, variable }], warnings? }` |
+
+- `environment.update` edits through `toml_edit` like every save (comments
+  kept), re-reads the file first, validates names against the
+  interpolation grammar and emits `WorkspaceChanged` for the file. It never
+  takes a value for a secret: values go only through `secret.set`.
+  Changing where requests go (a var whose name looks like a URL or host,
+  `base_url`, `api_host`, ..., or whose value contains `://`) or which
+  secrets are declared could send a stored secret somewhere else, so for
+  agents and MCP clients it is asked every time, with no session grant,
+  even when a policy rule allows the action. This is the action's own hook,
+  `Action::always_ask(&input) -> Option<String>`: the registry applies it
+  after the policy (a deny still wins) and turns the decision into
+  `AskScoped { scope: None }` with the changes in the prompt (`set var
+  base_url = "https://..."`, `undeclare secret token`; values of
+  sensitive-looking vars masked). Error messages never echo past an `=` in
+  a name, so `token=VALUE` pasted as a name isn't repeated back.
+- `secret.list` lists what the environments declare and, per name, which
+  store holds a value (`SecretStore::locate`, which uses `contains`, so the
+  keychain isn't asked for the value): `keychain`, `environment variable`
+  (`variable` names it), `memory`, or no `source`. Like every `secret.*`
+  action it is denied to agents and MCP clients and hidden from MCP.
 
 ## 5. Workspace file format
 
@@ -1095,6 +1162,36 @@ injection.
 Fallback chain: the OS keychain, then `DISPATCHER_SECRET_*` env vars (CI, where
 there is no keychain). Tests use `keyring_core::mock::Store` or an in-memory
 `SecretStore`.
+
+**Secret environment variables, one source of truth.** `DISPATCHER_SECRET_*`
+always means the variables of the shell that ran the command, with or
+without a daemon. The CLI's daemon connections (`backend::ForwardSecretEnv`,
+also used by the status screen) attach `CallerSecretEnv::from_process_env()`
+to every `actions.invoke`; the server puts it on the `Invocation`, the
+registry on the `ActionContext`, and actions read secrets through
+`ActionContext::secret_store()`, which asks the store for
+`scoped_to_caller(env)`: `EnvSecretStore` returns a store over the caller's
+variables, `ChainSecretStore` swaps its env members and keeps the rest
+(keychain first, as in-process). So the daemon's own environment never
+answers for a CLI call: `DISPATCHER_SECRET_TOKEN=x dispatch run r` sends
+`x`, and with the variable unset it reports `token` missing, exactly as
+`--no-daemon` does. Callers that send no `secret_env` (the app, MCP over
+HTTP, old clients) keep the daemon's environment. The values never reach
+logs, audit records or events: `CallerSecretEnv`'s `Debug` prints names,
+and the audit record holds only the action input.
+
+**CLI.** `dispatch secret set NAME [--env ENV] [--description D]` reads the
+value from a hidden prompt (`rpassword`) on a terminal, else from stdin;
+a value given as an argument is refused with the reason (shell history).
+It calls `secret.set` (keyed by the workspace id from `workspace.open`, so
+no UUID is typed) and, if the environment doesn't declare the name yet,
+`environment.update` (creating the environment only when the workspace has
+none). `secret list [--env] [--json]` prints `ENV  NAME  SOURCE` from
+`secret.list`, with the `dispatch secret set` command for unset ones;
+`secret rm NAME [--undeclare]` calls `secret.delete` (and
+`environment.update`). The environment is `--env`, else the default, else
+the only one. No keychain (an env-only store) is exit 2 with the
+`DISPATCHER_SECRET_<NAME>` alternative.
 
 How the host does it (`dispatcher-host`, `keychain.rs`):
 - `KeychainSecretStore` holds an explicit `Arc<keyring_core::CredentialStore>`
@@ -1692,7 +1789,9 @@ dispatch import har FILE|- [--folder F] [--host H]... [--method M]... [--content
                     [--include-static] [--keep-duplicates] [--limit N]       # import.har (the CLI reads FILE)
 dispatch import http FILE|- [--folder F]                                     # import.http (the CLI reads FILE)
 #   all: [--credentials variable|drop|keep] [--secret-env ENV] [--dry-run] [--json] [--workspace DIR]
+#   errors: an `error:` line (the ActionError JSON with --json); --secret-env without a writable store: exit 2
 #   (`import curl --dry-run` is import.curl: nothing is saved)
+dispatch secret set NAME [--env E] [--description D] | list [--env E] [--json] | rm NAME [--env E] [--undeclare]
 dispatch export curl <ID> [--resolve [--env E] [--var k=v]... [--reveal-secrets]] [--json]   # request.to_curl
 dispatch export http [ID... | --folder F] [-o FILE] [--json]                  # export.http (default: every request)
 dispatch browser status [--json] | domains [--json]
@@ -1749,9 +1848,15 @@ dispatch browser uninstall [--browser B]...
   response_id, saved?, exit_code }`, or `{ ok: false, error, hint?,
   exit_code }`. Exit codes as `run`: 1 at `--fail-on-status` (400) or a
   transport error, 2 for usage errors. `--save [ID]` (`folder/name`, else
-  derived from the method and path) calls `request.create`, then
-  `request.update` with headers, query, body, mode and settings, before
-  sending. curl and shouting habits are accepted: `-X METHOD` (also
+  derived from the method and path) calls `request.from_inline` before
+  sending, so the file gets `{{variables}}` for credentials and
+  `{{base_url}}` for the host, never the literal values. When the request
+  carries a literal credential and stdin and stderr are terminals, a dry
+  run comes first and the user is asked (`[Y/n]`) whether to store the new
+  values as secrets of the environment (`secret_env`); otherwise stderr
+  says which were not stored and prints the `dispatch secret set` command.
+  The request itself is sent as typed. A missing variable's hint names
+  `dispatch secret set NAME` inside a workspace (and `run`'s does too). curl and shouting habits are accepted: `-X METHOD` (also
   `send -X PUT URL`), `-o FILE` (`-o json` is `--json`, as in `run`),
   upper-case verbs (`dispatch POST`) as hidden aliases; a URL where `send`
   wants the method, or an item where the URL goes, is a usage error that
@@ -1759,9 +1864,12 @@ dispatch browser uninstall [--browser B]...
 - **Status screen** (`commands/status.rs`, bare `dispatch` or `status`).
   Connects to a daemon if one answers (never starts one), else an embedded
   host; reads `workspace.open`, `browser.status` (daemon only) and
-  `agent.config` plus the credential resolver (source only, 2 s cap); always
-  exits 0. Suggestions depend on the state (no workspace, empty, has
-  requests, broken).
+  `agent.config` plus the credential resolver (source only, 2 s cap), and
+  `secret.list` for the default environment (2 s cap): a `secrets` line
+  with how many are declared and which have no value, and `dispatch secret
+  set NAME` as the first suggestion when one is missing; always exits 0.
+  Suggestions depend on the state (no workspace, empty, has requests,
+  broken).
 - **`ls`** prints `METHOD  id  name` in run order (path order, with
   folder.toml `order` first) from `workspace.open`'s tree.
   **`completions`** is `clap_complete` over `cli::command()`.

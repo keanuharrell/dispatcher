@@ -14,8 +14,8 @@
 //!   interpolates with secret values masked; `reveal_secrets: true` shows
 //!   them, and is refused to agents and MCP clients.
 
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
 
 use futures::future::{BoxFuture, FutureExt};
 use indexmap::IndexMap;
@@ -24,17 +24,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::request::{refresh, unique_id};
-use super::send::{prepare_error, scope_error};
+use super::send::{InlineRequest, prepare_error, scope_error};
 use super::{request_changed, resolve};
 use crate::action::{Action, ActionContext, ActionError, Caller, SideEffect};
 use crate::convert::{
-    self, CredentialMode, CredentialReport, CredentialScrubber, CurlError, ExtractedSecret,
-    FileVariable, HarFilter, HttpDiagnostic,
+    self, CredentialMode, CredentialReport, CredentialScrubber, CurlError, Existing,
+    ExtractedSecret, FileVariable, HarFilter, HttpDiagnostic,
 };
 use crate::id::RequestId;
 use crate::interpolate::{Scope, prepare};
 use crate::model::{Method, Request, SecretSpec};
-use crate::secrets::{SecretKey, SecretStore};
+use crate::secrets::SecretKey;
 use crate::state::WorkspaceHandle;
 use crate::workspace::Revision;
 
@@ -76,12 +76,13 @@ fn curl_error(err: CurlError) -> ActionError {
     }]))
 }
 
-/// Names `secret_env` already uses, so imported values never replace them;
-/// `invalid_input` if the environment doesn't exist.
+/// The workspace id, the names `env` already uses (so imported values never
+/// replace them) and, of those, its declared secrets; `invalid_input` if the
+/// environment doesn't exist.
 fn environment_names(
     handle: &WorkspaceHandle,
     env: &str,
-) -> Result<(String, Vec<String>), ActionError> {
+) -> Result<(String, Vec<String>, HashSet<String>), ActionError> {
     let ws = handle.read();
     let Some(environment) = ws.environment(env) else {
         let available: Vec<String> = ws.environments().map(|(k, _)| k.to_owned()).collect();
@@ -97,8 +98,46 @@ fn environment_names(
         .chain(environment.vars.keys())
         .cloned()
         .collect();
-    Ok((ws.manifest().id.clone(), names))
+    let secrets = environment.secrets.keys().cloned().collect();
+    Ok((ws.manifest().id.clone(), names, secrets))
 }
+
+/// A scrubber in `mode`. With a target environment (its key, then the
+/// workspace id, the names it uses and its declared secrets), new variables
+/// stay off those names, except that for the user's own clients a secret
+/// already holding the same value, or declared without one, is reused.
+/// Agents and MCP clients never get that comparison.
+fn scrubber_for(
+    cx: &ActionContext,
+    mode: CredentialMode,
+    target: Option<&(String, EnvironmentNames)>,
+) -> Result<CredentialScrubber, ActionError> {
+    let mut scrubber = CredentialScrubber::new(mode);
+    if let Some((env, (workspace_id, names, secrets))) = target {
+        scrubber.reserve(names.clone());
+        // Comparing with stored values would let an agent test guesses
+        // (`existing`, `token` vs `token_2`): agents get names only.
+        if is_agent(cx.caller()) {
+            return Ok(scrubber);
+        }
+        let store = cx.secret_store()?;
+        let (workspace_id, env, secrets) = (workspace_id.clone(), env.clone(), secrets.clone());
+        scrubber.reuse_existing(Box::new(move |name, value| {
+            if !secrets.contains(name) {
+                return Existing::Other;
+            }
+            match store.get(&SecretKey::new(&workspace_id, &env, name)) {
+                Ok(Some(stored)) if stored.expose() == value => Existing::Same,
+                Ok(None) => Existing::Unset,
+                _ => Existing::Other,
+            }
+        }));
+    }
+    Ok(scrubber)
+}
+
+/// What [`environment_names`] returns.
+type EnvironmentNames = (String, Vec<String>, HashSet<String>);
 
 /// Stores `secrets` in the secret store under `env`, then declares them in
 /// `environments/<env>.toml`. Values never appear in errors.
@@ -112,7 +151,7 @@ fn store_secrets(
     if secrets.is_empty() {
         return Ok(());
     }
-    let store = cx.service::<Arc<dyn SecretStore>>()?;
+    let store = cx.secret_store()?;
     if !store.is_writable() {
         return Err(ActionError::unsupported(
             "no writable secret store (keychain) is available to store imported credentials; \
@@ -148,6 +187,7 @@ fn store_secrets(
 fn variable_hint(reports: &[CredentialReport], stored_in: Option<&str>) -> Option<String> {
     let names: Vec<&str> = reports
         .iter()
+        .filter(|r| !r.existing)
         .filter_map(|r| r.variable.as_deref())
         .collect();
     if names.is_empty() {
@@ -204,16 +244,13 @@ pub struct ImportCurl;
 fn parse_curl(
     command: &str,
     name: Option<String>,
-    mode: CredentialMode,
-    reserved: Vec<String>,
+    mut scrubber: CredentialScrubber,
 ) -> Result<(Request, Vec<String>, CredentialScrubber), ActionError> {
     let parsed = convert::from_curl(command).map_err(curl_error)?;
     let mut request = parsed.request;
     if let Some(name) = name.filter(|n| !n.trim().is_empty()) {
         request.name = name;
     }
-    let mut scrubber = CredentialScrubber::new(mode);
-    scrubber.reserve(reserved);
     scrubber.scrub(&mut request);
     Ok((request, parsed.warnings, scrubber))
 }
@@ -238,8 +275,11 @@ Shell variables ($TOKEN) become {{TOKEN}}.";
         input: ImportCurlInput,
     ) -> BoxFuture<'static, Result<ImportCurlOutput, ActionError>> {
         async move {
-            let (request, mut warnings, scrubber) =
-                parse_curl(&input.command, input.name, input.credentials, Vec::new())?;
+            let (request, mut warnings, scrubber) = parse_curl(
+                &input.command,
+                input.name,
+                CredentialScrubber::new(input.credentials),
+            )?;
             let (credentials, _) = scrubber.finish();
             warnings.extend(variable_hint(&credentials, None));
             Ok(ImportCurlOutput {
@@ -324,14 +364,11 @@ the values as that environment's secrets (not available to agents). Unsupported 
                 Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
                 None => None,
             };
-            let reserved = env
-                .as_ref()
-                .map(|(_, (_, names))| names.clone())
-                .unwrap_or_default();
+            let scrubber = scrubber_for(&cx, input.credentials, env.as_ref())?;
             let (request, mut warnings, scrubber) =
-                parse_curl(&input.command, input.name, input.credentials, reserved)?;
+                parse_curl(&input.command, input.name, scrubber)?;
             let (credentials, secrets) = scrubber.finish();
-            if let Some((env, (workspace_id, _))) = &env {
+            if let Some((env, (workspace_id, _, _))) = &env {
                 store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
             }
             warnings.extend(variable_hint(
@@ -354,6 +391,201 @@ the values as that environment's secrets (not available to agents). Unsupported 
         }
         .boxed()
     }
+}
+
+// ---- request.from_inline ------------------------------------------------
+
+/// Input of `request.from_inline`.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FromInlineInput {
+    /// Workspace id or root path. Optional when exactly one workspace is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Folder under requests/ for the new request. Omit for the top level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$"))]
+    pub folder: Option<String>,
+    /// Display name; the id is derived from it like request.create's.
+    /// Default: the request's `name`, else the method and path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The request, as request.send takes it inline.
+    pub request: InlineRequest,
+    /// "variable" (default), "drop" or "keep"; see import.curl.
+    #[serde(default)]
+    pub credentials: CredentialMode,
+    /// The environment whose `base_url` and secrets are matched. Default:
+    /// `secret_env`, else the workspace's default_environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// Store the credential values as secrets of this environment (OS
+    /// keychain) and declare them in its file. Not available to agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<String>,
+    /// Report what would be saved without writing anything.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// Output of `request.from_inline`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct FromInlineOutput {
+    /// The new request's id (absent on a dry run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<RequestId>,
+    /// The request as saved (credentials replaced, URL templated).
+    pub request: Request,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Revision>,
+    /// The environment matched (`env`, `secret_env` or the default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    /// The URL now starts with this variable (`base_url`) instead of the
+    /// environment's value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_variable: Option<String>,
+    /// Credentials found, and what happened to them. Values are never shown.
+    /// `existing` ones are secrets that already hold the value.
+    pub credentials: Vec<CredentialReport>,
+    pub warnings: Vec<String>,
+}
+
+/// `request.from_inline`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FromInline;
+
+impl Action for FromInline {
+    const ID: &'static str = "request.from_inline";
+    const TITLE: &'static str = "Save Inline Request";
+    const DESCRIPTION: &'static str = "Save an inline request (request.send's `request` shape) as a new request file, \
+with known credentials (Authorization, Cookie, API-key headers and parameters, URL userinfo, credential-like keys in \
+JSON and form bodies) turned into {{variables}} as in request.from_curl, and a URL starting with \
+the environment's `base_url` becomes {{base_url}}/... `secret_env` also stores new credential values as that \
+environment's secrets (not available to agents). `dry_run` reports the result without writing.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    type Input = FromInlineInput;
+    type Output = FromInlineOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: FromInlineInput,
+    ) -> BoxFuture<'static, Result<FromInlineOutput, ActionError>> {
+        async move {
+            check_credentials(&cx, input.credentials, input.secret_env.as_deref())?;
+            let handle = resolve(&cx, input.workspace.as_deref())?;
+            let env_key = {
+                let ws = handle.read();
+                input
+                    .env
+                    .clone()
+                    .or_else(|| input.secret_env.clone())
+                    .or_else(|| ws.manifest().default_environment.clone())
+            };
+            if let (Some(env), Some(secret_env)) = (&input.env, &input.secret_env)
+                && env != secret_env
+            {
+                return Err(ActionError::invalid_input(format!(
+                    "env {env:?} and secret_env {secret_env:?} differ; give one environment"
+                ))
+                .with_details(
+                    json!([{ "path": "/secret_env", "message": "differs from `env`" }]),
+                ));
+            }
+            let target = match &env_key {
+                Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
+                None => None,
+            };
+
+            let mut request = Request::from(input.request);
+            if let Some(name) = input.name.filter(|n| !n.trim().is_empty()) {
+                request.name = name;
+            }
+            if request.name.trim().is_empty() {
+                request.name = default_name(&request.method, &request.url);
+            }
+            let url_variable = {
+                let ws = handle.read();
+                let base = env_key
+                    .as_deref()
+                    .and_then(|e| ws.environment(e))
+                    .and_then(|e| e.vars.get(BASE_URL))
+                    .or_else(|| ws.manifest().vars.get(BASE_URL));
+                base.and_then(|base| template_base_url(&request.url, base))
+            };
+            if let Some(url) = url_variable {
+                request.url = url;
+            }
+
+            let mut scrubber = scrubber_for(&cx, input.credentials, target.as_ref())?;
+            scrubber.scrub(&mut request);
+            let (credentials, secrets) = scrubber.finish();
+            let stored_in = input.secret_env.as_deref();
+            let mut warnings = Vec::new();
+            warnings.extend(variable_hint(&credentials, stored_in));
+
+            let output = |id, revision| FromInlineOutput {
+                id,
+                request: request.clone(),
+                revision,
+                env: env_key.clone(),
+                url_variable: request
+                    .url
+                    .starts_with("{{base_url}}")
+                    .then(|| BASE_URL.to_owned()),
+                credentials: credentials.clone(),
+                warnings: warnings.clone(),
+            };
+            if input.dry_run {
+                return Ok(output(None, None));
+            }
+            if let (Some(env), Some((_, (workspace_id, _, _)))) = (stored_in, &target) {
+                store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
+            }
+            let mut ws = handle.write();
+            let id = unique_id(&ws, input.folder.as_deref(), &request.name)?;
+            let revision = ws.save_request(&id, &request, None)?;
+            drop(ws);
+            request_changed(&cx, &handle, &id);
+            Ok(output(Some(id), Some(revision)))
+        }
+        .boxed()
+    }
+}
+
+/// The variable a saved URL's scheme and host are taken from.
+const BASE_URL: &str = "base_url";
+
+/// `{{base_url}}/rest` when `url` starts with `base` at a path boundary.
+fn template_base_url(url: &str, base: &str) -> Option<String> {
+    let base_trimmed = base.trim_end_matches('/');
+    if base_trimmed.is_empty() || base.contains("{{") || url.contains("{{") {
+        return None;
+    }
+    let rest = url.strip_prefix(base_trimmed)?;
+    if !(rest.is_empty() || rest.starts_with(['/', '?', '#'])) {
+        return None;
+    }
+    // Keep the slash where the variable's value has none.
+    let rest = if base.ends_with('/') {
+        rest.strip_prefix('/').unwrap_or(rest)
+    } else {
+        rest
+    };
+    Some(format!("{{{{{BASE_URL}}}}}{rest}"))
+}
+
+/// "GET /users/1" from the method and the URL's path.
+fn default_name(method: &Method, url: &str) -> String {
+    let path = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    let path = path.find('/').map_or("/", |i| &path[i..]);
+    format!("{} {path}", method.as_str())
 }
 
 // ---- request.to_curl ----------------------------------------------------
@@ -426,11 +658,11 @@ form fields are included.";
                 let (command, warnings) = convert::to_curl(&request);
                 return Ok(ToCurlOutput { command, warnings });
             }
-            let secrets = cx.service::<Arc<dyn SecretStore>>()?;
+            let secrets = cx.secret_store()?;
             let (request, scope) = {
                 let mut ws = handle.write();
                 let (request, _) = refresh(&cx, &handle, &mut ws, &input.id)?;
-                let scope = Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &**secrets)
+                let scope = Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &*secrets)
                     .map_err(scope_error)?;
                 (request, scope)
             };
@@ -564,8 +796,7 @@ entries with the same value, never written to files (`credentials`, `secret_env`
                 Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
                 None => None,
             };
-            let mut scrubber = CredentialScrubber::new(input.credentials);
-            scrubber.reserve(env.as_ref().map(|(_, (_, n))| n.clone()).unwrap_or_default());
+            let mut scrubber = scrubber_for(&cx, input.credentials, env.as_ref())?;
 
             let limit = input.limit.unwrap_or(DEFAULT_HAR_LIMIT);
             let mut skipped: IndexMap<String, usize> = parsed.skipped.into_iter().collect();
@@ -597,7 +828,7 @@ entries with the same value, never written to files (`credentials`, `secret_env`
                     });
                 }
             } else {
-                if let Some((env, (workspace_id, _))) = &env {
+                if let Some((env, (workspace_id, _, _))) = &env {
                     store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
                 }
                 for entry in entries {
@@ -746,12 +977,7 @@ Credentials become {{variables}} as in request.from_curl. `dry_run: true` report
                 Some(env) => Some((env.clone(), environment_names(&handle, env)?)),
                 None => None,
             };
-            let mut scrubber = CredentialScrubber::new(input.credentials);
-            scrubber.reserve(
-                env.as_ref()
-                    .map(|(_, (_, n))| n.clone())
-                    .unwrap_or_default(),
-            );
+            let mut scrubber = scrubber_for(&cx, input.credentials, env.as_ref())?;
             let mut requests = parsed.requests;
             for entry in &mut requests {
                 scrubber.scrub(&mut entry.request);
@@ -760,7 +986,7 @@ Credentials become {{variables}} as in request.from_curl. `dry_run: true` report
 
             let mut imported = Vec::with_capacity(requests.len());
             if !input.dry_run
-                && let Some((env, (workspace_id, _))) = &env
+                && let Some((env, (workspace_id, _, _))) = &env
             {
                 store_secrets(&cx, &handle, workspace_id, env, &secrets)?;
             }
@@ -960,4 +1186,49 @@ fn read_import_file(path: &str) -> Result<String, ActionError> {
             ActionError::failed(message)
         }
     })
+}
+
+#[cfg(test)]
+mod from_inline_tests {
+    use super::*;
+
+    #[test]
+    fn base_url_templates_only_at_a_boundary() {
+        let t = |url, base| template_base_url(url, base);
+        assert_eq!(
+            t("https://api.x.io/users", "https://api.x.io").as_deref(),
+            Some("{{base_url}}/users")
+        );
+        assert_eq!(
+            t("https://api.x.io/users", "https://api.x.io/").as_deref(),
+            Some("{{base_url}}users")
+        );
+        assert_eq!(
+            t("https://api.x.io", "https://api.x.io").as_deref(),
+            Some("{{base_url}}")
+        );
+        assert_eq!(
+            t("https://api.x.io?a=1", "https://api.x.io").as_deref(),
+            Some("{{base_url}}?a=1")
+        );
+        assert_eq!(t("https://api.x.io.evil/users", "https://api.x.io"), None);
+        assert_eq!(t("https://other.io/users", "https://api.x.io"), None);
+        assert_eq!(t("{{host}}/users", "https://api.x.io"), None);
+        assert_eq!(
+            t("https://api.x.io/v1/a", "https://api.x.io/v1").as_deref(),
+            Some("{{base_url}}/a")
+        );
+    }
+
+    #[test]
+    fn default_names() {
+        assert_eq!(
+            default_name(&Method::get(), "https://x.io/users/1?a=b"),
+            "GET /users/1"
+        );
+        assert_eq!(
+            default_name(&Method::post(), "http://localhost:3000"),
+            "POST /"
+        );
+    }
 }

@@ -27,8 +27,8 @@ pub use model::{
     Method, Request, RequestSettings, SecretSpec, SendMode,
 };
 pub use secrets::{
-    ChainSecretStore, EnvSecretStore, MemorySecretStore, Secret, SecretError, SecretKey,
-    SecretStore,
+    CallerSecretEnv, ChainSecretStore, EnvSecretStore, MemorySecretStore, Secret, SecretError,
+    SecretKey, SecretStore,
 };
 pub use store::{FsStore, WorkspaceStore};
 pub use workspace::{

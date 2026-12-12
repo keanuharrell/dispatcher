@@ -47,6 +47,7 @@ pub fn dispatch(cli: Cli) -> exit::Code {
             Command::Call(args) => commands::call::run(global, args),
             Command::Import(args) => commands::import::run(global, args),
             Command::Export(args) => commands::export::run(global, args),
+            Command::Secret(args) => commands::secret::run(global, args),
             Command::Jobs(args) => commands::jobs::run(global, args),
             Command::Daemon(args) => commands::daemon::run(global, args),
             Command::Mcp(args) => commands::mcp::run(global, args),

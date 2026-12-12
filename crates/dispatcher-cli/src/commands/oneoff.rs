@@ -16,11 +16,9 @@ use anyhow::Context;
 use base64::Engine as _;
 use clap::Args;
 use dispatcher_core::action::{ActionError, ErrorCode};
-use dispatcher_core::actions::{
-    InlineRequest, KeyValueOp, RequestPatch, SendRequestOutput, SettingsPatch,
-};
+use dispatcher_core::actions::{InlineRequest, SendRequestOutput};
 use dispatcher_core::model::{Body, CookieSource, KeyValue, Method, RequestSettings, SendMode};
-use dispatcher_core::{RequestId, find_root};
+use dispatcher_core::{EnvSecretStore, RequestId, find_root};
 use dispatcher_protocol::Backend;
 use serde_json::{Map, Value, json};
 
@@ -577,7 +575,9 @@ async fn run_async(
     };
 
     let saved = match (&args.save, &workspace) {
-        (Some(save), Some(ws)) => Some(save_request(&*backend, ws, save, &request).await?),
+        (Some(save), Some(ws)) => {
+            Some(save_request(&*backend, ws, save, &request, args.env.as_deref()).await?)
+        }
         _ => None,
     };
 
@@ -598,7 +598,15 @@ async fn run_async(
     let sent = match invoke(&*backend, "request.send", input).await {
         Ok(out) => serde_json::from_value::<SendRequestOutput>(out)
             .context("unexpected request.send output")?,
-        Err(e) => return Ok(report_error(args, &request.url, &e, daemon)),
+        Err(e) => {
+            return Ok(report_error(
+                args,
+                &request.url,
+                &e,
+                daemon,
+                workspace.is_some(),
+            ));
+        }
     };
     let view = invoke(
         &*backend,
@@ -670,68 +678,168 @@ async fn run_async(
     Ok(code)
 }
 
-/// `request.create`, then `request.update` with everything create doesn't
-/// take. Returns the new id.
+/// `request.from_inline`: saves the request with its credentials replaced
+/// by `{{variables}}` and its URL by `{{base_url}}/...` when it starts with
+/// the environment's `base_url` (the same scrubber as `import curl`), so the
+/// known credentials stay out of the file. New credential values are stored as secrets
+/// after a confirmation on a terminal; otherwise a hint names the
+/// `dispatch secret set` command. Returns the new id.
 async fn save_request(
     backend: &dyn Backend,
     workspace: &str,
     save: &str,
     request: &InlineRequest,
+    env: Option<&str>,
 ) -> anyhow::Result<RequestId> {
     let method = request.method.clone().unwrap_or_default();
     let (folder, name) = save_target(save, &method, &request.url);
-    let mut create = json!({
+    let mut input = json!({
         "workspace": workspace,
         "name": name,
-        "method": method,
-        "url": request.url,
+        "request": request,
     });
     if let Some(folder) = folder {
-        create["folder"] = json!(folder);
+        input["folder"] = json!(folder);
     }
-    let created = invoke(backend, "request.create", create)
-        .await
-        .map_err(|e| Exit::new(code_for(e.code), format!("cannot save the request: {e}")))?;
-    let id: RequestId = serde_json::from_value(created["id"].clone())
-        .context("unexpected request.create output")?;
-    let patch = RequestPatch {
-        mode: (request.mode != SendMode::Direct).then_some(request.mode),
-        profile: request.profile.clone().map(Some),
-        cookies: (request.cookies != CookieSource::None).then_some(request.cookies),
-        headers: replace_all(&request.headers),
-        query: replace_all(&request.query),
-        body: (!request.body.is_none()).then(|| request.body.clone()),
-        settings: (!request.settings.is_default()).then(|| SettingsPatch {
-            timeout_ms: request.settings.timeout_ms.map(Some),
-            follow_redirects: request.settings.follow_redirects.map(Some),
-            trace: request.settings.trace.map(Some),
-        }),
-        ..RequestPatch::default()
-    };
-    if patch != RequestPatch::default() {
-        invoke(
-            backend,
-            "request.update",
-            json!({ "workspace": workspace, "id": id, "patch": patch }),
+    if let Some(env) = env {
+        input["env"] = json!(env);
+    }
+    let failed = |e: ActionError| {
+        Exit::new(
+            code_for(e.code),
+            format!("cannot save the request: {}", e.message),
         )
-        .await
-        .map_err(|e| {
-            Exit::new(
-                code_for(e.code),
-                format!("saved {id}, but cannot set its headers and body: {e}"),
-            )
-        })?;
+    };
+
+    let mut stored_in = None;
+    if has_credentials(request) && can_prompt() {
+        let mut dry = input.clone();
+        dry["dry_run"] = json!(true);
+        let preview = invoke(backend, "request.from_inline", dry)
+            .await
+            .map_err(failed)?;
+        let pending = pending_credentials(&preview);
+        if let (false, Some(env)) = (pending.is_empty(), preview["env"].as_str())
+            && confirm_store(&pending, env)?
+        {
+            input["secret_env"] = json!(env);
+            stored_in = Some(env.to_owned());
+        }
     }
+    let output = invoke(backend, "request.from_inline", input)
+        .await
+        .map_err(failed)?;
+    let id: RequestId = serde_json::from_value(output["id"].clone())
+        .context("unexpected request.from_inline output")?;
+    report_saved_credentials(&output, stored_in.as_deref(), env);
     Ok(id)
 }
 
-fn replace_all(items: &[KeyValue]) -> Vec<KeyValueOp> {
-    if items.is_empty() {
-        Vec::new()
-    } else {
-        vec![KeyValueOp::ReplaceAll {
-            items: items.to_vec(),
-        }]
+/// Whether the scrubber would replace anything (the same check
+/// `request.from_inline` runs).
+fn has_credentials(request: &InlineRequest) -> bool {
+    dispatcher_core::convert::has_credentials(&request.clone().into())
+}
+
+/// Questions only when both stdin and stderr are terminals.
+fn can_prompt() -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal()
+}
+
+/// `(where, variable)` for credentials that became new variables (not ones
+/// an existing secret already holds).
+fn pending_credentials(output: &Value) -> Vec<(String, String)> {
+    output["credentials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["existing"] != true)
+        .filter_map(|c| {
+            let variable = c["variable"].as_str()?;
+            Some((
+                format!(
+                    "{} {}",
+                    c["location"].as_str().unwrap_or_default(),
+                    c["name"].as_str().unwrap_or_default()
+                ),
+                variable.to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn confirm_store(pending: &[(String, String)], env: &str) -> anyhow::Result<bool> {
+    let list: Vec<String> = pending
+        .iter()
+        .map(|(place, variable)| format!("{place} as {{{{{variable}}}}}"))
+        .collect();
+    eprint!(
+        "The request file will say {} instead of the value. Store {} in the OS keychain \
+         (environment {env})? [Y/n] ",
+        list.join(", "),
+        if pending.len() == 1 {
+            "the value as a secret"
+        } else {
+            "the values as secrets"
+        },
+    );
+    std::io::stderr().flush().ok();
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .context("cannot read the answer")?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "" | "y" | "yes"
+    ))
+}
+
+/// What became of each credential and of the URL, on stderr, with the
+/// `dispatch secret set` commands for values that weren't stored.
+/// `explicit_env`: `--env`, repeated in the hint.
+fn report_saved_credentials(output: &Value, stored_in: Option<&str>, explicit_env: Option<&str>) {
+    let mut err = anstream::stderr();
+    if let Some(variable) = output["url_variable"].as_str() {
+        let _ = writeln!(
+            err,
+            "{DIM}saved the URL as {}{DIM:#}",
+            output["request"]["url"].as_str().unwrap_or(variable)
+        );
+    }
+    let mut unset: Vec<String> = Vec::new();
+    for c in output["credentials"].as_array().into_iter().flatten() {
+        let place = format!(
+            "{} {}",
+            c["location"].as_str().unwrap_or_default(),
+            c["name"].as_str().unwrap_or_default()
+        );
+        let Some(variable) = c["variable"].as_str() else {
+            continue;
+        };
+        let status = if c["existing"] == true {
+            "already stored".to_owned()
+        } else if let Some(env) = stored_in {
+            format!("stored as a secret of {env}")
+        } else {
+            if !unset.iter().any(|v| v == variable) {
+                unset.push(variable.to_owned());
+            }
+            "not stored".to_owned()
+        };
+        let _ = writeln!(
+            err,
+            "{DIM}saved {place} as {{{{{variable}}}}} ({status}){DIM:#}"
+        );
+    }
+    if !unset.is_empty() {
+        let names: Vec<&str> = unset.iter().map(String::as_str).collect();
+        // No environment at all: `secret set --env dev` creates one.
+        let env = match output["env"].as_str() {
+            None => Some("dev"),
+            Some(_) => explicit_env,
+        };
+        let hint = crate::commands::import::set_hint(&names, env);
+        let _ = writeln!(err, "{YELLOW}{hint}{YELLOW:#}");
     }
 }
 
@@ -745,9 +853,15 @@ const DIM: Style = Style::new().dimmed();
 
 /// A `request.send` error on stderr (and as JSON on stdout with --json),
 /// with a hint for the common ones. Returns the exit code.
-fn report_error(args: &RequestArgs, url: &str, e: &ActionError, daemon: bool) -> Code {
+fn report_error(
+    args: &RequestArgs,
+    url: &str,
+    e: &ActionError,
+    daemon: bool,
+    in_workspace: bool,
+) -> Code {
     let code = code_for(e.code);
-    let hint = error_hint(url, e, daemon);
+    let hint = error_hint(url, e, daemon, in_workspace);
     if args.json() {
         let mut doc = json!({ "ok": false, "error": e, "exit_code": code.0 });
         if let Some(hint) = &hint {
@@ -756,15 +870,22 @@ fn report_error(args: &RequestArgs, url: &str, e: &ActionError, daemon: bool) ->
         println!("{}", serde_json::to_string_pretty(&doc).unwrap_or_default());
     }
     let mut stderr = anstream::stderr();
-    let _ = writeln!(stderr, "{RED}error:{RED:#} {}: {}", e.code, e.message);
+    let _ = writeln!(
+        stderr,
+        "{RED}error:{RED:#} {}: {}",
+        e.code,
+        redact_userinfo(&e.message)
+    );
     if let Some(hint) = hint {
         let _ = writeln!(stderr, "{YELLOW}hint:{YELLOW:#} {hint}");
     }
     code
 }
 
-/// `daemon`: the request went through the daemon.
-fn error_hint(url: &str, e: &ActionError, daemon: bool) -> Option<String> {
+/// `daemon`: the request went through the daemon; `in_workspace`: it was
+/// sent with a workspace's variables.
+fn error_hint(url: &str, e: &ActionError, daemon: bool, in_workspace: bool) -> Option<String> {
+    let url = &redact_userinfo(url);
     let details = e.details.as_ref();
     match e.code {
         ErrorCode::InvalidInput => {
@@ -774,10 +895,20 @@ fn error_hint(url: &str, e: &ActionError, daemon: bool) -> Option<String> {
             {
                 let names: Vec<&str> = missing.iter().filter_map(Value::as_str).collect();
                 let first = names.first().copied().unwrap_or("name");
-                return Some(format!(
-                    "pass --var {first}=VALUE, or run inside a workspace that defines it \
-                     (outside one, only --var values are known)"
-                ));
+                return Some(if in_workspace {
+                    format!(
+                        "for a token or password, store it once with `dispatch secret set {first}` \
+                         (OS keychain; in CI set {}); else define it in the environment file or \
+                         pass --var {first}=VALUE",
+                        EnvSecretStore::var_name(first)
+                    )
+                } else {
+                    format!(
+                        "pass --var {first}=VALUE, or run inside a workspace that defines it \
+                         (outside one, only --var values are known; there, \
+                         `dispatch secret set {first}` stores a secret)"
+                    )
+                });
             }
             // An outdated daemon is normally restarted before the command
             // runs; one that was kept (busy, with --daemon) may not know
@@ -811,6 +942,28 @@ fn error_hint(url: &str, e: &ActionError, daemon: bool) -> Option<String> {
         },
         _ => None,
     }
+}
+
+/// `text` with every URL's `user:password@` (or `token@`) shown as `••••@`.
+fn redact_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (head, tail) = rest.split_at(i + 3);
+        out.push_str(head);
+        let authority_end = tail
+            .find(|c: char| matches!(c, '/' | '?' | '#' | ')' | '"') || c.is_whitespace())
+            .unwrap_or(tail.len());
+        match tail[..authority_end].rfind('@') {
+            Some(at) => {
+                out.push_str("••••");
+                rest = &tail[at..];
+            }
+            None => rest = tail,
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn header<'a>(view: &'a Value, name: &str) -> Option<&'a str> {
@@ -1096,6 +1249,15 @@ pub fn reason(status: u16) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn userinfo_is_redacted_in_messages() {
+        assert_eq!(
+            redact_userinfo("nothing answered at http://u:pw123@host:9/x (and https://t0k@a.io)"),
+            "nothing answered at http://••••@host:9/x (and https://••••@a.io)"
+        );
+        assert_eq!(redact_userinfo("http://host/a@b"), "http://host/a@b");
+    }
 
     #[test]
     fn normalizes_urls() {

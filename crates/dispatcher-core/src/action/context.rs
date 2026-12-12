@@ -15,6 +15,7 @@ use super::id::ActionId;
 use super::jobs::{JobId, LogLevel, ProgressUpdate};
 use crate::events::{Event, EventBus};
 use crate::policy::{RequestTarget, TargetCheck};
+use crate::secrets::{CallerSecretEnv, SecretStore};
 
 /// Who is invoking an action. Recorded in events and the audit log, and the
 /// main input of the approval policy.
@@ -158,6 +159,7 @@ pub struct ActionContext {
     job: Option<JobId>,
     /// The request the approval policy decided on (`request.send`).
     policy_check: Arc<TargetCheck>,
+    secret_env: Option<CallerSecretEnv>,
 }
 
 impl ActionContext {
@@ -177,6 +179,7 @@ impl ActionContext {
             cancel,
             job,
             policy_check: Arc::new(TargetCheck::NotApplicable),
+            secret_env: None,
         }
     }
 
@@ -196,6 +199,24 @@ impl ActionContext {
     /// compares it with what it is about to send.
     pub fn policy_target(&self) -> Option<&RequestTarget> {
         self.policy_check.target()
+    }
+
+    pub(crate) fn with_secret_env(mut self, env: Option<CallerSecretEnv>) -> Self {
+        self.secret_env = env;
+        self
+    }
+
+    /// The secret store as this call sees it: the `Arc<dyn SecretStore>`
+    /// service, with `DISPATCHER_SECRET_*` read from the caller's forwarded
+    /// variables instead of this process's when the client sent them
+    /// ([`SecretStore::scoped_to_caller`]). Actions that resolve secrets use
+    /// this rather than the raw service.
+    pub fn secret_store(&self) -> Result<Arc<dyn SecretStore>, ActionError> {
+        let store = Arc::clone(&*self.service::<Arc<dyn SecretStore>>()?);
+        Ok(match &self.secret_env {
+            Some(env) => store.scoped_to_caller(env).unwrap_or(store),
+            None => store,
+        })
     }
 
     /// The shared service of type `T`, or an `internal` error naming the type

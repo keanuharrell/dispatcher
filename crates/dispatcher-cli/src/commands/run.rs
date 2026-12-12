@@ -55,10 +55,12 @@ Watch:
 
 Secrets:
   Values for an environment's [secrets] come from the OS keychain
-  (service \"dispatcher:<workspace id>\", account \"<env>/<name>\"), then from
-  DISPATCHER_SECRET_<NAME> environment variables (name uppercased, other
-  characters as _), which is how CI provides them. Set DISPATCHER_SECRETS=env
-  to skip the keychain entirely (embedded mode only).
+  (`dispatch secret set NAME` stores one; service \"dispatcher:<workspace id>\",
+  account \"<env>/<name>\"), then from DISPATCHER_SECRET_<NAME> environment
+  variables (name uppercased, other characters as _), which is how CI
+  provides them. Those variables are read from this shell, also when a
+  daemon runs the request. `dispatch secret list` shows where each comes
+  from. Set DISPATCHER_SECRETS=env to skip the keychain entirely.
 
 Exit codes:
   0  every response had a status below --fail-on-status
@@ -876,8 +878,9 @@ fn print_human(
                 let example = missing.first().map_or("name", String::as_str);
                 writeln!(
                     w,
-                    "      {YELLOW}hint:{YELLOW:#} pass --var {example}=VALUE, define it in the environment file, \
-                     or for a secret set DISPATCHER_SECRET_{}",
+                    "      {YELLOW}hint:{YELLOW:#} for a token or password, store it once with \
+                     `dispatch secret set {example}` (in CI set DISPATCHER_SECRET_{}); else define it \
+                     in the environment file or pass --var {example}=VALUE",
                     env_name(example)
                 )?;
             }
