@@ -43,6 +43,11 @@ pub struct CredentialReport {
     pub action: String,
     /// How many requests had it (HAR imports repeat headers).
     pub count: usize,
+    /// The variable is an existing secret that already holds this value,
+    /// so nothing new was stored (repeated imports reuse `token` instead of
+    /// creating `token_2`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub existing: bool,
 }
 
 /// A credential value taken out of a request, to store as a secret.
@@ -73,18 +78,47 @@ pub fn is_credential_param(name: &str) -> bool {
     is_sensitive_key(&lower) || matches!(lower.as_str(), "apikey" | "api-key" | "key" | "sig")
 }
 
+/// What a reserved name holds, compared with a credential value (see
+/// [`CredentialScrubber::reuse_existing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Existing {
+    /// A secret that already holds this value: reuse it, nothing to store.
+    Same,
+    /// A declared secret with no value yet: reuse the name and store this
+    /// value in it.
+    Unset,
+    /// Something else (another value, a plain var): pick another name.
+    Other,
+}
+
+/// Asked for a reserved `name` and a credential `value`.
+pub type ExistingSecret = Box<dyn Fn(&str, &str) -> Existing + Send + Sync>;
+
 /// Replaces, drops or keeps credentials across one or more requests. The
 /// same value always maps to the same variable, so a HAR file's hundred
 /// copies of one `Cookie` header become one variable.
-#[derive(Debug)]
 pub struct CredentialScrubber {
     mode: CredentialMode,
     /// Value → variable.
     by_value: HashMap<String, String>,
     /// Names new variables must not take.
     reserved: HashSet<String>,
+    /// Asked before skipping a reserved name.
+    existing: Option<ExistingSecret>,
     secrets: Vec<ExtractedSecret>,
     reports: Vec<CredentialReport>,
+}
+
+impl std::fmt::Debug for CredentialScrubber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `by_value` holds the credential values: never print it.
+        f.debug_struct("CredentialScrubber")
+            .field("mode", &self.mode)
+            .field("reserved", &self.reserved)
+            .field("secrets", &self.secrets)
+            .field("reports", &self.reports)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CredentialScrubber {
@@ -94,6 +128,7 @@ impl CredentialScrubber {
             mode,
             by_value: HashMap::new(),
             reserved: HashSet::new(),
+            existing: None,
             secrets: Vec::new(),
             reports: Vec::new(),
         }
@@ -103,6 +138,15 @@ impl CredentialScrubber {
     /// existing secrets, so storing imported values never replaces them).
     pub fn reserve(&mut self, names: impl IntoIterator<Item = String>) {
         self.reserved.extend(names);
+    }
+
+    /// Before skipping a reserved name, asks `existing(name, value)` what it
+    /// holds: a secret with the same value is reused and nothing is
+    /// extracted, so importing the same credential twice doesn't create
+    /// `token_2`; a declared secret with no value is reused and the value
+    /// extracted to fill it.
+    pub fn reuse_existing(&mut self, existing: ExistingSecret) {
+        self.existing = Some(existing);
     }
 
     /// Scrubs `request`'s headers, query parameters and form fields.
@@ -143,8 +187,16 @@ impl CredentialScrubber {
                 }
                 CredentialMode::Drop => self.report(location, &item.name, None, "dropped"),
                 CredentialMode::Variable => {
-                    let variable = self.variable_for(location, &item.name, &prefix, secret);
+                    let (variable, existing) =
+                        self.variable_for(location, &item.name, &prefix, secret);
                     self.report(location, &item.name, Some(variable.clone()), "variable");
+                    if existing {
+                        for report in &mut self.reports {
+                            if report.variable.as_deref() == Some(variable.as_str()) {
+                                report.existing = true;
+                            }
+                        }
+                    }
                     item.value = format!("{prefix}{{{{{variable}}}}}");
                     out.push(item);
                 }
@@ -153,14 +205,39 @@ impl CredentialScrubber {
         out
     }
 
-    fn variable_for(&mut self, location: &str, name: &str, prefix: &str, value: &str) -> String {
+    /// The variable for `value`, and whether it is an existing secret that
+    /// already holds it.
+    fn variable_for(
+        &mut self,
+        location: &str,
+        name: &str,
+        prefix: &str,
+        value: &str,
+    ) -> (String, bool) {
         if let Some(variable) = self.by_value.get(value) {
-            return variable.clone();
+            let existing = !self.secrets.iter().any(|s| s.variable == *variable);
+            return (variable.clone(), existing);
         }
         let base = base_variable(name, prefix);
         let mut variable = base.clone();
         let mut n = 1;
-        while self.reserved.contains(&variable) || self.by_value.values().any(|v| *v == variable) {
+        loop {
+            let used_here = self.by_value.values().any(|v| *v == variable);
+            if !used_here && !self.reserved.contains(&variable) {
+                break;
+            }
+            let existing = match (&self.existing, used_here) {
+                (Some(f), false) => f(&variable, value),
+                _ => Existing::Other,
+            };
+            match existing {
+                Existing::Same => {
+                    self.by_value.insert(value.to_owned(), variable.clone());
+                    return (variable, true);
+                }
+                Existing::Unset => break,
+                Existing::Other => {}
+            }
             n += 1;
             variable = format!("{base}_{n}");
         }
@@ -170,7 +247,7 @@ impl CredentialScrubber {
             source: format!("{location} {name}"),
             value: Secret::new(value),
         });
-        variable
+        (variable, false)
     }
 
     fn report(&mut self, location: &str, name: &str, variable: Option<String>, action: &str) {
@@ -189,6 +266,7 @@ impl CredentialScrubber {
             variable,
             action: action.to_owned(),
             count: 1,
+            existing: false,
         });
     }
 
@@ -317,6 +395,46 @@ mod tests {
         r.headers = vec![KeyValue::new("Authorization", "Bearer a")];
         s.scrub(&mut r);
         assert_eq!(r.headers[0].value, "Bearer {{token_2}}");
+    }
+
+    #[test]
+    fn existing_secrets_with_the_same_value_are_reused() {
+        let mut s = CredentialScrubber::new(CredentialMode::Variable);
+        s.reserve(["token".to_owned(), "token_2".to_owned()]);
+        // `token` holds another value, `token_2` holds this one.
+        s.reuse_existing(Box::new(|name, value| {
+            if name == "token_2" && value == "same" {
+                Existing::Same
+            } else {
+                Existing::Other
+            }
+        }));
+        for token in ["same", "same", "new"] {
+            let mut r = Request::new("x", Method::get(), "https://x.io");
+            r.headers = vec![KeyValue::new("Authorization", format!("Bearer {token}"))];
+            s.scrub(&mut r);
+        }
+        let reports = s.reports().to_vec();
+        assert_eq!(reports[0].variable.as_deref(), Some("token_2"));
+        assert!(reports[0].existing);
+        assert_eq!(reports[0].count, 2);
+        assert_eq!(reports[1].variable.as_deref(), Some("token_3"));
+        assert!(!reports[1].existing);
+        // Only the new value is extracted to store.
+        let variables: Vec<_> = s.secrets().iter().map(|s| s.variable.as_str()).collect();
+        assert_eq!(variables, ["token_3"]);
+        assert!(!format!("{s:?}").contains("same"));
+
+        // A declared secret without a value takes the first new value.
+        let mut s = CredentialScrubber::new(CredentialMode::Variable);
+        s.reserve(["token".to_owned()]);
+        s.reuse_existing(Box::new(|_, _| Existing::Unset));
+        let mut r = Request::new("x", Method::get(), "https://x.io");
+        r.headers = vec![KeyValue::new("Authorization", "Bearer v")];
+        s.scrub(&mut r);
+        assert_eq!(r.headers[0].value, "Bearer {{token}}");
+        assert_eq!(s.secrets()[0].variable, "token");
+        assert!(!s.reports()[0].existing);
     }
 
     #[test]

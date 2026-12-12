@@ -20,7 +20,9 @@ pub mod http_file;
 pub mod shell;
 mod to_curl;
 
-pub use credentials::{CredentialMode, CredentialReport, CredentialScrubber, ExtractedSecret};
+pub use credentials::{
+    CredentialMode, CredentialReport, CredentialScrubber, Existing, ExtractedSecret,
+};
 pub use curl::{CurlError, CurlImport, from_curl};
 pub use har::{HarError, HarFilter, HarImport, ImportedEntry, from_har};
 pub use http_file::{

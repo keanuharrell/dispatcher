@@ -255,6 +255,9 @@ fn from_curl_saves_without_credentials() {
 #[test]
 fn from_curl_can_store_secrets_in_an_environment() {
     let s = setup();
+    s.secrets
+        .set(&SecretKey::new(FIXTURE_ID, "dev", "token"), &"other".into())
+        .unwrap();
     let out = s.ok(
         "request.from_curl",
         json!({
@@ -262,7 +265,8 @@ fn from_curl_can_store_secrets_in_an_environment() {
             "secret_env": "dev",
         }),
     );
-    // `token` is already a dev secret, so the import gets its own name.
+    // `token` is a dev secret holding another value, so the import gets its
+    // own name and `token` keeps its value.
     assert_eq!(out["request"]["headers"][0]["value"], "Bearer {{token_2}}");
     let stored = s
         .secrets
@@ -270,12 +274,12 @@ fn from_curl_can_store_secrets_in_an_environment() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.expose(), "abc");
-    assert!(
-        s.secrets
-            .get(&SecretKey::new(FIXTURE_ID, "dev", "token"))
-            .unwrap()
-            .is_none()
-    );
+    let token = s
+        .secrets
+        .get(&SecretKey::new(FIXTURE_ID, "dev", "token"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(token.expose(), "other");
     let env = s.file("environments/dev.toml");
     assert!(env.contains("# Names only."), "comments kept:\n{env}");
     assert!(env.contains("token_2"), "{env}");
@@ -288,6 +292,43 @@ fn from_curl_can_store_secrets_in_an_environment() {
         json!({ "command": "curl https://x.io -H 'Cookie: a=b'", "secret_env": "staging" }),
     );
     assert_eq!(e.code, ErrorCode::InvalidInput);
+}
+
+#[test]
+fn repeated_secret_env_imports_reuse_the_stored_secret() {
+    let s = setup();
+    let command = "curl https://api.example.com/x -H 'Authorization: Bearer abc'";
+    // The first import fills the declared but unset `token`; the next ones
+    // find it holds the same value.
+    for round in 0..3 {
+        let out = s.ok(
+            "request.from_curl",
+            json!({ "command": command, "secret_env": "dev" }),
+        );
+        assert_eq!(out["request"]["headers"][0]["value"], "Bearer {{token}}");
+        assert_eq!(
+            out["credentials"][0].get("existing").is_some(),
+            round > 0,
+            "round {round}"
+        );
+    }
+    let token = s
+        .secrets
+        .get(&SecretKey::new(FIXTURE_ID, "dev", "token"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(token.expose(), "abc");
+    let env = s.file("environments/dev.toml");
+    assert!(!env.contains("token_2"), "{env}");
+    // A different value gets its own name, once.
+    for _ in 0..2 {
+        let out = s.ok(
+            "request.from_curl",
+            json!({ "command": "curl https://api.example.com/x -H 'Authorization: Bearer other'", "secret_env": "dev" }),
+        );
+        assert_eq!(out["request"]["headers"][0]["value"], "Bearer {{token_2}}");
+    }
+    assert!(!s.file("environments/dev.toml").contains("token_3"));
 }
 
 #[test]

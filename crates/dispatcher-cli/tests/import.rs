@@ -145,18 +145,27 @@ fn import_curl_errors() {
     env.dispatch(&["import", "curl", "wget https://x.io"])
         .assert()
         .code(2)
+        .stderr(predicate::str::starts_with("error: "));
+    env.dispatch(&["import", "curl", "--json", "wget https://x.io"])
+        .assert()
+        .code(2)
         .stderr(predicate::str::contains("invalid_input"));
-    // The env-only secret store can't store values: fail before writing.
-    env.dispatch(&[
-        "import",
-        "curl",
-        "--secret-env",
-        "dev",
-        "curl https://x.io/a -H 'Cookie: a=b'",
-    ])
-    .assert()
-    .code(1)
-    .stderr(predicate::str::contains("unsupported"));
+    // The env-only secret store can't store values: fail before writing,
+    // with a plain `error:` line and exit 2.
+    let out = env
+        .dispatch(&[
+            "import",
+            "curl",
+            "--secret-env",
+            "dev",
+            "curl https://x.io/a -H 'Cookie: a=b'",
+        ])
+        .assert()
+        .code(2);
+    let err = stderr(&out);
+    assert!(err.starts_with("error: "), "{err}");
+    assert!(err.contains("writable secret store"), "{err}");
+    assert!(!err.contains('{'), "{err}");
     assert!(!env.ws().join("requests/get-a.toml").exists());
 }
 
@@ -294,7 +303,7 @@ fn import_http_reports_skipped_lines() {
         .write_stdin("# nothing here\n")
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("invalid_input"));
+        .stderr(predicate::str::contains("error: no requests found"));
 }
 
 #[test]
