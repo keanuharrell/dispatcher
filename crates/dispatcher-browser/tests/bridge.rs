@@ -914,6 +914,16 @@ async fn popup_runs_allowlisted_actions_as_the_user() {
     });
     assert!(audited);
 
+    // The popup lists captured endpoints and saves them.
+    peer.send(
+        json!({"type": "action", "id": "x3", "action": "browser.capture.groups",
+        "input": {"site": "app.test"}}),
+    )
+    .await;
+    let result = peer.recv_type("result").await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["workspaces"][0]["name"], "Test");
+
     for (action, code) in [
         ("request.send", "not_allowed"),
         ("browser.agents.allow", "not_allowed"),
