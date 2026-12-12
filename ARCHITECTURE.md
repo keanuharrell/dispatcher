@@ -45,7 +45,7 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 
 ```
 crates/
-  dispatcher-core/      model, workspace I/O, interpolation, action registry, events, secrets trait, cURL/HAR conversion. No UI, no HTTP client.
+  dispatcher-core/      model, workspace I/O, interpolation, action registry, events, secrets trait, cURL/HAR/.http conversion. No UI, no HTTP client.
   dispatcher-http/      transports (Direct on reqwest; Impersonated on wreq behind the `impersonate` feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
   dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
@@ -571,6 +571,8 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
 | `request.from_curl` | write  | `{ workspace?, folder?, name?, command, credentials?, secret_env? }` | `{ id, request, revision, warnings, credentials }` |
 | `request.to_curl`   | read   | `{ workspace?, id, resolve?, env?, vars?, reveal_secrets? }` | `{ command, warnings }` |
 | `import.har`        | write  | `{ workspace?, path? \| content?, folder?, hosts?, methods?, content_types?, include_static?, keep_duplicates?, limit?, credentials?, secret_env?, dry_run? }` | `{ imported: [{ id?, name, method, url, entry }], total, skipped: {reason: n}, warnings, credentials, dry_run }` |
+| `import.http`       | write  | `{ workspace?, path? \| content?, folder?, credentials?, secret_env?, dry_run? }` | `{ imported: [{ id?, name, method, url, line }], variables: [{ name, value?, line }], diagnostics: [{ line, kind, message }], warnings, credentials, dry_run }` |
+| `export.http`       | read   | `{ workspace?, ids? \| folder? }` (neither: every request) | `{ content, ids, warnings }` |
 
 - **Where the code lives.** Parsing and rendering are pure model conversion
   (text in, `Request` out) with no I/O and no new dependency, so they live in
@@ -616,6 +618,30 @@ Also core actions (`actions/convert.rs`), on top of the pure conversions in
   `Host`, `Content-Length`, `Connection`, `Accept-Encoding` are dropped. A
   `path` must be absolute (the action may run in the daemon); the CLI reads
   the file and sends `content`.
+- **`.http` files** (JetBrains HTTP Client, VS Code REST Client) are
+  `import.http` and `export.http`, named like `import.har` because a file
+  holds many requests (the issue proposed `request.import_http` /
+  `request.export_http`; the `import.*` precedent won, and `export.http`
+  pairs with it). Read: `###` separators, the `### Name` title (else
+  `# @name`), `METHOD URL [HTTP/x]` (no method: `GET`), `?`/`&`
+  continuation lines, headers, a blank line, the body (trailing blank and
+  comment lines dropped). A commented-out header (`# Name: value`) is a
+  disabled header, so export and import round trip it. `# @no-redirect` and
+  `# @timeout N [ms|s|m]` are settings. Body types are detected as for
+  cURL, except that without a `Content-Type` non-JSON text is a text body.
+  `{{variables}}` are the same syntax and kept; `{{$uuid}}`-style dynamic
+  values and `{{req.response...}}` references are reported. Everything
+  else is a diagnostic with its line number, never an error: `@name = value`
+  file variables (also in `variables`, values hidden for credential-like
+  names, with a hint to define them in an environment or pass `--var`),
+  other directives, pre-request scripts, response handlers (`> {% %}`),
+  response references (`<>`), file bodies (`< ./file`, the body is dropped),
+  output redirects (`>>`), multipart bodies (kept as text) and
+  `WEBSOCKET`/`GRPC`/`GRAPHQL` requests (skipped). Credentials are scrubbed
+  as for HAR. Export writes the body's `Content-Type` as a header and
+  disabled headers commented out; disabled query parameters and form
+  fields, send modes and browser cookies are warnings. `import(export(r))
+  == r` for requests in the canonical shape.
 - **Credentials** are handled as described in §9.
 
 ## 5. Workspace file format
@@ -629,7 +655,8 @@ TOML, one file per request:
 
 Alternatives considered:
 - **`.http` (JetBrains/VS Code REST Client):** no structure for environments or
-  metadata. It will be offered as an import/export format.
+  metadata. It is offered as an import/export format instead (`import.http`,
+  `export.http`; §4).
 - **Bruno `.bru`:** a custom grammar with no ecosystem tooling.
 - **JSON / YAML:** JSON has no comments and noisy diffs; YAML has whitespace and
   typing pitfalls.
@@ -1216,9 +1243,11 @@ dispatch approvals [list [--json] | watch | allow <ID> [--session] | deny <ID> [
 dispatch import curl [COMMAND | -- WORDS... | -] [--folder F] [--name N]   # request.from_curl; stdin if no COMMAND
 dispatch import har FILE|- [--folder F] [--host H]... [--method M]... [--content-type T]...
                     [--include-static] [--keep-duplicates] [--limit N]       # import.har (the CLI reads FILE)
-#   both: [--credentials variable|drop|keep] [--secret-env ENV] [--dry-run] [--json] [--workspace DIR]
+dispatch import http FILE|- [--folder F]                                     # import.http (the CLI reads FILE)
+#   all: [--credentials variable|drop|keep] [--secret-env ENV] [--dry-run] [--json] [--workspace DIR]
 #   (`import curl --dry-run` is import.curl: nothing is saved)
 dispatch export curl <ID> [--resolve [--env E] [--var k=v]... [--reveal-secrets]] [--json]   # request.to_curl
+dispatch export http [ID... | --folder F] [-o FILE] [--json]                  # export.http (default: every request)
 dispatch browser status [--json] | domains [--json]
 dispatch browser cookies list [--json] | allow <DOMAIN> | revoke <DOMAIN> | sync [DOMAIN]
 dispatch browser in-page allow|revoke <DOMAIN>    # also: impersonate|agents allow|revoke <DOMAIN>
@@ -2424,8 +2453,8 @@ page's latest such header:
 - **Cookies and tokens are credentials.** They live only in the OS keychain,
   never in workspace files or logs.
 - **Imported credentials (M3).** A pasted cURL command or a HAR file
-  usually carries a live session. `import.curl`, `request.from_curl` and
-  `import.har` look for `Authorization`, `Proxy-Authorization` and `Cookie`
+  usually carries a live session. `import.curl`, `request.from_curl`,
+  `import.har` and `import.http` look for `Authorization`, `Proxy-Authorization` and `Cookie`
   headers, headers whose names hold `token`, `secret`, `password`,
   `api_key`/`api-key`, `session` or `x-auth`, and query parameters or form
   fields with sensitive names (`access_token`, `api_key`, `password`,
