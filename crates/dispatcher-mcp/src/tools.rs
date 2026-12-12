@@ -11,7 +11,23 @@
 //!
 //! (The built-in agent maps `.` to `_` because the Messages API forbids dots
 //! in tool names; MCP does not.)
+//!
+//! # A small tool list
+//!
+//! Every tool definition costs the client's model context on every turn,
+//! so the list is kept small (ARCHITECTURE.md §8b, "Slim tool list"):
+//!
+//! - Only the [`ToolGroup::Core`] tools are offered by default; the other
+//!   groups are opt-in ([`ToolGroups`], `dispatch mcp --tools ...`).
+//! - Tools no MCP client can ever succeed with are never listed
+//!   ([`never_offered`]).
+//! - A definition carries the first sentence of the action's description,
+//!   a compacted input schema ([`compact_schema`]) and no `outputSchema`;
+//!   the workflow lives in the server instructions.
+//! - A result is the output as compact JSON text, once.
 
+use std::fmt;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use dispatcher_core::action::{APPROVAL_HINT, ActionError, ActionSpec, ErrorCode, SideEffect};
@@ -25,9 +41,163 @@ use serde_json::Value;
 /// listed either).
 pub const EXCLUDED_PREFIXES: &[&str] = &["approval.", "agent.", "secret."];
 
-/// Whether an action is offered as an MCP tool.
+/// Actions denied to every agent and MCP client by the policy (the browser
+/// module's user-only consent actions), so never listed. Besides these,
+/// every `*.allow` action is a consent only the user may give.
+pub const USER_ONLY_ACTIONS: &[&str] = &["browser.host.install", "browser.host.uninstall"];
+
+/// Whether an action can never succeed for an MCP client, so is never
+/// offered: [`EXCLUDED_PREFIXES`], [`USER_ONLY_ACTIONS`] and `*.allow`.
+pub fn never_offered(id: &str) -> bool {
+    EXCLUDED_PREFIXES.iter().any(|p| id.starts_with(p))
+        || USER_ONLY_ACTIONS.contains(&id)
+        || id.ends_with(".allow")
+}
+
+/// Whether an action may be offered as an MCP tool (in some group).
 pub fn is_exposed(id: &str) -> bool {
-    !EXCLUDED_PREFIXES.iter().any(|p| id.starts_with(p))
+    !never_offered(id)
+}
+
+/// The default tools: enough to find, write and send requests, one call
+/// per request.
+pub const CORE_TOOLS: &[&str] = &[
+    "workspace.list",
+    "workspace.open",
+    "request.get",
+    "request.create",
+    "request.update",
+    "request.from_curl",
+    "request.send",
+    "response.get",
+];
+
+/// A set of related tools, chosen with `--tools`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ToolGroup {
+    /// [`CORE_TOOLS`] (the default).
+    Core,
+    /// Every other workspace action: workspace.create, request.delete,
+    /// imports and exports, transport.list, ... (and actions of modules
+    /// that name no group).
+    Extra,
+    /// `browser.*`: the browser bridge (captures, cookies, in-page sends).
+    Browser,
+    /// `mcp.*`: Dispatcher's own external MCP servers.
+    McpServers,
+}
+
+impl ToolGroup {
+    /// Every group, in display order.
+    pub const ALL: [Self; 4] = [Self::Core, Self::Extra, Self::Browser, Self::McpServers];
+
+    /// The name used in `--tools`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Core => "core",
+            Self::Extra => "extra",
+            Self::Browser => "browser",
+            Self::McpServers => "mcp-servers",
+        }
+    }
+
+    /// The group an action belongs to.
+    pub fn of(id: &str) -> Self {
+        if CORE_TOOLS.contains(&id) {
+            Self::Core
+        } else if id.starts_with("browser.") {
+            Self::Browser
+        } else if id.starts_with("mcp.") {
+            Self::McpServers
+        } else {
+            Self::Extra
+        }
+    }
+
+    fn bit(self) -> u8 {
+        match self {
+            Self::Core => 1,
+            Self::Extra => 2,
+            Self::Browser => 4,
+            Self::McpServers => 8,
+        }
+    }
+}
+
+/// The tool groups an MCP server offers. Parsed from a comma-separated
+/// list of group names, or `all`; the default is `core`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ToolGroups(u8);
+
+impl Default for ToolGroups {
+    fn default() -> Self {
+        Self::CORE
+    }
+}
+
+impl ToolGroups {
+    /// Only [`ToolGroup::Core`].
+    pub const CORE: Self = Self(1);
+    /// Every group.
+    pub const ALL: Self = Self(15);
+
+    /// Whether `group` is in the set.
+    pub fn contains(self, group: ToolGroup) -> bool {
+        self.0 & group.bit() != 0
+    }
+
+    /// Whether the action `id` is offered: not [`never_offered`], and in
+    /// one of the groups.
+    pub fn offers(self, id: &str) -> bool {
+        !never_offered(id) && self.contains(ToolGroup::of(id))
+    }
+
+    /// The set with `group` added.
+    #[must_use]
+    pub fn with(self, group: ToolGroup) -> Self {
+        Self(self.0 | group.bit())
+    }
+}
+
+impl fmt::Display for ToolGroups {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if *self == Self::ALL {
+            return f.write_str("all");
+        }
+        let names: Vec<&str> = ToolGroup::ALL
+            .into_iter()
+            .filter(|g| self.contains(*g))
+            .map(ToolGroup::name)
+            .collect();
+        f.write_str(&names.join(","))
+    }
+}
+
+impl FromStr for ToolGroups {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let mut groups = Self(0);
+        for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+            if name == "all" {
+                groups = Self::ALL;
+                continue;
+            }
+            let group = ToolGroup::ALL
+                .into_iter()
+                .find(|g| g.name() == name)
+                .ok_or_else(|| {
+                    format!(
+                        "unknown tool group {name:?}; expected a comma-separated list of core, extra, browser, mcp-servers, or all"
+                    )
+                })?;
+            groups = groups.with(group);
+        }
+        if groups.0 == 0 {
+            return Err("no tool group given; expected e.g. core,browser or all".into());
+        }
+        Ok(groups)
+    }
 }
 
 /// The MCP tool name for an action id: the id itself (see the module docs).
@@ -42,29 +212,26 @@ pub fn action_id(tool_name: &str) -> &str {
 
 /// The tool for an action spec.
 ///
-/// - Description: `<title>. <description>`, plus a note for actions that
-///   need the user's approval.
-/// - `inputSchema`: the action's input schema.
-/// - `outputSchema`: the action's output schema, if its root is an object
-///   (MCP requires `type: "object"` there).
+/// - Description: the first sentence of the action's description (its
+///   title if it has none), plus "Needs the user's approval." for writes and
+///   sends.
+/// - `inputSchema`: the action's input schema, compacted
+///   ([`compact_schema`]), without [`HIDDEN_ARGUMENTS`]; an argument in
+///   [`SHAPE_BY_REFERENCE`] keeps only its description.
+/// - No `outputSchema`: results are JSON text (see [`success_result`]).
 /// - Annotations: `read` is read-only; `write` is not destructive (edits)
 ///   except for `*.delete`; `external` is open-world.
 pub fn tool_for(spec: &ActionSpec) -> Tool {
     let id = spec.id.as_str();
-    let mut description = spec.title.trim_end_matches('.').to_owned();
-    if !spec.description.is_empty() {
-        description.push_str(". ");
-        description.push_str(&spec.description);
+    let mut description = first_sentence(&spec.description);
+    if description.is_empty() {
+        description = format!("{}.", spec.title.trim_end_matches('.'));
     }
-    match spec.side_effect {
-        SideEffect::Read => {}
-        SideEffect::Write => description.push_str(" (writes files; requires user approval)"),
-        SideEffect::External => {
-            description.push_str(" (sends network requests; requires user approval)");
-        }
+    if spec.side_effect != SideEffect::Read {
+        description.push_str(" Needs the user's approval.");
     }
 
-    let annotations = ToolAnnotations::with_title(spec.title.clone());
+    let annotations = ToolAnnotations::default();
     let annotations = match spec.side_effect {
         SideEffect::Read => annotations.read_only(true).open_world(false),
         SideEffect::Write => annotations
@@ -74,25 +241,85 @@ pub fn tool_for(spec: &ActionSpec) -> Tool {
         SideEffect::External => annotations.read_only(false).open_world(true),
     };
 
-    let mut tool = Tool::new(
-        tool_name(id).to_owned(),
-        description,
-        Arc::new(object_schema(&spec.input_schema)),
-    )
-    .with_title(spec.title.clone())
-    .with_annotations(annotations);
-    if let Value::Object(output) = &spec.output_schema
-        && output.get("type").and_then(Value::as_str) == Some("object")
-    {
-        tool.output_schema = Some(Arc::new(output.clone()));
+    let mut schema = compact_schema(&spec.input_schema);
+    for (tool, property) in HIDDEN_ARGUMENTS {
+        if *tool == id
+            && let Some(Value::Object(properties)) = schema.get_mut("properties")
+        {
+            properties.remove(*property);
+        }
     }
-    tool
+    for (tool, property) in SHAPE_BY_REFERENCE {
+        if *tool == id
+            && let Some(Value::Object(properties)) = schema.get_mut("properties")
+            && let Some(Value::Object(field)) = properties.get_mut(*property)
+        {
+            field.retain(|key, _| key == "description");
+            field.insert("type".into(), Value::from("object"));
+        }
+    }
+    Tool::new(tool_name(id).to_owned(), description, Arc::new(schema)).with_annotations(annotations)
 }
 
-/// `schema` as a JSON object; anything else becomes `{ "type": "object" }`.
-fn object_schema(schema: &Value) -> JsonObject {
+/// Arguments only the user's own clients may use, left out of the tool's
+/// schema: `response.get`'s `reveal_secrets` (honoured for `Ui` callers
+/// only).
+pub const HIDDEN_ARGUMENTS: &[(&str, &str)] = &[("response.get", "reveal_secrets")];
+
+/// Arguments whose description names another tool's argument with the
+/// same shape ("Same shape as request.update's `patch`"): only that
+/// description is listed, not the shape a second time.
+const SHAPE_BY_REFERENCE: &[(&str, &str)] = &[("request.send", "overrides")];
+
+/// The first sentence of `text` (up to the first `.` followed by a space or
+/// a line break, not counting "e.g." and "i.e."), with whitespace runs
+/// collapsed.
+pub fn first_sentence(text: &str) -> String {
+    let text = collapse_whitespace(text);
+    let mut search = 0;
+    while let Some(found) = text[search..].find(". ") {
+        let end = search + found;
+        let before = &text[..end];
+        if before.ends_with("e.g") || before.ends_with("i.e") {
+            search = end + 2;
+            continue;
+        }
+        return text[..=end].to_owned();
+    }
+    text
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Keys that cost tokens and don't help a model call a tool correctly
+/// (the registry still validates every input against the full schema).
+const DROPPED_KEYS: &[&str] = &["$schema", "title", "format", "examples", "pattern"];
+
+/// `schema` as a compact JSON object for a tool's `inputSchema`:
+///
+/// - the root's `description` (the tool's description says it), `$schema`,
+///   every `title`, `format`, `examples`, `pattern` and
+///   `additionalProperties: false` are dropped;
+/// - `minimum: 0` on integers goes, and `type: [T, "null"]` becomes `T`
+///   (optional fields are simply not `required`);
+/// - a `oneOf`/`anyOf` of string constants becomes an `enum`;
+/// - `anyOf: [S, {type: null}]` becomes `S`;
+/// - descriptions of `oneOf`/`anyOf` variants, of array `items` and of
+///   properties nested more than [`DESCRIBED_DEPTH`] levels deep go (the
+///   enclosing property's description covers them), and whitespace in the
+///   rest is collapsed.
+///
+/// A schema that isn't an object becomes `{ "type": "object" }`.
+pub fn compact_schema(schema: &Value) -> JsonObject {
+    let mut schema = schema.clone();
+    compact(&mut schema, 0, false);
     match schema {
-        Value::Object(map) => map.clone(),
+        Value::Object(mut map) => {
+            map.remove("description");
+            map
+        }
         _ => {
             let mut map = JsonObject::new();
             map.insert("type".into(), Value::String("object".into()));
@@ -101,16 +328,97 @@ fn object_schema(schema: &Value) -> JsonObject {
     }
 }
 
-/// A successful action output: `structuredContent` (when the output is an
-/// object, as MCP requires) plus the same output as pretty JSON text, which
-/// is all many clients read.
-pub fn success_result(output: Value) -> CallToolResult {
-    let text = serde_json::to_string_pretty(&output).unwrap_or_else(|_| output.to_string());
-    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
-    if output.is_object() {
-        result.structured_content = Some(output);
+/// How deep property descriptions are kept: the tool's arguments (1) and
+/// their fields (2), e.g. `request.url`.
+pub const DESCRIBED_DEPTH: usize = 2;
+
+fn compact(schema: &mut Value, depth: usize, drop_description: bool) {
+    let Value::Object(map) = schema else {
+        return;
+    };
+    // `anyOf: [S, {type: null}]` (an optional enum or object): `S`, keeping
+    // this level's description.
+    if let Some(Value::Array(variants)) = map.get("anyOf")
+        && variants.len() == 2
+        && let Some(null_at) = variants
+            .iter()
+            .position(|v| v == &serde_json::json!({ "type": "null" }))
+        && let Some(Value::Object(inner)) = variants.get(1 - null_at).cloned()
+    {
+        map.remove("anyOf");
+        for (key, value) in inner {
+            map.entry(key).or_insert(value);
+        }
     }
-    result
+    let drop_description = drop_description || depth > DESCRIBED_DEPTH;
+    for key in DROPPED_KEYS {
+        map.remove(*key);
+    }
+    if map.get("additionalProperties") == Some(&Value::Bool(false)) {
+        map.remove("additionalProperties");
+    }
+    if drop_description {
+        map.remove("description");
+    } else if let Some(Value::String(d)) = map.get_mut("description") {
+        *d = collapse_whitespace(d);
+    }
+    if let Some(Value::Array(types)) = map.get("type")
+        && types.len() == 2
+        && types.contains(&Value::from("null"))
+        && let Some(other) = types.iter().find(|t| *t != &Value::from("null")).cloned()
+    {
+        map.insert("type".into(), other);
+    }
+    if map.get("type") == Some(&Value::from("integer"))
+        && map.get("minimum") == Some(&Value::from(0))
+    {
+        map.remove("minimum");
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(Value::Array(variants)) = map.get(key) {
+            let consts: Option<Vec<Value>> = variants
+                .iter()
+                .map(|v| v.get("const").filter(|c| c.is_string()).cloned())
+                .collect();
+            if let Some(consts) = consts.filter(|c| !c.is_empty()) {
+                map.remove(key);
+                map.insert("type".into(), Value::from("string"));
+                map.insert("enum".into(), Value::Array(consts));
+            }
+        }
+    }
+    for (key, value) in map.iter_mut() {
+        match key.as_str() {
+            "properties" | "$defs" | "definitions" | "patternProperties" => {
+                if let Value::Object(children) = value {
+                    for child in children.values_mut() {
+                        compact(child, depth + 1, false);
+                    }
+                }
+            }
+            "oneOf" | "anyOf" | "allOf" => {
+                if let Value::Array(variants) = value {
+                    for variant in variants {
+                        compact(variant, depth, true);
+                    }
+                }
+            }
+            "items" | "additionalProperties" => compact(value, depth, true),
+            _ => {}
+        }
+    }
+}
+
+/// A successful action output, as compact JSON text: the one payload every
+/// client hands its model. No `structuredContent`: clients differ in which
+/// of the two they read (some only `content`), and sending both doubles the
+/// bytes for nothing, since no tool declares an `outputSchema`.
+pub fn success_result(output: Value) -> CallToolResult {
+    let text = match &output {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    CallToolResult::success(vec![ContentBlock::text(text)])
 }
 
 /// An [`ActionError`] as a tool result with `isError: true`, so the model
@@ -171,14 +479,57 @@ mod tests {
     }
 
     #[test]
-    fn excludes_approval_agent_and_secret_actions() {
-        assert!(!is_exposed("approval.respond"));
-        assert!(!is_exposed("agent.run"));
-        assert!(!is_exposed("secret.set"));
-        assert!(!is_exposed("secret.delete"));
-        assert!(is_exposed("secrets.list"), "prefix match is per segment");
-        assert!(is_exposed("request.send"));
-        assert!(is_exposed("agents.list"));
+    fn never_offers_what_mcp_clients_cannot_use() {
+        assert!(never_offered("approval.respond"));
+        assert!(never_offered("agent.run"));
+        assert!(never_offered("secret.set"));
+        assert!(never_offered("secret.delete"));
+        assert!(never_offered("browser.cookies.allow"));
+        assert!(never_offered("browser.agents.allow"));
+        assert!(never_offered("browser.host.install"));
+        assert!(
+            !never_offered("secrets.list"),
+            "prefix match is per segment"
+        );
+        assert!(!never_offered("request.send"));
+        assert!(!never_offered("agents.list"));
+        assert!(!never_offered("browser.cookies.revoke"));
+        assert!(!ToolGroups::ALL.offers("browser.cookies.allow"));
+    }
+
+    #[test]
+    fn groups_parse_and_partition_actions() {
+        assert_eq!(ToolGroups::default(), ToolGroups::CORE);
+        assert_eq!("all".parse::<ToolGroups>().unwrap(), ToolGroups::ALL);
+        let some: ToolGroups = "core, browser".parse().unwrap();
+        assert_eq!(some.to_string(), "core,browser");
+        assert_eq!(ToolGroups::ALL.to_string(), "all");
+        assert_eq!(
+            "core,extra,browser,mcp-servers"
+                .parse::<ToolGroups>()
+                .unwrap(),
+            ToolGroups::ALL
+        );
+        assert!(
+            "nope"
+                .parse::<ToolGroups>()
+                .unwrap_err()
+                .contains("core, extra")
+        );
+        assert!("".parse::<ToolGroups>().is_err());
+
+        assert!(ToolGroups::CORE.offers("request.send"));
+        assert!(!ToolGroups::CORE.offers("request.delete"));
+        assert!(!ToolGroups::CORE.offers("browser.status"));
+        assert!(some.offers("browser.status"));
+        assert!(!some.offers("mcp.servers"));
+        assert_eq!(ToolGroup::of("import.har"), ToolGroup::Extra);
+        assert_eq!(
+            ToolGroup::of("jobs.list"),
+            ToolGroup::Extra,
+            "unknown: extra, never core"
+        );
+        assert_eq!(ToolGroup::of("mcp.github.search"), ToolGroup::McpServers);
     }
 
     #[test]
@@ -186,40 +537,96 @@ mod tests {
         let read = tool_for(&spec("request.get", SideEffect::Read));
         let a = read.annotations.unwrap();
         assert_eq!(a.read_only_hint, Some(true));
-        assert_eq!(read.description.as_deref(), Some("Do It. Does it."));
+        assert_eq!(read.description.as_deref(), Some("Does it."));
+        assert!(read.output_schema.is_none());
 
         let write = tool_for(&spec("request.update", SideEffect::Write));
         let a = write.annotations.unwrap();
         assert_eq!(a.read_only_hint, Some(false));
         assert_eq!(a.destructive_hint, Some(false));
-        assert!(
-            write
-                .description
-                .unwrap()
-                .ends_with("(writes files; requires user approval)")
+        assert_eq!(
+            write.description.as_deref(),
+            Some("Does it. Needs the user's approval.")
         );
 
         let delete = tool_for(&spec("request.delete", SideEffect::Write));
         assert_eq!(delete.annotations.unwrap().destructive_hint, Some(true));
 
         let send = tool_for(&spec("request.send", SideEffect::External));
-        let a = send.annotations.unwrap();
-        assert_eq!(a.open_world_hint, Some(true));
-        assert!(
-            send.description
-                .unwrap()
-                .ends_with("(sends network requests; requires user approval)")
-        );
+        assert_eq!(send.annotations.unwrap().open_world_hint, Some(true));
     }
 
     #[test]
-    fn output_schema_only_for_objects() {
-        let mut s = spec("request.get", SideEffect::Read);
-        assert!(tool_for(&s).output_schema.is_some());
-        s.output_schema = json!({ "type": "array" });
-        assert!(tool_for(&s).output_schema.is_none());
-        s.output_schema = json!(true);
-        assert!(tool_for(&s).output_schema.is_none());
+    fn hides_ui_only_arguments() {
+        let mut s = spec("response.get", SideEffect::Read);
+        s.input_schema = json!({ "type": "object", "properties": {
+            "response_id": { "type": "string" },
+            "reveal_secrets": { "type": "boolean" }
+        } });
+        let tool = tool_for(&s);
+        assert!(
+            tool.input_schema["properties"]
+                .get("reveal_secrets")
+                .is_none()
+        );
+        assert!(tool.input_schema["properties"].get("response_id").is_some());
+    }
+
+    #[test]
+    fn first_sentences() {
+        assert_eq!(first_sentence("One. Two."), "One.");
+        assert_eq!(
+            first_sentence("A URL, e.g. \"x\", i.e. this.\nNext."),
+            "A URL, e.g. \"x\", i.e. this."
+        );
+        assert_eq!(first_sentence("No period"), "No period");
+        assert_eq!(first_sentence("Line\n  break. More"), "Line break.");
+    }
+
+    #[test]
+    fn compacts_schemas() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "title": "Input",
+            "description": "Root.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "n": { "type": ["integer", "null"], "format": "uint64", "minimum": 0,
+                       "description": "A\n  number." },
+                "mode": { "description": "The mode.", "oneOf": [
+                    { "const": "a", "type": "string", "description": "A." },
+                    { "const": "b", "type": "string", "description": "B." }
+                ] },
+                "list": { "type": "array", "items": { "type": "string", "description": "x" } },
+                "vars": { "type": "object", "additionalProperties": { "type": "string" } },
+                "body": { "oneOf": [
+                    { "type": "object", "description": "Json.", "title": "J",
+                      "properties": { "content": { "type": "string" } } }
+                ] }
+            },
+            "required": ["mode"]
+        });
+        assert_eq!(
+            Value::Object(compact_schema(&schema)),
+            json!({
+                "type": "object",
+                "properties": {
+                    "n": { "type": "integer", "description": "A number." },
+                    "mode": { "description": "The mode.", "type": "string", "enum": ["a", "b"] },
+                    "list": { "type": "array", "items": { "type": "string" } },
+                    "vars": { "type": "object", "additionalProperties": { "type": "string" } },
+                    "body": { "oneOf": [
+                        { "type": "object", "properties": { "content": { "type": "string" } } }
+                    ] }
+                },
+                "required": ["mode"]
+            })
+        );
+        assert_eq!(
+            Value::Object(compact_schema(&json!(true))),
+            json!({ "type": "object" })
+        );
     }
 
     #[test]
@@ -246,11 +653,11 @@ mod tests {
     }
 
     #[test]
-    fn success_has_structured_and_text_content() {
-        let result = success_result(json!({ "a": 1 }));
-        assert_eq!(result.structured_content, Some(json!({ "a": 1 })));
+    fn success_is_compact_json_text_once() {
+        let result = success_result(json!({ "a": 1, "b": [true] }));
+        assert!(result.structured_content.is_none());
         assert_eq!(result.is_error, Some(false));
-        let scalar = success_result(json!(3));
-        assert!(scalar.structured_content.is_none());
+        let text = serde_json::to_value(&result.content[0]).unwrap();
+        assert_eq!(text["text"], r#"{"a":1,"b":[true]}"#);
     }
 }

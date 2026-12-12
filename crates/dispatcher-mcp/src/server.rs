@@ -35,6 +35,12 @@
 //! every `ActionsChanged` event that adds or removes an offered action (MCP
 //! client tools coming and going), until the client disconnects.
 //!
+//! # Tool groups
+//!
+//! Only the [`ToolGroups`] the server was built with are offered (default
+//! `core`; see [`crate::tools`]). Over HTTP, a `tools` query parameter on
+//! the endpoint URL (`/mcp?tools=core,browser`) chooses them per client.
+//!
 //! # MCP client tools
 //!
 //! The `mcp.<server>.<tool>` actions (tools Dispatcher imports from external
@@ -67,7 +73,7 @@ use rmcp::{ErrorData, Peer, RoleServer, ServerHandler};
 use serde_json::Value;
 
 use crate::client::is_client_tool;
-use crate::tools::{action_id, error_result, is_exposed, success_result, tool_for};
+use crate::tools::{ToolGroups, action_id, error_result, success_result, tool_for};
 
 /// The client name used when an MCP client sent none.
 pub const UNKNOWN_CLIENT: &str = "unknown";
@@ -207,12 +213,16 @@ pub struct DispatcherMcpServer {
     /// clients) as tools. Off by default; see
     /// [`expose_mcp_client_tools`](Self::expose_mcp_client_tools).
     expose_mcp_client_tools: bool,
+    /// The tool groups offered: the configured ones, or the last ones an
+    /// HTTP request named in its `tools` query parameter.
+    groups: Arc<Mutex<ToolGroups>>,
 }
 
 impl fmt::Debug for DispatcherMcpServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DispatcherMcpServer")
             .field("expose_mcp_client_tools", &self.expose_mcp_client_tools)
+            .field("groups", &self.groups())
             .finish_non_exhaustive()
     }
 }
@@ -228,7 +238,39 @@ impl DispatcherMcpServer {
             peer: Arc::default(),
             watching: Arc::default(),
             expose_mcp_client_tools: false,
+            groups: Arc::default(),
         }
+    }
+
+    /// The tool groups to offer (default [`ToolGroups::CORE`]).
+    #[must_use]
+    pub fn tools(self, groups: ToolGroups) -> Self {
+        *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = groups;
+        self
+    }
+
+    fn groups(&self) -> ToolGroups {
+        *self.groups.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the tool groups from the HTTP request's `tools` query
+    /// parameter, if this request came over HTTP and has one.
+    fn read_groups(&self, context: &RequestContext<RoleServer>) -> Result<(), ErrorData> {
+        let Some(query) = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.uri.query())
+        else {
+            return Ok(());
+        };
+        let Some(value) = query_param(query, "tools") else {
+            return Ok(());
+        };
+        let groups = value
+            .parse::<ToolGroups>()
+            .map_err(|e| ErrorData::invalid_params(format!("?tools=: {e}"), None))?;
+        *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = groups;
+        Ok(())
     }
 
     /// A server over one in-process backend ([`SharedBackend`]).
@@ -250,7 +292,7 @@ impl DispatcherMcpServer {
 
     /// Whether the action `id` is offered as a tool.
     fn offers(&self, id: &str) -> bool {
-        is_exposed(id) && (self.expose_mcp_client_tools || !is_client_tool(id))
+        self.groups().offers(id) && (self.expose_mcp_client_tools || !is_client_tool(id))
     }
 
     /// Sends `notifications/tools/list_changed` to the client, if it has
@@ -399,6 +441,27 @@ impl DispatcherMcpServer {
     }
 }
 
+/// The value of `name` in a URL query string (`a=1&tools=core,browser`),
+/// percent-decoded for `,` (`%2C`).
+fn query_param(query: &str, name: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (key == name).then(|| value.replace("%2C", ",").replace("%2c", ","))
+    })
+}
+
+/// The server instructions: the workflow, which tool descriptions leave out
+/// to stay short.
+pub const INSTRUCTIONS: &str = "Dispatcher sends HTTP requests for you and keeps saved ones as TOML files in a \
+workspace (a directory with dispatcher.toml). To test an API, call request.send once per request: with `request` \
+({method, url, headers?, body?}, sent without saving) or with `id` (a saved request; workspace.open returns the \
+tree of ids). It returns status, headers and the body (first 32 KiB; when `body_truncated`, page with \
+response.get and `offset`). {{variables}} in requests come from `vars`, the environment (`env`) and keychain \
+secrets, whose values you never see. Save requests with request.from_curl, or request.create (name, method, \
+url) then request.update (headers, query, body); request.create picks the id, so use the one it returns. Writes and sends wait for the user's approval in the Dispatcher app or `dispatch approvals \
+watch`; a denied or unanswered approval is a tool error, so ask the user. More tools (imports, browser bridge, \
+MCP servers) are opt-in: `dispatch mcp --tools core,extra,browser,mcp-servers` or `--tools all`.";
+
 /// The MCP client's name for this request.
 fn client_name(context: &RequestContext<RoleServer>) -> String {
     context
@@ -419,17 +482,7 @@ impl ServerHandler for DispatcherMcpServer {
         .with_server_info(
             Implementation::new("dispatcher", env!("CARGO_PKG_VERSION")).with_title("Dispatcher"),
         )
-        .with_instructions(
-            "Dispatcher is a local HTTP workbench. Open a workspace with workspace.open \
-             (a directory containing dispatcher.toml), browse requests with request.get, \
-             send them with request.send and read responses with response.get. request.send \
-             also takes an inline `request` ({ method, url, headers, body }) to send a \
-             one-off request without saving it. Writes and \
-             network sends wait for the user's approval, given in the Dispatcher app or \
-             from a terminal with `dispatch approvals watch`; a denied or unanswered \
-             approval comes back as a tool error. If a call seems stuck, ask the user to \
-             run `dispatch approvals watch`.",
-        )
+        .with_instructions(INSTRUCTIONS)
     }
 
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
@@ -449,6 +502,7 @@ impl ServerHandler for DispatcherMcpServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        self.read_groups(&context)?;
         let (_, specs) = self.backend_and_specs(&client_name(&context)).await?;
         Ok(ListToolsResult::with_all_items(
             specs.iter().map(tool_for).collect(),
@@ -460,6 +514,7 @@ impl ServerHandler for DispatcherMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        self.read_groups(&context)?;
         let client = client_name(&context);
         let (backend, specs) = self.backend_and_specs(&client).await?;
         let id = action_id(&request.name);
