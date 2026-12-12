@@ -2676,6 +2676,13 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
   Code stylesheet link after a config change. Delete `site/.astro` and
   `site/node_modules/.astro` if code blocks lose their styling locally; CI
   always builds clean.
+- **Privacy policy.** `/privacy/` is a Starlight page
+  (`src/content/docs/privacy.md`, not in the sidebar), linked from the
+  landing and install footers. The Chrome Web Store listing points at it.
+  It states that nothing is sent to the project (no telemetry, analytics,
+  crash reports or update checks: verified in the code when written) and
+  what goes where (requests, the agent's model provider, MCP servers);
+  update it with any change that adds a network call or new stored data.
 - **Status text** (landing page, introduction) lives in
   `site/src/data/status.json`. Update it there when a milestone moves.
 - **Pull request CI.** GitHub runs no `pull_request` workflows while a pull
