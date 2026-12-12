@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::resolve;
-use crate::action::{Action, ActionContext, ActionError, SideEffect};
+use crate::action::{Action, ActionContext, ActionError, REDACTED, SideEffect, is_sensitive_key};
 use crate::events::Event;
 use crate::id::validate_segment;
 use crate::model::Environment;
@@ -132,6 +132,37 @@ the environment if needed. Returns the environment as environment.get does.";
     type Input = UpdateEnvironmentInput;
     type Output = EnvironmentOutput;
 
+    /// Changing where requests go (url/host-like vars) or which secrets an
+    /// environment declares could redirect a stored secret to another
+    /// host: agents and MCP clients are asked every time, shown each change.
+    fn always_ask(&self, input: &UpdateEnvironmentInput) -> Option<String> {
+        let mut changes = Vec::new();
+        for (name, value) in &input.vars {
+            let routes = is_route_var(name) || value.as_deref().is_some_and(|v| v.contains("://"));
+            if !routes {
+                continue;
+            }
+            changes.push(match value {
+                Some(_) if is_sensitive_key(name) => format!("set var {name} = {REDACTED}"),
+                Some(value) => format!("set var {name} = {value:?}"),
+                None => format!("remove var {name}"),
+            });
+        }
+        for (name, declaration) in &input.secrets {
+            changes.push(match declaration {
+                Some(_) => format!("declare secret {name}"),
+                None => format!("undeclare secret {name}"),
+            });
+        }
+        (!changes.is_empty()).then(|| {
+            format!(
+                "in environment {:?}: {} (asked every time: this decides where secrets are sent)",
+                input.env,
+                changes.join("; ")
+            )
+        })
+    }
+
     fn run(
         &self,
         cx: ActionContext,
@@ -170,6 +201,16 @@ the environment if needed. Returns the environment as environment.get does.";
         }
         .boxed()
     }
+}
+
+/// Vars that say where requests go: `base_url`, `host`, `api_endpoint`, ...
+fn is_route_var(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "url", "uri", "host", "domain", "endpoint", "origin", "server",
+    ]
+    .iter()
+    .any(|f| lower.contains(f))
 }
 
 fn apply(environment: &mut Environment, input: &UpdateEnvironmentInput) {
@@ -212,11 +253,24 @@ pub(super) fn check_name(name: &str) -> Result<(), ActionError> {
     if valid {
         return Ok(());
     }
-    Err(ActionError::invalid_input(format!(
-        "invalid name {name:?}: use letters, digits, `_`, `.` and `-`, starting with a letter or `_` \
-         (it is used as {{{{{name}}}}})"
-    ))
-    .with_details(json!([{ "path": format!("/{name}"), "message": "invalid name" }])))
+    // `token=VALUE` is a value pasted into a name: never echo past the `=`.
+    let shown: String = name
+        .split('=')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(64)
+        .collect();
+    let message = if name.contains('=') {
+        format!("invalid name {shown:?}=…: a name can't contain `=` (values never go in names)")
+    } else {
+        format!(
+            "invalid name {shown:?}: use letters, digits, `_`, `.` and `-`, starting with a \
+             letter or `_` (it is used as {{{{{shown}}}}})"
+        )
+    };
+    Err(ActionError::invalid_input(message)
+        .with_details(json!([{ "path": format!("/{shown}"), "message": "invalid name" }])))
 }
 
 /// Re-reads the environment's file, so an edit made outside this process

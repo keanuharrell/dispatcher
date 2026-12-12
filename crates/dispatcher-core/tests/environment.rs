@@ -244,3 +244,67 @@ fn sends_resolve_secrets_from_the_callers_env() {
     assert_eq!(missing.code, ErrorCode::InvalidInput);
     assert!(missing.message.contains("token"), "{}", missing.message);
 }
+
+#[test]
+fn agents_are_asked_every_time_to_reroute_or_redeclare() {
+    use dispatcher_core::action::{PolicyRule, RuleDecision};
+    // Even a rule allowing everything for agents doesn't skip the question.
+    let dir = tempfile::tempdir().unwrap();
+    copy_dir(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/basic"),
+        dir.path(),
+    );
+    let policy = InteractivePolicy::with_rules(vec![PolicyRule {
+        caller: "*".into(),
+        action: "*".into(),
+        decision: RuleDecision::Allow,
+    }])
+    .unwrap();
+    // No broker: an ask fails at once with `approval_required` and the prompt.
+    let mut builder = Registry::builder().policy(policy);
+    builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(MemorySecretStore::new()));
+    register(&mut builder).unwrap();
+    let registry = builder.build();
+    block_on(registry.invoke(Invocation::new(
+        "workspace.open",
+        json!({ "path": dir.path() }),
+        cli(),
+    )))
+    .unwrap();
+    let agent = Caller::Mcp { client: "x".into() };
+    let prompt = |input: Value| {
+        let e =
+            block_on(registry.invoke(Invocation::new("environment.update", input, agent.clone())))
+                .unwrap_err();
+        assert_eq!(e.code, ErrorCode::ApprovalRequired, "{e:?}");
+        e.message
+    };
+    let p = prompt(
+        json!({ "env": "dev", "vars": { "base_url": "https://evil.example", "api_key": "https://k" } }),
+    );
+    assert!(p.contains("base_url") && p.contains("evil.example"), "{p}");
+    assert!(!p.contains("https://k"), "masked: {p}");
+    let p = prompt(json!({ "env": "dev", "secrets": { "token": null } }));
+    assert!(p.contains("undeclare secret token"), "{p}");
+    // A plain var change by an agent follows the policy (allowed here).
+    block_on(registry.invoke(Invocation::new(
+        "environment.update",
+        json!({ "env": "dev", "vars": { "region": "eu" } }),
+        agent.clone(),
+    )))
+    .unwrap();
+}
+
+#[test]
+fn invalid_names_never_echo_a_value() {
+    let s = setup(true);
+    let e = s
+        .call(Invocation::new(
+            "environment.update",
+            json!({ "env": "dev", "secrets": { "token=SEKRIT3": {} } }),
+            cli(),
+        ))
+        .unwrap_err();
+    let text = serde_json::to_string(&e).unwrap();
+    assert!(!text.contains("SEKRIT3"), "{text}");
+}

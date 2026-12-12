@@ -582,8 +582,30 @@ impl Registry {
             .with_details(Value::Array(errors)));
         }
 
-        // 3. Approval policy.
-        let (prompt, scope) = match self.policy.check(&inv.caller, &entry.spec, &inv.input) {
+        // 3. Approval policy, then the action's own hook: a sensitive
+        // change by an agent or MCP client is asked every time.
+        let mut decision = self.policy.check(&inv.caller, &entry.spec, &inv.input);
+        if !matches!(decision, Decision::Deny(_))
+            && matches!(inv.caller, Caller::Agent { .. } | Caller::Mcp { .. })
+            && let Some(what) = entry.handler.always_ask(&inv.input)
+        {
+            let base = decision.prompt().map_or_else(
+                || {
+                    let who = match &inv.caller {
+                        Caller::Agent { session } => format!("Agent session {session:?}"),
+                        Caller::Mcp { client } => format!("MCP client {client:?}"),
+                        Caller::Ui { .. } | Caller::Cli { .. } => "You".to_owned(),
+                    };
+                    format!("{who} wants to run {} ({})", inv.action, entry.spec.title)
+                },
+                str::to_owned,
+            );
+            decision = Decision::AskScoped {
+                prompt: format!("{base}: {what}"),
+                scope: None,
+            };
+        }
+        let (prompt, scope) = match decision {
             Decision::Allow => (None, GrantScope::Action),
             Decision::Deny(reason) => return Err(ActionError::denied(reason)),
             Decision::Ask(prompt) => (Some(prompt), GrantScope::Action),
