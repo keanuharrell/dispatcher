@@ -108,6 +108,26 @@ fn label(browser: Browser) -> &'static str {
     }
 }
 
+/// Why a native host must not point at `exe`: a copy that goes away, such
+/// as the app run straight from its disk image (`/Volumes/...`) or a
+/// translocated copy macOS made of an app still in Downloads.
+pub fn install_problem(exe: &Path) -> Option<String> {
+    let text = exe.to_string_lossy();
+    if text.starts_with("/Volumes/") {
+        Some(format!(
+            "{} is on a disk image that will be ejected; move Dispatcher to Applications, open it from there, then install",
+            exe.display()
+        ))
+    } else if text.contains("/AppTranslocation/") {
+        Some(
+            "macOS is running a temporary copy of Dispatcher (App Translocation); move it to Applications, open it from there, then install"
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
 /// Undoes the single quoting `install::plan` writes (`'a'\''b'`).
 fn shell_unquote(s: &str) -> Option<String> {
     let mut out = String::new();
@@ -178,6 +198,10 @@ pub struct HostStatusOutput {
     pub wrapper_socket: Option<String>,
     /// The executable an install from here would use.
     pub dispatch_exe: Option<String>,
+    /// Why installing from here is refused (the app runs from its disk
+    /// image or a translocated copy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_problem: Option<String>,
     /// The published extension's id (always allowed).
     pub extension_id: String,
     pub browsers: Vec<HostBrowser>,
@@ -235,6 +259,7 @@ pub fn host_status(setup: &NativeHostSetup) -> HostStatusOutput {
             wrapper_exe: None,
             wrapper_socket: None,
             dispatch_exe,
+            install_problem: None,
             extension_id: EXTENSION_ID.to_owned(),
             browsers: Vec::new(),
         };
@@ -249,9 +274,13 @@ pub fn host_status(setup: &NativeHostSetup) -> HostStatusOutput {
         }
         _ => None,
     };
+    let install_problem = setup.dispatch_exe.as_deref().and_then(install_problem);
     HostStatusOutput {
         supported: true,
-        can_install: setup.dispatch_exe.is_some() && setup.daemon_socket.is_some(),
+        can_install: setup.dispatch_exe.is_some()
+            && setup.daemon_socket.is_some()
+            && install_problem.is_none(),
+        install_problem,
         wrapper_path: Some(wrapper.display().to_string()),
         wrapper_installed: script.is_some(),
         wrapper_exe: target.as_ref().map(|(exe, _)| exe.display().to_string()),
@@ -337,6 +366,10 @@ impl Action for HostInstall {
                     "this process doesn't know the dispatch executable; run `dispatch browser install`",
                 ));
             };
+            if let Some(problem) = install_problem(&dispatch_exe) {
+                return Err(ActionError::failed(problem)
+                    .with_details(serde_json::json!({ "kind": "unstable_executable" })));
+            }
             // Keep ids the user trusted (`dispatch browser install --extension-id`).
             let extension_ids = cx
                 .service::<Arc<BrowserBridge>>()
@@ -532,6 +565,34 @@ mod tests {
                 .unwrap()
                 .contains("no longer exists")
         );
+    }
+
+    #[test]
+    fn refuses_disk_images_and_translocated_apps() {
+        assert!(
+            install_problem(Path::new(
+                "/Volumes/Dispatcher/Dispatcher.app/Contents/MacOS/dispatch"
+            ))
+            .is_some()
+        );
+        assert!(
+            install_problem(Path::new(
+                "/private/var/folders/x/T/AppTranslocation/ABC/d/Dispatcher.app/Contents/MacOS/dispatch"
+            ))
+            .is_some()
+        );
+        assert_eq!(
+            install_problem(Path::new(
+                "/Applications/Dispatcher.app/Contents/MacOS/dispatch"
+            )),
+            None
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = setup(dir.path(), Some(PathBuf::from("/Volumes/D/dispatch")));
+        let status = host_status(&s);
+        assert!(!status.can_install && status.install_problem.is_some());
+        s.dispatch_exe = None;
+        assert!(host_status(&s).install_problem.is_none());
     }
 
     #[test]
