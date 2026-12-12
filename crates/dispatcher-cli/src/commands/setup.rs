@@ -46,8 +46,9 @@ struct Step {
     default_yes: bool,
     /// Run by `--yes`.
     auto: bool,
-    /// The command confirms on its own; setup passes `--yes` once the user
-    /// has said yes here.
+    /// The command confirms on its own (shows a diff and asks); `setup
+    /// --yes` passes `--yes` to it. Interactive setup doesn't, so each diff
+    /// is reviewed.
     pass_yes: bool,
 }
 
@@ -195,8 +196,6 @@ pub fn run(global: &GlobalArgs, args: &SetupArgs) -> anyhow::Result<Code> {
     if let Some(root) = &in_workspace {
         eprintln!("workspace: already in {}\n", root.display());
     }
-    let stdin = std::io::stdin();
-    let mut lines = stdin.lock().lines();
     for step in &steps {
         let choices = if step.default_yes {
             "[Y/n/q]"
@@ -210,9 +209,12 @@ pub fn run(global: &GlobalArgs, args: &SetupArgs) -> anyhow::Result<Code> {
             step.display()
         );
         std::io::stderr().flush()?;
-        let answer = match lines.next() {
-            Some(line) => line?.trim().to_ascii_lowercase(),
-            None => "q".to_owned(),
+        // One line, and the stdin lock released before the step runs: the
+        // step reads its own confirmation.
+        let mut line = String::new();
+        let answer = match std::io::stdin().lock().read_line(&mut line)? {
+            0 => "q".to_owned(),
+            _ => line.trim().to_ascii_lowercase(),
         };
         let yes = match answer.as_str() {
             "q" | "quit" => break,
@@ -224,7 +226,7 @@ pub fn run(global: &GlobalArgs, args: &SetupArgs) -> anyhow::Result<Code> {
             eprintln!();
             continue;
         }
-        let code = run_step(global, step);
+        let code = run_step(global, step, false);
         if code != Code::OK {
             eprintln!(
                 "(`{}` exited {}; run it again later)",
@@ -250,7 +252,7 @@ fn run_yes(
     let mut result = Code::OK;
     for step in steps.iter().filter(|s| s.auto) {
         eprintln!("\n> {}", step.display());
-        let code = run_step(global, step);
+        let code = run_step(global, step, true);
         if code != Code::OK {
             eprintln!("(`{}` exited {})", step.display(), code.0);
             result = Code::FAILED;
@@ -264,8 +266,10 @@ fn run_yes(
     Ok(result)
 }
 
-/// Runs `dispatch <global flags> <command>` in this process.
-fn run_step(global: &GlobalArgs, step: &Step) -> Code {
+/// Runs `dispatch <global flags> <command>` in this process, with `--yes`
+/// when `yes` and the command takes it. `--yes` never adds `--force`: files
+/// dispatch didn't write are not replaced.
+fn run_step(global: &GlobalArgs, step: &Step, yes: bool) -> Code {
     let mut argv = vec!["dispatch".to_owned()];
     if let Some(socket) = &global.socket {
         argv.push("--socket".to_owned());
@@ -278,7 +282,7 @@ fn run_step(global: &GlobalArgs, step: &Step) -> Code {
         argv.push("--no-daemon".to_owned());
     }
     argv.extend(step.command.iter().cloned());
-    if step.pass_yes {
+    if yes && step.pass_yes {
         argv.push("--yes".to_owned());
     }
     match crate::cli::try_parse_from(argv) {
