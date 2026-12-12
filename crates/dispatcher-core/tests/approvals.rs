@@ -261,6 +261,11 @@ fn unanswered_approvals_expire_as_denied() {
     let err = invoke(&reg, "test.note", json!({"text": "x"}), agent("s")).unwrap_err();
     assert_eq!(err.code, ErrorCode::Denied);
     assert!(err.message.contains("expired"), "{}", err.message);
+    assert!(
+        err.message.contains("dispatch approvals watch"),
+        "{}",
+        err.message
+    );
     let resolved = next_event(&mut rx, |e| matches!(e, Event::ApprovalResolved { .. }));
     assert!(matches!(
         resolved,

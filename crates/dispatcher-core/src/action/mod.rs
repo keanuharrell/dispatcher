@@ -39,8 +39,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use approval::{
-    ApprovalBroker, ApprovalDecision, ApprovalOutcome, BrokerMode, DEFAULT_APPROVAL_TIMEOUT,
-    GrantScope, NO_RESPONDER_MESSAGE, PendingApproval, SessionGrant, ThreadTimer, Timer,
+    APPROVAL_HINT, ApprovalBroker, ApprovalDecision, ApprovalOutcome, BrokerMode,
+    DEFAULT_APPROVAL_TIMEOUT, GrantScope, NO_RESPONDER_MESSAGE, PendingApproval, SessionGrant,
+    ThreadTimer, Timer,
 };
 pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};

@@ -312,8 +312,10 @@ impl ServerHandler for DispatcherMcpServer {
              send them with request.send and read responses with response.get. request.send \
              also takes an inline `request` ({ method, url, headers, body }) to send a \
              one-off request without saving it. Writes and \
-             network sends wait for the user's approval in Dispatcher; a denied or \
-             unanswered approval comes back as a tool error.",
+             network sends wait for the user's approval, given in the Dispatcher app or \
+             from a terminal with `dispatch approvals watch`; a denied or unanswered \
+             approval comes back as a tool error. If a call seems stuck, ask the user to \
+             run `dispatch approvals watch`.",
         )
     }
 
