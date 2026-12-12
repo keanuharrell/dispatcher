@@ -4,6 +4,7 @@
 //! These types are platform independent; only the socket transport is
 //! `cfg(unix)`.
 
+use dispatcher_core::CallerSecretEnv;
 use dispatcher_core::action::{ActionError, Caller, JobId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -312,6 +313,13 @@ pub struct InvokeParams {
     /// Run as a background job and return `{ job_id }` at once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detach: bool,
+    /// The client's `DISPATCHER_SECRET_*` variables (the CLI sends them):
+    /// for this call they replace the daemon's own environment, so secrets
+    /// resolve as they would in-process. Optional, so older clients and
+    /// daemons interoperate. Never logged or audited; `Debug` shows names
+    /// only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_env: Option<CallerSecretEnv>,
 }
 
 fn empty_object() -> Value {

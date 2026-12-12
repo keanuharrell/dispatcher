@@ -21,6 +21,7 @@ use super::jobs::{JobId, JobManager, Spawner};
 use super::policy::{ApprovalPolicy, Decision, DefaultPolicy};
 use super::{Action, ActionSpec, ErasedHandler, TypedHandler, now_ms};
 use crate::events::{Event, EventBus};
+use crate::secrets::CallerSecretEnv;
 
 /// One call to an action.
 #[derive(Debug, Clone)]
@@ -34,6 +35,10 @@ pub struct Invocation {
     /// `cancelled`. A running handler's future is dropped at its next await
     /// point; handlers can also watch [`ActionContext::cancelled`].
     pub cancel: CancellationToken,
+    /// The client's own `DISPATCHER_SECRET_*` variables, forwarded to the
+    /// daemon; they replace the daemon's environment for this call
+    /// ([`ActionContext::secret_store`]). Never logged or audited.
+    pub secret_env: Option<CallerSecretEnv>,
 }
 
 impl Invocation {
@@ -43,7 +48,16 @@ impl Invocation {
             input,
             caller,
             cancel: CancellationToken::new(),
+            secret_env: None,
         }
+    }
+
+    /// Resolves `DISPATCHER_SECRET_*` from `env` instead of this process's
+    /// environment.
+    #[must_use]
+    pub fn with_secret_env(mut self, env: Option<CallerSecretEnv>) -> Self {
+        self.secret_env = env;
+        self
     }
 
     /// Uses `cancel` instead of a fresh token, so the caller can cancel.
@@ -609,7 +623,8 @@ impl Registry {
             self.events.clone(),
             inv.cancel.clone(),
             job,
-        );
+        )
+        .with_secret_env(inv.secret_env.clone());
         let handler = entry.handler.call(cx, inv.input.clone());
         let output = match select(handler, pin!(inv.cancel.cancelled())).await {
             Either::Left((result, _)) => result?,
