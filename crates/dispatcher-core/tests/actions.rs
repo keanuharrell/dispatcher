@@ -146,6 +146,7 @@ fn register_installs_services_and_actions() {
             "request.create",
             "request.delete",
             "request.from_curl",
+            "request.from_inline",
             "request.get",
             "request.send",
             "request.to_curl",

@@ -32,9 +32,9 @@ pub use approval::{
 };
 pub use convert::{
     ExportHttp, ExportHttpInput, ExportHttpOutput, FromCurl, FromCurlInput, FromCurlOutput,
-    HarImported, HttpImported, ImportCurl, ImportCurlInput, ImportCurlOutput, ImportHar,
-    ImportHarInput, ImportHarOutput, ImportHttp, ImportHttpInput, ImportHttpOutput, ToCurl,
-    ToCurlInput, ToCurlOutput,
+    FromInline, FromInlineInput, FromInlineOutput, HarImported, HttpImported, ImportCurl,
+    ImportCurlInput, ImportCurlOutput, ImportHar, ImportHarInput, ImportHarOutput, ImportHttp,
+    ImportHttpInput, ImportHttpOutput, ToCurl, ToCurlInput, ToCurlOutput,
 };
 pub use environment::{
     EnvironmentOutput, GetEnvironment, GetEnvironmentInput, SecretDeclaration, UpdateEnvironment,
@@ -120,6 +120,7 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(UpdateEnvironment)?
         .register(ImportCurl)?
         .register(FromCurl)?
+        .register(FromInline)?
         .register(ToCurl)?
         .register(ImportHar)?
         .register(ImportHttp)?

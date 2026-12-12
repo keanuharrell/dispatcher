@@ -332,6 +332,72 @@ fn repeated_secret_env_imports_reuse_the_stored_secret() {
 }
 
 #[test]
+fn from_inline_scrubs_credentials_and_templates_the_base_url() {
+    let s = setup();
+    s.secrets
+        .set(&SecretKey::new(FIXTURE_ID, "dev", "token"), &"t0k".into())
+        .unwrap();
+    let inline = json!({
+        "method": "GET",
+        "url": "http://localhost:8080/users?page=2",
+        "headers": [
+            { "name": "Authorization", "value": "Bearer t0k" },
+            { "name": "X-Api-Key", "value": "k1" },
+            { "name": "Accept", "value": "application/json" },
+        ],
+    });
+    let dry = s.ok(
+        "request.from_inline",
+        json!({ "request": inline, "folder": "users", "name": "list", "dry_run": true }),
+    );
+    assert_eq!(dry.get("id"), None);
+    assert_eq!(dry["env"], "dev");
+    assert!(!s.root.join("requests/users/list.toml").exists());
+
+    let out = s.ok(
+        "request.from_inline",
+        json!({ "request": inline, "folder": "users", "name": "list" }),
+    );
+    assert_eq!(out["id"], "users/list");
+    assert_eq!(out["url_variable"], "base_url");
+    assert_eq!(out["credentials"][0]["variable"], "token");
+    assert_eq!(out["credentials"][0]["existing"], true);
+    assert_eq!(out["credentials"][1]["variable"], "x_api_key");
+    let file = s.file("requests/users/list.toml");
+    assert!(
+        file.contains("url = \"{{base_url}}/users?page=2\""),
+        "{file}"
+    );
+    assert!(file.contains("Bearer {{token}}"), "{file}");
+    assert!(!file.contains("t0k") && !file.contains("k1"), "{file}");
+    // Without secret_env, new values aren't stored, and a hint says so.
+    assert!(out["warnings"][0].as_str().unwrap().contains("x_api_key"));
+    assert!(!out["warnings"][0].as_str().unwrap().contains("{{token}}"));
+
+    // With secret_env they are, and declared.
+    let out = s.ok(
+        "request.from_inline",
+        json!({ "request": { "url": "https://elsewhere.io/a", "headers": [{ "name": "X-Api-Key", "value": "k2" }] }, "secret_env": "dev" }),
+    );
+    assert_eq!(out["request"]["url"], "https://elsewhere.io/a");
+    assert_eq!(out["id"], "get-a");
+    let stored = s
+        .secrets
+        .get(&SecretKey::new(FIXTURE_ID, "dev", "x_api_key"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.expose(), "k2");
+    assert!(s.file("environments/dev.toml").contains("x_api_key"));
+
+    let e = s.err_as(
+        mcp(),
+        "request.from_inline",
+        json!({ "request": inline, "secret_env": "dev" }),
+    );
+    assert_eq!(e.code, ErrorCode::Denied);
+}
+
+#[test]
 fn agents_cannot_keep_or_store_credentials() {
     let s = setup();
     for input in [

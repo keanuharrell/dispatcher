@@ -562,6 +562,99 @@ fn save_creates_a_request_that_run_sends_again() {
     assert!(env.ws().join("requests/post-users.toml").exists());
 }
 
+#[test]
+fn save_keeps_credentials_and_the_host_out_of_the_file() {
+    let env = Env::new();
+    // dev's base_url points at the mock server.
+    let dev = env.ws().join("environments/dev.toml");
+    let text = std::fs::read_to_string(&dev).unwrap();
+    std::fs::write(
+        &dev,
+        text.replace("http://localhost:8080", &env.server.uri()),
+    )
+    .unwrap();
+    env.mock(
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .and(header("authorization", "Bearer t0ken"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}")),
+    );
+    env.mock(
+        Mock::given(method("GET"))
+            .and(path("/admin"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("{}")),
+    );
+    let url = env.url("/me");
+    // The same value as the stored `token` (DISPATCHER_SECRET_TOKEN): reused.
+    let out = env
+        .dispatch_in(
+            &env.ws(),
+            &[
+                "get",
+                &url,
+                "-H",
+                "Authorization: Bearer t0ken",
+                "--save",
+                "users/me",
+            ],
+        )
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert!(err.contains("saved the URL as {{base_url}}/me"), "{err}");
+    assert!(
+        err.contains("saved header Authorization as {{token}} (already stored)"),
+        "{err}"
+    );
+    let file = std::fs::read_to_string(env.ws().join("requests/users/me.toml")).unwrap();
+    assert!(file.contains("url = \"{{base_url}}/me\""), "{file}");
+    assert!(file.contains("Bearer {{token}}"), "{file}");
+    assert!(!file.contains("t0ken"), "{file}");
+    assert!(!file.contains(&env.server.uri()), "{file}");
+    env.dispatch_in(&env.ws(), &["run", "users/me"])
+        .assert()
+        .success();
+
+    // A new value: a variable of its own, not stored without a terminal,
+    // and the command that stores it.
+    let url = env.url("/admin");
+    let out = env
+        .dispatch_in(
+            &env.ws(),
+            &["get", &url, "-H", "X-Api-Key: k-123", "--save", "admin"],
+        )
+        .assert()
+        .success();
+    let err = stderr(&out);
+    assert!(
+        err.contains("saved header X-Api-Key as {{x_api_key}} (not stored)"),
+        "{err}"
+    );
+    assert!(err.contains("`dispatch secret set x_api_key`"), "{err}");
+    let file = std::fs::read_to_string(env.ws().join("requests/admin.toml")).unwrap();
+    assert!(file.contains("{{x_api_key}}"), "{file}");
+    assert!(!file.contains("k-123"), "{file}");
+}
+
+#[test]
+fn missing_variables_suggest_dispatch_secret_set() {
+    let env = Env::new();
+    let out = env
+        .dispatch_in(
+            &env.ws(),
+            &[
+                "get",
+                &env.url("/x"),
+                "-H",
+                "Authorization: Bearer {{api_token}}",
+            ],
+        )
+        .assert()
+        .code(2);
+    let err = stderr(&out);
+    assert!(err.contains("dispatch secret set api_token"), "{err}");
+}
+
 // ---------------------------------------------------------------------------
 // ls
 
@@ -667,8 +760,17 @@ fn bare_dispatch_prints_a_status_screen() {
     assert!(text.contains("4 requests · default env dev"), "{text}");
     assert!(text.contains("dispatch run forms/login"), "{text}");
     assert!(text.contains("dispatch ls"), "{text}");
+    // dev declares token (DISPATCHER_SECRET_TOKEN is set) and password.
+    assert!(
+        text.contains("secrets    1 of 2 not set in dev: password"),
+        "{text}"
+    );
+    assert!(text.contains("dispatch secret set password"), "{text}");
+    assert!(!text.contains("t0ken"), "{text}");
 
     let doc = json_out(&env.dispatch_in(&env.ws(), &["--json"]).assert().success());
+    assert_eq!(doc["secrets"]["unset"], json!(["password"]));
+    assert_eq!(doc["secrets"]["declared"], 2);
     assert_eq!(doc["workspace"]["name"], "Basic API");
     assert_eq!(doc["workspace"]["requests"], 4);
     assert_eq!(doc["workspace"]["environments"], json!(["dev", "prod"]));
