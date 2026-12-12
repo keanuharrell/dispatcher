@@ -531,6 +531,7 @@ pub fn prepare(request: &Request, scope: &Scope<'_>) -> Result<PreparedRequest, 
         mode: request.mode,
         profile: request.profile.clone(),
         secret_values: ctx.secrets,
+        redirect_guard: None,
     })
 }
 

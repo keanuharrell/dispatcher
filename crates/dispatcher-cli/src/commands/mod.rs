@@ -3,6 +3,7 @@
 
 pub mod actions;
 pub mod agent;
+pub mod approval_rules;
 pub mod approvals;
 pub mod browser;
 pub mod browser_capture;

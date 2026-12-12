@@ -402,6 +402,9 @@ pub fn embedded_host() -> anyhow::Result<Host> {
 /// [`embedded_host`] with an approval mode.
 pub fn embedded_host_with(approvals: ApprovalMode) -> anyhow::Result<Host> {
     let mut builder = Host::builder().approvals(approvals);
+    if let Some(path) = dispatcher_host::known_workspaces_path() {
+        builder = builder.known_workspaces_file(path);
+    }
     if let Some(choice) = secrets_from_env()? {
         builder = builder.secrets(choice);
     }

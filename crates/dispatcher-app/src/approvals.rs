@@ -119,7 +119,7 @@ impl Pending {
 /// its tool cards) and about errors to show.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApprovalEvent {
-    Added(PendingApproval),
+    Added(Box<PendingApproval>),
     Removed(String),
     Error(String),
 }
@@ -204,7 +204,7 @@ impl ApprovalStack {
             return;
         }
         self.add_card(&approval, window, cx);
-        cx.emit(ApprovalEvent::Added(approval));
+        cx.emit(ApprovalEvent::Added(Box::new(approval)));
         self.start_ticker(cx);
         cx.notify();
     }
@@ -234,7 +234,7 @@ impl ApprovalStack {
                 }
                 for approval in new {
                     this.add_card(&approval, window, cx);
-                    cx.emit(ApprovalEvent::Added(approval));
+                    cx.emit(ApprovalEvent::Added(Box::new(approval)));
                 }
                 this.start_ticker(cx);
                 cx.notify();
@@ -420,6 +420,20 @@ impl ApprovalStack {
                     ),
             )
             .child(div().text_sm().child(approval.summary.clone()))
+            .when_some(
+                approval
+                    .grant_scope
+                    .clone()
+                    .filter(|s| s.contains(' ') && approval.grantable),
+                |el, scope| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("Allow for session covers {scope}")),
+                    )
+                },
+            )
             .child(
                 Button::new(SharedString::from(format!("toggle-{id}")))
                     .ghost()
@@ -507,10 +521,12 @@ impl Render for ApprovalStack {
 }
 
 /// The "allow for session" button's label: what the grant covers.
+/// `Allow docs.rs for session` for a short scope (a host); a long one (a
+/// request scope) is spelled out under the summary instead.
 fn session_label(scope: Option<&str>) -> SharedString {
     match scope {
-        Some(scope) => format!("Allow {scope} for session").into(),
-        None => "Allow for session".into(),
+        Some(scope) if !scope.contains(' ') => format!("Allow {scope} for session").into(),
+        _ => "Allow for session".into(),
     }
 }
 
@@ -533,6 +549,7 @@ mod tests {
             expires_ms: created_ms + 600_000,
             grantable: true,
             grant_scope: None,
+            context: None,
         }
     }
 
@@ -540,6 +557,10 @@ mod tests {
     fn session_button_names_its_scope() {
         assert_eq!(session_label(None), "Allow for session");
         assert_eq!(session_label(Some("docs.rs")), "Allow docs.rs for session");
+        assert_eq!(
+            session_label(Some("write requests to api.example.com in prod")),
+            "Allow for session"
+        );
     }
 
     #[test]

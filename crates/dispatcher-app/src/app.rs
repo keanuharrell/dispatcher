@@ -503,6 +503,7 @@ impl DispatcherApp {
                 expires_ms,
                 grantable,
                 grant_scope,
+                context,
             } => {
                 let approval = PendingApproval {
                     approval_id: approval_id.clone(),
@@ -514,6 +515,7 @@ impl DispatcherApp {
                     expires_ms: *expires_ms,
                     grantable: *grantable,
                     grant_scope: grant_scope.clone(),
+                    context: context.clone(),
                 };
                 self.approvals
                     .update(cx, |a, cx| a.requested(approval, window, cx));
