@@ -17,8 +17,11 @@
 //!    the default socket). If another daemon holds it, fail with
 //!    [`DaemonError::AlreadyRunning`] without touching its socket.
 //! 3. Remove a stale socket file, bind, make the socket mode 0600.
-//! 4. Serve until SIGINT/SIGTERM, a client's `daemon.shutdown`, or the idle
-//!    timeout (no clients and no running jobs for [`DaemonConfig::idle_timeout`]).
+//! 4. Serve until SIGINT/SIGTERM, a client's `daemon.shutdown` (or
+//!    `daemon.shutdown_if_idle` while idle), the idle timeout (no clients and
+//!    no running jobs for [`DaemonConfig::idle_timeout`]), or, for a
+//!    [replaceable](DaemonConfig::replaceable) daemon, its executable
+//!    changing while it is idle.
 //! 5. Stop accepting, cancel in-flight requests (the protocol server does
 //!    this), cancel running jobs, close the external MCP servers (stdio
 //!    servers are stopped, then killed), close the browser bridge and the
@@ -50,8 +53,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dispatcher_core::action::{CancellationToken, JobState};
 use dispatcher_host::{ApprovalMode, FileAudit, Host, HostBuilder, HostError};
+use dispatcher_protocol::build_info::{self, fingerprint};
 use dispatcher_protocol::{
-    Backend, ServerConfig, ServerStats, default_socket_path, prepare_socket_dir, serve_with_config,
+    Backend, BusyProbe, ServerConfig, ServerStats, default_socket_path, prepare_socket_dir,
+    serve_with_config,
 };
 use tokio::net::UnixListener;
 use tokio::task::JoinSet;
@@ -67,8 +72,15 @@ pub const DEFAULT_JOB_RETENTION: Duration = Duration::from_secs(60 * 60);
 /// Default [`DaemonConfig::debounce`].
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(100);
 
+/// Default [`DaemonConfig::exe_poll`].
+pub const DEFAULT_EXE_POLL: Duration = Duration::from_secs(2);
+
 /// How long running jobs get to wind down after being cancelled on exit.
 const JOB_CANCEL_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a starting daemon retries a held lock: a daemon that was just
+/// asked to exit removes its socket a moment before it lets go of the lock.
+const LOCK_GRACE: Duration = Duration::from_secs(1);
 
 /// Daemon settings. Build with [`DaemonConfig::new`] or
 /// [`DaemonConfig::from_env`], then adjust fields.
@@ -90,6 +102,19 @@ pub struct DaemonConfig {
     pub handle_signals: bool,
     /// Serve MCP over streamable HTTP. `None` (the default): don't.
     pub mcp_http: Option<McpHttpConfig>,
+    /// A client of another build may replace this daemon when it is idle
+    /// (`daemon.shutdown_if_idle`), and the daemon exits by itself, once
+    /// idle, when [`exe`](Self::exe) changes on disk. Only for daemons
+    /// started on demand with default settings (`dispatch daemon run
+    /// --detached`); a foreground daemon or one with custom options always
+    /// reports itself busy, since its replacement wouldn't have them.
+    /// Default `false`.
+    pub replaceable: bool,
+    /// The executable, reported in the handshake (and its build id derived
+    /// from it). Default: the current executable.
+    pub exe: Option<PathBuf>,
+    /// How often a replaceable daemon checks [`exe`](Self::exe).
+    pub exe_poll: Duration,
 }
 
 impl DaemonConfig {
@@ -103,6 +128,9 @@ impl DaemonConfig {
             debounce: DEFAULT_DEBOUNCE,
             handle_signals: true,
             mcp_http: None,
+            replaceable: false,
+            exe: std::env::current_exe().ok(),
+            exe_poll: DEFAULT_EXE_POLL,
         }
     }
 
@@ -183,7 +211,7 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
         socket: socket.clone(),
         source,
     })?;
-    let lock = match InstanceLock::acquire(&config.lock_path()) {
+    let lock = match acquire_lock(&config.lock_path()).await {
         Ok(lock) => lock,
         Err(LockError::Held(pid)) => return Err(DaemonError::AlreadyRunning { socket, pid }),
         Err(LockError::Io(source)) => {
@@ -225,9 +253,13 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     };
     let listener = UnixListener::bind(&socket).map_err(bind_err)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(bind_err)?;
+    let build_id = build_info::build_id(config.exe.as_deref());
     tracing::info!(
         pid = std::process::id(),
         version = env!("CARGO_PKG_VERSION"),
+        build = %build_id,
+        exe = ?config.exe,
+        replaceable = config.replaceable,
         socket = %socket.display(),
         lock = %lock.path().display(),
         idle_timeout = ?config.idle_timeout,
@@ -270,6 +302,18 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
             }
         });
     }
+    if config.replaceable
+        && let Some(exe) = config.exe.clone()
+    {
+        tasks.spawn(exe_watch(
+            host.clone(),
+            stats.clone(),
+            exe,
+            config.exe_poll,
+            Stopper::new(&shutdown, &reason),
+            stop_tasks.clone(),
+        ));
+    }
     if config.handle_signals {
         tasks.spawn(signals(
             Stopper::new(&shutdown, &reason),
@@ -279,6 +323,13 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
 
     let server_config = ServerConfig {
         stats,
+        build_id: Some(build_id),
+        exe: config.exe.clone(),
+        busy: Some(busy_probe(
+            host.clone(),
+            config.replaceable,
+            config.mcp_http.is_some(),
+        )),
         ..ServerConfig::default()
     };
     let backend: Arc<dyn Backend> = Arc::new(host.clone());
@@ -402,6 +453,47 @@ impl Stopper {
     }
 }
 
+/// Takes the instance lock, retrying a held one for [`LOCK_GRACE`].
+async fn acquire_lock(path: &Path) -> Result<InstanceLock, LockError> {
+    let deadline = tokio::time::Instant::now() + LOCK_GRACE;
+    loop {
+        match InstanceLock::acquire(path) {
+            Err(LockError::Held(_)) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// What, besides other connections and jobs (which the protocol server
+/// counts), keeps the daemon from being replaced.
+fn busy_probe(host: Host, replaceable: bool, mcp_http: bool) -> BusyProbe {
+    BusyProbe::new(move || {
+        let mut busy = Vec::new();
+        let pending = pending_approvals(&host);
+        if pending > 0 {
+            busy.push(format!(
+                "{pending} pending approval{}",
+                if pending == 1 { "" } else { "s" }
+            ));
+        }
+        if dispatcher_browser::bridge(host.registry()).is_some_and(|b| b.busy()) {
+            busy.push("a browser session or capture".to_owned());
+        }
+        if mcp_http {
+            busy.push("serving MCP over HTTP".to_owned());
+        } else if !replaceable {
+            busy.push("it was started by hand (foreground or custom options)".to_owned());
+        }
+        busy
+    })
+}
+
+fn pending_approvals(host: &Host) -> usize {
+    host.approvals().map_or(0, |a| a.pending().len())
+}
+
 fn has_live_jobs(host: &Host) -> bool {
     host.jobs()
         .iter()
@@ -434,6 +526,39 @@ async fn idle_timer(
         if since.elapsed() >= timeout {
             tracing::info!(?timeout, "no clients and no running jobs; exiting");
             stopper.stop("idle timeout");
+            return;
+        }
+    }
+}
+
+/// Stops a replaceable daemon once its executable changed on disk (an
+/// upgrade replaced or removed it) and nothing uses the daemon: no clients,
+/// no jobs, no pending approvals. The next client then starts the new
+/// binary.
+async fn exe_watch(
+    host: Host,
+    stats: ServerStats,
+    exe: PathBuf,
+    every: Duration,
+    stopper: Stopper,
+    stop: CancellationToken,
+) {
+    let original = fingerprint(&exe);
+    let mut changed = false;
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(every) => {}
+        }
+        if !changed {
+            changed = fingerprint(&exe) != original;
+            if changed {
+                tracing::info!(exe = %exe.display(), "the executable changed; exiting once idle");
+            }
+        }
+        if changed && stats.clients() == 0 && !has_live_jobs(&host) && pending_approvals(&host) == 0
+        {
+            stopper.stop("executable changed");
             return;
         }
     }
