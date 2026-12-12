@@ -48,6 +48,8 @@ manual run with `dry_run` off publishes only when started on a tag.
    checks it: `feat: …`, `fix(browser): …`, `feat!: …` (breaking), or
    `perf`, `refactor`, `revert`, `docs`, `test`, `ci`, `build`, `chore`,
    `style`. Any scope is allowed. Commits inside the branch aren't checked.
+   PRs land through the merge queue (`gh pr merge --auto --squash` or "Merge
+   when ready"), which re-tests each one against the latest `main`.
 2. **release-plz keeps one release PR open.** On every push to `main`,
    `.github/workflows/release-plz.yml` opens or updates `chore: release
    vX.Y.Z` (config: `release-plz.toml`). It bumps `version` in
@@ -120,9 +122,9 @@ the end of the file.
    an ad-hoc signed app and DMG in `target/bundle/` in a few minutes.
 3. **Dry run (optional).** Actions, Release, Run workflow, on `main` with
    `dry_run` checked; download the artifacts and try the DMG.
-4. **Merge** the release PR (squash, like every PR). The Release-plz run on
-   the merge pushes the tag; it fails loudly if `RELEASE_PLZ_TOKEN` is
-   missing.
+4. **Merge** the release PR (squash, through the merge queue, like every
+   PR). The Release-plz run on the merge pushes the tag; it fails loudly if
+   `RELEASE_PLZ_TOKEN` is missing.
 5. **Watch the Release run.** Notarization usually takes a few minutes,
    sometimes much longer (the script waits up to 30 minutes).
 6. **Verify.**

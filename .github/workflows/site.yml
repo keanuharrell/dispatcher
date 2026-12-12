@@ -2,15 +2,19 @@ name: Site
 
 # No `on.paths` filter: a `changes` job decides what runs, so skipped jobs
 # still report. `workflow_dispatch` on main builds and deploys regardless.
+# `merge_group` runs the checks in the merge queue (everything, no filter);
+# it never deploys.
 on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 concurrency:
   group: site-${{ github.ref }}
-  # Never cancel a run on main midway through a deploy.
+  # Never cancel a run on main midway through a deploy, nor a queue run
+  # (its gh-readonly-queue/... ref is unique, so PR pushes can't either).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -23,15 +27,16 @@ env:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    # A merge group has no PR file list: everything runs in the queue.
     outputs:
-      rust: ${{ steps.filter.outputs.rust }}
-      site: ${{ steps.filter.outputs.site }}
-      export: ${{ steps.filter.outputs.export }}
+      rust: ${{ github.event_name == 'merge_group' || steps.filter.outputs.rust == 'true' }}
+      site: ${{ github.event_name == 'merge_group' || steps.filter.outputs.site == 'true' }}
+      export: ${{ github.event_name == 'merge_group' || steps.filter.outputs.export == 'true' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dorny/paths-filter@v3
         id: filter
-        if: github.event_name != 'workflow_dispatch'
+        if: github.event_name != 'workflow_dispatch' && github.event_name != 'merge_group'
         with:
           filters: |
             rust:
