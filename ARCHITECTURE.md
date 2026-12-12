@@ -1441,7 +1441,8 @@ pub trait Transport: Send + Sync {
       ends the connection the call came in on. Each runs on its own
       thread.
     - **Browser extension**: `browser.status` (connected or the hint), a
-      Chrome Web Store button (disabled until the listing exists),
+      Chrome Web Store button (`WEB_STORE_URL`; the listing is live once
+      the store's review passes),
       `browser.host.status` per browser with Install / Repair / Uninstall
       (`browser.host.install|uninstall`), and the domains of
       `browser.domains` that have any permission, each as a chip that
@@ -2343,11 +2344,12 @@ Unknown `type`s are ignored (additive changes don't bump the version).
   `iomjdcjlfinnfpgcgbhglkopkcahgiok` (`DEV_EXTENSION_ID`, pinned by the
   `key` in `extension/static/manifest.json`, so an unpacked load of
   `extension/dist` gets it) and the Chrome Web Store id
-  (`STORE_EXTENSION_ID`). The store build has no `key` (the store refuses
-  one it didn't issue and assigns its own id at the first upload), so the
-  store id is `None` until then; setting it is a one-line change. Until
-  it is set, `dispatch browser install --extension-id ID` (or
-  `DISPATCHER_EXTENSION_IDS`) allows and trusts it. The bridge socket is reachable only by
+  `cjggagjjhddnbcmflnhbbcfefbmchclf` (`STORE_EXTENSION_ID`). The store
+  build has no `key` (the store refuses one it didn't issue and assigns its
+  own id at the first upload), so the store id was set by hand once the
+  item existed. Any other id (a fork, a private build) is allowed and
+  trusted with `dispatch browser install --extension-id ID` (or
+  `DISPATCHER_EXTENSION_IDS`). The bridge socket is reachable only by
   the same OS user, the same boundary as the daemon socket; a same-user
   process could impersonate the extension, but it could already drive the
   daemon as the CLI. There is no extra pairing code: it would add a step and
@@ -2555,7 +2557,7 @@ session starts or stops (M4), and when captures arrive (at most every
   | Edge | `Microsoft Edge` | `microsoft-edge` |
 
   with `allowed_origins` = the built-in ids (the development id, then the
-  store id once known) plus every `--extension-id`. Without
+  store id) plus every `--extension-id`. Without
   `--extension-id`, the comma-separated `DISPATCHER_EXTENSION_IDS` is
   used. Extra ids are also added to `browser.toml`'s `extension_ids`, so
   the daemon trusts them.
@@ -2567,12 +2569,15 @@ The same as actions (`host_setup.rs`), for the app's Settings window:
 
 | id | effect | input → output |
 |---|---|---|
-| `browser.host.status` | read | `{}` → `{ supported, can_install, wrapper_path, wrapper_installed, wrapper_exe, wrapper_socket, dispatch_exe, extension_id, browsers: [{browser, label, detected, manifest_path, installed, needs_repair, problem?}] }` |
+| `browser.host.status` | read | `{}` → `{ supported, can_install, wrapper_path, wrapper_installed, wrapper_exe, wrapper_socket, dispatch_exe, extension_id, extension_ids, browsers: [{browser, label, detected, manifest_path, installed, needs_repair, problem?}] }` |
 | `browser.host.install` | write | `{ browsers? }` → `{ wrapper_path, browsers, manifests, allowed_origins, status }` |
 | `browser.host.uninstall` | write | `{ browsers? }` → `{ removed, status }` |
 
-- A manifest needs repair when it isn't valid JSON, points elsewhere, or
-  its wrapper (or the executable the wrapper runs) is gone.
+- A manifest needs repair when it isn't valid JSON, points elsewhere, its
+  wrapper (or the executable the wrapper runs) is gone, or its
+  `allowed_origins` lacks one of `extension_ids` (the development and
+  store ids, then those trusted in `browser.toml`), as a manifest written
+  before the store id was known does.
 - Install keeps the extension ids trusted in `browser.toml`. Uninstalling
   some browsers keeps the wrapper while another browser's manifest uses it.
 - Installing needs the `dispatch` executable: the module's
@@ -3317,7 +3322,8 @@ checklist and every secret are in `docs/releasing.md`.
   uploaded and submitted for review through the Chrome Web Store API v2
   (the `chrome-web-store` job; skipped with a notice otherwise). The
   first version is submitted by hand, because the API can't create an
-  item; its id then goes into `STORE_EXTENSION_ID` (§8c).
+  item; its id (`cjggagjjhddnbcmflnhbbcfefbmchclf`) is
+  `STORE_EXTENSION_ID` (§8c).
 - **Publishing rules.** Stable tags publish the release and update the tap
   (the tap points at download URLs, which 404 while a release is a draft).
   Prerelease tags (`-rc.1`, …) publish a GitHub prerelease and leave the tap

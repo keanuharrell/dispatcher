@@ -23,20 +23,19 @@ pub const NATIVE_HOST_NAME: &str = "rs.dispatche.dispatcher";
 /// unpacked load of `extension/dist` always gets this id.
 pub const DEV_EXTENSION_ID: &str = "iomjdcjlfinnfpgcgbhglkopkcahgiok";
 
-/// The Chrome Web Store build's id. The store assigns it at the first
-/// upload (`pnpm build:store` drops the `key`), so it is unknown until
-/// then. Once known, set it here (`Some("<32 letters a-p>")`): it is then
-/// allowed in every host manifest and trusted by the daemon. Until then,
-/// `dispatch browser install --extension-id ID` (or
-/// [`EXTENSION_IDS_ENV`]) allows and trusts it.
-pub const STORE_EXTENSION_ID: Option<&str> = None;
+/// The Chrome Web Store build's id, assigned by the store at the first
+/// upload (`pnpm build:store` drops the `key`). It is allowed in every host
+/// manifest and trusted by the daemon. Other ids (a fork, a private build)
+/// are allowed and trusted with `dispatch browser install --extension-id ID`
+/// (or [`EXTENSION_IDS_ENV`]).
+pub const STORE_EXTENSION_ID: Option<&str> = Some("cjggagjjhddnbcmflnhbbcfefbmchclf");
 
 /// Extra extension ids for `dispatch browser install`, comma-separated,
 /// when `--extension-id` isn't given.
 pub const EXTENSION_IDS_ENV: &str = "DISPATCHER_EXTENSION_IDS";
 
 /// The ids that are always allowed and trusted: the development id, then
-/// the store id once known.
+/// the store id.
 pub fn builtin_extension_ids() -> impl Iterator<Item = &'static str> {
     std::iter::once(DEV_EXTENSION_ID).chain(STORE_EXTENSION_ID)
 }
@@ -466,6 +465,8 @@ mod tests {
             assert!(is_extension_id(id), "{id}");
         }
         assert!(is_builtin_extension_id(DEV_EXTENSION_ID));
+        assert!(is_builtin_extension_id("cjggagjjhddnbcmflnhbbcfefbmchclf"));
+        assert_eq!(builtin_extension_ids().count(), 2);
         assert!(!is_builtin_extension_id("abcdefghijklmnopabcdefghijklmnop"));
         assert!(is_extension_id(DEV_EXTENSION_ID));
         assert!(!is_extension_id("abc"));

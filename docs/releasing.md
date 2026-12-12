@@ -283,19 +283,22 @@ dashboard:
 4. **Submit for review.** Reviews take from a day to a few weeks; the
    optional host permission keeps the extension out of the broad-host
    in-depth review.
-5. Copy the item id (32 letters a-p, on the item's **Package** tab) and set
-   it as the store id, in one line of
+5. **Done.** The item id is `cjggagjjhddnbcmflnhbbcfefbmchclf` (on the
+   item's **Package** tab). It is the store id in
    `crates/dispatcher-browser/src/wire.rs`:
 
    ```rust
-   pub const STORE_EXTENSION_ID: Option<&str> = Some("<the id>");
+   pub const STORE_EXTENSION_ID: Option<&str> = Some("cjggagjjhddnbcmflnhbbcfefbmchclf");
    ```
 
-   Commit it (`feat(browser): trust the Chrome Web Store extension`) so the
-   next release allows and trusts it without flags. Until then, users of
-   the store build run `dispatch browser install --extension-id <the id>`
-   (or set `DISPATCHER_EXTENSION_IDS`). Check with `dispatch browser
-   status`, which lists the connected extension's id.
+   and the app's Chrome Web Store button opens
+   <https://chromewebstore.google.com/detail/cjggagjjhddnbcmflnhbbcfefbmchclf>
+   (`WEB_STORE_URL` in `crates/dispatcher-app/src/settings/mod.rs`), which
+   is live once the first review passes. Releases from then on allow and
+   trust the store build without flags; older ones need
+   `dispatch browser install --extension-id cjggagjjhddnbcmflnhbbcfefbmchclf`
+   (or `DISPATCHER_EXTENSION_IDS`). Check with `dispatch browser status`,
+   which lists the connected extension's id.
 6. Add the `CWS_*` secrets below for automatic uploads.
 
 ### API secrets (automatic uploads)
