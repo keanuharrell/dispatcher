@@ -19,6 +19,9 @@ pub const APPROVAL_CONTEXT: &str = "ApprovalCard";
 /// The key context of the agent panel.
 pub const AGENT_CONTEXT: &str = "AgentPanel";
 
+/// The key context of the Settings window.
+pub const SETTINGS_CONTEXT: &str = "Settings";
+
 /// Runs the registry action `id`. Without `input`, the app fills it from the
 /// current context (workspace, selected request, environment) and asks for
 /// whatever it can't infer.
@@ -66,6 +69,10 @@ actions!(
         DenyApproval,
         /// Sends the agent panel's prompt.
         SendPrompt,
+        /// Opens the Settings window (or focuses it).
+        OpenSettings,
+        /// Quits the app.
+        Quit,
     ]
 );
 
@@ -103,6 +110,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("o"), OpenWorkspace, ctx),
         KeyBinding::new(primary!("shift-p"), OpenCommandPalette, ctx),
         KeyBinding::new(primary!("k"), OpenCommandPalette, ctx),
+        // In every window, Settings included.
+        KeyBinding::new(primary!(","), OpenSettings, None),
+        KeyBinding::new(primary!("q"), Quit, None),
     ]
 }
 
@@ -124,5 +134,17 @@ mod tests {
             .and_then(|a| a.as_any().downcast_ref::<Invoke>().cloned());
         assert_eq!(action, Some(Invoke::send()));
         assert_eq!(Invoke::name_for_type(), "dispatcher::Invoke");
+    }
+
+    #[test]
+    fn settings_is_bound_in_every_window() {
+        let binding = bindings()
+            .into_iter()
+            .find(|b| b.action().as_any().is::<OpenSettings>())
+            .unwrap();
+        assert!(
+            binding.predicate().is_none(),
+            "no key context: every window"
+        );
     }
 }

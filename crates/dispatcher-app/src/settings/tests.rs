@@ -1,0 +1,374 @@
+//! Settings window tests against an embedded host (memory secrets, no HTTP,
+//! browser config and native-host paths in a temp dir) and a fake
+//! `dispatch` script for the daemon and MCP snippets.
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use dispatcher_agent::{AgentOptions, EnvLookup};
+use dispatcher_core::action::{Caller, InteractivePolicy, Invocation, RegistryError};
+use dispatcher_host::{ApprovalMode, Host, NativeHostOs, NativeHostSetup};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use serde_json::json;
+
+use super::*;
+
+/// A `dispatch` stand-in: `daemon status --json|start|stop|restart` over a
+/// state file, and `mcp config` printing a snippet with a token.
+fn fake_dispatch(dir: &Path, running: bool) -> PathBuf {
+    let state = dir.join("daemon-running");
+    if running {
+        std::fs::write(&state, "").unwrap();
+    }
+    let script = format!(
+        r#"#!/bin/sh
+state='{state}'
+if [ "$1" = "--socket" ]; then shift 2; fi
+case "$1 $2" in
+  "daemon status")
+    if [ -f "$state" ]; then
+      echo '{{"running":true,"server":{{"name":"dispatcher","version":"0.1.0","pid":4242,"build_id":"old","exe":"/opt/dispatch"}},"uptime_ms":65000,"clients":1,"open_workspaces":0,"jobs_running":0,"socket":"/tmp/d.sock","log":"/tmp/d.log","cli":{{"version":"0.1.0","build_id":"new","freshness":"outdated"}}}}'
+      exit 0
+    fi
+    echo '{{"running":false,"socket":"/tmp/d.sock","log":"/tmp/d.log","cli":{{"version":"0.1.0","build_id":"new"}}}}'
+    exit 3;;
+  "daemon start") touch "$state"; echo "started daemon (pid 4242) on /tmp/d.sock";;
+  "daemon stop") [ -f "$state" ] || {{ echo "not running"; exit 3; }}; rm -f "$state"; echo "stopped daemon (pid 4242)";;
+  "daemon restart") touch "$state"; echo "stopped daemon (pid 4242)"; echo "started daemon (pid 4243) on /tmp/d.sock";;
+  "mcp config")
+    if [ "$5" = "--http" ]; then
+      echo '# Add to your config (it contains the token):' >&2
+      echo '{{"mcpServers":{{"dispatcher":{{"type":"http","headers":{{"Authorization":"Bearer sekrit-token"}}}}}}}}'
+    else
+      echo '{{"mcpServers":{{"dispatcher":{{"command":"/opt/dispatch","args":["mcp"],"client":"'"$4"'"}}}}}}'
+    fi;;
+  *) echo "unexpected: $*" >&2; exit 2;;
+esac
+"#,
+        state = state.display()
+    );
+    let path = dir.join("dispatch");
+    std::fs::write(&path, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+fn wait_until(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    for _ in 0..500 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for the backend");
+}
+
+struct Harness<'a> {
+    host: Host,
+    settings: Entity<Settings>,
+    cx: &'a mut VisualTestContext,
+    dir: tempfile::TempDir,
+}
+
+fn open(cx: &mut TestAppContext, daemon_running: bool) -> Harness<'_> {
+    cx.executor().allow_parking();
+    cx.update(crate::app::init);
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join("Library/Application Support/Google/Chrome")).unwrap();
+    std::fs::create_dir_all(home.join(".config/google-chrome")).unwrap();
+    let exe = fake_dispatch(dir.path(), daemon_running);
+    let agent = AgentOptions {
+        sessions_dir: dir.path().join("sessions"),
+        config_path: dir.path().join("agent.toml"),
+        env: EnvLookup::fixed([("PATH", "")]),
+    };
+    let host = Host::builder()
+        .memory_secrets()
+        .http(false)
+        .policy(InteractivePolicy::new())
+        .approvals(ApprovalMode::Interactive)
+        .browser_config(dir.path().join("browser.toml"))
+        .native_host_setup(NativeHostSetup {
+            home: Some(home),
+            os: NativeHostOs::current(),
+            wrapper: Some(dir.path().join("data/native-host")),
+            dispatch_exe: Some(exe.clone()),
+            daemon_socket: Some(dir.path().join("daemon.sock")),
+        })
+        .agent(false)
+        .module(move |b| -> Result<(), RegistryError> { dispatcher_agent::register_with(b, agent) })
+        .build()
+        .unwrap();
+    let api = Api::embedded(Arc::new(host.clone()), "test");
+    let socket = dir.path().join("daemon.sock");
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let view_slot = slot.clone();
+    let (_root, cx) = cx.add_window_view(move |window, cx| {
+        let settings = cx.new(|cx| {
+            let mut s = Settings::new(api, Some(exe), Some(socket), window, cx);
+            s.follow_daemon = false;
+            s
+        });
+        *view_slot.borrow_mut() = Some(settings.clone());
+        ui::Root::new(settings, window, cx)
+    });
+    let settings: Entity<Settings> = slot.borrow_mut().take().unwrap();
+    Harness {
+        host,
+        settings,
+        cx,
+        dir,
+    }
+}
+
+impl Harness<'_> {
+    fn read<R>(&mut self, f: impl FnOnce(&Settings) -> R) -> R {
+        self.settings.read_with(self.cx, |s, _| f(s))
+    }
+
+    fn update(&mut self, f: impl FnOnce(&mut Settings, &mut Window, &mut Context<Settings>)) {
+        self.settings.update_in(self.cx, f);
+    }
+
+    fn wait(&mut self, mut done: impl FnMut(&Settings) -> bool) {
+        let settings = self.settings.clone();
+        wait_until(self.cx, |cx| settings.read_with(cx, |s, _| done(s)));
+    }
+
+    fn call(&self, caller: Caller, action: &str, input: serde_json::Value) -> serde_json::Value {
+        futures::executor::block_on(self.host.invoke(Invocation::new(action, input, caller)))
+            .unwrap()
+    }
+}
+
+fn ui_caller() -> Caller {
+    Caller::Ui {
+        client: "other-window".into(),
+    }
+}
+
+#[gpui::test]
+fn every_section_renders(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    h.wait(|s| s.grants.ready().is_some() && s.host.ready().is_some());
+    for section in Section::ALL {
+        h.update(|s, window, cx| s.show(section, window, cx));
+        h.cx.run_until_parked();
+        assert_eq!(h.read(|s| s.section), section);
+    }
+}
+
+#[gpui::test]
+fn daemon_start_and_stop(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    h.wait(|s| matches!(&s.daemon, Load::Ready(i) if !i.running));
+    h.update(|s, window, cx| s.control_daemon(Control::Start, window, cx));
+    assert_eq!(h.read(|s| s.daemon_busy), Some(Control::Start));
+    h.wait(|s| s.daemon_busy.is_none() && matches!(&s.daemon, Load::Ready(i) if i.running));
+    assert!(h.read(|s| {
+        s.notices
+            .iter()
+            .any(|n| n.starts_with("Started daemon (pid 4242)"))
+    }));
+    let label = h.read(|s| s.daemon.ready().and_then(DaemonInfo::build_label));
+    assert_eq!(label.as_deref(), Some("0.1.0+old"));
+
+    h.update(|s, window, cx| s.control_daemon(Control::Stop, window, cx));
+    h.wait(|s| s.daemon_busy.is_none() && matches!(&s.daemon, Load::Ready(i) if !i.running));
+}
+
+#[gpui::test]
+fn an_outdated_daemon_offers_a_restart(cx: &mut TestAppContext) {
+    let mut h = open(cx, true);
+    h.wait(|s| matches!(&s.daemon, Load::Ready(i) if i.running));
+    assert!(h.read(|s| s.daemon.ready().is_some_and(DaemonInfo::outdated)));
+    h.update(|s, window, cx| s.show(Section::Daemon, window, cx));
+    h.cx.run_until_parked();
+    h.update(|s, window, cx| s.control_daemon(Control::Restart, window, cx));
+    h.wait(|s| {
+        s.daemon_busy.is_none()
+            && s.notices
+                .iter()
+                .any(|n| n.contains("started daemon (pid 4243)"))
+    });
+}
+
+#[gpui::test]
+fn mcp_snippets_mask_the_token(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    h.wait(|s| s.snippet.ready().is_some());
+    let text = h.read(|s| s.snippet.ready().map(|(_, t)| t.clone()).unwrap());
+    assert!(text.contains(r#""client":"claude-code""#), "{text}");
+
+    h.update(|s, window, cx| {
+        s.http = true;
+        s.load_snippet(window, cx);
+    });
+    h.wait(|s| matches!(&s.snippet, Load::Ready((_, t)) if t.contains("Bearer")));
+    let (hint, text) = h.read(|s| s.snippet.ready().cloned().unwrap());
+    assert_eq!(
+        hint.as_deref(),
+        Some("Add to your config (it contains the token):")
+    );
+    assert!(!h.read(|s| s.reveal), "masked until Show is clicked");
+    assert!(!model::mask_bearer(&text).contains("sekrit-token"));
+
+    // Another harness: the snippet follows the select.
+    h.update(|s, window, cx| {
+        s.http = false;
+        s.harness_ix = 1;
+        s.load_snippet(window, cx);
+    });
+    h.wait(|s| matches!(&s.snippet, Load::Ready((_, t)) if t.contains(r#""client":"cursor""#)));
+}
+
+#[gpui::test]
+fn native_host_install_and_uninstall(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    h.wait(|s| s.host.ready().is_some());
+    let chrome = |s: &Settings| {
+        s.host
+            .ready()
+            .and_then(|h| h.browsers.iter().find(|b| b.browser == "chrome").cloned())
+    };
+    let before = h.read(chrome).unwrap();
+    assert!(before.detected && !before.installed);
+
+    h.update(|s, window, cx| s.host_action(true, vec!["chrome".into()], window, cx));
+    h.wait(|s| chrome(s).is_some_and(|b| b.installed && !b.needs_repair));
+    assert!(h.read(|s| s.notices.iter().any(|n| n == "Native host installed")));
+    assert!(h.dir.path().join("data/native-host").is_file());
+
+    h.update(|s, window, cx| s.host_action(false, vec!["chrome".into()], window, cx));
+    h.wait(|s| chrome(s).is_some_and(|b| !b.installed));
+    assert!(!h.dir.path().join("data/native-host").exists());
+}
+
+#[gpui::test]
+fn site_access_can_be_revoked(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    h.call(
+        ui_caller(),
+        "browser.in_page.allow",
+        json!({ "domain": "app.test" }),
+    );
+    h.update(|s, window, cx| s.load_browser(window, cx));
+    h.wait(|s| {
+        s.domains.ready().is_some_and(|d| {
+            d.domains
+                .iter()
+                .any(|e| e.domain == "app.test" && e.in_page)
+        })
+    });
+    h.update(|s, window, cx| {
+        s.revoke_domain("browser.in_page.revoke", "app.test".into(), window, cx)
+    });
+    h.wait(|s| {
+        s.domains
+            .ready()
+            .is_some_and(|d| d.domains.iter().all(|e| e.grants().is_empty()))
+    });
+}
+
+#[gpui::test]
+fn standing_grants_can_be_revoked(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    h.wait(|s| matches!(&s.grants, Load::Ready(g) if g.is_empty()));
+    // An MCP client's write waits for approval; another window allows it
+    // for the session.
+    let ws = h.dir.path().join("ws");
+    std::fs::create_dir_all(ws.join("requests")).unwrap();
+    std::fs::write(
+        ws.join("dispatcher.toml"),
+        "format = 1\nname = \"T\"\nid = \"0f6c2d7e-1111-4222-8333-444455556666\"\n",
+    )
+    .unwrap();
+    h.call(ui_caller(), "workspace.open", json!({ "path": ws }));
+    let pending = h.host.invoke(Invocation::new(
+        "request.create",
+        json!({ "name": "From MCP" }),
+        Caller::Mcp {
+            client: "claude-code".into(),
+        },
+    ));
+    let waiter = std::thread::spawn(move || futures::executor::block_on(pending));
+    let mut id = None;
+    for _ in 0..200 {
+        let list = h.call(ui_caller(), "approval.list", json!({}));
+        if let Some(found) = list["approvals"][0]["approval_id"].as_str() {
+            id = Some(found.to_owned());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.call(
+        ui_caller(),
+        "approval.respond",
+        json!({ "approval_id": id.unwrap(), "decision": "allow_session" }),
+    );
+    waiter.join().unwrap().unwrap();
+
+    h.update(|s, window, cx| s.load_grants(window, cx));
+    h.wait(|s| matches!(&s.grants, Load::Ready(g) if g.len() == 1));
+    let grant = h.read(|s| s.grants.ready().unwrap()[0].clone());
+    assert_eq!(grant.action, "request.create");
+    assert_eq!(
+        model::caller_label(&grant.caller),
+        "MCP client · claude-code"
+    );
+    h.update(|s, window, cx| s.revoke_grant(grant.grant_id.clone(), window, cx));
+    h.wait(|s| matches!(&s.grants, Load::Ready(g) if g.is_empty()));
+}
+
+#[gpui::test]
+fn agent_key_login_and_logout(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    h.wait(|s| s.credentials.ready().is_some());
+    let anthropic = |s: &Settings| s.credentials.ready().map(|c| c.providers[0].clone());
+    let before = h.read(anthropic).unwrap();
+    assert_eq!(before.source, CredentialSourceName::None);
+    assert!(!before.ready);
+
+    let location = serde_json::to_value(&before.secret).unwrap();
+    h.update(|s, window, cx| s.save_key(location.clone(), "sk-test".into(), window, cx));
+    h.wait(|s| anthropic(s).is_some_and(|p| p.source == CredentialSourceName::Keychain));
+    // The key is only ever in the store.
+    assert!(h.read(|s| !s.notices.iter().any(|n| n.contains("sk-test"))));
+
+    h.update(|s, window, cx| s.remove_key(location.clone(), window, cx));
+    h.wait(|s| anthropic(s).is_some_and(|p| p.source == CredentialSourceName::None));
+}
+
+#[gpui::test]
+fn update_check_runs_only_on_click_and_reports_failures(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    h.cx.run_until_parked();
+    assert_eq!(h.read(|s| s.update.clone()), UpdateState::Idle);
+    // No HTTP transport in this host: the check fails readably.
+    h.update(|s, window, cx| s.check_updates(window, cx));
+    h.wait(|s| matches!(s.update, UpdateState::Failed(_)));
+}
+
+#[gpui::test]
+fn settings_opens_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(crate::app::init);
+    let host = Host::builder()
+        .memory_secrets()
+        .http(false)
+        .build()
+        .unwrap();
+    let api = Api::embedded(Arc::new(host), "test");
+    cx.update(|cx| open_with(api.clone(), None, None, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    // ⌘, again focuses the open window.
+    cx.update(|cx| open_with(api, None, None, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+}

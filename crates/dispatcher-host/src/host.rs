@@ -281,15 +281,22 @@ impl HostBuilder {
     /// own executable, the app its bundled `dispatch`.
     #[must_use]
     pub fn native_host(
-        mut self,
+        self,
         dispatch_exe: impl Into<std::path::PathBuf>,
         daemon_socket: impl Into<std::path::PathBuf>,
     ) -> Self {
-        let mut options = self.browser.take().unwrap_or_default();
-        options.native_host = dispatcher_browser::NativeHostSetup::with_exe(
+        self.native_host_setup(dispatcher_browser::NativeHostSetup::with_exe(
             dispatch_exe.into(),
             daemon_socket.into(),
-        );
+        ))
+    }
+
+    /// [`native_host`](Self::native_host) with every path given (tests: a
+    /// temp home instead of the user's browsers).
+    #[must_use]
+    pub fn native_host_setup(mut self, setup: dispatcher_browser::NativeHostSetup) -> Self {
+        let mut options = self.browser.take().unwrap_or_default();
+        options.native_host = setup;
         self.browser = Some(options);
         self
     }

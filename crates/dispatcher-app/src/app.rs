@@ -20,7 +20,7 @@ use dispatcher_core::{
     },
     events::Event,
 };
-use futures::StreamExt as _;
+use futures::{StreamExt as _, future::Either};
 use gpui::{
     App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, QuitMode, Render,
@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use crate::{
     actions::{
         self, APP_CONTEXT, CancelSend, FocusApprovals, FocusUrl, Invoke, OpenCommandPalette,
-        OpenWorkspace, SetApiKey, ToggleAgentPanel, ToggleSidebar,
+        OpenSettings, OpenWorkspace, Quit, SetApiKey, ToggleAgentPanel, ToggleSidebar,
     },
     agent_panel::{AgentPanel, AgentPanelEvent},
     api::{Api, decode},
@@ -71,6 +71,8 @@ pub fn run() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
             init(cx);
+            set_menus(cx);
+            cx.set_global(AppApi(api.clone()));
             open_main_window(api, preloaded, agent, cx);
         });
 }
@@ -143,10 +145,35 @@ fn preload(api: &Api, path: PathBuf) -> Preloaded {
     Preloaded::Opened { workspace, first }
 }
 
-/// Registers the widget library, theme and keymap.
+/// The backend every window shares, for app-level actions (⌘, opens
+/// Settings from any window).
+pub(crate) struct AppApi(pub(crate) Api);
+
+impl gpui::Global for AppApi {}
+
+/// Registers the widget library, theme, keymap and app-level actions.
 pub fn init(cx: &mut App) {
     ui::init(cx);
     actions::bind_keys(cx);
+    cx.on_action(|_: &OpenSettings, cx| {
+        if let Some(api) = cx.try_global::<AppApi>().map(|a| a.0.clone()) {
+            crate::settings::open(api, cx);
+        }
+    });
+    cx.on_action(|_: &Quit, cx| cx.quit());
+}
+
+/// The app menu: Settings… (⌘,) and Quit (⌘Q).
+fn set_menus(cx: &mut App) {
+    cx.set_menus([gpui::Menu {
+        name: "Dispatcher".into(),
+        items: vec![
+            gpui::MenuItem::action("Settings…", OpenSettings),
+            gpui::MenuItem::separator(),
+            gpui::MenuItem::action("Quit Dispatcher", Quit),
+        ],
+        disabled: false,
+    }]);
 }
 
 fn open_main_window(api: Api, preloaded: Option<Preloaded>, agent: AgentPreload, cx: &mut App) {
@@ -354,37 +381,82 @@ impl DispatcherApp {
         })
     }
 
-    /// Forwards backend events into the app until the window closes.
+    /// Forwards backend events into the app until the window closes. When
+    /// the backend is swapped (Settings started, stopped or restarted the
+    /// daemon), subscribes to the new one and resyncs.
     fn listen(api: Api, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
-        let subscribe = api.subscribe();
         cx.spawn_in(window, async move |this, cx| {
-            let mut stream = match subscribe.await {
-                Ok(stream) => stream,
-                Err(e) => {
-                    eprintln!("dispatcher: cannot subscribe to events: {}", e.message);
-                    return;
-                }
-            };
-            while let Some(item) = stream.next().await {
-                let alive = this.update_in(cx, |this, window, cx| match item {
-                    Ok(event) => this.on_backend_event(event, window, cx),
-                    // Events were dropped: resync what they would have told us.
-                    Err(_) => {
-                        this.refresh_tree(window, cx);
-                        this.request_editor
-                            .update(cx, |e, cx| e.external_change(window, cx));
-                        this.approvals.update(cx, |a, cx| a.resync(window, cx));
-                        this.agent_panel
-                            .update(cx, |p, cx| p.refresh_sessions(window, cx));
-                        let task = Self::load_browser(&this.api, cx);
-                        this.tasks.push(task);
+            loop {
+                // Taken before subscribing, so a swap in between isn't missed.
+                let mut changed = api.changed();
+                match api.subscribe().await {
+                    Ok(mut stream) => loop {
+                        match futures::future::select(stream.next(), &mut changed).await {
+                            Either::Left((Some(item), _)) => {
+                                let alive = this.update_in(cx, |this, window, cx| match item {
+                                    Ok(event) => this.on_backend_event(event, window, cx),
+                                    // Events were dropped: resync what they
+                                    // would have told us.
+                                    Err(_) => this.resync(window, cx),
+                                });
+                                if alive.is_err() {
+                                    return;
+                                }
+                            }
+                            // The backend went away: wait for the next one.
+                            Either::Left((None, _)) => {
+                                changed.await;
+                                break;
+                            }
+                            Either::Right(_) => break,
+                        }
+                    },
+                    Err(e) => {
+                        eprintln!("dispatcher: cannot subscribe to events: {}", e.message);
+                        changed.await;
                     }
-                });
-                if alive.is_err() {
-                    break;
+                }
+                if this
+                    .update_in(cx, |this, window, cx| this.reconnected(window, cx))
+                    .is_err()
+                {
+                    return;
                 }
             }
         })
+    }
+
+    /// On a new backend: reopen the workspace there first (a fresh daemon
+    /// has none open), then resync.
+    fn reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.as_ref().map(|w| w.root.clone()) else {
+            self.resync(window, cx);
+            return;
+        };
+        let open = self
+            .api
+            .call::<OpenWorkspaceOutput>("workspace.open", json!({ "path": root }));
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let _ = open.await;
+            this.update_in(cx, |this, window, cx| this.resync(window, cx))
+                .ok();
+        });
+        self.tasks.retain(|t| !t.is_ready());
+        self.tasks.push(task);
+    }
+
+    /// Re-reads everything events would have told us (after lag, or on a
+    /// new backend).
+    fn resync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_tree(window, cx);
+        self.request_editor
+            .update(cx, |e, cx| e.external_change(window, cx));
+        self.approvals.update(cx, |a, cx| a.resync(window, cx));
+        self.agent_panel
+            .update(cx, |p, cx| p.refresh_sessions(window, cx));
+        let task = Self::load_browser(&self.api, cx);
+        self.tasks.push(task);
+        cx.notify();
     }
 
     fn on_backend_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
@@ -1041,6 +1113,9 @@ impl DispatcherApp {
                     PaletteCommand::Ui(UiCommand::ImportCurlFromClipboard) => {
                         this.import_curl_from_clipboard(window, cx)
                     }
+                    PaletteCommand::Ui(UiCommand::OpenSettings) => {
+                        crate::settings::open(this.api.clone(), cx)
+                    }
                 }
             },
         )
@@ -1187,13 +1262,21 @@ impl DispatcherApp {
                         window.dispatch_action(Box::new(ToggleAgentPanel), cx)
                     }),
             )
+            .child(
+                Button::new("settings")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Settings)
+                    .tooltip("Settings (⌘,)")
+                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenSettings), cx)),
+            )
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let pending = self.approvals.read(cx).count();
         let theme = cx.theme();
         let mode = self.api.mode();
-        let note = SharedString::from(self.api.note().to_owned());
+        let note = SharedString::from(self.api.note());
         let root = self
             .workspace
             .as_ref()
