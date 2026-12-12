@@ -16,18 +16,20 @@ use dispatcher_core::{
     Body, CookieSource, KeyValue, Method, Request, RequestId, Revision, SendMode,
     action::{ActionError, ErrorCode},
     actions::{KeyValueOp, RequestOutput, RequestPatch},
+    expect::{Capture, Expect},
 };
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative,
 };
+use indexmap::IndexMap;
 use serde_json::json;
 
 use crate::{
     actions::{CancelSend, Invoke},
     api::Api,
-    present,
+    expect_rows, present,
     ui::{
         self, ActiveTheme as _, Button, ButtonVariants as _, Checkbox, Editor, EditorState, Escape,
         IconName, Input, InputEvent, InputState, Select, SelectEvent, SelectState, Sizable as _,
@@ -43,10 +45,17 @@ pub enum RequestTab {
     Query,
     Headers,
     Body,
+    /// `[expect]` checks and `[capture]`s, as rows.
+    Expect,
 }
 
 impl RequestTab {
-    const ALL: [RequestTab; 3] = [RequestTab::Query, RequestTab::Headers, RequestTab::Body];
+    const ALL: [RequestTab; 4] = [
+        RequestTab::Query,
+        RequestTab::Headers,
+        RequestTab::Body,
+        RequestTab::Expect,
+    ];
 }
 
 /// The body types the select offers, in order.
@@ -113,6 +122,8 @@ enum KvList {
     Query,
     Headers,
     Form,
+    /// The Expect tab: check / expected (no enabled flag).
+    Expect,
 }
 
 /// One editable name/value row.
@@ -174,6 +185,8 @@ pub struct RequestEditor {
     query: Vec<KvRow>,
     headers: Vec<KvRow>,
     form: Vec<KvRow>,
+    /// The Expect tab's rows (`expect_rows`).
+    expect: Vec<KvRow>,
     body_kind: Entity<SelectState<Vec<&'static str>>>,
     body_kind_value: BodyKind,
     json_body: Entity<EditorState>,
@@ -321,6 +334,7 @@ impl RequestEditor {
             query: Vec::new(),
             headers: Vec::new(),
             form: Vec::new(),
+            expect: Vec::new(),
             body_kind,
             body_kind_value: BodyKind::None,
             json_body,
@@ -551,6 +565,11 @@ impl RequestEditor {
         self.text_body
             .update(cx, |s, cx| s.set_value(text_text, window, cx));
         self.form = self.kv_rows(KvList::Form, fields, window, cx);
+        let checks: Vec<KeyValue> = expect_rows::rows(&request.expect, &request.capture)
+            .into_iter()
+            .map(|(check, expected)| KeyValue::new(check, expected))
+            .collect();
+        self.expect = self.kv_rows(KvList::Expect, &checks, window, cx);
         if !same_request {
             self.active_tab = if request.body.is_none() {
                 RequestTab::Query
@@ -592,6 +611,7 @@ impl RequestEditor {
             KvList::Query => &mut self.query,
             KvList::Headers => &mut self.headers,
             KvList::Form => &mut self.form,
+            KvList::Expect => &mut self.expect,
         }
     }
 
@@ -766,6 +786,10 @@ impl RequestEditor {
                 fields: read_rows(&self.form, cx),
             },
         };
+        // Rows that don't parse keep the saved checks (the tab shows why).
+        let (expect, capture) = self
+            .expect_draft(cx)
+            .unwrap_or_else(|_| (base.expect.clone(), base.capture.clone()));
         Some(Request {
             name: base.name.clone(),
             method: Method::new(&self.method_value).unwrap_or_else(|_| base.method.clone()),
@@ -781,9 +805,23 @@ impl RequestEditor {
             headers: read_rows(&self.headers, cx),
             body,
             settings: base.settings.clone(),
-            expect: base.expect.clone(),
-            capture: base.capture.clone(),
+            expect,
+            capture,
         })
+    }
+
+    /// The Expect tab's rows as `[expect]` and `[capture]`, or why not.
+    fn expect_draft(&self, cx: &App) -> Result<(Expect, IndexMap<String, Capture>), String> {
+        let base = self
+            .loaded
+            .as_ref()
+            .map(|l| l.base.capture.clone())
+            .unwrap_or_default();
+        let rows: Vec<(String, String)> = read_rows(&self.expect, cx)
+            .into_iter()
+            .map(|kv| (kv.name, kv.value))
+            .collect();
+        expect_rows::parse(&rows, &base)
     }
 
     /// Unsaved changes as a patch over the last saved request, for sending
@@ -899,6 +937,30 @@ impl RequestEditor {
             RequestTab::Query => render_kv(KvList::Query, &self.query, cx),
             RequestTab::Headers => render_kv(KvList::Headers, &self.headers, cx),
             RequestTab::Body => self.render_body(cx),
+            RequestTab::Expect => {
+                let theme = cx.theme();
+                let (color, hint) = match self.expect_draft(cx) {
+                    Err(e) => (theme.danger, format!("Not saved: {e}")),
+                    Ok(_) => (
+                        theme.muted_foreground,
+                        format!(
+                            "{}. Expected: a value, ~regex for headers, JSON or text for $ paths \
+                             ({{\"exists\": true}}, {{\"type\": \"string\"}}). Captures feed later \
+                             sends as {{{{name}}}} until the environment changes.",
+                            expect_rows::CHECK_HELP
+                        ),
+                    ),
+                };
+                ui::v_flex()
+                    .size_full()
+                    .child(div().flex_1().min_h_0().child(render_kv(
+                        KvList::Expect,
+                        &self.expect,
+                        cx,
+                    )))
+                    .child(div().px_3().py_2().text_xs().text_color(color).child(hint))
+                    .into_any_element()
+            }
         }
     }
 
@@ -944,7 +1006,7 @@ impl RequestEditor {
             .into_any_element()
     }
 
-    fn tab_label(&self, tab: RequestTab, cx: &App) -> SharedString {
+    pub(crate) fn tab_label(&self, tab: RequestTab, cx: &App) -> SharedString {
         let count = |rows: &[KvRow]| {
             rows.iter()
                 .filter(|r| !r.name.read(cx).value().is_empty())
@@ -954,6 +1016,7 @@ impl RequestEditor {
             RequestTab::Query => ("Query", count(&self.query)),
             RequestTab::Headers => ("Headers", count(&self.headers)),
             RequestTab::Body => ("Body", 0),
+            RequestTab::Expect => ("Expect", count(&self.expect)),
         };
         if n == 0 {
             name.into()
@@ -1057,6 +1120,12 @@ pub fn diff_patch(base: &Request, draft: &Request) -> Option<RequestPatch> {
     if draft.body != base.body {
         patch.body = Some(draft.body.clone());
     }
+    if draft.expect != base.expect {
+        patch.expect = Some(draft.expect.clone());
+    }
+    if draft.capture != base.capture {
+        patch.capture = Some(draft.capture.clone());
+    }
     (patch != RequestPatch::default()).then_some(patch)
 }
 
@@ -1074,22 +1143,39 @@ fn render_kv(list: KvList, rows: &[KvRow], cx: &mut Context<RequestEditor>) -> A
                 .text_xs()
                 .text_color(muted)
                 .child(div().w(px(20.)))
-                .child(div().flex_1().child("Name"))
-                .child(div().flex_1().child("Value"))
+                .child(div().flex_1().child(if list == KvList::Expect {
+                    "Check"
+                } else {
+                    "Name"
+                }))
+                .child(div().flex_1().child(if list == KvList::Expect {
+                    "Expected"
+                } else {
+                    "Value"
+                }))
                 .child(div().w(px(24.))),
         )
         .children(rows.iter().enumerate().map(|(ix, row)| {
             let id = format!("{list:?}-{ix}");
             ui::h_flex()
                 .gap_2()
+                // Checks have no enabled flag: remove a row instead.
                 .child(
-                    div().w(px(20.)).flex().justify_center().child(
-                        Checkbox::new(SharedString::from(format!("{id}-on")))
-                            .checked(row.enabled)
-                            .on_click(cx.listener(move |this, checked: &bool, window, cx| {
-                                this.toggle_row(list, ix, *checked, window, cx);
-                            })),
-                    ),
+                    div()
+                        .w(px(20.))
+                        .flex()
+                        .justify_center()
+                        .when(list != KvList::Expect, |d| {
+                            d.child(
+                                Checkbox::new(SharedString::from(format!("{id}-on")))
+                                    .checked(row.enabled)
+                                    .on_click(cx.listener(
+                                        move |this, checked: &bool, window, cx| {
+                                            this.toggle_row(list, ix, *checked, window, cx);
+                                        },
+                                    )),
+                            )
+                        }),
                 )
                 .child(div().flex_1().child(Input::new(&row.name).small()))
                 .child(div().flex_1().child(Input::new(&row.value).small()))

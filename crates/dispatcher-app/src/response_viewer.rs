@@ -1,7 +1,8 @@
-//! The response viewer: status line, then Pretty / Raw / Headers tabs, and
-//! a search bar over the body (⌘F).
+//! The response viewer: status line, then Pretty / Raw / Headers / Checks
+//! tabs, and a search bar over the body (⌘F).
 
 use dispatcher_core::actions::ResponseView;
+use dispatcher_core::expect::ExpectReport;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Styled as _, Subscription, Task, Window, div,
@@ -25,16 +26,24 @@ pub enum ResponseTab {
     Pretty,
     Raw,
     Headers,
+    /// The request's `[expect]` results from the last send.
+    Checks,
 }
 
 impl ResponseTab {
-    const ALL: [ResponseTab; 3] = [ResponseTab::Pretty, ResponseTab::Raw, ResponseTab::Headers];
+    const ALL: [ResponseTab; 4] = [
+        ResponseTab::Pretty,
+        ResponseTab::Raw,
+        ResponseTab::Headers,
+        ResponseTab::Checks,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             ResponseTab::Pretty => "Pretty",
             ResponseTab::Raw => "Raw",
             ResponseTab::Headers => "Headers",
+            ResponseTab::Checks => "Checks",
         }
     }
 }
@@ -68,6 +77,9 @@ pub struct ResponseViewer {
     pretty: Entity<EditorState>,
     raw: Entity<EditorState>,
     active_tab: ResponseTab,
+    /// The checks of the send on screen (`None` for a response loaded from
+    /// history, or a request without `[expect]`/`[capture]`).
+    checks: Option<ExpectReport>,
     /// The search bar is showing.
     search_open: bool,
     search: Entity<InputState>,
@@ -96,6 +108,7 @@ impl ResponseViewer {
             pretty,
             raw,
             active_tab: ResponseTab::Pretty,
+            checks: None,
             search_open: false,
             search,
             _format_task: None,
@@ -220,8 +233,26 @@ impl ResponseViewer {
         }
     }
 
+    /// Shows the checks of the send whose response is on screen.
+    pub fn set_checks(&mut self, checks: Option<ExpectReport>, cx: &mut Context<Self>) {
+        // Failures open the tab; otherwise a passing summary is enough.
+        if checks.as_ref().is_some_and(|c| !c.ok()) {
+            self.active_tab = ResponseTab::Checks;
+        } else if checks.is_none() && self.active_tab == ResponseTab::Checks {
+            self.active_tab = ResponseTab::Pretty;
+        }
+        self.checks = checks;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn checks(&self) -> Option<&ExpectReport> {
+        self.checks.as_ref()
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.state = ResponseState::Empty;
+        self.checks = None;
         self.revealed = false;
         self.search_open = false;
         self._format_task = None;
@@ -337,6 +368,18 @@ impl ResponseViewer {
                 .when_some(present::format_phases(&r.timing), |row, phases| {
                     row.child(div().text_color(muted).child(phases))
                 })
+                .when_some(self.checks.as_ref(), |row, checks| {
+                    let total = checks.passed + checks.failed;
+                    let (color, text) = if checks.ok() {
+                        (theme.success, format!("✓ {total} checks"))
+                    } else {
+                        (
+                            theme.danger,
+                            format!("✗ {} of {total} checks failed", checks.failed),
+                        )
+                    };
+                    row.child(div().text_color(color).child(text))
+                })
                 // The server echoed a secret back: it is shown as ••••
                 // until the user (never an agent) reveals it.
                 .when(r.secrets_masked || self.revealed, |row| {
@@ -407,6 +450,7 @@ impl ResponseViewer {
         let content = match self.active_tab {
             ResponseTab::Pretty if json => editor(&self.pretty),
             ResponseTab::Pretty | ResponseTab::Raw => editor(&self.raw),
+            ResponseTab::Checks => self.render_checks(cx),
             ResponseTab::Headers => ui::v_flex()
                 .size_full()
                 .p_3()
@@ -426,8 +470,9 @@ impl ResponseViewer {
                 }))
                 .into_any_element(),
         };
-        let truncated = response.body_truncated && self.active_tab != ResponseTab::Headers;
-        let searching = self.search_open && self.active_tab != ResponseTab::Headers;
+        let body_tab = !matches!(self.active_tab, ResponseTab::Headers | ResponseTab::Checks);
+        let truncated = response.body_truncated && body_tab;
+        let searching = self.search_open && body_tab;
         let search_bar = searching.then(|| self.render_search(cx).into_any_element());
         let theme = cx.theme();
         ui::v_flex()
@@ -453,6 +498,41 @@ impl ResponseViewer {
 }
 
 impl ResponseViewer {
+    /// One line per check: ✓/✗, what it looked at, what was expected and,
+    /// for failures, what came back (masked by `request.send`).
+    fn render_checks(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let Some(checks) = &self.checks else {
+            return div()
+                .size_full()
+                .p_4()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(
+                    "No checks for this response. Add rows in the request's Expect tab \
+                     (status, header.<Name>, $.json.path, capture.<name>) and send it.",
+                )
+                .into_any_element();
+        };
+        ui::v_flex()
+            .size_full()
+            .p_3()
+            .gap_1()
+            .text_sm()
+            .children(checks.results.iter().map(|r| {
+                let (mark, color) = if r.ok {
+                    ("✓", theme.success)
+                } else {
+                    ("✗", theme.danger)
+                };
+                ui::h_flex()
+                    .gap_2()
+                    .child(div().w(px(16.)).flex_none().text_color(color).child(mark))
+                    .child(div().flex_1().truncate().child(r.describe()))
+            }))
+            .into_any_element()
+    }
+
     fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         ui::h_flex()
