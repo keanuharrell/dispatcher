@@ -624,9 +624,9 @@ an empty `MemorySecretStore` is used (headless, tests).
 | `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
 | `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
 | `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
-| `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms }` |
+| `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch, max_body_bytes? }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms, headers?, body?, body_truncated? }` |
 | `transport.list`  | read     | `{}`                                          | `{ transports: [{ mode, default_profile?, profiles?: [{ name, alias_of? }] }] }` (M4) |
-| `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated` |
+| `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes?, offset? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated` |
 
 - **Many workspaces.** The `Workspaces` service holds every open workspace,
   keyed by canonical root, each behind a `std::sync::RwLock` (no extra
@@ -716,7 +716,16 @@ an empty `MemorySecretStore` is used (headless, tests).
 - **Responses.** The `ResponseStore` service keeps the last 20 per
   (workspace, request), ids time-ordered (ULID-like). `response.get` text mode
   is lossy UTF-8 (`body_encoding: "utf8" | "utf8_lossy"`), and truncation to
-  `max_bytes` (default 1 MiB) never splits a character.
+  `max_bytes` (default 1 MiB) never splits a character; `offset` pages
+  through a long body.
+- **Inline response.** `request.send` returns the response with it, so a
+  client tests an API in one call: `headers` (minus noise such as `date`,
+  `server`, CORS and security-policy headers) and `body` as text, up to
+  `max_body_bytes` (default 32 KiB; `body_truncated: true` when cut). Both are
+  built from the *stored* response, so they are masked exactly like
+  `response.get`'s. A body that isn't UTF-8 is left out (read it with
+  `response.get`, base64). `max_body_bytes: 0` returns the summary only; the
+  app and the CLI pass it, since they read the body with `response.get`.
 
 ### Import and export actions (M3)
 

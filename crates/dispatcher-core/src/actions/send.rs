@@ -20,6 +20,7 @@ use serde_json::json;
 use super::patch::RequestPatch;
 use super::request::refresh;
 use super::resolve;
+use super::response::{BodyEncoding, text_body};
 use crate::action::{Action, ActionContext, ActionError, ProgressUpdate, SideEffect};
 use crate::events::Event;
 use crate::id::RequestId;
@@ -66,6 +67,51 @@ pub struct SendRequestInput {
     /// modified. Same shape as request.update's `patch`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<RequestPatch>,
+    /// Return the response's headers and up to this many bytes of its body
+    /// inline (default 32768; 0 for the summary only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body_bytes: Option<u64>,
+}
+
+/// Default `max_body_bytes` of `request.send`: 32 KiB.
+pub const DEFAULT_INLINE_BODY_BYTES: u64 = 32 * 1024;
+
+/// Response headers left out of `request.send`'s inline `headers` (noise
+/// for testing an API; response.get has them all).
+const NOISY_HEADERS: &[&str] = &[
+    "accept-ranges",
+    "alt-svc",
+    "cache-control",
+    "connection",
+    "content-security-policy",
+    "content-security-policy-report-only",
+    "date",
+    "expect-ct",
+    "keep-alive",
+    "nel",
+    "permissions-policy",
+    "pragma",
+    "referrer-policy",
+    "report-to",
+    "server",
+    "server-timing",
+    "strict-transport-security",
+    "transfer-encoding",
+    "vary",
+    "via",
+    "x-content-type-options",
+    "x-dns-prefetch-control",
+    "x-frame-options",
+    "x-powered-by",
+    "x-xss-protection",
+];
+
+/// Whether a response header is worth returning inline.
+fn is_useful_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !NOISY_HEADERS.contains(&name.as_str())
+        && !name.starts_with("access-control-")
+        && !name.starts_with("cross-origin-")
 }
 
 /// An unsaved request for `request.send`: a [`Request`] whose `name` and
@@ -125,8 +171,9 @@ impl From<InlineRequest> for Request {
     }
 }
 
-/// Output of `request.send`: a summary of the response. Fetch headers and
-/// body with response.get.
+/// Output of `request.send`: a summary of the response, plus its headers
+/// and the start of its body unless `max_body_bytes` is 0. The full
+/// response is kept for response.get.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SendRequestOutput {
     /// Pass to response.get for headers and body.
@@ -144,6 +191,20 @@ pub struct SendRequestOutput {
     pub redirects: usize,
     /// Wall time of the send, in milliseconds.
     pub duration_ms: u64,
+    /// Response headers, minus noise such as `date`, `server` and security
+    /// policies (response.get has them all). Absent with `max_body_bytes`
+    /// 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<Header>>,
+    /// The body as text, at most `max_body_bytes` of it. Absent with
+    /// `max_body_bytes` 0, for an empty body, and for a binary (not UTF-8)
+    /// body: read that with response.get, body "base64".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// The body was cut at `max_body_bytes`: page through the rest with
+    /// response.get (`response_id`, `offset`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub body_truncated: bool,
 }
 
 /// `request.send`.
@@ -159,8 +220,9 @@ without `workspace` it is sent outside any workspace and only `vars` are interpo
 {{variables}} are resolved from, highest first: `vars`, .dispatcher/local.toml, the environment's secrets, \
 the environment's vars, the workspace's vars. `env` picks the environment (default: the workspace's default_environment). \
 `overrides` changes the request for this send only, without saving it (same shape as request.update's patch). \
-Returns a summary (status, final URL, timing, body size, redirect count) and a `response_id`; \
-read headers and body with response.get. HTTP error statuses are not errors. \
+Returns status, final URL, timing, body size, the useful response headers and the body as text (up to `max_body_bytes`, \
+default 32 KiB; `body_truncated` when cut, then page with response.get and `offset`), and a `response_id`. \
+HTTP error statuses are not errors. \
 `mode = \"impersonated\"` (with `profile`, see transport.list) needs the user to enable impersonation for the URL's domain; \
 `cookies = \"browser\"` adds the cookies synced from the user's browser, only for domains with cookie consent. \
 Errors: invalid_input with details.missing listing undefined variables, or details.available for an unknown environment; \
@@ -286,6 +348,13 @@ Secret values and cookies are masked as •••• in everything returned.";
             let body_size = response.body.len() as u64;
             let redirects = response.redirects.len();
             let response_id = responses.insert(&workspace_id, request_id.clone(), response);
+            // Built from the stored response, so it carries exactly what
+            // response.get would return (masked the same way).
+            let max_body_bytes = input.max_body_bytes.unwrap_or(DEFAULT_INLINE_BODY_BYTES);
+            let (headers, body, body_truncated) = match responses.get(&response_id) {
+                Some(stored) if max_body_bytes > 0 => inline_body(&stored.http, max_body_bytes),
+                _ => (None, None, false),
+            };
             // Only saved requests have a request id to announce; the UI
             // shows a response next to the request it belongs to.
             if let Some(request_id) = request_id {
@@ -304,9 +373,34 @@ Secret values and cookies are masked as •••• in everything returned.";
                 body_size,
                 redirects,
                 duration_ms,
+                headers,
+                body,
+                body_truncated,
             })
         }
         .boxed()
+    }
+}
+
+/// The useful headers and the start of the body, as text, for
+/// `request.send`'s output. A binary body is left out.
+fn inline_body(
+    response: &TransportResponse,
+    max_body_bytes: u64,
+) -> (Option<Vec<Header>>, Option<String>, bool) {
+    let headers = response
+        .headers
+        .iter()
+        .filter(|h| is_useful_header(&h.name))
+        .cloned()
+        .collect();
+    let full = response.body.as_ref();
+    if full.is_empty() {
+        return (Some(headers), None, false);
+    }
+    match text_body(full, 0, max_body_bytes) {
+        (text, BodyEncoding::Utf8, truncated) => (Some(headers), Some(text), truncated),
+        _ => (Some(headers), None, false),
     }
 }
 

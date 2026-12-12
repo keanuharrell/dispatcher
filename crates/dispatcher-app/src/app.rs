@@ -962,7 +962,8 @@ impl DispatcherApp {
             );
             return;
         };
-        let mut input = json!({ "workspace": workspace, "id": id });
+        // The viewer reads the full response with response.get.
+        let mut input = json!({ "workspace": workspace, "id": id, "max_body_bytes": 0 });
         if let Some(env) = self.selected_env(cx) {
             input["env"] = Value::String(env);
         }

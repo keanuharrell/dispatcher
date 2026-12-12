@@ -65,6 +65,10 @@ pub struct GetResponseInput {
     /// `body_truncated` tells whether more exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
+    /// Start the body at this byte offset (default 0), to page through a
+    /// long body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
 }
 
 /// A stored response, as `response.get` returns it.
@@ -106,8 +110,37 @@ pub struct ResponseView {
     pub body_truncated: bool,
 }
 
+/// The body bytes from `offset`, at most `max_bytes` of them, and whether
+/// more follow.
+fn body_window(full: &[u8], offset: u64, max_bytes: u64) -> (&[u8], bool) {
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(full.len());
+    let rest = full.get(start..).unwrap_or_default();
+    let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    let shown = rest.get(..limit).unwrap_or(rest);
+    (shown, shown.len() < rest.len())
+}
+
+/// Up to `max_bytes` of `full` from `offset` as text: the text, its
+/// encoding and whether more bytes follow. A UTF-8 character cut at the
+/// end is left out (the next page starts with it).
+pub(crate) fn text_body(full: &[u8], offset: u64, max_bytes: u64) -> (String, BodyEncoding, bool) {
+    let (mut shown, truncated) = body_window(full, offset, max_bytes);
+    if truncated
+        && let Err(e) = std::str::from_utf8(shown)
+        && e.error_len().is_none()
+    {
+        shown = shown.get(..e.valid_up_to()).unwrap_or(shown);
+    }
+    match String::from_utf8_lossy(shown) {
+        std::borrow::Cow::Borrowed(s) => (s.to_owned(), BodyEncoding::Utf8, truncated),
+        std::borrow::Cow::Owned(s) => (s, BodyEncoding::Utf8Lossy, truncated),
+    }
+}
+
 impl ResponseView {
-    fn of(response: Response, mode: BodyMode, max_bytes: u64) -> Self {
+    fn of(response: Response, mode: BodyMode, offset: u64, max_bytes: u64) -> Self {
         let Response {
             id,
             workspace_id,
@@ -116,12 +149,10 @@ impl ResponseView {
             http,
         } = response;
         let full = http.body.as_ref();
-        let limit = usize::try_from(max_bytes).unwrap_or(usize::MAX);
         let (body, body_encoding, body_truncated) = match mode {
             BodyMode::None => (None, None, false),
             BodyMode::Base64 => {
-                let shown = full.get(..limit).unwrap_or(full);
-                let truncated = shown.len() < full.len();
+                let (shown, truncated) = body_window(full, offset, max_bytes);
                 (
                     Some(BASE64.encode(shown)),
                     Some(BodyEncoding::Base64),
@@ -129,19 +160,7 @@ impl ResponseView {
                 )
             }
             BodyMode::Text => {
-                let mut shown = full.get(..limit).unwrap_or(full);
-                let truncated = shown.len() < full.len();
-                // Don't split a UTF-8 character at the cut.
-                if truncated
-                    && let Err(e) = std::str::from_utf8(shown)
-                    && e.error_len().is_none()
-                {
-                    shown = shown.get(..e.valid_up_to()).unwrap_or(shown);
-                }
-                let (text, encoding) = match String::from_utf8_lossy(shown) {
-                    std::borrow::Cow::Borrowed(s) => (s.to_owned(), BodyEncoding::Utf8),
-                    std::borrow::Cow::Owned(s) => (s, BodyEncoding::Utf8Lossy),
-                };
+                let (text, encoding, truncated) = text_body(full, offset, max_bytes);
                 (Some(text), Some(encoding), truncated)
             }
         };
@@ -177,7 +196,7 @@ Pick it by `response_id` (returned by request.send), or by `request_id` for that
 or with neither for the latest response in the workspace. Only recent responses are kept (the last 20 per request, in memory). \
 `body` is \"text\" by default (UTF-8, invalid bytes replaced and body_encoding \"utf8_lossy\"), \"base64\" for exact bytes, \
 or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) are cut and `body_truncated` is true; \
-`body_size` is always the full size.";
+`body_size` is always the full size. `offset` starts the body at that byte, to page through a long one.";
     const SIDE_EFFECT: SideEffect = SideEffect::Read;
     type Input = GetResponseInput;
     type Output = ResponseView;
@@ -218,6 +237,7 @@ or \"none\" for metadata only. Bodies longer than `max_bytes` (default 1 MiB) ar
             Ok(ResponseView::of(
                 response,
                 input.body,
+                input.offset.unwrap_or(0),
                 input.max_bytes.unwrap_or(DEFAULT_MAX_BODY_BYTES),
             ))
         }
