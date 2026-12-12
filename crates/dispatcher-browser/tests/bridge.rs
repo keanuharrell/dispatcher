@@ -1036,3 +1036,53 @@ async fn relay_refuses_messages_over_chromes_limit() {
         .unwrap()
         .unwrap();
 }
+
+/// The browser follows redirects itself, so a send with a redirect guard
+/// (an agent's) asks the page not to follow any.
+#[tokio::test(flavor = "multi_thread")]
+async fn guarded_in_page_sends_dont_follow_redirects() {
+    use dispatcher_core::action::CancellationToken;
+    use dispatcher_core::model::{Method, SendMode};
+    use dispatcher_core::transport::{PreparedBody, PreparedRequest, RedirectGuard, Transports};
+
+    let fx = fixture(false).await;
+    fx.call(
+        cli(),
+        "browser.in_page.allow",
+        json!({"domain": "https://app.test/"}),
+    )
+    .await
+    .unwrap();
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+    let transport = fx
+        .registry
+        .services()
+        .get::<Transports>()
+        .unwrap()
+        .get(SendMode::InPage)
+        .unwrap();
+    let request = PreparedRequest {
+        method: Method::get(),
+        url: "https://app.test/api/me".into(),
+        headers: Vec::new(),
+        body: PreparedBody::None,
+        timeout_ms: None,
+        follow_redirects: true,
+        trace: false,
+        mode: SendMode::InPage,
+        profile: None,
+        secret_values: Vec::new(),
+        redirect_guard: Some(RedirectGuard::new(|_, _| Err("no".into()))),
+    };
+    let call = tokio::spawn(transport.send_as(request, cli(), CancellationToken::new()));
+    let fetch = peer.recv_type("fetch").await;
+    assert_eq!(fetch["redirect"], "manual");
+    peer.send(
+        json!({"type": "result", "id": fetch["id"], "ok": true, "result": {
+            "status": 0, "url": "https://app.test/api/me", "headers": [],
+            "body_base64": "", "duration_ms": 1.0, "tab_id": 7
+        }}),
+    )
+    .await;
+    call.await.unwrap().unwrap();
+}

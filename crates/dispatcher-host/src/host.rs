@@ -57,6 +57,12 @@ pub enum ApprovalMode {
     Disabled,
 }
 
+/// Where the workspace roots the user has opened are remembered:
+/// `<state dir>/dispatcher/known-workspaces.json` (ARCHITECTURE.md §5).
+pub fn known_workspaces_path() -> Option<PathBuf> {
+    crate::audit::state_dir().map(|d| d.join("known-workspaces.json"))
+}
+
 /// The user's approval rules: `$DISPATCHER_POLICY` if set, else
 /// `<config dir>/dispatcher/policy.toml`.
 pub fn policy_file_path() -> Option<PathBuf> {
@@ -115,6 +121,8 @@ pub struct HostBuilder {
     policy: Option<Arc<dyn ApprovalPolicy>>,
     audit: Option<Arc<dyn AuditSink>>,
     approvals: ApprovalMode,
+    /// Where known workspace roots persist; `None`: in memory.
+    known_workspaces: Option<PathBuf>,
     /// `None`: the policy file's `[approvals] timeout`, else 10 minutes.
     approval_timeout: Option<Duration>,
     /// `None`: the policy file's `[approvals] no_responder_timeout`, else 5
@@ -139,6 +147,7 @@ impl Default for HostBuilder {
             policy: None,
             audit: None,
             approvals: ApprovalMode::default(),
+            known_workspaces: None,
             approval_timeout: None,
             no_responder_timeout: None,
             entitlements: Arc::new(AllFeatures),
@@ -226,6 +235,15 @@ impl HostBuilder {
     #[must_use]
     pub fn approval_timeout(mut self, timeout: Duration) -> Self {
         self.approval_timeout = Some(timeout);
+        self
+    }
+
+    /// Persists the workspace roots the user opens to `path`, so agents may
+    /// open them later without asking (default: in memory; the daemon and
+    /// the CLI use [`known_workspaces_path`]).
+    #[must_use]
+    pub fn known_workspaces_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.known_workspaces = Some(path.into());
         self
     }
 
@@ -393,6 +411,9 @@ impl HostBuilder {
             .unwrap_or_else(|| Arc::new(PolicyService::new()));
         let settings = rules.settings();
         builder.insert_service_arc(Arc::clone(&rules));
+        if let Some(path) = &self.known_workspaces {
+            builder.insert_service(dispatcher_core::policy::KnownWorkspaces::with_file(path));
+        }
         let broker_mode = match self.approvals {
             ApprovalMode::Interactive => Some(BrokerMode::Interactive),
             ApprovalMode::NoResponder => Some(BrokerMode::NoResponder),
@@ -711,7 +732,7 @@ impl ApprovalPolicy for SharedPolicy {
         caller: &Caller,
         spec: &ActionSpec,
         input: &Value,
-    ) -> (Decision, Option<dispatcher_core::policy::RequestTarget>) {
+    ) -> (Decision, dispatcher_core::policy::TargetCheck) {
         self.0.check_with_target(caller, spec, input)
     }
 }

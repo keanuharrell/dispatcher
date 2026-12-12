@@ -25,6 +25,7 @@
 
 mod file;
 mod host;
+mod known;
 mod rule;
 mod target;
 
@@ -41,12 +42,13 @@ pub use file::{
     PolicyFile, PolicyFileError, PolicySettings, add_rule, compile_all, parse_duration, remove_rule,
 };
 pub use host::{HostPattern, HostPatternError, normalize_host};
+pub use known::KnownWorkspaces;
 pub use rule::{
     CompiledRule, EffectMatch, OneOrMany, PolicyRule, RuleDecision, RuleError, RuleSource, Subject,
     caller_label, caller_text, is_read_method,
 };
 pub use target::{
-    RequestTarget, ResolvedSend, resolve_request, resolve_send, sanitize, test_target,
+    RequestTarget, ResolvedSend, TargetCheck, resolve_request, resolve_send, sanitize, test_target,
 };
 
 use crate::action::{ActionSpec, Caller, SideEffect};
@@ -198,6 +200,7 @@ pub struct PolicyService {
     user: Mutex<Loaded>,
     workspace: Mutex<HashMap<PathBuf, Loaded>>,
     workspaces: OnceLock<Arc<Workspaces>>,
+    known: OnceLock<Arc<KnownWorkspaces>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -271,6 +274,53 @@ impl PolicyService {
     /// Lets the policy look up saved requests and workspace policy files.
     pub fn bind_workspaces(&self, workspaces: Arc<Workspaces>) {
         let _ = self.workspaces.set(workspaces);
+    }
+
+    /// Lets the policy check which workspace roots the user has opened.
+    pub fn bind_known(&self, known: Arc<KnownWorkspaces>) {
+        let _ = self.known.set(known);
+    }
+
+    /// For an agent's or MCP client's `workspace.open`: `None` when the root
+    /// is one the user opened (or approved) before with the same id;
+    /// `Deny` when another known or open root has its id (a copy would read
+    /// that workspace's secrets); otherwise `Ask`. Also `None` when the path
+    /// isn't a readable workspace (the handler says why).
+    pub fn workspace_open_check(&self, input: &Value) -> Option<(RuleDecision, String)> {
+        let path = input.get("path").and_then(Value::as_str)?;
+        let root = crate::workspace::find_root(&std::fs::canonicalize(path).ok()?)?;
+        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        let text = std::fs::read_to_string(root.join(crate::workspace::MANIFEST_FILE)).ok()?;
+        let manifest: toml::Table = toml::from_str(&text).ok()?;
+        let id = manifest.get("id")?.as_str()?.to_owned();
+        let shown = sanitize(&root.display().to_string(), 200);
+        let known = self.known.get();
+        if known.is_some_and(|k| k.is_known(&root, &id)) {
+            return None;
+        }
+        let open_elsewhere = self.workspaces().and_then(|w| {
+            w.list()
+                .into_iter()
+                .find(|h| h.id() == id && h.root() != root)
+                .map(|h| h.root().to_owned())
+        });
+        if let Some(other) =
+            open_elsewhere.or_else(|| known.and_then(|k| k.other_root_with(&root, &id)))
+        {
+            return Some((
+                RuleDecision::Deny,
+                format!(
+                    "the workspace at {shown} has the same id as the one at {} (secrets are \
+                     stored per workspace id, so it would read that workspace's secrets); only \
+                     the user can open it, in the Dispatcher app or with the CLI",
+                    sanitize(&other.display().to_string(), 200)
+                ),
+            ));
+        }
+        Some((
+            RuleDecision::Ask,
+            format!("the workspace at {shown} hasn't been opened in Dispatcher before"),
+        ))
     }
 
     pub fn workspaces(&self) -> Option<&Workspaces> {
@@ -429,6 +479,9 @@ impl PolicyService {
         });
         let evaluation = match ws_eval {
             Some(ws) if ws.decision > user_eval.decision => ws,
+            // Equally strict: the stricter session permission wins too (the
+            // workspace rule that forbids "Allow for session" decides).
+            Some(ws) if ws.decision == user_eval.decision && !ws.allow_session => ws,
             _ => user_eval,
         };
         Explanation { evaluation, trace }

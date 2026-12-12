@@ -105,7 +105,30 @@ impl RequestTarget {
         if let Some(id) = &self.workspace_id {
             scope.push_str(&format!(" (workspace {id})"));
         }
-        scope
+        sanitize(&scope, 500)
+    }
+}
+
+/// What an approval policy found out about the request an invocation
+/// sends, handed to the handler (`ActionContext::policy_check`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum TargetCheck {
+    /// The policy doesn't resolve requests, or the action sends none.
+    #[default]
+    NotApplicable,
+    /// A `request.send` whose request couldn't be worked out (e.g. the
+    /// saved request didn't exist yet).
+    Unresolved,
+    /// The request the policy decided on.
+    Resolved(RequestTarget),
+}
+
+impl TargetCheck {
+    pub fn target(&self) -> Option<&RequestTarget> {
+        match self {
+            Self::Resolved(t) => Some(t),
+            Self::NotApplicable | Self::Unresolved => None,
+        }
     }
 }
 
@@ -480,7 +503,7 @@ pub fn sanitize(text: &str, max: usize) -> String {
     let mut out = String::new();
     let mut count = 0;
     for c in text.chars() {
-        let piece = if c.is_control() || is_bidi(c) || c == '\u{feff}' {
+        let piece = if c.is_control() || is_bidi(c) || is_invisible(c) {
             format!("\\u{{{:x}}}", c as u32)
         } else {
             c.to_string()
@@ -493,6 +516,16 @@ pub fn sanitize(text: &str, max: usize) -> String {
         out.push_str(&piece);
     }
     out
+}
+
+/// Characters that render as nothing (or as a line break) and could hide
+/// or split text: line and paragraph separators, zero-width characters,
+/// word joiner, BOM, soft hyphen.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}' | '\u{2028}' | '\u{2029}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'
+    )
 }
 
 fn is_bidi(c: char) -> bool {
@@ -662,6 +695,16 @@ mod tests {
         assert_eq!(
             t.url,
             "https://h.example/?api_key=••••&key=••••&q=1&access_token={{t}}"
+        );
+        let t = target(
+            "https://a.example/a\u{200b}b\u{2028}c\u{00ad}d\u{2060}e",
+            false,
+        );
+        // (U+2028 is whitespace, so the host is unknown and the whole URL shows.)
+        assert_eq!(t.host, None);
+        assert_eq!(
+            t.url,
+            "https://a.example/a\\u{200b}b\\u{2028}c\\u{ad}d\\u{2060}e"
         );
         let t = target("https://a.example/\u{202e}txt.exe", false);
         assert_eq!(t.host.as_deref(), Some("a.example"));

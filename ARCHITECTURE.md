@@ -1120,6 +1120,30 @@ How the host does it (`dispatcher-host`, `keychain.rs`):
   (`builder.insert_service::<Arc<dyn SecretStore>>(..)`); `request.send`
   reads it with `cx.service::<Arc<dyn SecretStore>>()`.
 
+**Secrets follow the workspace id, so agents may only open known roots.**
+A workspace id is a string in `dispatcher.toml`; a copy of a workspace (or
+a directory an agent writes with someone else's id and its own `base`)
+would read the same keychain secrets. The smallest robust fix, chosen over
+re-keying secrets by root (which would break git worktrees and moved
+checkouts, where sharing secrets is wanted):
+
+- `KnownWorkspaces` (core service) remembers each root the user opened or
+  created, or that an agent was allowed to open, with its id. The daemon,
+  the CLI's embedded host and the app's persist it to `<state
+  dir>/dispatcher/known-workspaces.json` (`HostBuilder::known_workspaces_file`);
+  other hosts keep it in memory.
+- For an agent's or MCP client's `workspace.open` (normally a free read),
+  `InteractivePolicy` adds a fixed check (`fixed:known-workspaces`): a root
+  known with the same id is allowed; a root whose id belongs to another
+  known or currently open root is **denied** (only the user can open a
+  copy); any other root **asks** (never grantable), with its path in the
+  prompt. Two copies the user opened themselves (worktrees) are both known,
+  so agents may open either.
+- Not covered: secrets set for a workspace no Dispatcher host has opened
+  since this was added, if an agent's copy is opened (asks) and approved;
+  and an agent with file access editing a known workspace's environment
+  file (as with any shell access, #55).
+
 Browser cookies (M3) go in the same store, scoped per domain (service
 `dispatcher:browser`, account `cookies/<domain>`; §8c).
 
@@ -2182,8 +2206,10 @@ most-specific-wins because the order is visible in the file and in
    `dispatcher.policy.toml`, evaluated on its own (first match wins
    *within the file*) and the stricter of the two results wins (`deny` >
    `ask` > `allow`), so a workspace can only tighten; its `allow` rules
-   have no effect (listed as such). It applies to saved requests of the
-   workspace and to inline sends that name it (`workspace`).
+   have no effect (listed as such). When both ask, a workspace rule with
+   `allow_session = false` decides, so "Allow for session" isn't offered.
+   It applies to saved requests of the workspace and to inline sends that
+   name it (`workspace`).
 
 `caller` conditions are labels, not authentication: an MCP client declares
 its own name, and anything that can run a shell as the user can call
@@ -2223,20 +2249,28 @@ stay `{{name}}`.
   host, or a request file's literal URL. `ask` and `deny` env rules match
   regardless (tightening is always safe). Other actions have no request:
   rules with `host`, `env` or `method` don't match them.
-- **Checked again at send time.** The policy's `RequestTarget` reaches the
-  handler (`ApprovalPolicy::check_with_target`, `ActionContext::policy_target`;
+- **Checked again at send time.** What the policy found out reaches the
+  handler as a `TargetCheck` (`Resolved(RequestTarget)`, `Unresolved` for a
+  send whose request couldn't be worked out, or `NotApplicable`;
+  `ApprovalPolicy::check_with_target`, `ActionContext::policy_check`;
   wrapping policies forward it). For agents and MCP clients, `request.send`
   resolves the target again from the files it actually reloaded and
-  refuses (`denied`, "changed after it was checked") when it differs and
-  isn't allowed on its own (a rule or a session grant): a file edited while
-  an approval waited can't swap the request.
+  refuses (`denied`, "changed after it was checked") when it differs from
+  the checked one, or nothing was resolved, and it isn't allowed on its own
+  (a rule or a session grant): a file edited or written while an approval
+  waited can't swap the request. An unresolved send's prompt is never
+  grantable.
 - **Redirects.** For agents and MCP clients, `request.send` sets
   `PreparedRequest::redirect_guard`: before following a redirect to another
   host, the engine asks the policy about that hop (as a caller-chosen host:
   environments don't vouch for it); unless it would be allowed (a rule or a
   session grant), the redirect isn't followed and the 3xx is returned. On
   any cross-origin hop, besides `Authorization` and cookies, every header
-  whose value contains a secret of the request is dropped.
+  whose value contains a secret of the request is dropped, and a 307/308
+  whose body contains one isn't followed (for every caller: the 3xx is
+  returned). In-page sends can't be checked per hop (the browser follows
+  redirects), so a guarded one asks the page not to follow any (`redirect:
+  "manual"`: an opaque redirect, status 0).
 
 **Prompts.** An `ask` becomes `Decision::AskWith(AskRequest { prompt, scope,
 context })`. The prompt is one line, the same in the app, `dispatch
@@ -2249,10 +2283,13 @@ The URL has plain variables resolved, secrets as `{{name}}`, user info
 dropped, credential-like query values (`is_sensitive_key`, `key`, `apikey`,
 `sig`, ...) as `••••`. Everything a caller or a file controls (client
 names, URLs, environment and workspace names, rule notes) has control and
-bidirectional characters escaped (`policy::sanitize`) and is cut (the URL
+bidirectional characters, line and paragraph separators, zero-width
+characters, word joiner, BOM and soft hyphen escaped (`policy::sanitize`,
+also applied to session grant keys) and is cut (the URL
 at 300 characters). `request.create` and `request.update` prompts say what
 they set (`save POST https://…`, `set the URL to …`), `workspace.create`
-its path. `context` (`ApprovalContext { rule, reason, request:
+its path, vars (credential-like values masked), environments and declared
+secrets. `context` (`ApprovalContext { rule, reason, request:
 RequestTarget { method, url, path, host, environment, workspace,
 workspace_id, host_from_caller, host_from_environment } }`) rides along in
 `PendingApproval` and `ApprovalRequested`.
@@ -2263,7 +2300,8 @@ environment)`, and no workspace part outside one): the same caller may then
 send requests of that method class to that host in that environment of
 that workspace, nothing else. `request.create`/`request.update` grants are
 never action-wide (a saved URL is sent later): `<action> with URLs on
-<host>` for a literal URL, `<action> without URL or method changes`, and a
+<host> (workspace <id>)` for a literal URL, `<action> without URL or method
+changes (workspace <id>)`, and a
 templated URL always asks. `workspace.create` always asks. Other actions
 keep the per-action grant; `allow_session = false` makes an ask
 non-grantable.

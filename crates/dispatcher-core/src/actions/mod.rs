@@ -66,7 +66,7 @@ use crate::action::{ActionContext, ActionError, RegistryBuilder, RegistryError};
 use crate::error::WorkspaceError;
 use crate::events::Event;
 use crate::id::RequestId;
-use crate::policy::PolicyService;
+use crate::policy::{KnownWorkspaces, PolicyService};
 use crate::secrets::{MemorySecretStore, SecretStore};
 use crate::state::{ResponseStore, WorkspaceHandle, WorkspaceRef, Workspaces, WorkspacesError};
 use crate::transport::Transports;
@@ -98,6 +98,9 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
     if builder.get_service::<Arc<dyn SecretStore>>().is_none() {
         builder.insert_service::<Arc<dyn SecretStore>>(Arc::new(MemorySecretStore::new()));
     }
+    if builder.get_service::<KnownWorkspaces>().is_none() {
+        builder.insert_service(KnownWorkspaces::new());
+    }
     if builder.get_service::<PolicyService>().is_none() {
         builder.insert_service(PolicyService::new());
     }
@@ -106,6 +109,12 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         builder.get_service::<Workspaces>(),
     ) {
         policy.bind_workspaces(workspaces);
+    }
+    if let (Some(policy), Some(known)) = (
+        builder.get_service::<PolicyService>(),
+        builder.get_service::<KnownWorkspaces>(),
+    ) {
+        policy.bind_known(known);
     }
     builder
         .register(OpenWorkspace)?

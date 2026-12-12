@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision};
-use dispatcher_core::policy::{RequestTarget, caller_label};
+use dispatcher_core::policy::{TargetCheck, caller_label};
 use dispatcher_core::state::Workspaces;
 use dispatcher_core::{CookieSource, RequestId, SendMode};
 use serde_json::Value;
@@ -246,7 +246,7 @@ impl ApprovalPolicy for BrowserPolicy {
         caller: &Caller,
         spec: &ActionSpec,
         input: &Value,
-    ) -> (Decision, Option<RequestTarget>) {
+    ) -> (Decision, TargetCheck) {
         let (inner, target) = self.inner.check_with_target(caller, spec, input);
         (self.decide(caller, spec, input, inner), target)
     }

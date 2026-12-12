@@ -618,6 +618,13 @@ async fn shutdown_if_idle_reports_why_the_daemon_stays() {
     let task = tokio::spawn(run(config(&socket, |c| c.replaceable = true), host));
     wait_ready(&socket).await;
     let ws = workspace_copy();
+    // The user opens the workspace first: agents may only open known ones.
+    let user = Client::connect(&socket).await.unwrap();
+    user.initialize(ClientInfo::new("dispatch", ClientKind::Cli, "0"))
+        .await
+        .unwrap();
+    open(&user, ws.path()).await;
+    drop(user);
     let mcp = Client::connect(&socket).await.unwrap();
     mcp.initialize(ClientInfo::new("claude", ClientKind::Mcp, "0"))
         .await

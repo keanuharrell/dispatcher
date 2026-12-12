@@ -9,8 +9,8 @@ use super::ActionSpec;
 use super::approval::{ApprovalContext, GrantScope};
 use super::context::Caller;
 use crate::policy::{
-    Evaluation, PolicyService, RequestTarget, RuleDecision, RuleSource, caller_label, effect_word,
-    sanitize,
+    Evaluation, PolicyService, RequestTarget, RuleDecision, RuleSource, TargetCheck, caller_label,
+    effect_word, sanitize,
 };
 pub use crate::policy::{PolicyFileError, PolicyRule};
 
@@ -80,8 +80,8 @@ pub trait ApprovalPolicy: Send + Sync {
         caller: &Caller,
         spec: &ActionSpec,
         input: &Value,
-    ) -> (Decision, Option<RequestTarget>) {
-        (self.check(caller, spec, input), None)
+    ) -> (Decision, TargetCheck) {
+        (self.check(caller, spec, input), TargetCheck::NotApplicable)
     }
 
     /// The rules behind this policy, if it has a [`PolicyService`], so the
@@ -193,10 +193,24 @@ impl ApprovalPolicy for InteractivePolicy {
         caller: &Caller,
         spec: &ActionSpec,
         input: &Value,
-    ) -> (Decision, Option<RequestTarget>) {
-        let (evaluation, target) = self.service.check(caller, spec, input);
+    ) -> (Decision, TargetCheck) {
+        let (mut evaluation, target) = self.service.check(caller, spec, input);
+        let sends = id_sends(spec);
         let id = spec.id.as_str();
         let who = caller_label(caller);
+        // An agent may open only workspaces the user has opened before
+        // (ARCHITECTURE.md §5, "Secrets").
+        if id == "workspace.open"
+            && matches!(caller, Caller::Agent { .. } | Caller::Mcp { .. })
+            && evaluation.decision != RuleDecision::Deny
+            && let Some((decision, reason)) = self.service.workspace_open_check(input)
+        {
+            evaluation.decision = evaluation.decision.max(decision);
+            evaluation.rule = "fixed:known-workspaces".to_owned();
+            evaluation.source = RuleSource::Fixed;
+            evaluation.reason = reason;
+            evaluation.allow_session = false;
+        }
         let decision = match evaluation.decision {
             RuleDecision::Allow => Decision::Allow,
             RuleDecision::Deny => Decision::Deny(match evaluation.source {
@@ -208,12 +222,15 @@ impl ApprovalPolicy for InteractivePolicy {
                 ),
             }),
             RuleDecision::Ask => {
-                let edit = edit_of(id, input);
+                let edit = edit_of(&self.service, id, input);
                 let prompt = prompt(&who, spec, target.as_ref(), edit.as_ref(), &evaluation);
                 let scope = match (&target, &edit, evaluation.allow_session) {
                     (_, _, false) => GrantScope::Never,
                     (Some(t), _, true) => GrantScope::Key(t.grant_scope()),
                     (None, Some(edit), true) => edit.scope.clone(),
+                    // A send whose request couldn't be worked out: what a
+                    // grant would cover is unknown.
+                    (None, None, true) if sends => GrantScope::Never,
                     (None, None, true) => GrantScope::Action,
                 };
                 Decision::AskWith(Box::new(AskRequest {
@@ -227,12 +244,21 @@ impl ApprovalPolicy for InteractivePolicy {
                 }))
             }
         };
-        (decision, target)
+        let check = match (sends, target) {
+            (_, Some(t)) => TargetCheck::Resolved(t),
+            (true, None) => TargetCheck::Unresolved,
+            (false, None) => TargetCheck::NotApplicable,
+        };
+        (decision, check)
     }
 
     fn policy_service(&self) -> Option<Arc<PolicyService>> {
         Some(Arc::clone(&self.service))
     }
+}
+
+fn id_sends(spec: &ActionSpec) -> bool {
+    spec.id.as_str() == "request.send"
 }
 
 /// What a request or workspace edit sets, for its prompt, and what a
@@ -243,8 +269,17 @@ struct Edit {
     scope: GrantScope,
 }
 
-fn edit_of(action: &str, input: &Value) -> Option<Edit> {
+fn edit_of(service: &PolicyService, action: &str, input: &Value) -> Option<Edit> {
     let str_at = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
+    // Grants are per workspace, like a send's.
+    let workspace = service
+        .workspaces()
+        .and_then(|w| {
+            w.resolve(input.get("workspace").and_then(Value::as_str))
+                .ok()
+        })
+        .map(|h| format!(" (workspace {})", h.id()))
+        .unwrap_or_default();
     let (method, url) = match action {
         "request.create" => (str_at(input.get("method")), str_at(input.get("url"))),
         "request.update" => {
@@ -255,9 +290,8 @@ fn edit_of(action: &str, input: &Value) -> Option<Edit> {
             )
         }
         "workspace.create" => {
-            let path = str_at(input.get("path")).unwrap_or_default();
             return Some(Edit {
-                detail: format!("create a workspace at {}", sanitize(&path, 200)),
+                detail: workspace_detail(input),
                 scope: GrantScope::Never,
             });
         }
@@ -283,11 +317,75 @@ fn edit_of(action: &str, input: &Value) -> Option<Edit> {
             .and_then(|u| u.host_str().map(crate::policy::normalize_host))
     });
     let scope = match (&method, &url, host) {
-        (None, None, _) => GrantScope::Key(format!("{action} without URL or method changes")),
-        (_, Some(_), Some(host)) => GrantScope::Key(format!("{action} with URLs on {host}")),
+        (None, None, _) => GrantScope::Key(sanitize(
+            &format!("{action} without URL or method changes{workspace}"),
+            500,
+        )),
+        (_, Some(_), Some(host)) => GrantScope::Key(sanitize(
+            &format!("{action} with URLs on {host}{workspace}"),
+            500,
+        )),
         _ => GrantScope::Never,
     };
     Some(Edit { detail, scope })
+}
+
+/// `create a workspace at <path>: vars a=1, token=••••; environment dev
+/// (vars base=https://…; secrets api_token)`: everything it defines,
+/// credential-like values masked.
+fn workspace_detail(input: &Value) -> String {
+    use crate::action::{REDACTED, is_sensitive_key};
+    let vars = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| {
+                        let value = if is_sensitive_key(k) {
+                            REDACTED.to_owned()
+                        } else {
+                            v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+                        };
+                        format!("{k}={value}")
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let path = input
+        .get("path")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut parts = Vec::new();
+    let top = vars(input.get("vars"));
+    if !top.is_empty() {
+        parts.push(format!("vars {}", top.join(", ")));
+    }
+    if let Some(envs) = input.get("environments").and_then(Value::as_object) {
+        for (name, env) in envs {
+            let mut inner = Vec::new();
+            let v = vars(env.get("vars"));
+            if !v.is_empty() {
+                inner.push(format!("vars {}", v.join(", ")));
+            }
+            if let Some(secrets) = env.get("secrets").and_then(Value::as_object)
+                && !secrets.is_empty()
+            {
+                let names: Vec<&str> = secrets.keys().map(String::as_str).collect();
+                inner.push(format!("secrets {}", names.join(", ")));
+            }
+            parts.push(if inner.is_empty() {
+                format!("environment {name}")
+            } else {
+                format!("environment {name} ({})", inner.join("; "))
+            });
+        }
+    }
+    let mut text = format!("create a workspace at {path}");
+    if !parts.is_empty() {
+        text.push_str(": ");
+        text.push_str(&parts.join("; "));
+    }
+    sanitize(&text, 600)
 }
 
 /// One line: who wants what, where, and which rule asked. The same text is

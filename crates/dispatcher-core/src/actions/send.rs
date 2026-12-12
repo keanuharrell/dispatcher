@@ -31,7 +31,9 @@ use crate::id::RequestId;
 use crate::interpolate::{PrepareError, Scope, ScopeError, prepare};
 use crate::mask::{MaskedResponse, SecretMasker};
 use crate::model::{Body, CookieSource, KeyValue, Method, Request, RequestSettings, SendMode};
-use crate::policy::{PolicyService, RequestTarget, RuleDecision, Subject, resolve_request};
+use crate::policy::{
+    PolicyService, RequestTarget, RuleDecision, Subject, TargetCheck, resolve_request,
+};
 use crate::secrets::SecretStore;
 use crate::session::{BrowserSession, DomainUse, SessionCookie, SessionError, cookie_header};
 use crate::state::{ResponseId, ResponseStore, WorkspaceHandle};
@@ -452,16 +454,27 @@ fn recheck_policy(
     if !matches!(cx.caller(), Caller::Agent { .. } | Caller::Mcp { .. }) {
         return Ok(None);
     }
-    let (Some(checked), Some(policy)) = (cx.policy_target(), cx.services().get::<PolicyService>())
-    else {
+    let checked = match cx.policy_check() {
+        TargetCheck::NotApplicable => return Ok(None),
+        TargetCheck::Unresolved => None,
+        TargetCheck::Resolved(t) => Some(t),
+    };
+    let Some(policy) = cx.services().get::<PolicyService>() else {
         return Ok(None);
     };
     let broker = cx.services().get::<ApprovalBroker>();
-    if checked != sending && !allowed(&policy, broker.as_deref(), cx.caller(), sending, root) {
+    if checked != Some(sending) && !allowed(&policy, broker.as_deref(), cx.caller(), sending, root)
+    {
+        let was = match checked {
+            Some(t) => format!("checked {} {}", t.method, t.url),
+            None => {
+                "it couldn't be worked out when checked (the request didn't exist yet?)".to_owned()
+            }
+        };
         return Err(ActionError::denied(format!(
-            "refusing to send: the request changed after it was checked (checked {} {}, now {} {}); \
+            "refusing to send: the request changed after it was checked ({was}; now {} {}); \
              a workspace file was edited in between. Send it again to be asked about the new request",
-            checked.method, checked.url, sending.method, sending.url
+            sending.method, sending.url
         ))
         .with_details(json!({ "checked": checked, "sending": sending })));
     }

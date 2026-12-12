@@ -90,7 +90,10 @@ impl InPageTransport {
             })
             .collect();
         let timeout_ms = request.timeout_ms;
-        let redirect = if request.follow_redirects {
+        // The browser follows redirects itself, so a redirect guard (an
+        // agent's send, ARCHITECTURE.md §8b "Redirects") can't be asked per
+        // hop: don't follow any; the page gets an opaque redirect (status 0).
+        let redirect = if request.follow_redirects && request.redirect_guard.is_none() {
             Redirect::Follow
         } else {
             Redirect::Manual

@@ -587,7 +587,7 @@ impl Registry {
         }
 
         // 3. Approval policy.
-        let (decision, policy_target) =
+        let (decision, policy_check) =
             self.policy
                 .check_with_target(&inv.caller, &entry.spec, &inv.input);
         let ask = match decision {
@@ -640,7 +640,7 @@ impl Registry {
             inv.cancel.clone(),
             job,
         )
-        .with_policy_target(policy_target);
+        .with_policy_check(policy_check);
         let handler = entry.handler.call(cx, inv.input.clone());
         let output = match select(handler, pin!(inv.cancel.cancelled())).await {
             Either::Left((result, _)) => result?,

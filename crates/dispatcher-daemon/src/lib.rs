@@ -420,10 +420,13 @@ async fn bind_mcp_http(
 /// for tests) before building; keeping one builder stops daemon variants
 /// from drifting apart.
 pub fn daemon_host_builder(handle: tokio::runtime::Handle) -> HostBuilder {
-    let builder = Host::builder()
+    let mut builder = Host::builder()
         .with_handle(handle)
         .approvals(ApprovalMode::Interactive)
         .mcp_clients(true);
+    if let Some(path) = dispatcher_host::known_workspaces_path() {
+        builder = builder.known_workspaces_file(path);
+    }
     match FileAudit::open_default() {
         Ok(audit) => {
             tracing::info!(path = %audit.path().display(), "auditing agent and MCP invocations");
