@@ -1,0 +1,167 @@
+---
+title: Demo API
+description: A public, stateless API at dispatche.rs/demo/api to try Dispatcher against, and a sample workspace that uses it.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+`https://dispatche.rs/demo/api` is a small public API for trying Dispatcher: users and todos,
+bearer and cookie auth, slow responses, any status code, an echo, redirects and gzip. It needs
+no sign-up, so the first request you send works:
+
+```sh
+dispatch get dispatche.rs/demo/api/users
+```
+
+The data is seeded and the same for everyone. Writes (`POST`, `PUT`, `PATCH`, `DELETE`) check
+their input and answer as if they had worked, but nothing is stored: those responses carry
+`X-Demo-Persisted: false`. The [OpenAPI 3.1 document](https://dispatche.rs/demo/api/openapi.json)
+describes every endpoint.
+
+## The sample workspace
+
+`dispatch init --example` creates a workspace with a request for each feature below, in
+`./dispatcher-demo` (or the directory you name):
+
+```sh
+dispatch init --example && cd dispatcher-demo
+dispatch run .
+```
+
+| Folder        | Requests                                                    |
+|---------------|-------------------------------------------------------------|
+| (top level)   | `health`                                                    |
+| `auth/`       | `log-in`, `me`                                              |
+| `users/`      | `list-users`, `get-user`, `create-user`, `update-user`, `delete-user` |
+| `todos/`      | `list-todos`, `create-todo`, `complete-todo`                |
+| `session/`    | `session-log-in`, `session-me`                              |
+| `playground/` | `slow`, `status`, `echo`, `redirect`, `gzip`                |
+
+It has two environments: `demo` (the default) points at `https://dispatche.rs/demo/api`, and
+`local` at `http://localhost:8787/demo/api`, for a Worker running under `wrangler dev`. The
+demo credentials, bearer token, session cookie and a few ids are variables in
+`dispatcher.toml`. Override any of them for one run:
+
+```sh
+dispatch run playground/status --var status_code=418
+dispatch run users/get-user --var user_id=7 --env local
+```
+
+The same files are in the repository under
+[`examples/demo-workspace/`](https://github.com/keanuharrell/dispatcher/tree/main/examples/demo-workspace).
+
+## Authentication
+
+The demo account is public: **`demo@dispatche.rs`** / **`dispatcher`**.
+
+```sh
+dispatch post dispatche.rs/demo/api/auth/login email=demo@dispatche.rs password=dispatcher
+```
+
+The response has a `token`. Routes marked **bearer** below need it in an
+`Authorization: Bearer <token>` header. The token is the same for everyone and never expires,
+which is why the sample workspace can keep it in its `token` variable; `auth/log-in` shows
+where it comes from.
+
+```sh
+dispatch get dispatche.rs/demo/api/me -H "Authorization: Bearer $TOKEN"
+```
+
+Routes marked **cookie** need the `demo_session` cookie from `POST /session/login`. In a
+browser, open [`/demo/api/session/login`](https://dispatche.rs/demo/api/session/login) and
+sign in: the cookie is set for `dispatche.rs`, ready for the browser bridge's cookie sync.
+
+## Endpoints
+
+Paths are relative to `https://dispatche.rs/demo/api`.
+
+| Method | Path                | Auth   | What it does                                                    |
+|--------|---------------------|--------|-----------------------------------------------------------------|
+| GET    | `/`                 |        | Links, demo credentials, limits and every endpoint              |
+| GET    | `/openapi.json`     |        | The OpenAPI 3.1 document                                        |
+| GET    | `/health`           |        | `{"status": "ok"}`                                              |
+| POST   | `/auth/login`       |        | JSON or form `email`, `password`; returns `{token, token_type, user}` |
+| GET    | `/me`               | bearer | The demo user                                                   |
+| GET    | `/users`            |        | Users, paginated; filters `role`, `active`, `q`                 |
+| POST   | `/users`            | bearer | Create a user: `name`, `email`, `role?`, `active?`              |
+| GET    | `/users/:id`        |        | One user (ids 1 to 50)                                          |
+| PUT    | `/users/:id`        | bearer | Replace a user                                                  |
+| PATCH  | `/users/:id`        | bearer | Change some fields of a user                                    |
+| DELETE | `/users/:id`        | bearer | `204 No Content`                                                |
+| GET    | `/users/:id/todos`  |        | A user's todos, paginated                                       |
+| GET    | `/todos`            |        | Todos, paginated; filters `user_id`, `completed`, `q`           |
+| POST   | `/todos`            | bearer | Create a todo: `title`, `completed?`, `user_id?`                |
+| GET    | `/todos/:id`        |        | One todo (ids 1 to 200)                                         |
+| PATCH  | `/todos/:id`        | bearer | Change some fields of a todo                                    |
+| DELETE | `/todos/:id`        | bearer | `204 No Content`                                                |
+| GET    | `/session/login`    |        | An HTML sign-in form, for browsers                              |
+| POST   | `/session/login`    |        | JSON or form credentials; sets the `demo_session` cookie        |
+| GET    | `/session/me`       | cookie | The demo user                                                   |
+| POST   | `/session/logout`   |        | Clears the cookie                                               |
+| GET    | `/slow?ms=1500`     |        | Waits, then answers (default 1000 ms, at most 5000)             |
+| GET    | `/status/:code`     |        | Answers with that status (200 to 599)                           |
+| any    | `/echo`             |        | Returns the method, query, headers and body (GET, POST, PUT, PATCH, DELETE) |
+| GET    | `/redirect/:n`      |        | Redirects `n` times (at most 10), then answers                  |
+| GET    | `/gzip`             |        | A JSON body sent with `Content-Encoding: gzip`                  |
+
+A few to try:
+
+```sh
+dispatch get dispatche.rs/demo/api/users role==admin per_page==5
+dispatch get dispatche.rs/demo/api/todos completed==false user_id==3
+dispatch post dispatche.rs/demo/api/echo -H 'X-Api-Key: shh' hello=world
+dispatch get dispatche.rs/demo/api/redirect/3
+dispatch get dispatche.rs/demo/api/slow ms==2500 --timeout 1   # see a timeout
+dispatch get dispatche.rs/demo/api/status/503                  # exit code 1
+```
+
+### Pagination
+
+List endpoints take `page` (from 1) and `per_page` (default 10, at most 100), and answer
+`{data, page, per_page, total, total_pages}` with an `X-Total-Count` header and a `Link`
+header (`first`, `last`, `prev`, `next`).
+
+### Errors
+
+Every error is JSON with the same shape:
+
+```json
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "The body has invalid fields.",
+    "details": [{ "field": "email", "message": "has an invalid format" }]
+  }
+}
+```
+
+Codes include `not_found`, `method_not_allowed`, `invalid_query`, `invalid_json`,
+`unsupported_media_type`, `validation_failed` (422), `conflict` (409, an email that is
+taken), `unauthorized` and `invalid_token` (401), `body_too_large` (413) and `rate_limited`
+(429).
+
+## Limits
+
+- Request bodies up to 64 KiB.
+- `per_page` up to 100, `/slow` up to 5 seconds, `/redirect` up to 10 hops.
+- A per-client rate limit (about 120 requests a minute).
+- `GET` responses allow any origin (CORS); writes are meant for Dispatcher, curl and other
+  non-browser clients.
+
+<Aside>
+  `/echo` masks credentials before echoing them: `Authorization` keeps only its scheme
+  (`Bearer ****`), cookie values become `****`, and so do headers named like a token, secret,
+  password, API key or session. It leaves out your IP address and Cloudflare's own headers.
+  Still, don't send real secrets to a public demo.
+</Aside>
+
+## Run it locally
+
+The demo API is part of the site's Worker (`site/worker/demo.ts`). From a clone of the
+repository:
+
+```sh
+cd site && pnpm install && pnpm build
+pnpm exec wrangler dev           # http://localhost:8787/demo/api
+dispatch run . --env local       # in the sample workspace
+```

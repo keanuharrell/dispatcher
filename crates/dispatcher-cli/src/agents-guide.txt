@@ -9,6 +9,7 @@ One-off requests (no workspace needed):
   dispatch post :3000/users name=ada age:=36             # JSON fields: = string, := raw JSON
   dispatch put|patch|delete|head URL ...                 # dispatch send METHOD URL for others
   dispatch get :3000/users --json                        # one JSON object: status, headers, body, json, timing
+  dispatch get dispatche.rs/demo/api/users               # a public demo API to try things on
 
 Flags (curl-like): -d BODY, -H 'Name: value', -q name=value, -X METHOD, -i (headers),
 -s (no summary), -o FILE (body to a file), --timeout SECS, --no-follow, --raw (body as

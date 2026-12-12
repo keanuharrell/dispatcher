@@ -70,12 +70,14 @@ cargo run -p dispatcher-app                           # runs the desktop app
 
 ## Quickstart
 
-**Send a request.** No workspace or setup needed:
+**Send a request.** No workspace or setup needed. The [demo API](https://dispatche.rs/demo-api/)
+at `dispatche.rs/demo/api` is public, so this works for everyone:
 
 ```sh
-dispatch get localhost:3000/users                        # :3000/users works too
-dispatch post :3000/users name=ada age:=36               # JSON body from fields (or -d '{"name":"ada"}')
-dispatch get :3000/users -H 'Authorization: Bearer x' --json   # one JSON object: status, headers, body, timing
+dispatch get dispatche.rs/demo/api/users                 # https:// is implied for public hosts
+dispatch get dispatche.rs/demo/api/users page==2 per_page==5   # query parameters
+dispatch post dispatche.rs/demo/api/echo name=ada age:=36      # JSON body from fields (or -d '{"name":"ada"}')
+dispatch get :3000/users -H 'Authorization: Bearer x' --json   # your own API on localhost; one JSON object out
 ```
 
 The body goes to stdout (JSON pretty-printed) and a summary such as
@@ -84,14 +86,24 @@ The body goes to stdout (JSON pretty-printed) and a summary such as
 `2` a usage error. `dispatch` alone prints where you are and what to try next;
 `dispatch --help` lists every command.
 
-**Create a workspace and save requests:**
+**Try a ready-made workspace.** `dispatch init --example` creates one for the
+demo API (environments, variables, a login token, users, todos, auth, cookies,
+slow responses, redirects):
+
+```sh
+dispatch init --example && cd dispatcher-demo
+dispatch ls
+dispatch run .                        # every request; all green
+```
+
+**Create your own workspace and save requests:**
 
 ```sh
 dispatch init my-api && cd my-api     # dispatcher.toml, environments/dev.toml, requests/
 cat >> environments/dev.toml <<'EOF'
 
 [vars]
-base_url = "https://httpbin.org/anything"
+base_url = "https://dispatche.rs/demo/api"
 EOF
 mkdir -p requests/users
 cat > requests/users/list-users.toml <<'EOF'
@@ -334,6 +346,7 @@ One-off requests (no workspace needed):
   dispatch post :3000/users name=ada age:=36             # JSON fields: = string, := raw JSON
   dispatch put|patch|delete|head URL ...                 # dispatch send METHOD URL for others
   dispatch get :3000/users --json                        # one JSON object: status, headers, body, json, timing
+  dispatch get dispatche.rs/demo/api/users               # a public demo API to try things on
 
 Flags (curl-like): -d BODY, -H 'Name: value', -q name=value, -X METHOD, -i (headers),
 -s (no summary), -o FILE (body to a file), --timeout SECS, --no-follow, --raw (body as

@@ -2641,16 +2641,53 @@ The website, dispatche.rs, is a static Astro + Starlight site in `site/`
 - **Pull request CI.** GitHub runs no `pull_request` workflows while a pull
   request has merge conflicts with its base, so a branch that has drifted
   from its base shows no checks at all. Merge the base in to get CI back.
+- **Demo API** (issue #32). The same Worker serves a public demo API under
+  `https://dispatche.rs/demo/api/` (`site/worker/demo.ts`, data in
+  `demo-data.ts`, OpenAPI 3.1 in `demo-openapi.ts`, guide at `/demo-api/`),
+  so the quickstart's first command (`dispatch get dispatche.rs/demo/api/users`)
+  works for everyone and `dispatch init --example` has something to target.
+  - Endpoints: users and todos CRUD with pagination (`page`, `per_page`,
+    `X-Total-Count`, `Link`) and filters, `POST /auth/login` (public demo
+    account `demo@dispatche.rs` / `dispatcher`) returning a JWT-shaped
+    bearer token, `GET /me`, a cookie login (`/session/login`,
+    `/session/me`, also an HTML form so a browser can get the cookie for
+    cookie sync), `/slow?ms=`, `/status/:code`, `/echo`, `/redirect/:n`,
+    `/gzip` (`Content-Encoding: gzip` with workerd's `encodeBody: "manual"`)
+    and `/openapi.json`. A route table drives the router, the index and the
+    405 `Allow` header; a test checks that the OpenAPI paths match it.
+  - **No storage, on purpose.** No KV, D1 or Durable Objects: nothing to
+    pay for, fill up, leak or clean. Users and todos are generated from a
+    fixed seed (mulberry32), identical in every isolate. Writes validate and
+    answer realistically but never persist (`X-Demo-Persisted: false`). The
+    token and session cookie are deterministic HMACs of fixed data, so the
+    sample workspace can keep them as variables (there is no
+    response-to-variable chaining yet).
+  - **Limits.** Request bodies up to 64 KiB (413; checked on
+    `Content-Length` and while streaming), `per_page` up to 100, `/slow` up
+    to 5 s, `/redirect` up to 10, `/status` 200 to 599, so every response
+    stays small (a test caps them under 64 KiB). The Workers rate-limiting
+    binding `DEMO_RATE_LIMITER` (120 requests a minute per
+    `CF-Connecting-IP`, `ratelimits` in `wrangler.jsonc`) answers 429; it is
+    not storage, and the code works without it (tests, other hosts).
+  - Errors are always `{ "error": { code, message, details? } }`. `GET`
+    and `HEAD` get `Access-Control-Allow-Origin: *` and preflights allow
+    `GET` with `Authorization`; writes get no CORS headers. Everything is
+    `Cache-Control: no-store`. `/echo` masks credentials (`Authorization`
+    keeps its scheme, cookie values, headers named like token, secret,
+    password, API key or session) and drops client addresses and `cf-*`.
+  - Tests: `site/worker/demo.test.ts` (node --test) covers every endpoint
+    and limit through the Worker's `fetch`.
 - **Deployment.** `site/wrangler.jsonc` deploys `site/dist/` as the Worker
-  `dispatche-rs`: static assets plus a few lines of Worker code
-  (`site/worker/index.ts`) that run only for `/install` and `/install/`
-  (`assets.run_worker_first`), because static assets alone can't negotiate.
+  `dispatche-rs`: static assets plus Worker code (`site/worker/index.ts`)
+  that runs only for `/install`, `/install/` and the demo API (`/demo/api`,
+  `/demo/api/*`; `assets.run_worker_first`). `/install` needs it because
+  static assets alone can't negotiate.
   A request whose `Accept` contains `text/html` (a browser) gets the install
   page (`src/pages/install/`, built to `/install/index.html`); anything else
   (curl, wget) gets `public/install.sh` as `text/plain`, both with
   `Vary: Accept`. So `curl -fsSL https://dispatche.rs/install | sh` and the
-  page share one URL; `/install.sh` is a plain asset. Every other path never
-  invokes the Worker. Its tests (`pnpm test`, a fake `ASSETS` binding) run
+  page share one URL; `/install.sh` is a plain asset. Every other path
+  outside `/demo/api` never invokes the Worker. Its tests (`pnpm test`, a fake `ASSETS` binding) run
   in `site.yml`; the module may export only `default` and types, since
   workerd treats other named exports as entrypoints. Unknown paths serve
   `404.html` with a 404 status. `site/public/_headers` caches `/_astro/*`
