@@ -28,6 +28,7 @@ pub mod mcp_servers;
 pub mod oneoff;
 pub mod open;
 pub mod run;
+pub mod secret;
 pub mod setup;
 pub mod skill;
 pub mod status;
