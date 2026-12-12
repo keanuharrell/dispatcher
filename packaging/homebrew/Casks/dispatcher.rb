@@ -22,7 +22,14 @@ cask "dispatcher" do
   app "Dispatcher.app"
   binary "#{appdir}/Dispatcher.app/Contents/MacOS/dispatch"
 
-  uninstall quit: "rs.dispatche.Dispatcher"
+  # Stop the background daemon (it would otherwise exit on idle) before the
+  # app, and the dispatch binary inside it, are removed.
+  uninstall early_script: {
+              executable:   "#{appdir}/Dispatcher.app/Contents/MacOS/dispatch",
+              args:         ["daemon", "stop"],
+              must_succeed: false,
+            },
+            quit:         "rs.dispatche.Dispatcher"
 
   # Secrets live in the login keychain (services "dispatcher:*"); remove them
   # with Keychain Access.
