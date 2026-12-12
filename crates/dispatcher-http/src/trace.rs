@@ -16,10 +16,10 @@
 //!   is added when missing, like reqwest.
 //!
 //! Redirects, the body cap, cancellation and secret masking stay the
-//! shared engine's. A hop whose URL the system proxy settings (`HTTP(S)_PROXY`,
-//! `NO_PROXY`, macOS/Windows system proxies: the same matcher reqwest uses)
-//! send through a proxy goes through the pooled reqwest client instead, and
-//! reports no phases.
+//! shared engine's. A hop whose URL the proxy settings (`HTTP(S)_PROXY`,
+//! `NO_PROXY`, macOS/Windows system proxies: the same matcher reqwest uses;
+//! or the environment's `[network]` proxy) send through a proxy goes
+//! through the pooled reqwest client instead, and reports no phases.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -47,6 +47,7 @@ use url::{Host, Url};
 
 use crate::direct::ReqwestEngine;
 use crate::engine::{Engine, Hop, HopResponse, Phases, error_chain, invalid, timed_out};
+use crate::tls;
 
 /// What the trace path keeps between sends: the TLS config and the proxy
 /// matcher, both built once on the first traced send.
@@ -63,31 +64,24 @@ impl std::fmt::Debug for Tracer {
 
 impl Tracer {
     /// Builds the TLS config as reqwest does by default, trusting
-    /// `extra_roots` (DER) on top of the platform's roots.
+    /// `extra_roots` (DER) on top of the platform's roots, and the system
+    /// proxy matcher.
     pub(crate) fn new(extra_roots: &[Vec<u8>]) -> Result<Self, String> {
-        let provider = rustls::crypto::CryptoProvider::get_default()
-            .cloned()
-            .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
-        let verifier = if extra_roots.is_empty() {
-            rustls_platform_verifier::Verifier::new(provider.clone())
-        } else {
-            let roots = extra_roots
-                .iter()
-                .map(|der| CertificateDer::from(der.clone()));
-            rustls_platform_verifier::Verifier::new_with_extra_roots(roots, provider.clone())
-        }
-        .map_err(|e| format!("cannot set up certificate verification: {e}"))?;
-        let mut config = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|e| format!("cannot set up TLS: {e}"))?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(verifier))
-            .with_no_client_auth();
-        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        Ok(Self {
+        let roots: Vec<CertificateDer<'static>> = extra_roots
+            .iter()
+            .map(|der| CertificateDer::from(der.clone()))
+            .collect();
+        let config = tls::client_config(tls::platform_verifier(&roots)?, None)?;
+        Ok(Self::with_config(config, Matcher::from_system()))
+    }
+
+    /// A trace path with this TLS config (an environment's roots and client
+    /// certificate) and proxy matcher.
+    pub(crate) fn with_config(config: rustls::ClientConfig, proxies: Matcher) -> Self {
+        Self {
             tls: tokio_rustls::TlsConnector::from(Arc::new(config)),
-            proxies: Matcher::from_system(),
-        })
+            proxies,
+        }
     }
 }
 
@@ -316,11 +310,13 @@ async fn traced_hop(
             None => return Err(invalid("URL has no host")),
         }
         .map_err(|e| invalid(format!("invalid TLS server name: {e}")))?;
-        let tls = tracer
-            .tls
-            .connect(name, stream)
-            .await
-            .map_err(|e| hop_error(TransportErrorKind::Tls, url, "tls handshake error", &e))?;
+        let tls = tracer.tls.connect(name, stream).await.map_err(|e| {
+            let mut error = hop_error(TransportErrorKind::Tls, url, "tls handshake error", &e);
+            if let Some(hint) = tls::rustls_error(&e).and_then(crate::direct::tls_hint) {
+                error.message.push_str(&hint);
+            }
+            error
+        })?;
         let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
         let handshaken = Instant::now();
         let (sender, connection) = handshake(tls, h2, url).await?;
