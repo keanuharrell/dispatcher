@@ -1186,6 +1186,16 @@ pub trait Transport: Send + Sync {
 ## 8. CLI
 
 ```
+dispatch                                     # status screen: workspace, daemon, browser, agent; next steps (--json)
+dispatch get|post|put|patch|delete|head URL [ITEM]... | send METHOD URL [ITEM]...   # one-off request
+         [-d BODY|@file|@-] [-H 'N: v']... [-q n=v]... [-X METHOD] [-i] [--json] [--raw] [-s]
+         [-o FILE|json] [--fail-on-status 400]
+         [--timeout SECS] [--no-follow] [--env NAME] [--var k=v]... [--workspace DIR] [--save [ID]]
+         [--mode M] [--profile P] [--browser-cookies]
+         # ITEM: Header:value | name==value (query) | field=value | field:=json (JSON body)
+dispatch ls [FOLDER] [--json] [--workspace DIR]   # saved requests, tree order
+dispatch status [--json] | setup [--print] | open [WORKSPACE] | completions SHELL
+dispatch help [COMMAND...|agents]            # `help agents`: the guide for coding agents
 dispatch run <TARGET>... [--env NAME] [--var k=v]... [--workspace DIR]
              [--fail-on-status 400] [--output human|json] [--parallel N] [--show-body]
              [--mode direct|impersonated|in-page] [--profile NAME] [--browser-cookies]   # M4: overrides for every target
@@ -1219,6 +1229,70 @@ dispatch browser uninstall [--browser B]...
 # global: --socket PATH (env DISPATCHER_SOCKET), --daemon | --no-daemon, -v/--verbose
 ```
 
+- **Agent-first surface.** An agent that has never seen dispatch should get
+  it right by guessing from curl, httpie and gh, and recover by reading the
+  error. So: curl's `-d/-H/-q/-i/-s/-m`, httpie's items, `--json` wherever
+  output matters, stable exit codes, non-interactive by default (only
+  `setup`, `agent` and `approvals watch` prompt, and only on a TTY), and
+  errors that name the next command (clap suggestions for commands and
+  flags, did-you-mean for request ids, hints for connection refused,
+  missing variables, a stale daemon, no workspace).
+- **Help.** `cli::command()` adds a hand-grouped top-level template
+  (`cli::GROUPS`: Requests, Browser, Agents & MCP, Start here, Advanced; a
+  unit test checks every visible command is listed) and the examples
+  block. The global flags (`--socket`, `--daemon`, `--no-daemon`, `-v`) are
+  `hide = true`, listed once under "Global options", and explained in
+  `dispatch daemon --help`; `-V` works on every command but is listed only
+  at the top. Each command has 1-3 examples in `after_help`. clap's `help`
+  subcommand is replaced by `commands::help`, which renders
+  `dispatch <path> --help` or a topic: `help agents` prints
+  `src/agents-guide.txt`, which README.md embeds between
+  `agents-guide:start/end` markers (a test keeps them identical).
+- **One-off requests** (`commands/oneoff.rs`). The CLI builds an
+  `InlineRequest` and calls `request.send { request, workspace?, env?, vars }`
+  (§4): the same action, policy and transports as everything else, so an
+  agent going through MCP can do exactly what the CLI does. URLs without a
+  scheme get `http://` for localhost, `:PORT` (`localhost:PORT`), loopback,
+  private and dotless hosts, `https://` otherwise; `{{...}}` URLs are kept.
+  `-d` text that parses as a JSON object or array is a JSON body, `a=1&b=2`
+  is form-encoded (curl's default), anything else text; an explicit
+  `Content-Type` wins. Field items build a JSON object in the order given.
+  JSON bodies are re-indented as text (`pretty_json`), never through
+  `serde_json::Value`, which would sort keys and round big numbers; `--json`
+  embeds the body as a `RawValue`. (Turning on serde_json's
+  `preserve_order` instead would change key order in every crate the
+  binary links, and with it `site/generated/`.) The workspace around the current directory (or
+  `--workspace`) is used if there is one, so `{{vars}}`, `--env` and secrets
+  work; outside one only `--var` interpolates. The body comes from
+  `response.get` (text, 64 MiB cap; base64 for non-UTF-8 bodies, written raw
+  when stdout isn't a terminal). Output: body on stdout (JSON
+  pretty-printed unless `--raw`), `200 OK · 34 ms · 1.2 KB · type` on
+  stderr; `-i` prefixes the status line and headers; `--json` prints
+  `{ ok, status, reason, method, url, http_version, headers, body, json?,
+  body_encoding, body_size, body_truncated, duration_ms, timing, redirects,
+  response_id, saved?, exit_code }`, or `{ ok: false, error, hint?,
+  exit_code }`. Exit codes as `run`: 1 at `--fail-on-status` (400) or a
+  transport error, 2 for usage errors. `--save [ID]` (`folder/name`, else
+  derived from the method and path) calls `request.create`, then
+  `request.update` with headers, query, body, mode and settings, before
+  sending. curl and shouting habits are accepted: `-X METHOD` (also
+  `send -X PUT URL`), `-o FILE` (`-o json` is `--json`, as in `run`),
+  upper-case verbs (`dispatch POST`) as hidden aliases; a URL where `send`
+  wants the method, or an item where the URL goes, is a usage error that
+  shows the right order.
+- **Status screen** (`commands/status.rs`, bare `dispatch` or `status`).
+  Connects to a daemon if one answers (never starts one), else an embedded
+  host; reads `workspace.open`, `browser.status` (daemon only) and
+  `agent.config` plus the credential resolver (source only, 2 s cap); always
+  exits 0. Suggestions depend on the state (no workspace, empty, has
+  requests, broken).
+- **`ls`** prints `METHOD  id  name` in path order from `workspace.open`'s
+  tree. **`completions`** is `clap_complete` over `cli::command()`.
+  **`open`** runs `$DISPATCHER_APP`, else `open -a Dispatcher --args DIR` on
+  macOS, else a sibling `dispatcher-app`, detached. **`setup`** asks before
+  each of `init`, `browser install`, `mcp config --client claude-code` and
+  `agent login` and runs them through `dispatcher_cli::dispatch`; without a
+  TTY (or with `--print`) it only prints them.
 - **Backend selection** (`backend::open_backend`, `BackendMode`; `-v` logs
   the choice as `backend: ...`):
   - default (`Auto`): embedded if `$CI` is set; else the daemon if one

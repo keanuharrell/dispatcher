@@ -5,11 +5,38 @@ description: Run requests and call any action from the terminal, with or without
 
 import { Aside } from '@astrojs/starlight/components';
 
-The `dispatch` command line is a full client of Dispatcher. It can run requests, list every
-action and call any of them with JSON input. The complete list of commands and flags is in
-the [CLI reference](/reference/cli/dispatch/).
+The `dispatch` command line is a full client of Dispatcher. It sends one-off requests like
+curl, runs saved requests, lists every action and calls any of them with JSON input. Run
+`dispatch` alone for where you are and what to try next. The complete list of commands and
+flags is in the [CLI reference](/reference/cli/dispatch/).
 
-## Running requests
+## One-off requests
+
+No workspace is needed. `localhost`, `:PORT` and private hosts default to `http://`, other
+hosts to `https://`:
+
+```sh
+dispatch get localhost:3000/users                     # :3000/users works too
+dispatch get :3000/users page==2 -H 'Authorization: Bearer x'
+dispatch post :3000/users -d '{"name":"ada"}'          # -d @file.json, -d @- for stdin
+dispatch post :3000/users name=ada age:=36             # JSON fields: = string, := raw JSON
+dispatch send OPTIONS :3000/users -i                   # any method; -i prints headers
+dispatch get :3000/users --json                        # one JSON object for scripts and agents
+```
+
+The body goes to stdout (JSON pretty-printed, `--raw` keeps it as received) and a summary
+such as `200 OK · 4 ms · 26 B · application/json` to stderr. A status at or above
+`--fail-on-status` (default 400) or a connection error exits `1`, a usage error `2`.
+
+Inside a workspace, `{{variables}}` resolve from `--var`, the environment (`--env`) and its
+secrets. `--save users/list` also saves the request there; `dispatch ls` lists saved requests.
+
+<Aside title="Coding agents">
+`dispatch help agents` prints a compact usage guide for coding agents. Paste it into your
+project's `CLAUDE.md` or `AGENTS.md`.
+</Aside>
+
+## Running saved requests
 
 `dispatch run` takes request ids, request files or folders:
 
@@ -36,6 +63,7 @@ dispatch actions list --json     # full specs with JSON Schemas
 dispatch call request.get --input '{"id":"users/list-users"}'
 dispatch call request.create --input '{"folder":"users","name":"Get user","url":"{{base_url}}/users/1"}'
 echo '{"id":"health"}' | dispatch call request.send --input -
+echo '{"request":{"url":"http://localhost:3000/health"}}' | dispatch call request.send --input -
 ```
 
 If an action takes a `workspace` and you don't pass one, the workspace around the current
