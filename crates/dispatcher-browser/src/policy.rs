@@ -37,6 +37,7 @@ pub const USER_ONLY_READS: &[&str] = &["browser.captures"];
 /// and MCP clients unless every domain involved allows agents.
 pub const SESSION_ACTIONS: &[&str] = &[
     "browser.capture.start",
+    "browser.capture.groups",
     "browser.capture.save",
     "browser.capture.import",
     "browser.cookies.sync",
@@ -80,6 +81,11 @@ enum Target {
     Other,
     /// Touches the browser session on these hosts (`None`: unknown).
     Session(Option<Vec<String>>),
+    /// A `request.send` that uses the browser session on these hosts
+    /// (`None`: unknown). `vouched`: the host is a literal in the saved
+    /// request file, or every byte of it came from the environment's own
+    /// vars; only then may a per-site `agents = "allow"` skip the prompt.
+    Send(Option<Vec<String>>, bool),
 }
 
 impl BrowserPolicy {
@@ -153,6 +159,7 @@ impl BrowserPolicy {
     /// from the environment), when the inner policy worked it out.
     fn send_target(&self, input: &Value, resolved: Option<&RequestTarget>) -> Target {
         let overrides = input.get("overrides");
+        let inline = input.get("request");
         let override_mode = overrides
             .and_then(|o| o.get("mode"))
             .and_then(|m| serde_json::from_value::<SendMode>(m.clone()).ok());
@@ -163,9 +170,25 @@ impl BrowserPolicy {
             .and_then(|o| o.get("url"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        // An inline request is the caller's: its mode, cookies and URL count
+        // like overrides.
+        let inline_mode = inline
+            .and_then(|r| r.get("mode"))
+            .and_then(|m| serde_json::from_value::<SendMode>(m.clone()).ok());
+        let inline_cookies = inline
+            .and_then(|r| r.get("cookies"))
+            .and_then(|m| serde_json::from_value::<CookieSource>(m.clone()).ok());
+        let inline_url = inline
+            .and_then(|r| r.get("url"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let saved = self.saved_request(input);
-        let mode = override_mode.or_else(|| saved.as_ref().map(|s| s.mode));
-        let cookies = override_cookies.or_else(|| saved.as_ref().map(|s| s.cookies));
+        let mode = override_mode
+            .or(inline_mode)
+            .or_else(|| saved.as_ref().map(|s| s.mode));
+        let cookies = override_cookies
+            .or(inline_cookies)
+            .or_else(|| saved.as_ref().map(|s| s.cookies));
         let session = mode == Some(SendMode::InPage) || cookies == Some(CookieSource::Browser);
         if !session {
             // Unknown mode or cookies (request not loaded): the inner policy
@@ -173,14 +196,24 @@ impl BrowserPolicy {
             // consent per domain.
             return Target::Other;
         }
-        let url = override_url.or_else(|| saved.map(|s| s.url));
-        let host = url
+        let from_caller = override_url.is_some() || inline_url.is_some();
+        let url = override_url.or(inline_url).or_else(|| saved.map(|s| s.url));
+        let literal = url
             .as_deref()
             .filter(|u| !u.contains("{{"))
             .and_then(|u| url::Url::parse(u).ok())
-            .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-            .or_else(|| resolved.and_then(|t| t.host.clone()));
-        Target::Session(host.map(|h| vec![h]))
+            .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+        let (host, vouched) = match literal {
+            Some(host) => (Some(host), !from_caller),
+            None => match resolved {
+                Some(t) => (
+                    t.host.clone(),
+                    !from_caller && t.host_from_environment && !t.host_from_caller,
+                ),
+                None => (None, false),
+            },
+        };
+        Target::Send(host.map(|h| vec![h]), vouched)
     }
 
     fn saved_request(&self, input: &Value) -> Option<Saved> {
@@ -274,7 +307,19 @@ impl ApprovalPolicy for BrowserPolicy {
         spec: &ActionSpec,
         input: &Value,
     ) -> (Decision, TargetCheck) {
-        let (inner, target) = self.inner.check_with_target(caller, spec, input);
+        let (inner, mut target) = self.inner.check_with_target(caller, spec, input);
+        // The inner policy may not resolve requests (no workspaces): work
+        // out the target here, from plain variables only, and hand it to
+        // request.send as the one decided on (its re-check compares).
+        if spec.id.as_str() == "request.send"
+            && target.target().is_none_or(|t| t.host.is_none())
+            && let Some(resolved) = self
+                .workspaces
+                .get()
+                .and_then(|ws| resolve_send(Some(ws), input).target)
+        {
+            target = TargetCheck::Resolved(resolved);
+        }
         (
             self.decide(caller, spec, input, inner, target.target()),
             target,
@@ -318,30 +363,24 @@ impl BrowserPolicy {
         if let Some(decision) = self.browse(&who, id, input) {
             return decision;
         }
-        // The inner policy may not resolve requests (no workspaces): work
-        // out a templated URL's host here, from plain variables only.
-        let fallback = match resolved {
-            Some(t) if t.host.is_some() => None,
-            _ if id == "request.send" => self
-                .workspaces
-                .get()
-                .and_then(|ws| resolve_send(Some(ws), input).target),
-            _ => None,
-        };
-        let resolved = fallback.as_ref().or(resolved);
         match self.target(id, input, resolved) {
             Target::Other => inner,
             Target::Session(Some(hosts)) if self.agents_allowed(&hosts) => Decision::Allow,
-            Target::Session(hosts) if id == "request.send" => {
-                send_prompt(&who, input, resolved, hosts.as_deref())
-            }
+            Target::Send(Some(hosts), true) if self.agents_allowed(&hosts) => Decision::Allow,
+            Target::Send(hosts, _) => send_prompt(&who, input, resolved, hosts.as_deref()),
             Target::Session(hosts) => {
                 let place = match hosts {
                     Some(hosts) => hosts.join(", "),
                     None => "your browser".into(),
                 };
+                let saves = if matches!(id, "browser.capture.save" | "browser.capture.import") {
+                    ". It saves what the browser sent (request bodies, query values and headers; \
+                     credentials masked as {{variables}}) into workspace files"
+                } else {
+                    ""
+                };
                 Decision::Ask(format!(
-                    "{who} wants to run {id} ({}) in your browser session on {place}",
+                    "{who} wants to run {id} ({}) in your browser session on {place}{saves}",
                     spec.title
                 ))
             }
@@ -500,14 +539,18 @@ mod tests {
             p.check(&ui, &spec("browser.captures"), &json!({})),
             Decision::Allow
         );
-        assert_eq!(
-            p.check(&mcp, &spec("browser.capture.groups"), &json!({})),
-            Decision::Allow,
-            "a read without values: the inner policy decides"
-        );
+        // The endpoint summary still says which sites you use: asked per
+        // site, unless the site allows agents.
+        let groups = |input: Value| p.check(&mcp, &spec("browser.capture.groups"), &input);
+        assert!(groups(json!({})).is_ask(), "no site: every site");
+        assert!(groups(json!({"site": "bank.com"})).is_ask());
+        assert_eq!(groups(json!({"site": "trusted.dev"})), Decision::Allow);
         // Importing is asked by the hosts of its site or group keys.
         let import = |input: Value| p.check(&mcp, &spec("browser.capture.import"), &input);
-        assert!(matches!(import(json!({})), Decision::Ask(_)));
+        let Decision::Ask(prompt) = import(json!({})) else {
+            panic!("imports are asked");
+        };
+        assert!(prompt.contains("request bodies"), "{prompt}");
         assert!(matches!(
             import(json!({"site": "bank.com"})),
             Decision::Ask(_)
@@ -566,10 +609,9 @@ mod tests {
                 scope: None
             }
         );
-        assert_eq!(
-            send(json!({"mode": "in_page", "url": "https://trusted.dev/api"})),
-            Decision::Allow
-        );
+        // A host the caller typed never skips the prompt, even on a site
+        // that allows agents.
+        assert!(send(json!({"mode": "in_page", "url": "https://trusted.dev/api"})).is_ask());
         assert_eq!(send(json!({"mode": "direct"})), Decision::Allow, "inner");
     }
 
@@ -598,10 +640,7 @@ mod tests {
             send(json!({"mode": "impersonated", "cookies": "browser", "url": "https://bank.com/"}))
                 .is_ask()
         );
-        assert_eq!(
-            send(json!({"cookies": "browser", "url": "https://api.trusted.dev/"})),
-            Decision::Allow
-        );
+        assert!(send(json!({"cookies": "browser", "url": "https://api.trusted.dev/"})).is_ask());
         assert_eq!(
             send(json!({"cookies": "none", "url": "https://bank.com/"})),
             Decision::Allow,
@@ -613,6 +652,49 @@ mod tests {
             send(json!({"mode": "impersonated", "url": "https://bank.com/"})),
             Decision::Allow
         );
+    }
+
+    fn target(host: &str, from_environment: bool, from_caller: bool) -> RequestTarget {
+        serde_json::from_value(json!({
+            "method": "GET",
+            "url": format!("https://{host}/me"),
+            "path": "/me",
+            "host": host,
+            "environment": "dev",
+            "host_from_environment": from_environment,
+            "host_from_caller": from_caller,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_hosts_from_the_file_or_the_environment_skip_the_prompt() {
+        let p = policy();
+        let decide = |input: Value, t: &RequestTarget| {
+            p.decide(
+                &agent(),
+                &spec("request.send"),
+                &input,
+                Decision::Allow,
+                Some(t),
+            )
+        };
+        let cookies = json!({"id": "x", "overrides": {"cookies": "browser"}});
+        // {{base_url}} from the environment's own vars, on an allowed site.
+        assert_eq!(
+            decide(cookies.clone(), &target("api.trusted.dev", true, false)),
+            Decision::Allow
+        );
+        // Shaped by the caller (`vars`, run vars), or not vouched for by
+        // the environment: asked.
+        assert!(decide(cookies.clone(), &target("api.trusted.dev", true, true)).is_ask());
+        assert!(decide(cookies, &target("api.trusted.dev", false, false)).is_ask());
+        // An inline request is the caller's.
+        let inline =
+            json!({"request": {"url": "https://api.trusted.dev/me", "cookies": "browser"}});
+        assert!(decide(inline, &target("api.trusted.dev", false, true)).is_ask());
+        let inline = json!({"request": {"url": "{{base_url}}/me", "mode": "in_page"}});
+        assert!(decide(inline, &target("api.trusted.dev", true, false)).is_ask());
     }
 
     #[test]
