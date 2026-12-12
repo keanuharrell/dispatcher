@@ -126,7 +126,9 @@ fn install_reads_extra_extension_ids_from_the_environment() {
     dispatch(dir.path(), &["browser", "install", "--browser", "chrome"])
         .env("DISPATCHER_EXTENSION_IDS", format!("{a}, {b}"))
         .assert()
-        .success();
+        .success()
+        .stdout(predicate::str::contains(format!("{a} (now trusted")))
+        .stdout(predicate::str::contains(format!("{b} (now trusted")));
     let manifest: Value =
         serde_json::from_str(&std::fs::read_to_string(chrome_manifest(&home)).unwrap()).unwrap();
     let origins = manifest["allowed_origins"].as_array().unwrap();

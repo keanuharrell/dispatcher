@@ -131,7 +131,13 @@ pub fn install(global: &GlobalArgs, args: &InstallArgs) -> anyhow::Result<Code> 
         let config = default_config_path()
             .ok_or_else(|| Exit::usage("no config directory for browser.toml"))?;
         for id in &extra {
-            add_extension_id(&config, id).map_err(|e| Exit::usage(e.to_string()))?;
+            let added = add_extension_id(&config, id).map_err(|e| Exit::usage(e.to_string()))?;
+            let what = if added {
+                "now trusted"
+            } else {
+                "already trusted"
+            };
+            println!("{:<12} {id} ({what}, {})", "trusted", config.display());
         }
     }
     println!("native host  {}", plan.wrapper.display());
