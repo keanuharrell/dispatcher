@@ -7,12 +7,14 @@
 //! - [`daemon_spawn`]: finding, starting and connecting to the daemon.
 //! - [`backend`]: an `Arc<dyn Backend>` for commands, embedded or remote.
 //! - [`exit`]: exit codes.
+//! - [`stable_exe`]: an upgrade-proof path to `dispatch` for config files.
 
 pub mod backend;
 pub mod cli;
 pub mod commands;
 pub mod daemon_spawn;
 pub mod exit;
+pub mod stable_exe;
 
 use std::process::ExitCode;
 

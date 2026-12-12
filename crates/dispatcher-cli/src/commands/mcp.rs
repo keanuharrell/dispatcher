@@ -142,6 +142,7 @@ fn print_config(global: &GlobalArgs, args: &ConfigArgs) -> anyhow::Result<Code> 
         http_snippet(args.client, &url(args.addr), &token)
     } else {
         let exe = std::env::current_exe().context("cannot find the dispatch binary")?;
+        let exe = crate::stable_exe::stabilize(&exe);
         stdio_snippet(args.client, &exe)
     };
     if let Some(hint) = snippet.hint {
