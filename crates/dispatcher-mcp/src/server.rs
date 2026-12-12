@@ -17,6 +17,16 @@
 //!   must be opened *after* the MCP `initialize` told us the client's name;
 //!   that is why it is lazy. `dispatch mcp` uses this.
 //!
+//! # Reconnecting
+//!
+//! A call that fails because its daemon connection is gone or the daemon is
+//! restarting ([`dispatcher_protocol::is_retryable`]: the call never ran) is
+//! retried once on a new connection, after [`BackendProvider::lost`]. The
+//! list-changed watcher's subscription ends with the connection; it isn't
+//! reopened eagerly (that would restart a daemon that exited while idle),
+//! but by the next request, which also sends `tools/list_changed` since the
+//! new daemon may offer other tools.
+//!
 //! # Tool list changes
 //!
 //! The tool list is read from [`Backend::specs`] on every `tools/list`, so
@@ -35,6 +45,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -42,7 +53,8 @@ use dispatcher_core::action::{
     ActionError, ActionSpec, Caller, CancellationToken, ErrorCode, Invocation, JobState,
 };
 use dispatcher_core::events::Event;
-use dispatcher_protocol::Backend;
+use dispatcher_protocol::wire::DAEMON_RESTARTING;
+use dispatcher_protocol::{Backend, is_retryable};
 use futures::StreamExt;
 use futures::future::{BoxFuture, FutureExt};
 use rmcp::model::{
@@ -64,6 +76,10 @@ pub const UNKNOWN_CLIENT: &str = "unknown";
 /// stream ended early.
 const JOB_POLL: Duration = Duration::from_millis(200);
 
+/// How long a call waits before retrying on a daemon that said it is
+/// restarting.
+const RESTART_PAUSE: Duration = Duration::from_millis(300);
+
 /// Hands out the backend that serves an MCP client.
 pub trait BackendProvider: Send + Sync + 'static {
     /// The backend for requests from the MCP client named `client`.
@@ -73,6 +89,14 @@ pub trait BackendProvider: Send + Sync + 'static {
     /// so a provider can drop a broken connection. Default: nothing.
     fn call_failed(&self, client: &str, error: &ActionError) -> BoxFuture<'static, ()> {
         let _ = (client, error);
+        futures::future::ready(()).boxed()
+    }
+
+    /// `backend`, handed out for `client`, lost its connection: forget it
+    /// (only if it is still the one handed out), so the next
+    /// [`backend`](Self::backend) call opens a new one. Default: nothing.
+    fn lost(&self, client: &str, backend: &Arc<dyn Backend>) -> BoxFuture<'static, ()> {
+        let _ = (client, backend);
         futures::future::ready(()).boxed()
     }
 }
@@ -155,6 +179,20 @@ impl BackendProvider for Arc<PerClientBackend> {
         }
         .boxed()
     }
+
+    fn lost(&self, client: &str, backend: &Arc<dyn Backend>) -> BoxFuture<'static, ()> {
+        let this = Arc::clone(self);
+        let client = client.to_owned();
+        let backend = Arc::clone(backend);
+        async move {
+            let mut open = this.open.lock().await;
+            if open.get(&client).is_some_and(|b| Arc::ptr_eq(b, &backend)) {
+                tracing::info!(%client, "lost the daemon connection; reconnecting on the next request");
+                open.remove(&client);
+            }
+        }
+        .boxed()
+    }
 }
 
 /// The MCP server over a [`BackendProvider`]. Cheap to clone.
@@ -163,6 +201,8 @@ pub struct DispatcherMcpServer {
     backends: Arc<dyn BackendProvider>,
     /// The connection's peer, once initialized; for list-changed pushes.
     peer: Arc<Mutex<Option<Peer<RoleServer>>>>,
+    /// A list-changed watcher is running (see "Reconnecting").
+    watching: Arc<AtomicBool>,
     /// Offer `mcp.<server>.<tool>` actions (tools of Dispatcher's own MCP
     /// clients) as tools. Off by default; see
     /// [`expose_mcp_client_tools`](Self::expose_mcp_client_tools).
@@ -186,6 +226,7 @@ impl DispatcherMcpServer {
         Self {
             backends: Arc::new(backends),
             peer: Arc::default(),
+            watching: Arc::default(),
             expose_mcp_client_tools: false,
         }
     }
@@ -235,30 +276,97 @@ impl DispatcherMcpServer {
             .map_err(|e| ErrorData::internal_error(format!("Dispatcher is unavailable: {e}"), None))
     }
 
-    async fn exposed_specs(&self, backend: &dyn Backend) -> Result<Vec<ActionSpec>, ErrorData> {
-        let specs = backend
-            .specs()
-            .await
-            .map_err(|e| ErrorData::internal_error(format!("cannot list actions: {e}"), None))?;
+    async fn exposed_specs(&self, backend: &dyn Backend) -> Result<Vec<ActionSpec>, ActionError> {
+        let specs = backend.specs().await?;
         Ok(specs
             .into_iter()
             .filter(|s| self.offers(s.id.as_str()))
             .collect())
     }
 
-    /// Until the client disconnects: on every `ActionsChanged` that adds or
-    /// removes an offered action, sends `notifications/tools/list_changed`.
-    async fn watch_actions(self, client: String, peer: Peer<RoleServer>) {
-        let Ok(backend) = self.backends.backend(&client).await else {
+    /// `client`'s backend and its offered specs, reconnecting once if the
+    /// connection turns out to be gone.
+    async fn backend_and_specs(
+        &self,
+        client: &str,
+    ) -> Result<(Arc<dyn Backend>, Vec<ActionSpec>), ErrorData> {
+        let backend = self.backend(client).await?;
+        let backend = match self.exposed_specs(&*backend).await {
+            Ok(specs) => {
+                self.ensure_watch(client);
+                return Ok((backend, specs));
+            }
+            Err(e) if is_retryable(&e) => self.reconnect(client, &backend, &e).await?,
+            Err(e) => return Err(list_error(&e)),
+        };
+        let specs = self
+            .exposed_specs(&*backend)
+            .await
+            .map_err(|e| list_error(&e))?;
+        self.ensure_watch(client);
+        Ok((backend, specs))
+    }
+
+    /// Forgets `broken` (which failed with `error`) and opens a new backend.
+    async fn reconnect(
+        &self,
+        client: &str,
+        broken: &Arc<dyn Backend>,
+        error: &ActionError,
+    ) -> Result<Arc<dyn Backend>, ErrorData> {
+        self.backends.lost(client, broken).await;
+        if error.details.as_ref().and_then(|d| d.get("daemon"))
+            == Some(&Value::from(DAEMON_RESTARTING))
+        {
+            tokio::time::sleep(RESTART_PAUSE).await;
+        }
+        self.backend(client).await
+    }
+
+    /// Restarts the list-changed watcher after its connection was lost,
+    /// telling the client its tools may have changed.
+    fn ensure_watch(&self, client: &str) {
+        let peer = self
+            .peer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(peer) = peer else {
+            return; // not initialized yet: `on_initialized` starts it
+        };
+        if self.watching.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        tokio::spawn(self.clone().watch_actions(client.to_owned(), peer, true));
+    }
+
+    /// Until the client disconnects (or the backend's connection is lost):
+    /// on every `ActionsChanged` that adds or removes an offered action,
+    /// sends `notifications/tools/list_changed`. With `reconnected`, sends
+    /// one right after subscribing.
+    async fn watch_actions(self, client: String, peer: Peer<RoleServer>, reconnected: bool) {
+        self.watch(&client, &peer, reconnected).await;
+        self.watching.store(false, Ordering::SeqCst);
+    }
+
+    async fn watch(&self, client: &str, peer: &Peer<RoleServer>, reconnected: bool) {
+        let Ok(backend) = self.backends.backend(client).await else {
             return;
         };
         let mut events = match backend.subscribe().await {
             Ok(events) => events,
             Err(error) => {
                 tracing::debug!(%error, "cannot watch for action changes");
+                if is_retryable(&error) {
+                    self.backends.lost(client, &backend).await;
+                }
                 return;
             }
         };
+        if reconnected && let Err(error) = peer.notify_tool_list_changed().await {
+            tracing::debug!(%error, "cannot send tools/list_changed; client gone");
+            return;
+        }
         let mut check = tokio::time::interval(PEER_CHECK);
         loop {
             let changed = tokio::select! {
@@ -269,7 +377,12 @@ impl DispatcherMcpServer {
                     // Missed events: maybe a change among them.
                     Some(Err(_lagged)) => true,
                     Some(Ok(_)) => false,
-                    None => return,
+                    // The connection is gone (a daemon restart): the next
+                    // request reconnects and restarts this watcher.
+                    None => {
+                        self.backends.lost(client, &backend).await;
+                        return;
+                    }
                 },
                 _ = check.tick() => {
                     if peer.is_transport_closed() {
@@ -325,7 +438,8 @@ impl ServerHandler for DispatcherMcpServer {
             .map(|info| info.client_info.name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| UNKNOWN_CLIENT.to_owned());
-        tokio::spawn(self.clone().watch_actions(client, peer));
+        self.watching.store(true, Ordering::SeqCst);
+        tokio::spawn(self.clone().watch_actions(client, peer, false));
     }
 
     async fn list_tools(
@@ -333,8 +447,7 @@ impl ServerHandler for DispatcherMcpServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let backend = self.backend(&client_name(&context)).await?;
-        let specs = self.exposed_specs(&*backend).await?;
+        let (_, specs) = self.backend_and_specs(&client_name(&context)).await?;
         Ok(ListToolsResult::with_all_items(
             specs.iter().map(tool_for).collect(),
         ))
@@ -346,9 +459,8 @@ impl ServerHandler for DispatcherMcpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let client = client_name(&context);
-        let backend = self.backend(&client).await?;
+        let (backend, specs) = self.backend_and_specs(&client).await?;
         let id = action_id(&request.name);
-        let specs = self.exposed_specs(&*backend).await?;
         let Some(spec) = specs.iter().find(|s| s.id.as_str() == id) else {
             return Err(ErrorData::invalid_params(
                 format!("unknown tool: {}", request.name),
@@ -366,12 +478,29 @@ impl ServerHandler for DispatcherMcpServer {
         tracing::debug!(tool = %request.name, %client, "MCP tool call");
 
         let progress = context.meta.get_progress_token();
-        let outcome = match progress {
-            Some(token) if spec.long_running => {
-                run_as_job(&*backend, invocation, token, &context).await
+        let long_running = spec.long_running;
+        let run = |backend: Arc<dyn Backend>, invocation: Invocation| {
+            let progress = progress.clone();
+            let context = &context;
+            async move {
+                match progress {
+                    Some(token) if long_running => {
+                        run_as_job(&*backend, invocation, token, context).await
+                    }
+                    _ => run_inline(&*backend, invocation, context).await,
+                }
             }
-            _ => run_inline(&*backend, invocation, &context).await,
         };
+        let mut outcome = run(Arc::clone(&backend), invocation.clone()).await;
+        // The call never ran (connection gone, daemon restarting): once more
+        // on a new connection.
+        if let Err(error) = &outcome
+            && is_retryable(error)
+        {
+            let backend = self.reconnect(&client, &backend, error).await?;
+            self.ensure_watch(&client);
+            outcome = run(backend, invocation).await;
+        }
         Ok(match outcome {
             Ok(output) => success_result(output),
             Err(error) => {
@@ -381,6 +510,10 @@ impl ServerHandler for DispatcherMcpServer {
         }
         .into())
     }
+}
+
+fn list_error(error: &ActionError) -> ErrorData {
+    ErrorData::internal_error(format!("cannot list actions: {error}"), None)
 }
 
 /// Invokes and waits. An MCP cancellation (`notifications/cancelled`, which

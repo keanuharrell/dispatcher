@@ -152,13 +152,20 @@ pub async fn connect_or_start_as(
     client: ClientInfo,
 ) -> anyhow::Result<Connected> {
     let mut spawned = None;
+    // A daemon that is still winding down (its socket gone, its lock held)
+    // delays the new one until it lets go: wait as long as a restart does.
+    let budget = if dispatcher_daemon::lock_holder(socket).is_some() {
+        RESTART_TIMEOUT
+    } else {
+        START_TIMEOUT
+    };
     let connected = connect_or_spawn_with(
         socket,
         || {
             spawned = Some(spawn_daemon(socket, options)?);
             Ok(())
         },
-        START_TIMEOUT,
+        budget,
     )
     .await;
     let connection = match connected {
@@ -174,7 +181,7 @@ pub async fn connect_or_start_as(
                 None => anyhow::Error::new(e).context(format!(
                     "the daemon didn't answer on {} within {}s; see {}",
                     socket.display(),
-                    START_TIMEOUT.as_secs(),
+                    budget.as_secs(),
                     log.display()
                 )),
             });
