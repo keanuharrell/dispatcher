@@ -201,19 +201,110 @@ which builds a multi-threaded runtime and a default `Host` on it with
    - **Idle timer.** With no connected clients and no queued or running
      jobs for `idle_timeout` (default 30 min, `None` = never), the daemon
      exits.
+   - **Executable watch** (replaceable daemons only, see "Upgrades"). Every
+     `exe_poll` (2 s) the daemon fingerprints its executable. Once that
+     changed (replaced or deleted by an upgrade) and the daemon is idle (no
+     clients, no live jobs, no pending approvals), it exits, so the next
+     client starts the new binary. This covers `brew upgrade` while nothing
+     talks to the daemon.
    - **Signals.** SIGINT and SIGTERM exit cleanly; SIGHUP is ignored so a
      daemon started from a terminal survives it closing.
-6. **Exit** (signal, `daemon.shutdown`, idle): the server stops accepting
+6. **Exit** (signal, `daemon.shutdown`, `daemon.shutdown_if_idle`, idle,
+   executable changed): the server stops accepting
    and cancels in-flight non-detached requests; then running jobs are
    cancelled (logged at info, 2 s grace), and the socket file is removed.
 
 **Spawning.** `dispatch daemon start` (and any command that auto-starts the
 daemon, through `dispatcher_cli::daemon_spawn::connect_or_start`) runs
-`<current exe> daemon run --detached --socket <path>` in its own process
+`<current exe> daemon run --detached --socket <path>` (the current exe
+through `stable_exe::stabilize`, so a Homebrew install starts
+`<prefix>/bin/dispatch`, not a Cellar path) in its own process
 group (`process_group(0)`; `setsid` would need `unsafe` in `pre_exec`), with
 stdin/stdout on `/dev/null` and stderr appended to the log file. It then
 waits up to 5 s via `connect_or_spawn`. A reaper thread waits on the child
 so a long-lived parent (the app) never keeps a zombie.
+
+A starting daemon retries a held lock for 1 s before giving up with
+`AlreadyRunning`: a daemon that was just asked to exit removes its socket a
+moment before its lock goes.
+
+### Upgrades: replacing a daemon of another build
+
+After an upgrade (brew, the install script, a new app, `cargo install`), a
+daemon started by the old binary keeps running, and new clients would talk to
+it. The version alone can't tell: two builds of `0.1.0` both say `0.1.0`, and
+`PROTOCOL_VERSION` doesn't move for additive changes.
+
+**Build identity** (`dispatcher_protocol::build_info`). `dispatcher-protocol`'s
+`build.rs` records the git commit (12 hex digits) and a dirty flag; it reruns
+when `HEAD`, the reflog or the branch ref moves, not on every edit. The build
+id is:
+- `<commit>` for a clean release build;
+- `<commit>-dirty-<fp>` or `<commit>-dev-<fp>` for a dirty tree or any debug
+  build (the commit alone can't tell those apart, and the dirty flag can be
+  stale);
+- `exe-<fp>` without git (a source tarball).
+
+`<fp>` is an FNV-1a hash of the executable's size and mtime, computed at run
+time, so processes started from one file agree and a replaced file differs.
+Debug builds only honour `DISPATCHER_TEST_BUILD_ID` and
+`DISPATCHER_TEST_VERSION` (tests run two fake builds from one binary);
+release builds ignore them.
+
+The handshake's `server` gains optional `build_id` and `exe` (the daemon's
+executable as it started). Old clients ignore them; a new client treats a
+daemon without them as an unknown older build.
+
+**Older or newer** (`build_info::freshness`, client side):
+1. Same build id: current.
+2. Different versions (semver): the lower one is older.
+3. Same version, different or missing build id: the daemon is **outdated**
+   if it reports no executable (it predates build ids), if its executable no
+   longer exists, if it is the same file as the client's (compared after
+   resolving links, so it was replaced since the daemon started; this is the
+   Homebrew `bin/dispatch` link after `brew upgrade`), or if its mtime is
+   older than the client's executable. Otherwise **unordered** (for example
+   a second install whose binary is newer than ours).
+
+Only an outdated daemon is ever replaced; a newer or unordered one is kept
+with a one-line warning (for a newer one, also the first `dispatch` on
+`PATH`).
+
+**Idle check.** `daemon.shutdown_if_idle` is answered by the server in one
+step: it exits (after replying `{ shutdown: true }`) only if no other
+connection is open, no job is queued or running, and the owner's
+`BusyProbe` reports nothing. The daemon's probe adds pending approvals, a
+busy browser bridge, an MCP HTTP endpoint, and "started by hand": only a
+**replaceable** daemon (`dispatch daemon run --detached` without
+`--idle-timeout` or `--mcp-http`, i.e. one started on demand with default
+settings) may be replaced, since its replacement has the same settings. A
+daemon without the method (`-32601`) gets `daemon.status` (one client, no
+running job) and `daemon.shutdown`.
+
+**Replacing** (`dispatcher_protocol::replace_if_outdated`, shared by the CLI
+and the app). After the handshake: compare; if outdated, `shutdown_if_idle`;
+if it exits, wait until its socket file is gone (or nothing listens), start
+the client's own build through the caller's spawn function, reconnect and
+initialize. Each wait is bounded (5 s in the CLI).
+
+**CLI** (`backend::open_backend*`, `daemon_spawn::check_build`):
+- Restarted: one stderr line, `restarted the daemon (was 0.1.0+abc, now
+  0.1.0+def)`.
+- Outdated and busy: in Auto mode the command runs in-process (as with
+  `--no-daemon`) with one `notice:` line saying how to restart it. Commands
+  whose state lives in the daemon (`jobs`, `browser`, `mcp servers|reload`,
+  through `commands::open_daemon_state`) and Daemon mode (`--daemon`,
+  `agent`, browser sessions, `dispatch mcp`) keep it, with a warning.
+- `approvals` never replaces the daemon (the approvals live there); it warns
+  on a mismatch. `daemon status` shows `build`, `exe` and a `mismatch` line;
+  `--json` adds `cli: { version, build_id, exe, freshness }`.
+- `$CI`, `--no-daemon` and `--socket` behave as before: no daemon is
+  checked when none is used.
+
+**App** (`api::connect_daemon`): the same check with its bundled `dispatch`
+as the local build (`BuildInfo::for_exe`) and `dispatch daemon start` as the
+spawn. If the daemon is busy (or newer), the window shows a notification
+("Restart the daemon to finish updating ...") once it opens.
 
 **Logging.** `tracing` to stderr in the foreground. Detached, to the socket
 path with a `.log` extension (`daemon.log`), truncated once it passes
@@ -266,7 +357,7 @@ path with a `.log` extension (`daemon.log`), truncated once it passes
 
 | method | params | result |
 |---|---|---|
-| `initialize` | `{ protocol_version, client: { name, kind: ui\|cli\|mcp\|agent\|other, version } }` | `{ protocol_version, server: { name, version, pid }, capabilities: { events, detach, cancel_request, max_message_bytes }, caller }` |
+| `initialize` | `{ protocol_version, client: { name, kind: ui\|cli\|mcp\|agent\|other, version } }` | `{ protocol_version, server: { name, version, pid, build_id?, exe? }, capabilities: { events, detach, cancel_request, max_message_bytes }, caller }` |
 | `actions.list` | none | `[ActionSpec]` |
 | `actions.invoke` | `{ action, input?, detach? }` | the output (or a `-32000` error); `{ job_id }` if `detach` |
 | `jobs.list` | none | `[Job]` |
@@ -276,6 +367,7 @@ path with a `.log` extension (`daemon.log`), truncated once it passes
 | `events.unsubscribe` | none | `{}` |
 | `daemon.status` | none | `{ server, uptime_ms, clients, open_workspaces, jobs_running }` |
 | `daemon.shutdown` | none | `{}`, after which the server stops |
+| `daemon.shutdown_if_idle` | none | `{ shutdown, busy: [reason] }`; stops after replying only when nothing else uses it ("Upgrades") |
 | `$/cancelRequest` (client notification) | `{ id }` | none |
 | `event` (server notification) | an `Event`, `{ "type": ..., ... }` | none |
 | `events.lagged` (server notification) | `{ missed }` | none |

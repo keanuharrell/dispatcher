@@ -19,6 +19,7 @@
 //! [`wire::methods`].
 
 mod backend;
+pub mod build_info;
 #[cfg(unix)]
 mod frame;
 pub mod wire;
@@ -29,10 +30,13 @@ mod client;
 mod paths;
 #[cfg(unix)]
 mod server;
+#[cfg(unix)]
+mod upgrade;
 
 pub use backend::{Backend, EventStream, RegistryBackend, event_stream};
+pub use build_info::{BuildInfo, Freshness};
 pub use wire::{
-    Capabilities, ClientInfo, ClientKind, DEFAULT_MAX_MESSAGE_BYTES, DaemonStatus,
+    Capabilities, ClientInfo, ClientKind, DEFAULT_MAX_MESSAGE_BYTES, DaemonStatus, IdleShutdown,
     InitializeResult, Lagged, PROTOCOL_VERSION, RpcError, ServerInfo,
 };
 
@@ -43,4 +47,6 @@ pub use paths::{
     MAX_SOCKET_PATH_BYTES, SOCKET_FILE, SOCKET_PATH_ENV, default_socket_path, prepare_socket_dir,
 };
 #[cfg(unix)]
-pub use server::{ServerConfig, ServerStats, serve, serve_with_config};
+pub use server::{BusyProbe, ServerConfig, ServerStats, serve, serve_with_config};
+#[cfg(unix)]
+pub use upgrade::{Checked, Outcome, replace_if_outdated};

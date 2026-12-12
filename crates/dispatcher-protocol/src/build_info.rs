@@ -1,0 +1,378 @@
+//! Build identity: which build of Dispatcher a process is, so a client can
+//! tell that the daemon it reached was started by another build (an older
+//! `dispatch` before an upgrade) and replace it (ARCHITECTURE.md §2b,
+//! "Upgrades").
+//!
+//! A build id is, in order of preference:
+//! - `<commit>`: a clean release build from a git checkout (12 hex digits);
+//! - `<commit>-dirty-<fp>` or `<commit>-dev-<fp>`: a build from a modified
+//!   tree, or any debug build. The commit alone can't tell two of those
+//!   apart, so the executable's fingerprint is appended;
+//! - `exe-<fp>`: a build without git (a source tarball).
+//!
+//! `<fp>` is a hash of the executable file's size and modification time,
+//! computed at run time, so two processes started from the same file agree
+//! and a replaced file gets a new one.
+//!
+//! In debug builds only, [`TEST_BUILD_ID_ENV`] and [`TEST_VERSION_ENV`]
+//! override the id and the version, so tests can run "two builds" from one
+//! binary. Release builds ignore them.
+
+use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use crate::wire::ServerInfo;
+
+/// Debug builds only: overrides the build id (tests, never honoured in
+/// release builds).
+pub const TEST_BUILD_ID_ENV: &str = "DISPATCHER_TEST_BUILD_ID";
+/// Debug builds only: overrides the reported version (tests, never honoured
+/// in release builds).
+pub const TEST_VERSION_ENV: &str = "DISPATCHER_TEST_VERSION";
+
+/// The commit this crate was built from (`build.rs`); empty without git.
+const GIT_COMMIT: &str = env!("DISPATCHER_GIT_COMMIT");
+/// `1` if the tree had uncommitted changes when `build.rs` last ran.
+const GIT_DIRTY: &str = env!("DISPATCHER_GIT_DIRTY");
+
+/// One build of Dispatcher: its version, its build id and the executable it
+/// runs from (or would start the daemon from).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildInfo {
+    pub version: String,
+    pub build_id: String,
+    /// `None` if it couldn't be determined.
+    pub exe: Option<PathBuf>,
+}
+
+impl BuildInfo {
+    /// This process's build, for the running executable.
+    pub fn current() -> Self {
+        let exe = std::env::current_exe().ok();
+        Self::for_exe(exe)
+    }
+
+    /// The build of this source tree as installed at `exe`. The app passes
+    /// its bundled `dispatch`, which is built from the same tree, so the
+    /// fingerprint is that of the binary that will run the daemon.
+    pub fn for_exe(exe: Option<PathBuf>) -> Self {
+        Self {
+            version: version(),
+            build_id: build_id(exe.as_deref()),
+            exe,
+        }
+    }
+
+    /// `<version>+<build id>`, for messages.
+    pub fn label(&self) -> String {
+        format!("{}+{}", self.version, self.build_id)
+    }
+}
+
+/// This build's version: the crate version, or [`TEST_VERSION_ENV`] in a
+/// debug build.
+pub fn version() -> String {
+    test_override(TEST_VERSION_ENV).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+}
+
+/// The build id of this source tree as installed at `exe` (see the module
+/// docs).
+pub fn build_id(exe: Option<&Path>) -> String {
+    if let Some(id) = test_override(TEST_BUILD_ID_ENV) {
+        return id;
+    }
+    let fp = || {
+        exe.and_then(fingerprint)
+            .unwrap_or_else(|| "unknown".into())
+    };
+    if GIT_COMMIT.is_empty() {
+        return format!("exe-{}", fp());
+    }
+    if GIT_DIRTY == "1" {
+        format!("{GIT_COMMIT}-dirty-{}", fp())
+    } else if cfg!(debug_assertions) {
+        format!("{GIT_COMMIT}-dev-{}", fp())
+    } else {
+        GIT_COMMIT.to_owned()
+    }
+}
+
+#[cfg(debug_assertions)]
+fn test_override(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+#[cfg(not(debug_assertions))]
+fn test_override(_name: &str) -> Option<String> {
+    None
+}
+
+/// 12 hex digits of an FNV-1a hash of the file's size and modification
+/// time. `None` if the file can't be read.
+pub fn fingerprint(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in meta
+        .len()
+        .to_le_bytes()
+        .into_iter()
+        .chain(mtime.to_le_bytes())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    Some(format!("{:012x}", hash & 0xffff_ffff_ffff))
+}
+
+/// How a daemon's build relates to the client's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    /// The same build.
+    Current,
+    /// Older than the client: replace it when it is idle.
+    Outdated,
+    /// A newer version than the client (an old `dispatch` still on `PATH`).
+    /// Never replaced.
+    Newer,
+    /// Another build of the same version that isn't provably older (for
+    /// example a second install whose binary is newer than ours). Never
+    /// replaced.
+    Unordered,
+}
+
+/// Compares the daemon in `server` with the local build. The rule
+/// (ARCHITECTURE.md §2b, "Upgrades"):
+///
+/// 1. Same build id: [`Freshness::Current`].
+/// 2. Different versions: the lower one is older.
+/// 3. Same version, different (or missing) build id: the daemon is
+///    [`Freshness::Outdated`] if it doesn't report its executable (a daemon
+///    from before build ids), if that executable is gone, if it is the same
+///    file as ours (so it was replaced since the daemon started), or if it is
+///    older than ours. Otherwise [`Freshness::Unordered`].
+pub fn freshness(local: &BuildInfo, server: &ServerInfo) -> Freshness {
+    if server.build_id.as_deref() == Some(local.build_id.as_str()) {
+        return Freshness::Current;
+    }
+    match compare_versions(&server.version, &local.version) {
+        Some(Ordering::Less) => return Freshness::Outdated,
+        Some(Ordering::Greater) => return Freshness::Newer,
+        // Unparseable versions: fall back to the executables.
+        Some(Ordering::Equal) | None => {}
+    }
+    let Some(theirs) = &server.exe else {
+        return Freshness::Outdated;
+    };
+    let Ok(their_meta) = std::fs::metadata(theirs) else {
+        return Freshness::Outdated;
+    };
+    let Some(ours) = &local.exe else {
+        return Freshness::Unordered;
+    };
+    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if canonical(theirs) == canonical(ours) {
+        return Freshness::Outdated;
+    }
+    let our_mtime = std::fs::metadata(ours).and_then(|m| m.modified()).ok();
+    match (their_meta.modified().ok(), our_mtime) {
+        (Some(theirs), Some(ours)) if theirs < ours => Freshness::Outdated,
+        _ => Freshness::Unordered,
+    }
+}
+
+/// Orders `MAJOR.MINOR.PATCH[-pre][+build]` versions; a pre-release sorts
+/// before its release. `None` if either doesn't parse.
+pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
+    fn parse(v: &str) -> Option<([u64; 3], Option<&str>)> {
+        let v = v.split('+').next()?;
+        let (core, pre) = match v.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (v, None),
+        };
+        let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+        let triple = [parts.next()??, parts.next()??, parts.next()??];
+        parts.next().is_none().then_some((triple, pre))
+    }
+    let (a_core, a_pre) = parse(a)?;
+    let (b_core, b_pre) = parse(b)?;
+    Some(a_core.cmp(&b_core).then_with(|| match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => a.cmp(b),
+    }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+
+    fn server(version: &str, build_id: Option<&str>, exe: Option<&Path>) -> ServerInfo {
+        ServerInfo {
+            name: "dispatcher".into(),
+            version: version.into(),
+            pid: 1,
+            build_id: build_id.map(str::to_owned),
+            exe: exe.map(Path::to_path_buf),
+        }
+    }
+
+    fn local(version: &str, build_id: &str, exe: Option<&Path>) -> BuildInfo {
+        BuildInfo {
+            version: version.into(),
+            build_id: build_id.into(),
+            exe: exe.map(Path::to_path_buf),
+        }
+    }
+
+    fn file_with_mtime(path: &Path, secs_ago: u64) {
+        fs::write(path, b"bin").unwrap();
+        let time = SystemTime::now() - Duration::from_secs(secs_ago);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    #[test]
+    fn versions_order() {
+        assert_eq!(compare_versions("0.1.0", "0.1.0"), Some(Ordering::Equal));
+        assert_eq!(compare_versions("0.1.0", "0.1.1"), Some(Ordering::Less));
+        assert_eq!(compare_versions("0.10.0", "0.9.9"), Some(Ordering::Greater));
+        assert_eq!(
+            compare_versions("1.0.0-rc.1", "1.0.0"),
+            Some(Ordering::Less)
+        );
+        assert_eq!(
+            compare_versions("1.0.0+abc", "1.0.0+def"),
+            Some(Ordering::Equal)
+        );
+        assert_eq!(compare_versions("1.0", "1.0.0"), None);
+        assert_eq!(compare_versions("x", "1.0.0"), None);
+    }
+
+    #[test]
+    fn same_build_is_current() {
+        let s = server("0.1.0", Some("abc"), None);
+        assert_eq!(
+            freshness(&local("0.1.0", "abc", None), &s),
+            Freshness::Current
+        );
+    }
+
+    #[test]
+    fn version_decides_first() {
+        let l = local("0.2.0", "new", None);
+        assert_eq!(
+            freshness(&l, &server("0.1.0", Some("old"), None)),
+            Freshness::Outdated
+        );
+        assert_eq!(
+            freshness(&l, &server("0.3.0", Some("x"), None)),
+            Freshness::Newer
+        );
+        // A daemon from before build ids, of a newer version, is still newer.
+        assert_eq!(
+            freshness(&l, &server("0.3.0", None, None)),
+            Freshness::Newer
+        );
+    }
+
+    #[test]
+    fn legacy_daemon_of_the_same_version_is_outdated() {
+        let l = local("0.1.0", "new", None);
+        assert_eq!(
+            freshness(&l, &server("0.1.0", None, None)),
+            Freshness::Outdated
+        );
+    }
+
+    #[test]
+    fn same_version_falls_back_to_the_executables() {
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("ours");
+        let older = dir.path().join("older");
+        let newer = dir.path().join("newer");
+        file_with_mtime(&ours, 100);
+        file_with_mtime(&older, 1000);
+        file_with_mtime(&newer, 10);
+        let l = local("0.1.0", "b", Some(&ours));
+
+        // Gone (replaced by an upgrade, or a deleted Cellar version).
+        let gone = dir.path().join("gone");
+        assert_eq!(
+            freshness(&l, &server("0.1.0", Some("a"), Some(&gone))),
+            Freshness::Outdated
+        );
+        // Same file as ours: it was replaced after the daemon started.
+        assert_eq!(
+            freshness(&l, &server("0.1.0", Some("a"), Some(&ours))),
+            Freshness::Outdated
+        );
+        // Another install, older than ours.
+        assert_eq!(
+            freshness(&l, &server("0.1.0", Some("a"), Some(&older))),
+            Freshness::Outdated
+        );
+        // Another install, newer than ours: never replaced.
+        assert_eq!(
+            freshness(&l, &server("0.1.0", Some("a"), Some(&newer))),
+            Freshness::Unordered
+        );
+        // We don't know our own executable: can't tell.
+        let blind = local("0.1.0", "b", None);
+        assert_eq!(
+            freshness(&blind, &server("0.1.0", Some("a"), Some(&older))),
+            Freshness::Unordered
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_file_through_a_link_is_the_same_executable() {
+        // Homebrew's `bin/dispatch` link, retargeted by `brew upgrade`.
+        let dir = tempfile::tempdir().unwrap();
+        let ours = dir.path().join("ours");
+        file_with_mtime(&ours, 100);
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&ours, &link).unwrap();
+        let l = local("0.1.0", "b", Some(&ours));
+        assert_eq!(
+            freshness(&l, &server("0.1.0", Some("a"), Some(&link))),
+            Freshness::Outdated
+        );
+    }
+
+    #[test]
+    fn fingerprint_follows_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bin");
+        file_with_mtime(&path, 100);
+        let first = fingerprint(&path).unwrap();
+        assert_eq!(first.len(), 12);
+        assert_eq!(fingerprint(&path), Some(first.clone()));
+        file_with_mtime(&path, 50);
+        assert_ne!(fingerprint(&path).unwrap(), first);
+        assert_eq!(fingerprint(&dir.path().join("missing")), None);
+    }
+
+    #[test]
+    fn labels() {
+        assert_eq!(local("0.1.0", "abc", None).label(), "0.1.0+abc");
+        assert_eq!(server("0.1.0", None, None).label(), "0.1.0 (unknown build)");
+        assert_eq!(server("0.1.0", Some("abc"), None).label(), "0.1.0+abc");
+    }
+}

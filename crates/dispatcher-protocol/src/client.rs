@@ -26,8 +26,8 @@ use crate::backend::{Backend, EventStream};
 use crate::frame::{Frame, read_frame};
 use crate::wire::{
     self, CancelJobResult, CancelRequestParams, ClientInfo, DaemonStatus, DetachedResult, Empty,
-    InitializeParams, InitializeResult, InvokeParams, JobParams, Lagged, PROTOCOL_VERSION,
-    RpcError, SubscribeParams, methods, notifications,
+    IdleShutdown, InitializeParams, InitializeResult, InvokeParams, JobParams, Lagged,
+    PROTOCOL_VERSION, RpcError, SubscribeParams, error_codes, methods, notifications,
 };
 
 /// Events buffered per [`Client::events`] stream before it lags.
@@ -52,6 +52,9 @@ pub enum ClientError {
     Decode(serde_json::Error),
     #[error("message of {size} bytes exceeds the {max}-byte limit")]
     TooLarge { size: usize, max: usize },
+    /// A daemon asked to exit still held its socket after this long.
+    #[error("the daemon did not exit within {}s", .0.as_secs())]
+    NotStopped(Duration),
 }
 
 impl ClientError {
@@ -342,6 +345,40 @@ impl Client {
     pub async fn shutdown(&self) -> Result<(), ClientError> {
         let _: Empty = self.request(methods::DAEMON_SHUTDOWN, Empty {}).await?;
         Ok(())
+    }
+
+    /// `daemon.shutdown_if_idle`: asks the daemon to exit unless something
+    /// else uses it (other clients, jobs, pending approvals, ...).
+    ///
+    /// A daemon from before that method gets an approximation: `daemon.status`,
+    /// then `daemon.shutdown` if this is its only client and no job runs.
+    /// Such a daemon can't report pending approvals, but whoever waits on
+    /// one is normally connected.
+    pub async fn shutdown_if_idle(&self) -> Result<IdleShutdown, ClientError> {
+        match self
+            .request(methods::DAEMON_SHUTDOWN_IF_IDLE, Empty {})
+            .await
+        {
+            Err(ClientError::Rpc(e)) if e.code == error_codes::METHOD_NOT_FOUND => {}
+            other => return other,
+        }
+        let status = self.status().await?;
+        let mut busy = Vec::new();
+        if status.jobs_running > 0 {
+            busy.push(format!("{} running job(s)", status.jobs_running));
+        }
+        let others = status.clients.saturating_sub(1);
+        if others > 0 {
+            busy.push(format!("{others} other client(s)"));
+        }
+        if busy.is_empty() {
+            // The daemon may close the connection before the reply arrives.
+            let _ = self.shutdown().await;
+        }
+        Ok(IdleShutdown {
+            shutdown: busy.is_empty(),
+            busy,
+        })
     }
 
     /// Any method, typed.

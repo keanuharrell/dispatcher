@@ -14,8 +14,9 @@ use dispatcher_core::action::{
 use dispatcher_core::events::Event;
 use dispatcher_protocol::wire::{self, error_codes, methods};
 use dispatcher_protocol::{
-    Backend, Client, ClientConfig, ClientError, ClientInfo, ClientKind, EventStream,
-    PROTOCOL_VERSION, RegistryBackend, ServerConfig, event_stream, serve_with_config,
+    Backend, BuildInfo, BusyProbe, Client, ClientConfig, ClientError, ClientInfo, ClientKind,
+    EventStream, Freshness, Outcome, PROTOCOL_VERSION, RegistryBackend, ServerConfig, ServerInfo,
+    event_stream, replace_if_outdated, serve_with_config,
 };
 use futures::StreamExt;
 use futures::future::{BoxFuture, FutureExt};
@@ -932,4 +933,290 @@ async fn connect_or_spawn_retries_until_the_daemon_is_up() {
             .await
             .unwrap_err();
     assert!(matches!(err, ClientError::Connect { .. }), "{err:?}");
+}
+
+// ---- upgrades -----------------------------------------------------------
+
+fn build_config(version: &str, build_id: Option<&str>) -> ServerConfig {
+    ServerConfig {
+        server_version: version.into(),
+        build_id: build_id.map(str::to_owned),
+        exe: None,
+        ..ServerConfig::default()
+    }
+}
+
+fn local_build(version: &str, build_id: &str) -> BuildInfo {
+    BuildInfo {
+        version: version.into(),
+        build_id: build_id.into(),
+        exe: None,
+    }
+}
+
+#[tokio::test]
+async fn handshake_reports_build_and_exe() {
+    let mut config = build_config("1.2.3", Some("b1"));
+    config.exe = Some(PathBuf::from("/opt/dispatch"));
+    let h = start_with(config, |b| Arc::new(b)).await;
+    let client = h.client("t", ClientKind::Cli).await;
+    let server = client.server().unwrap().server;
+    assert_eq!(server.version, "1.2.3");
+    assert_eq!(server.build_id.as_deref(), Some("b1"));
+    assert_eq!(server.exe, Some(PathBuf::from("/opt/dispatch")));
+    assert_eq!(server.label(), "1.2.3+b1");
+    let status = client.status().await.unwrap();
+    assert_eq!(status.server.build_id.as_deref(), Some("b1"));
+
+    // A daemon from before build ids sends neither field; it still parses.
+    let legacy: ServerInfo =
+        serde_json::from_value(json!({"name": "dispatcher", "version": "0.1.0", "pid": 7}))
+            .unwrap();
+    assert_eq!(legacy.build_id, None);
+    assert_eq!(legacy.exe, None);
+    // And without them, nothing new is sent (old clients see the old shape).
+    assert_eq!(
+        serde_json::to_value(&legacy).unwrap(),
+        json!({"name": "dispatcher", "version": "0.1.0", "pid": 7})
+    );
+}
+
+#[tokio::test]
+async fn shutdown_if_idle_waits_for_clients_jobs_and_the_probe() {
+    let blocked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag = Arc::clone(&blocked);
+    let mut config = build_config("1.0.0", Some("b"));
+    config.busy = Some(BusyProbe::new(move || {
+        if flag.load(std::sync::atomic::Ordering::SeqCst) {
+            vec!["1 pending approval".to_owned()]
+        } else {
+            Vec::new()
+        }
+    }));
+    let h = start_with(config, |b| Arc::new(b)).await;
+    let client = h.client("t", ClientKind::Cli).await;
+    let other = h.client("other", ClientKind::Ui).await;
+    let job = other.invoke_detached("test.wait", json!({})).await.unwrap();
+
+    let idle = client.shutdown_if_idle().await.unwrap();
+    assert!(!idle.shutdown);
+    assert_eq!(
+        idle.busy,
+        ["1 running job", "1 other client", "1 pending approval"]
+    );
+
+    other.cancel_job(&job).await.unwrap();
+    wait_finished(&other, &job).await;
+    drop(other);
+    blocked.store(false, std::sync::atomic::Ordering::SeqCst);
+    // The other connection's close is noticed asynchronously.
+    let idle = within(async {
+        loop {
+            let idle = client.shutdown_if_idle().await.unwrap();
+            if idle.shutdown {
+                return idle;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(idle.busy.is_empty());
+    within(h.server).await.unwrap().unwrap();
+    assert!(h.shutdown.is_cancelled());
+}
+
+/// Serves `build_id` on `path` (replacing a stale socket file) until a
+/// client shuts it down.
+fn serve_build(path: &std::path::Path, version: &str, build_id: Option<&str>) -> JoinHandle<()> {
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path).unwrap();
+    let backend = Arc::new(RegistryBackend::tokio(registry()));
+    let config = build_config(version, build_id);
+    tokio::spawn(async move {
+        serve_with_config(listener, backend, CancellationToken::new(), config)
+            .await
+            .unwrap();
+    })
+}
+
+async fn connect_init(path: &std::path::Path) -> (Client, dispatcher_protocol::InitializeResult) {
+    let client = Client::connect(path).await.unwrap();
+    let init = client
+        .initialize(ClientInfo::new("t", ClientKind::Cli, "0"))
+        .await
+        .unwrap();
+    (client, init)
+}
+
+#[tokio::test]
+async fn outdated_idle_daemon_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("d.sock");
+    let old = serve_build(&path, "1.0.0", Some("old"));
+    let (client, init) = connect_init(&path).await;
+
+    let respawn = path.clone();
+    let checked = replace_if_outdated(
+        client,
+        init,
+        &path,
+        &local_build("1.0.0", "new"),
+        ClientInfo::new("t", ClientKind::Cli, "0"),
+        move || {
+            serve_build(&respawn, "1.0.0", Some("new"));
+            Ok(())
+        },
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    within(old).await.unwrap();
+    let Outcome::Restarted { was } = checked.outcome else {
+        panic!("expected a restart, got {:?}", checked.outcome);
+    };
+    assert_eq!(was.build_id.as_deref(), Some("old"));
+    assert_eq!(checked.init.server.build_id.as_deref(), Some("new"));
+    checked.client.status().await.unwrap();
+}
+
+#[tokio::test]
+async fn busy_newer_and_current_daemons_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("d.sock");
+    let _server = serve_build(&path, "2.0.0", Some("x"));
+    let never = || -> std::io::Result<()> { panic!("must not spawn") };
+    let info = || ClientInfo::new("t", ClientKind::Cli, "0");
+
+    // Newer version: never replaced.
+    let (client, init) = connect_init(&path).await;
+    let checked = replace_if_outdated(
+        client,
+        init,
+        &path,
+        &local_build("1.0.0", "y"),
+        info(),
+        never,
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(checked.outcome, Outcome::NotOlder(Freshness::Newer));
+
+    // Same build: nothing to do.
+    let checked = replace_if_outdated(
+        checked.client,
+        checked.init,
+        &path,
+        &local_build("2.0.0", "x"),
+        info(),
+        never,
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(checked.outcome, Outcome::Current);
+
+    // Outdated, but another client is connected: kept.
+    let _other = connect_init(&path).await;
+    let checked = replace_if_outdated(
+        checked.client,
+        checked.init,
+        &path,
+        &local_build("3.0.0", "z"),
+        info(),
+        never,
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        checked.outcome,
+        Outcome::Busy {
+            busy: vec!["1 other client".to_owned()]
+        }
+    );
+    checked.client.status().await.unwrap();
+}
+
+/// A daemon from before build ids: no `build_id`/`exe` in the handshake and
+/// no `daemon.shutdown_if_idle` (`-32601`). It is treated as outdated and
+/// stopped through `daemon.status` + `daemon.shutdown`.
+#[tokio::test]
+async fn legacy_daemon_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("d.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = Arc::clone(&seen);
+    let legacy = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            let method = msg["method"].as_str().unwrap_or_default().to_owned();
+            log.lock().unwrap().push(method.clone());
+            let id = msg["id"].clone();
+            let server = json!({"name": "dispatcher", "version": "0.1.0", "pid": 1});
+            let result = match method.as_str() {
+                methods::INITIALIZE => Ok(json!({
+                    "protocol_version": PROTOCOL_VERSION,
+                    "server": server,
+                    "capabilities": {"events": true, "detach": true, "cancel_request": true, "max_message_bytes": 1024},
+                    "caller": {"kind": "cli", "client": "t"},
+                })),
+                methods::DAEMON_STATUS => Ok(json!({
+                    "server": server, "uptime_ms": 1, "clients": 1,
+                    "open_workspaces": 0, "jobs_running": 0,
+                })),
+                methods::DAEMON_SHUTDOWN => Ok(json!({})),
+                _ => Err(wire::RpcError::new(
+                    error_codes::METHOD_NOT_FOUND,
+                    "unknown method",
+                )),
+            };
+            let reply = serde_json::to_vec(&wire::response(&id, result)).unwrap();
+            write.write_all(&reply).await.unwrap();
+            write.write_all(b"\n").await.unwrap();
+            if method == methods::DAEMON_SHUTDOWN {
+                break;
+            }
+        }
+        // Exits, leaving its socket file behind like a crash would.
+        drop(listener);
+    });
+    let (client, init) = connect_init(&path).await;
+    assert_eq!(init.server.build_id, None);
+
+    let respawn = path.clone();
+    let checked = replace_if_outdated(
+        client,
+        init,
+        &path,
+        &local_build("0.1.0", "new"),
+        ClientInfo::new("t", ClientKind::Cli, "0"),
+        move || {
+            serve_build(&respawn, "0.1.0", Some("new"));
+            Ok(())
+        },
+        TIMEOUT,
+    )
+    .await
+    .unwrap();
+    within(legacy).await.unwrap();
+    assert!(
+        matches!(checked.outcome, Outcome::Restarted { .. }),
+        "{:?}",
+        checked.outcome
+    );
+    assert_eq!(checked.init.server.build_id.as_deref(), Some("new"));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            methods::INITIALIZE,
+            methods::DAEMON_SHUTDOWN_IF_IDLE,
+            methods::DAEMON_STATUS,
+            methods::DAEMON_SHUTDOWN
+        ]
+    );
 }

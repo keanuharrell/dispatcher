@@ -34,6 +34,9 @@ pub mod methods {
     pub const EVENTS_UNSUBSCRIBE: &str = "events.unsubscribe";
     pub const DAEMON_STATUS: &str = "daemon.status";
     pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
+    /// Exits only if nothing else uses the daemon, decided atomically by
+    /// the server. Daemons from before 0.1.1 answer `-32601`.
+    pub const DAEMON_SHUTDOWN_IF_IDLE: &str = "daemon.shutdown_if_idle";
     /// Client-to-server notification `{ id }`: cancel an in-flight request
     /// (only `actions.invoke` reacts). Its response is still sent, normally
     /// a `cancelled` action error.
@@ -221,6 +224,23 @@ pub struct ServerInfo {
     pub name: String,
     pub version: String,
     pub pid: u32,
+    /// Which build the daemon is ([`crate::build_info`]). Absent from
+    /// daemons that predate it, which clients treat as outdated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_id: Option<String>,
+    /// The executable the daemon runs from, as it started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe: Option<std::path::PathBuf>,
+}
+
+impl ServerInfo {
+    /// `<version>+<build id>`, for messages.
+    pub fn label(&self) -> String {
+        match &self.build_id {
+            Some(id) => format!("{}+{id}", self.version),
+            None => format!("{} (unknown build)", self.version),
+        }
+    }
 }
 
 /// What the server supports, in `initialize`'s result.
@@ -315,6 +335,17 @@ pub struct DaemonStatus {
     pub open_workspaces: Option<usize>,
     /// Jobs in the `running` state.
     pub jobs_running: usize,
+}
+
+/// `daemon.shutdown_if_idle` result.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdleShutdown {
+    /// The daemon is exiting (after this reply).
+    pub shutdown: bool,
+    /// Why it stays, when it does: `"1 running job"`, `"1 pending
+    /// approval"`, `"2 other clients"`, ... Empty when `shutdown`.
+    #[serde(default)]
+    pub busy: Vec<String>,
 }
 
 /// The result of methods that return nothing: `{}`.
