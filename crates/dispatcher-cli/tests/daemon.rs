@@ -66,6 +66,14 @@ fn start_status_stop_round_trip() {
 
     let out = sb.dispatch(&["daemon", "status"]).assert().code(3);
     assert_eq!(stdout(out.get_output()).trim(), "not running");
+    let out = sb
+        .dispatch(&["daemon", "status", "--json"])
+        .assert()
+        .code(3);
+    let status: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(status["running"], false);
+    assert_eq!(status["socket"], sb.socket.to_str().unwrap());
+    assert!(status["log"].as_str().unwrap().ends_with("daemon.log"));
 
     let out = sb.dispatch(&["daemon", "start"]).assert().success();
     let started = stdout(out.get_output());
@@ -86,7 +94,20 @@ fn start_status_stop_round_trip() {
     assert_eq!(status["clients"], 1);
     assert_eq!(status["open_workspaces"], 0);
     assert_eq!(status["jobs_running"], 0);
+    assert_eq!(status["running"], true);
+    assert_eq!(status["cli"]["freshness"], "current");
     assert_eq!(sb.lock_pid(), Some(u32::try_from(pid).unwrap()));
+
+    let out = sb.dispatch(&["daemon", "restart"]).assert().success();
+    let restarted = stdout(out.get_output());
+    assert!(restarted.contains("stopped daemon (pid "), "{restarted}");
+    assert!(restarted.contains("started daemon (pid "), "{restarted}");
+    let out = sb
+        .dispatch(&["daemon", "status", "--json"])
+        .assert()
+        .success();
+    let status: serde_json::Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let pid = status["server"]["pid"].as_u64().unwrap();
 
     let out = sb.dispatch(&["daemon", "status"]).assert().success();
     let human = stdout(out.get_output());
