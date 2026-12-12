@@ -15,6 +15,7 @@ use clap::{Args, ValueEnum};
 use dispatcher_core::action::{ActionError, ErrorCode};
 use dispatcher_core::actions::{OpenWorkspaceOutput, SendRequestOutput};
 use dispatcher_core::events::Event;
+use dispatcher_core::expect::{CheckKind, CheckResult, ExpectReport};
 use dispatcher_core::transport::Timing;
 use dispatcher_core::{Method, RequestId, TreeNode};
 use dispatcher_protocol::{Backend, Lagged};
@@ -35,15 +36,29 @@ const RUN_EXAMPLES: &str = "\
 Examples:
   dispatch run users/list                  # one request by id (`dispatch ls` lists them)
   dispatch run users --env prod            # every request in a folder
-  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report
+  dispatch run auth users                  # auth first: its [capture] values feed users
+  dispatch run . --report junit=report.xml # all of them, with a JUnit report for CI
+  dispatch run . --output json --parallel 4   # CI-style JSON report
   dispatch run users --watch               # re-run on every change to the workspace";
 
 const SECRETS_HELP: &str = "\
 Examples:
   dispatch run users/list                  # one request by id (`dispatch ls` lists them)
   dispatch run users --env prod            # every request in a folder
-  dispatch run . --output json --parallel 4   # all of them, CI-style JSON report
+  dispatch run auth users                  # auth first: its [capture] values feed users
+  dispatch run . --report junit=report.xml # all of them, with a JUnit report for CI
+  dispatch run . --output json --parallel 4   # CI-style JSON report
   dispatch run users --watch               # re-run on every change to the workspace
+
+Checks and captures:
+  A request file's [expect] table says what the response must look like
+  (status, max_ms, body_contains, headers, json); a failed check fails the
+  request. With an expected status, --fail-on-status doesn't apply to it.
+  [capture] takes values from a response (\"$.token\", \"header.Location\",
+  \"cookie.session\") for later requests of the same run, as {{name}}.
+  Requests run in the order given, each folder in folder.toml order, then
+  path order; with --parallel, a request may start before an earlier one's
+  captures exist. Captured credentials are never printed or written to disk.
 
 Watch:
   --watch runs the targets once, then again whenever a request, environment
@@ -63,8 +78,9 @@ Secrets:
   from. Set DISPATCHER_SECRETS=env to skip the keychain entirely.
 
 Exit codes:
-  0  every response had a status below --fail-on-status
-  1  a response had status >= --fail-on-status, or a transport error
+  0  every response passed its [expect] checks (or, without an expected
+     status, had a status below --fail-on-status)
+  1  a check failed, a status >= --fail-on-status, or a transport error
   2  usage or workspace error: unknown target, missing variable, bad file";
 
 #[derive(Debug, Args)]
@@ -129,6 +145,24 @@ pub struct RunArgs {
     /// phases in `--output json`'s `timing`. Direct mode only.
     #[arg(long)]
     pub trace: bool,
+    /// Also write a report for CI: `junit=PATH` (JUnit XML, one test case
+    /// per request, failures listing each failed check).
+    #[arg(long, value_name = "FORMAT=PATH", value_parser = parse_report)]
+    pub report: Option<Report>,
+}
+
+/// `--report`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Report {
+    /// `junit=PATH`.
+    Junit(PathBuf),
+}
+
+fn parse_report(s: &str) -> Result<Report, String> {
+    match s.split_once('=') {
+        Some(("junit", path)) if !path.trim().is_empty() => Ok(Report::Junit(PathBuf::from(path))),
+        _ => Err(format!("expected junit=PATH, got {s:?}")),
+    }
 }
 
 /// `--mode`.
@@ -274,8 +308,11 @@ async fn run_once(
         plan.iter().map(|p| p.id.as_str().len()).max().unwrap_or(0),
     );
 
+    // Captures of this run are kept under a fresh name, cleared at the end.
+    let run = format!("dispatch-run-{}", uuid::Uuid::new_v4());
     let shared = Arc::new(SendContext {
-        backend,
+        backend: Arc::clone(&backend),
+        run: run.clone(),
         workspace: ws.workspace.root.clone(),
         env: env.clone(),
         vars: args
@@ -309,6 +346,23 @@ async fn run_once(
         outcomes.push(outcome);
     }
     let summary = Summary::new(&outcomes, args.fail_on_status, started.elapsed());
+    // Nothing to clear when no request captured anything; errors don't
+    // matter (the store drops old runs on its own).
+    if outcomes
+        .iter()
+        .any(|o| o.result.as_ref().is_ok_and(|out| !out.captures.is_empty()))
+    {
+        let _ = invoke(&*backend, "capture.clear", json!({ "run": run })).await;
+    }
+    if let Some(Report::Junit(path)) = &args.report {
+        let xml = junit(&ws.workspace.name, &outcomes, args.fail_on_status, &summary);
+        std::fs::write(path, xml).map_err(|e| {
+            Exit::usage(format!(
+                "cannot write the report to {}: {e}",
+                path.display()
+            ))
+        })?;
+    }
 
     if human {
         print_summary(&mut stdout, &summary)?;
@@ -326,6 +380,7 @@ async fn run_once(
                 "errors": summary.errors,
                 "duration_ms": summary.duration_ms,
                 "exit_code": summary.code.0,
+                "assertions": { "passed": summary.checks_passed, "failed": summary.checks_failed },
                 "fail_on_status": args.fail_on_status,
                 "workspace": ws.workspace.root,
                 "env": env,
@@ -708,6 +763,8 @@ fn unknown_target(target: &str, root: &Path, index: &Index) -> Exit {
 
 struct SendContext {
     backend: Arc<dyn Backend>,
+    /// The `run` of every send, so captures flow between them.
+    run: String,
     workspace: String,
     env: Option<String>,
     vars: serde_json::Map<String, Value>,
@@ -723,6 +780,7 @@ impl SendContext {
             "vars": self.vars,
             // The body, when shown, comes from response.get.
             "max_body_bytes": 0,
+            "run": self.run,
         });
         if let Some(env) = &self.env {
             input["env"] = json!(env);
@@ -799,6 +857,9 @@ enum Verdict {
 impl Outcome {
     fn verdict(&self, fail_on_status: u16) -> Verdict {
         match &self.result {
+            Ok(out) if out.assertions.as_ref().is_some_and(|a| !a.ok()) => Verdict::Failed,
+            // An expected status (which passed) replaces --fail-on-status.
+            Ok(out) if expects_status(out) => Verdict::Passed,
             Ok(out) if out.status < fail_on_status => Verdict::Passed,
             Ok(_) => Verdict::Failed,
             Err(e) if code_for(e.code) == Code::USAGE => Verdict::Error,
@@ -819,6 +880,12 @@ impl Outcome {
                 v["body_size"] = json!(out.body_size);
                 v["redirects"] = json!(out.redirects);
                 v["response_id"] = json!(out.response_id);
+                if let Some(assertions) = &out.assertions {
+                    v["assertions"] = json!(assertions);
+                }
+                if !out.captures.is_empty() {
+                    v["captures"] = json!(out.captures);
+                }
             }
             Err(e) => v["error"] = json!(e),
         }
@@ -861,13 +928,27 @@ fn print_human(
     let mw = method_width.max(method.len());
     let iw = id_width.max(id.len());
     match &o.result {
-        Ok(out) => writeln!(
-            w,
-            "{style}{mark} {status}{style:#} {method:<mw$} {id:<iw$}  {DIM}{time:>7}  {size:>8}{DIM:#}",
-            status = out.status,
-            time = format_duration(out.duration_ms),
-            size = format_size(out.body_size),
-        )?,
+        Ok(out) => {
+            writeln!(
+                w,
+                "{style}{mark} {status}{style:#} {method:<mw$} {id:<iw$}  {DIM}{time:>7}  {size:>8}{checks}{DIM:#}",
+                status = out.status,
+                time = format_duration(out.duration_ms),
+                size = format_size(out.body_size),
+                checks = describe_checks(out),
+            )?;
+            for failed in failures(out) {
+                writeln!(w, "      {RED}✗ {failed}{RED:#}")?;
+            }
+            if verdict == Verdict::Failed && out.assertions.as_ref().is_none_or(ExpectReport::ok) {
+                writeln!(
+                    w,
+                    "      {RED}✗ status {} is at or above --fail-on-status {fail_on_status}{RED:#} \
+                     {DIM}(add [expect] status = {} to expect it){DIM:#}",
+                    out.status, out.status
+                )?;
+            }
+        }
         Err(e) => {
             writeln!(
                 w,
@@ -909,6 +990,54 @@ fn print_human(
     Ok(())
 }
 
+/// Whether the request's [expect] has a status check.
+fn expects_status(out: &SendRequestOutput) -> bool {
+    out.assertions
+        .as_ref()
+        .is_some_and(|a| a.results.iter().any(|r| r.check == CheckKind::Status))
+}
+
+/// `  · 3 assertions · captured token, user_id`, or nothing.
+fn describe_checks(out: &SendRequestOutput) -> String {
+    let mut parts = Vec::new();
+    if let Some(a) = &out.assertions {
+        let checks = a
+            .results
+            .iter()
+            .filter(|r| r.check != CheckKind::Capture)
+            .count();
+        if checks > 0 {
+            parts.push(format!(
+                "{checks} {}",
+                if checks == 1 {
+                    "assertion"
+                } else {
+                    "assertions"
+                }
+            ));
+        }
+    }
+    if !out.captures.is_empty() {
+        let names: Vec<&str> = out.captures.iter().map(|c| c.name.as_str()).collect();
+        parts.push(format!("captured {}", names.join(", ")));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("  · {}", parts.join(" · "))
+    }
+}
+
+/// Each failed check, described (`$.id: expected to exist, got missing`).
+fn failures(out: &SendRequestOutput) -> Vec<String> {
+    out.assertions
+        .iter()
+        .flat_map(|a| a.results.iter())
+        .filter(|r| !r.ok)
+        .map(CheckResult::describe)
+        .collect()
+}
+
 /// `missing variables: a, b`, `transport: connect: ...`, `code: message`.
 fn describe_error(e: &ActionError) -> String {
     if let Some(missing) = missing_variables(e) {
@@ -948,6 +1077,9 @@ struct Summary {
     passed: usize,
     failed: usize,
     errors: usize,
+    /// [expect] checks and captures, over every request.
+    checks_passed: usize,
+    checks_failed: usize,
     duration_ms: u64,
     code: Code,
 }
@@ -972,11 +1104,18 @@ impl Summary {
         } else {
             Code::OK
         };
+        let reports = || {
+            outcomes
+                .iter()
+                .filter_map(|o| o.result.as_ref().ok()?.assertions.as_ref())
+        };
         Self {
             total: outcomes.len(),
             passed,
             failed,
             errors,
+            checks_passed: reports().map(|a| a.passed).sum(),
+            checks_failed: reports().map(|a| a.failed).sum(),
             duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
             code,
         }
@@ -992,6 +1131,18 @@ fn print_summary(w: &mut impl Write, s: &Summary) -> std::io::Result<()> {
     if s.errors > 0 {
         parts.push(format!("{RED}{} errored{RED:#}", s.errors));
     }
+    let checks = s.checks_passed + s.checks_failed;
+    if checks > 0 {
+        let noun = if checks == 1 { "check" } else { "checks" };
+        if s.checks_failed > 0 {
+            parts.push(format!(
+                "{RED}{} of {checks} {noun} failed{RED:#}",
+                s.checks_failed
+            ));
+        } else {
+            parts.push(format!("{DIM}{checks} {noun} passed{DIM:#}"));
+        }
+    }
     writeln!(
         w,
         "\n{BOLD}{} {noun}{BOLD:#}: {}  {DIM}in {}{DIM:#}",
@@ -999,6 +1150,94 @@ fn print_summary(w: &mut impl Write, s: &Summary) -> std::io::Result<()> {
         parts.join(", "),
         format_duration(s.duration_ms)
     )
+}
+
+// ---------------------------------------------------------------------------
+// JUnit
+
+/// A JUnit XML report: one `<testcase>` per request (classname: its folder),
+/// a `<failure>` listing every failed check (or the status), an `<error>`
+/// for requests that couldn't be sent. Everything in it is already masked.
+fn junit(workspace: &str, outcomes: &[Outcome], fail_on_status: u16, s: &Summary) -> String {
+    let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    #[allow(clippy::cast_precision_loss)] // display only
+    let secs = |ms: u64| format!("{:.3}", ms as f64 / 1000.0);
+    xml.push_str(&format!(
+        "<testsuites name=\"dispatch run\" tests=\"{}\" failures=\"{}\" errors=\"{}\" time=\"{}\">\n",
+        s.total,
+        s.failed,
+        s.errors,
+        secs(s.duration_ms)
+    ));
+    xml.push_str(&format!(
+        "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" errors=\"{}\" time=\"{}\">\n",
+        xml_escape(workspace),
+        s.total,
+        s.failed,
+        s.errors,
+        secs(s.duration_ms)
+    ));
+    for o in outcomes {
+        let id = o.id.as_str();
+        let class = match id.rsplit_once('/') {
+            Some((folder, _)) => folder.replace('/', "."),
+            None => "requests".to_owned(),
+        };
+        let time = o.result.as_ref().map_or(0, |out| out.duration_ms);
+        xml.push_str(&format!(
+            "    <testcase classname=\"{}\" name=\"{}\" time=\"{}\"",
+            xml_escape(&class),
+            xml_escape(&format!("{} {id}", o.method)),
+            secs(time)
+        ));
+        let verdict = o.verdict(fail_on_status);
+        match (&o.result, verdict) {
+            (_, Verdict::Passed) => xml.push_str("/>\n"),
+            (Ok(out), _) => {
+                let mut lines = failures(out);
+                if lines.is_empty() {
+                    lines.push(format!(
+                        "status {} is at or above --fail-on-status {fail_on_status}",
+                        out.status
+                    ));
+                }
+                xml.push_str(&format!(
+                    ">\n      <failure message=\"{}\" type=\"assertion\">{}</failure>\n    </testcase>\n",
+                    xml_escape(&lines[0]),
+                    xml_escape(&lines.join("\n"))
+                ));
+            }
+            (Err(e), _) => {
+                xml.push_str(&format!(
+                    ">\n      <error message=\"{}\" type=\"{}\"/>\n    </testcase>\n",
+                    xml_escape(&describe_error(e)),
+                    e.code
+                ));
+            }
+        }
+    }
+    xml.push_str("  </testsuite>\n</testsuites>\n");
+    xml
+}
+
+/// Escapes text for XML attributes and content, dropping characters XML
+/// 1.0 can't hold.
+fn xml_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            '\n' => out.push_str("&#10;"),
+            '\t' | '\r' => out.push(' '),
+            c if (c as u32) < 0x20 => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// `--trace`'s phase line on stderr:
