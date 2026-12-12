@@ -70,6 +70,7 @@ test("the package zip round-trips and refuses source maps", () => {
     writeFileSync(join(dir, "manifest.json"), JSON.stringify(storeManifest(manifest)));
     writeFileSync(join(dir, "background.js"), "console.log('x');\n".repeat(50));
     writeFileSync(join(dir, "icons", "icon-16.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(join(dir, ".DS_Store"), "junk");
     const entries = packageEntries(dir);
     assert.deepEqual(
       entries.map((e) => e.name),

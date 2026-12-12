@@ -301,10 +301,13 @@ dashboard:
 ### API secrets (automatic uploads)
 
 With all five `CWS_*` secrets, the `chrome-web-store` job of
-`release.yml` uploads each stable release's zip and submits it for review
+`release.yml` uploads each stable, signed release's zip (never a draft)
+and submits it for review
 (Chrome Web Store API v2). Without them it is skipped with a notice, and
 the zip is uploaded by hand in the dashboard (**Package**, **Upload new
-package**, then **Submit for review**).
+package**, then **Submit for review**). A refused submission (for example
+while the previous version is still in review) is a warning on the run,
+not a failure: the zip is uploaded, so submit it in the dashboard.
 
 1. In the Google Cloud console, create a project (any name) and enable the
    **Chrome Web Store API**.

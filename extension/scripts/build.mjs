@@ -5,10 +5,11 @@
 //                       keeps `key`, so its id is always the development id.
 //   pnpm build:store    dist-store/ and dispatcher-extension-<version>.zip,
 //                       the Chrome Web Store package: no `key` (the store
-//                       assigns the id). `-- --version 0.2.0` sets the
-//                       version (a release tag; a prerelease such as
-//                       0.2.0-rc.1 becomes version 0.2.0, version_name
-//                       0.2.0-rc.1).
+//                       assigns the id).
+//   pnpm build:store --version 0.2.0
+//                       sets the version from a release tag; a prerelease
+//                       such as 0.2.0-rc.1 becomes version 0.2.0,
+//                       version_name 0.2.0-rc.1.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,7 +19,9 @@ import { parseArgs } from "node:util";
 
 import { packageEntries, storeManifest, withVersion, zip } from "./store.ts";
 
+// A leading `--` (npm-style `pnpm build:store -- --version X`) is ignored.
 const { values: args } = parseArgs({
+  args: process.argv.slice(2).filter((a) => a !== "--"),
   options: { store: { type: "boolean", default: false }, version: { type: "string" } },
 });
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");

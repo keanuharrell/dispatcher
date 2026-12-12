@@ -75,6 +75,8 @@ export function listFiles(dir: string): string[] {
   const out: string[] = [];
   const walk = (d: string) => {
     for (const entry of readdirSync(d, { withFileTypes: true })) {
+      // .DS_Store and other dotfiles never belong in the package.
+      if (entry.name.startsWith(".")) continue;
       const path = join(d, entry.name);
       if (entry.isDirectory()) walk(path);
       else if (entry.isFile()) out.push(relative(dir, path).split(sep).join("/"));

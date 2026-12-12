@@ -402,12 +402,14 @@ jobs:
 
   chrome-web-store:
     # Uploads the extension zip and submits it for review (Chrome Web Store
-    # API v2). Stable releases only; skipped with a notice without the
-    # secrets. The first version is uploaded by hand (docs/releasing.md).
-    needs: [version, release]
+    # API v2). Stable, signed releases only (like the tap: never for a
+    # draft); skipped with a notice without the secrets. The first version
+    # is uploaded by hand (docs/releasing.md).
+    needs: [version, macos, release]
     if: >-
       needs.version.outputs.publish == 'true' &&
-      needs.version.outputs.prerelease == 'false'
+      needs.version.outputs.prerelease == 'false' &&
+      needs.macos.outputs.signed == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Check for the Chrome Web Store secrets
@@ -473,5 +475,13 @@ jobs:
             echo "$result" | jq .
             exit 1
           fi
-          curl -fsS -X POST -H "Authorization: Bearer $token" "$item:publish" | jq .
-          echo "Submitted dispatcher-extension-$VERSION.zip to the Chrome Web Store for review." >>"$GITHUB_STEP_SUMMARY"
+          # The release is out either way: a refused submission (say, the
+          # previous version is still in review) is a warning to act on in
+          # the dashboard, not a failed release.
+          if published="$(curl -sS --fail-with-body -X POST -H "Authorization: Bearer $token" "$item:publish")"; then
+            echo "$published" | jq .
+            echo "Submitted dispatcher-extension-$VERSION.zip to the Chrome Web Store for review." >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "$published"
+            echo "::warning::The zip was uploaded but the Chrome Web Store refused to submit it for review (a version still in review?). Submit it in the dashboard."
+          fi
