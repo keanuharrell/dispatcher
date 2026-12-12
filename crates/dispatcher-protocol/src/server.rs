@@ -75,6 +75,9 @@ struct ConnFlags {
     reconnects: AtomicBool,
     /// Requests being handled.
     active: AtomicUsize,
+    /// A UI or CLI client subscribed to `approval_requested` events: it can
+    /// answer approvals.
+    responder: AtomicBool,
 }
 
 impl ConnFlags {
@@ -93,6 +96,17 @@ impl ServerStats {
     /// Open connections, as `daemon.status` reports them.
     pub fn clients(&self) -> usize {
         self.lock().len()
+    }
+
+    /// Connections that can answer approvals: UI and CLI clients subscribed
+    /// to `approval_requested` events (an app window, `dispatch approvals
+    /// watch`, `dispatch agent`). The daemon's approval broker asks this
+    /// before waiting for an answer nobody can give.
+    pub fn approval_responders(&self) -> usize {
+        self.lock()
+            .values()
+            .filter(|flags| flags.responder.load(Ordering::SeqCst))
+            .count()
     }
 
     /// Connections that keep the server from being replaced: all of them
@@ -592,6 +606,11 @@ async fn dispatch(
             Ok(p) => match backend.subscribe().await {
                 Err(e) => Err(action(e)),
                 Ok(stream) => {
+                    let answers = matches!(caller, Caller::Ui { .. } | Caller::Cli { .. })
+                        && p.types
+                            .as_ref()
+                            .is_none_or(|types| types.iter().any(|t| t == "approval_requested"));
+                    conn.flags.responder.store(answers, Ordering::SeqCst);
                     let filter = p.types.map(|t| t.into_iter().collect());
                     let task = tokio::spawn(forward_events(stream, filter, conn.out.clone()));
                     conn.set_subscription(Some(task.abort_handle()));
@@ -600,6 +619,7 @@ async fn dispatch(
             },
         },
         methods::EVENTS_UNSUBSCRIBE => {
+            conn.flags.responder.store(false, Ordering::SeqCst);
             conn.set_subscription(None);
             to_value(Empty {})
         }

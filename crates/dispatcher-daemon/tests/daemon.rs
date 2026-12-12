@@ -774,3 +774,144 @@ async fn slow_shutdown_is_waited_out_by_the_replacement() {
         .unwrap()
         .unwrap();
 }
+
+/// With nobody to answer, an agent's prompt is denied within seconds and
+/// says what to do; once a window is connected, "Allow for session" covers
+/// one host, environment and method class only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_responder_fails_fast_and_session_grants_are_scoped() {
+    use dispatcher_core::action::{ErrorCode, InteractivePolicy};
+    use dispatcher_host::ApprovalMode;
+    use dispatcher_protocol::ClientError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    // Loopback is allowed by default; ask for it so the sends can fail fast
+    // on a closed local port instead of reaching the network.
+    let policy = InteractivePolicy::from_toml(
+        "[[rule]]\nid = \"local\"\nhost = \"loopback\"\ndecision = \"ask\"\n",
+    )
+    .unwrap();
+    let host = Host::builder()
+        .memory_secrets()
+        .with_handle(tokio::runtime::Handle::current())
+        .policy(policy)
+        .approvals(ApprovalMode::Interactive)
+        .no_responder_timeout(Duration::from_millis(300))
+        .build()
+        .unwrap();
+    let task = tokio::spawn(run(config(&socket, |_| {}), host));
+    wait_ready(&socket).await;
+
+    let mcp = Client::connect(&socket).await.unwrap();
+    mcp.initialize(ClientInfo::new("claude", ClientKind::Mcp, "0"))
+        .await
+        .unwrap();
+    let send = |method: &str, url: &str| json!({ "request": { "method": method, "url": url } });
+    let denied_code = |e: &ClientError| match e {
+        ClientError::Action(a) => Some(a.code),
+        _ => None,
+    };
+
+    // Nobody connected: denied after the short wait, with what to do.
+    let started = tokio::time::Instant::now();
+    let err = mcp
+        .invoke("request.send", send("GET", "http://127.0.0.1:1/x"))
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(denied_code(&err), Some(ErrorCode::Denied), "{err}");
+    let text = err.to_string();
+    assert!(text.contains("GET http://127.0.0.1:1/x"), "{text}");
+    assert!(text.contains("dispatch approvals watch"), "{text}");
+    assert!(
+        text.contains("dispatch approvals rules add allow --caller mcp:claude --host 127.0.0.1"),
+        "{text}"
+    );
+
+    // A window connects and answers.
+    let ui = Client::connect(&socket).await.unwrap();
+    ui.initialize(ClientInfo::new("app", ClientKind::Ui, "0"))
+        .await
+        .unwrap();
+    let mut events = ui.events();
+    ui.subscribe_events(None).await.unwrap();
+
+    async fn next_approval(events: &mut Events) -> (String, Option<String>, String) {
+        let mut seen = Vec::new();
+        assert!(
+            wait_for(events, EVENT_TIMEOUT, &mut seen, |e| matches!(
+                e,
+                Event::ApprovalRequested { .. }
+            ))
+            .await,
+            "no approval_requested: {seen:?}"
+        );
+        let Some(Event::ApprovalRequested {
+            approval_id,
+            grant_scope,
+            summary,
+            ..
+        }) = seen.pop()
+        else {
+            unreachable!()
+        };
+        (approval_id, grant_scope, summary)
+    }
+
+    let mcp = std::sync::Arc::new(mcp);
+    let call = |method: &'static str, url: &'static str| {
+        let mcp = std::sync::Arc::clone(&mcp);
+        tokio::spawn(async move { mcp.invoke("request.send", send(method, url)).await })
+    };
+    let pending = call("GET", "http://127.0.0.1:1/a");
+    let (id, scope, summary) = next_approval(&mut events).await;
+    assert_eq!(
+        scope.as_deref(),
+        Some("read requests to 127.0.0.1 (no environment)")
+    );
+    assert!(summary.contains("Asked by user:local"), "{summary}");
+    ui.invoke(
+        "approval.respond",
+        json!({ "approval_id": id, "decision": "allow_session" }),
+    )
+    .await
+    .unwrap();
+    // Allowed: the send itself fails on the closed port.
+    let err = pending.await.unwrap().unwrap_err();
+    assert_ne!(denied_code(&err), Some(ErrorCode::Denied), "{err}");
+
+    // Another read to the same host: no prompt.
+    let result = tokio::time::timeout(Duration::from_secs(5), call("GET", "http://127.0.0.1:1/b"))
+        .await
+        .expect("a granted read doesn't wait")
+        .unwrap();
+    assert_ne!(denied_code(&result.unwrap_err()), Some(ErrorCode::Denied));
+
+    // A write to the same host, and a read to another host, ask again.
+    for (method, url) in [
+        ("POST", "http://127.0.0.1:1/c"),
+        ("GET", "http://localhost:1/d"),
+    ] {
+        let pending = call(method, url);
+        let (id, _, summary) = next_approval(&mut events).await;
+        assert!(summary.contains(url), "{summary}");
+        ui.invoke(
+            "approval.respond",
+            json!({ "approval_id": id, "decision": "deny" }),
+        )
+        .await
+        .unwrap();
+        let err = pending.await.unwrap().unwrap_err();
+        assert_eq!(denied_code(&err), Some(ErrorCode::Denied), "{err}");
+    }
+    let grants = ui.invoke("approval.grants", json!({})).await.unwrap();
+    assert_eq!(grants["grants"].as_array().unwrap().len(), 1);
+
+    ui.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
