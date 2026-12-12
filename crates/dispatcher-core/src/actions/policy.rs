@@ -110,8 +110,8 @@ impl Action for ListRules {
     const ID: &'static str = "policy.rules";
     const TITLE: &'static str = "List Approval Rules";
     const DESCRIPTION: &'static str = "List the approval rules in the order they are checked: fixed rules, the user's \
-policy.toml, the built-in defaults, then the workspace's .dispatcher/policy.toml (which can only make a decision \
-stricter). The first matching rule decides allow, ask or deny for agents and MCP clients.";
+policy.toml, the built-in defaults, then the workspace's committed dispatcher.policy.toml (which can only make a \
+decision stricter). The first matching rule decides allow, ask or deny for agents and MCP clients.";
     const SIDE_EFFECT: SideEffect = SideEffect::Read;
     type Input = ListRulesInput;
     type Output = ListRulesOutput;

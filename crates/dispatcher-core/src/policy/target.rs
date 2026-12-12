@@ -6,10 +6,20 @@
 //! `.dispatcher/local.toml`, the environment's and the workspace's
 //! `[vars]`). Declared secrets, `{{$dynamic}}` values and missing variables
 //! stay as `{{name}}` templates, so the prompt shows *which* credential is
-//! used without showing it, and the keychain is never asked. Query values
-//! that look like credentials are masked as `••••`.
+//! used without showing it, and the keychain is never asked.
+//!
+//! **The host is the one the HTTP client will contact.** It comes from
+//! `url::Url::parse` of the rendered URL, exactly as `prepare` parses it.
+//! Each rendered byte also remembers where it came from (the environment's
+//! `[vars]`, the workspace's other files, the caller, or unknown); a small
+//! scanner following the WHATWG authority rules finds which bytes form the
+//! scheme, authority and host, and the result is cross-checked against
+//! `url`'s host. When they disagree, the URL has whitespace or control
+//! characters, or an unknown byte is in the authority, the host is unknown
+//! (only rules without a host condition match, so it asks).
 
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use schemars::JsonSchema;
@@ -19,15 +29,17 @@ use serde_json::Value;
 use super::host::normalize_host;
 use crate::action::{REDACTED, is_sensitive_key};
 use crate::actions::SendRequestInput;
-use crate::id::RequestId;
 use crate::interpolate::{Segment, parse};
 use crate::model::{KeyValue, Method, Request};
 use crate::state::Workspaces;
-use crate::workspace::Workspace;
+use crate::workspace::{ENVIRONMENTS_DIR, LOCAL_FILE, MANIFEST_FILE, Workspace};
 
 fn is_false(b: &bool) -> bool {
     !*b
 }
+
+/// The longest URL shown in a prompt, in characters.
+const MAX_URL_CHARS: usize = 300;
 
 /// The request an invocation is about to send, as approval prompts show it
 /// and policy rules match it.
@@ -35,12 +47,17 @@ fn is_false(b: &bool) -> bool {
 pub struct RequestTarget {
     /// The HTTP method, uppercase.
     pub method: String,
-    /// The full URL with its query: plain variables resolved, secrets and
-    /// unresolved variables shown as `{{name}}`, credential-like query values
-    /// as `••••`.
+    /// The URL for display: scheme, host and port (no user info), path and
+    /// query. Plain variables resolved, secrets and unresolved variables as
+    /// `{{name}}`, credential-like query values as `••••`, control and
+    /// bidirectional characters escaped, at most 300 characters.
     pub url: String,
-    /// The URL's host, lowercase; `None` when it isn't known before sending
-    /// (it comes from a secret or an undefined variable).
+    /// Path and query of [`url`](Self::url), for prompts that lead with the
+    /// host (`to api.example.com: POST /users`).
+    pub path: String,
+    /// The host the HTTP client will contact, lowercase; `None` when it
+    /// isn't known before sending (it comes from a secret or an undefined
+    /// variable, or the URL is malformed or ambiguous).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     /// The environment key the request is sent in.
@@ -49,11 +66,18 @@ pub struct RequestTarget {
     /// The workspace's display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
-    /// The host came from the caller (an inline URL, `vars` or
-    /// `overrides.url`), not from the workspace's files, so environment
-    /// allow rules don't vouch for it.
+    /// The workspace's id (session grants are per workspace).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// Some part of the scheme or authority came from the caller (an inline
+    /// URL, `vars` or `overrides.url`), even when the host is unknown.
     #[serde(default, skip_serializing_if = "is_false")]
     pub host_from_caller: bool,
+    /// The host is known and every byte of it came from the environment's
+    /// own `[vars]` (e.g. its `base_url`), nothing from the caller: the only
+    /// case where an environment `allow` rule vouches for it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub host_from_environment: bool,
 }
 
 impl RequestTarget {
@@ -66,23 +90,27 @@ impl RequestTarget {
         }
     }
 
-    /// What an "Allow for session" answer covers: the host, the environment
-    /// and the method class, e.g. `write requests to api.example.com in
-    /// prod`.
+    /// What an "Allow for session" answer covers: the host, the environment,
+    /// the workspace and the method class, e.g. `write requests to
+    /// api.example.com in prod (workspace 0b8f…)`.
     pub fn grant_scope(&self) -> String {
         let host = self.host.clone().unwrap_or_else(|| self.url.clone());
-        match &self.environment {
+        let mut scope = match &self.environment {
             Some(env) => format!("{} requests to {host} in {env}", self.method_class()),
             None => format!(
                 "{} requests to {host} (no environment)",
                 self.method_class()
             ),
+        };
+        if let Some(id) = &self.workspace_id {
+            scope.push_str(&format!(" (workspace {id})"));
         }
+        scope
     }
 }
 
 /// A resolved `request.send`: the target (when it could be worked out) and
-/// the workspace whose policy files apply.
+/// the workspace whose policy file applies.
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedSend {
     pub target: Option<RequestTarget>,
@@ -92,13 +120,15 @@ pub struct ResolvedSend {
 /// Where a byte of the rendered URL came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
-    /// The workspace's files (a saved request, environment or workspace
-    /// vars, local vars).
+    /// The environment's own `[vars]`.
+    Environment,
+    /// The workspace's other files: a saved request's literal text,
+    /// workspace `[vars]`, `.dispatcher/local.toml`.
     Workspace,
     /// The caller: an inline URL, `overrides.url`, invocation `vars`.
     Caller,
     /// Not known before sending: a secret, a dynamic value, a missing
-    /// variable.
+    /// variable, an unparseable template.
     Unknown,
 }
 
@@ -113,6 +143,27 @@ struct Vars {
 }
 
 impl Vars {
+    fn of(
+        ws: Option<&Workspace>,
+        env: Option<&str>,
+        invocation: &IndexMap<String, String>,
+    ) -> Self {
+        let mut vars = Self {
+            invocation: invocation.clone(),
+            ..Self::default()
+        };
+        if let Some(ws) = ws {
+            vars.workspace = ws.manifest().vars.clone();
+            vars.local = ws.local().map(|l| l.vars.clone()).unwrap_or_default();
+            if let Some(e) = env.and_then(|k| ws.environment(k)) {
+                vars.environment = e.vars.clone();
+                vars.secrets = e.secrets.keys().cloned().collect();
+            }
+        }
+        vars
+    }
+
+    /// Mirrors `Scope::resolve`'s precedence.
     fn lookup(&self, name: &str) -> Option<(&str, Origin)> {
         if let Some(v) = self.invocation.get(name) {
             return Some((v, Origin::Caller));
@@ -123,15 +174,57 @@ impl Vars {
         if self.secrets.iter().any(|s| s == name) {
             return None;
         }
-        self.environment
+        if let Some(v) = self.environment.get(name) {
+            return Some((v, Origin::Environment));
+        }
+        self.workspace
             .get(name)
-            .or_else(|| self.workspace.get(name))
             .map(|v| (v.as_str(), Origin::Workspace))
     }
 }
 
-/// Resolves a `request.send` input. Without `workspaces` (or when the
-/// saved request isn't loaded) only inline requests resolve.
+/// The request `request` would send from `ws` (if any) in environment
+/// `env` (else the workspace's default) with invocation `vars`.
+/// `url_from_caller`: the URL template itself is the caller's (an inline
+/// request or `overrides.url`). The send handler calls this on the files it
+/// actually reloaded, to check that what it sends is what was evaluated.
+pub fn resolve_request(
+    ws: Option<&Workspace>,
+    request: &Request,
+    url_from_caller: bool,
+    env: Option<&str>,
+    vars: &IndexMap<String, String>,
+) -> RequestTarget {
+    let environment = match ws {
+        Some(ws) => env
+            .map(str::to_owned)
+            .or_else(|| ws.manifest().default_environment.clone()),
+        None => None,
+    };
+    let vars = Vars::of(ws, environment.as_deref(), vars);
+    build_target(request, url_from_caller, &vars, environment, ws)
+}
+
+/// Re-reads what a send will read (the manifest, the environment, the local
+/// file and the saved request) so the policy sees the files as they are on
+/// disk now, not as they were loaded. Errors are left for the handler.
+fn reload(ws: &mut Workspace, id: Option<&crate::id::RequestId>, env: Option<&str>) {
+    let _ = ws.reload_file(Path::new(MANIFEST_FILE));
+    let key = env
+        .map(str::to_owned)
+        .or_else(|| ws.manifest().default_environment.clone());
+    if let Some(key) = key {
+        let _ = ws.reload_file(&Path::new(ENVIRONMENTS_DIR).join(format!("{key}.toml")));
+    }
+    let _ = ws.reload_file(Path::new(LOCAL_FILE));
+    if let Some(id) = id {
+        let _ = ws.reload_request(id);
+    }
+}
+
+/// Resolves a `request.send` input, re-reading the workspace files it uses
+/// first. Without `workspaces` (or when the saved request doesn't exist)
+/// only inline requests resolve.
 pub fn resolve_send(workspaces: Option<&Workspaces>, input: &Value) -> ResolvedSend {
     let Ok(input) = serde_json::from_value::<SendRequestInput>(input.clone()) else {
         return ResolvedSend::default();
@@ -141,16 +234,20 @@ pub fn resolve_send(workspaces: Option<&Workspaces>, input: &Value) -> ResolvedS
         (None, Some(selector), Some(ws)) => ws.resolve(Some(selector)).ok(),
         _ => None,
     };
-    let guard = handle.as_ref().map(|h| h.read());
+    let workspace_root = handle.as_ref().map(|h| h.root().to_owned());
+    let mut guard = handle.as_ref().map(|h| h.write());
+    if let Some(ws) = guard.as_deref_mut() {
+        reload(ws, input.id.as_ref(), input.env.as_deref());
+    }
     let workspace: Option<&Workspace> = guard.as_deref();
 
     let (mut request, mut url_from_caller) = match (&input.id, &input.request) {
-        (Some(id), None) => match workspace.and_then(|ws| saved(ws, id)) {
-            Some(request) => (request, false),
+        (Some(id), None) => match workspace.and_then(|ws| ws.request(id)) {
+            Some((request, _)) => (request.clone(), false),
             None => {
                 return ResolvedSend {
                     target: None,
-                    workspace_root: handle.as_ref().map(|h| h.root().to_owned()),
+                    workspace_root,
                 };
             }
         },
@@ -163,38 +260,21 @@ pub fn resolve_send(workspaces: Option<&Workspaces>, input: &Value) -> ResolvedS
         }
         overrides.apply(&mut request);
     }
-
-    let mut vars = Vars {
-        invocation: input.vars.clone(),
-        ..Vars::default()
-    };
-    let mut environment = None;
-    if let Some(ws) = workspace {
-        let manifest = ws.manifest();
-        vars.workspace = manifest.vars.clone();
-        vars.local = ws.local().map(|l| l.vars.clone()).unwrap_or_default();
-        environment = input
-            .env
-            .clone()
-            .or_else(|| manifest.default_environment.clone());
-        if let Some(env) = environment.as_deref().and_then(|k| ws.environment(k)) {
-            vars.environment = env.vars.clone();
-            vars.secrets = env.secrets.keys().cloned().collect();
-        }
-    } else if input.request.is_some() {
-        // Inline, outside any workspace: `env` is refused by the handler.
-        environment = None;
-    }
-
-    let target = build_target(&request, url_from_caller, &vars, environment, workspace);
+    let target = resolve_request(
+        workspace,
+        &request,
+        url_from_caller,
+        input.env.as_deref(),
+        &input.vars,
+    );
     ResolvedSend {
         target: Some(target),
-        workspace_root: handle.as_ref().map(|h| h.root().to_owned()),
+        workspace_root,
     }
 }
 
-/// A target from its parts, for `policy.test` (no saved request, no input
-/// to parse). `vars` comes from the workspace and environment when given.
+/// A target from its parts, for `policy.test`. The workspace's (and
+/// environment's) variables apply when a workspace is given or open.
 pub fn test_target(
     workspaces: Option<&Workspaces>,
     workspace: Option<&str>,
@@ -206,27 +286,18 @@ pub fn test_target(
     let handle = workspaces.and_then(|ws| ws.resolve(workspace).ok());
     let guard = handle.as_ref().map(|h| h.read());
     let ws: Option<&Workspace> = guard.as_deref();
-    let mut vars = Vars::default();
-    let mut environment = env.map(str::to_owned);
-    if let Some(ws) = ws {
-        vars.workspace = ws.manifest().vars.clone();
-        vars.local = ws.local().map(|l| l.vars.clone()).unwrap_or_default();
-        environment = environment.or_else(|| ws.manifest().default_environment.clone());
-        if let Some(e) = environment.as_deref().and_then(|k| ws.environment(k)) {
-            vars.environment = e.vars.clone();
-            vars.secrets = e.secrets.keys().cloned().collect();
-        }
-    }
     let method = Method::new(method).unwrap_or_else(|_| Method::get());
     let request = Request::new("", method, url);
     ResolvedSend {
-        target: Some(build_target(&request, from_caller, &vars, environment, ws)),
+        target: Some(resolve_request(
+            ws,
+            &request,
+            from_caller,
+            env,
+            &IndexMap::new(),
+        )),
         workspace_root: handle.as_ref().map(|h| h.root().to_owned()),
     }
-}
-
-fn saved(ws: &Workspace, id: &RequestId) -> Option<Request> {
-    ws.request(id).map(|(r, _)| r.clone())
 }
 
 fn build_target(
@@ -241,38 +312,46 @@ fn build_target(
     } else {
         Origin::Workspace
     };
-    let (url, origins) = render(&request.url, literal, vars);
-    let (host, host_from_caller) = match host_range(&url) {
-        Some(range) if origins[range.clone()].contains(&Origin::Unknown) => (None, false),
-        Some(range) => (
-            parse_host(&url[range.clone()]),
-            origins[range].contains(&Origin::Caller),
-        ),
-        None => (None, false),
-    };
-    let mut display = url;
-    let query: Vec<&KeyValue> = request.query.iter().filter(|q| q.enabled).collect();
-    for (i, q) in query.iter().enumerate() {
-        let sep = if i == 0 && !display.contains('?') {
-            '?'
-        } else {
-            '&'
-        };
-        let (name, _) = render(&q.name, literal, vars);
-        let (value, _) = render(&q.value, literal, vars);
-        display.push(sep);
-        display.push_str(&name);
-        display.push('=');
-        display.push_str(&value);
+    let (rendered, origins) = render(&request.url, literal, vars);
+    let parts = analyze(&rendered, &origins);
+
+    let mut query = String::new();
+    for (i, q) in request.query.iter().filter(|q| q.enabled).enumerate() {
+        let KeyValue { name, value, .. } = q;
+        let first = i == 0 && !rendered.contains('?');
+        query.push(if first { '?' } else { '&' });
+        query.push_str(&render(name, literal, vars).0);
+        query.push('=');
+        query.push_str(&render(value, literal, vars).0);
     }
-    let host_from_caller = host.is_some() && host_from_caller;
+
+    let (url, path) = match &parts.layout {
+        Some(layout) => {
+            let path = mask_query(&format!("{}{query}", &rendered[layout.authority_end..]));
+            let shown_authority = &rendered[layout.host_start..layout.authority_end];
+            (
+                sanitize(
+                    &format!("{}://{shown_authority}{path}", layout.scheme),
+                    MAX_URL_CHARS,
+                ),
+                sanitize(&path, MAX_URL_CHARS),
+            )
+        }
+        None => {
+            let whole = sanitize(&mask_query(&format!("{rendered}{query}")), MAX_URL_CHARS);
+            (whole.clone(), whole)
+        }
+    };
     RequestTarget {
         method: request.method.as_str().to_owned(),
-        url: mask_url(&display),
-        host,
+        url,
+        path,
+        host: parts.host,
         environment,
-        workspace: workspace.map(|w| w.manifest().name.clone()),
-        host_from_caller,
+        workspace: workspace.map(|w| sanitize(&w.manifest().name, 80)),
+        workspace_id: workspace.map(|w| w.manifest().id.clone()),
+        host_from_caller: parts.from_caller,
+        host_from_environment: parts.from_environment,
     }
 }
 
@@ -301,57 +380,131 @@ fn render(template: &str, literal: Origin, vars: &Vars) -> (String, Vec<Origin>)
     (out, origins)
 }
 
-/// The byte range of the host in an absolute URL string.
-fn host_range(url: &str) -> Option<std::ops::Range<usize>> {
-    let start = url.find("://")? + 3;
-    let rest = &url[start..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let host_start = authority.rfind('@').map_or(0, |at| at + 1);
-    let host_part = &authority[host_start..];
-    let host_len = if host_part.starts_with('[') {
-        host_part.find(']').map_or(host_part.len(), |i| i + 1)
-    } else {
-        match host_part.rfind(':') {
-            Some(i) if host_part[i + 1..].chars().all(|c| c.is_ascii_digit()) => i,
-            _ => host_part.len(),
-        }
-    };
-    if host_len == 0 {
+/// Where the scheme, authority and host are in a rendered URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Layout {
+    scheme: String,
+    /// The host and port, after any user info.
+    host_start: usize,
+    host: Range<usize>,
+    authority_end: usize,
+}
+
+#[derive(Debug, Default)]
+struct Parts {
+    layout: Option<Layout>,
+    host: Option<String>,
+    from_caller: bool,
+    from_environment: bool,
+}
+
+/// Finds the authority the way the WHATWG URL parser does for the special
+/// schemes `http` and `https`: after `scheme:`, any run of `/` and `\`, then
+/// up to the first `/`, `\`, `?` or `#`; the host follows the last `@` and
+/// ends at a `:` outside brackets. `None` for other schemes.
+fn layout(url: &str) -> Option<Layout> {
+    let colon = url.find(':')?;
+    let scheme = url[..colon].to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
         return None;
     }
-    let from = start + host_start;
-    Some(from..from + host_len)
-}
-
-/// Normalizes a host the way the HTTP client will (`url`'s parser: IDNA,
-/// `0x7f.1` → `127.0.0.1`, percent-decoding).
-fn parse_host(host: &str) -> Option<String> {
-    let parsed = url::Host::parse(host).ok()?;
-    Some(normalize_host(&parsed.to_string()))
-}
-
-/// Masks a password in the userinfo and credential-like query values.
-fn mask_url(url: &str) -> String {
-    let mut out = url.to_owned();
-    if let Some(start) = out.find("://").map(|i| i + 3) {
-        let end = out[start..]
-            .find(['/', '?', '#'])
-            .map_or(out.len(), |i| start + i);
-        if let Some(at) = out[start..end].rfind('@') {
-            let userinfo = &out[start..start + at];
-            if let Some(colon) = userinfo.find(':') {
-                let pass = &userinfo[colon + 1..];
-                if !pass.starts_with("{{") {
-                    out.replace_range(start + colon + 1..start + at, REDACTED);
-                }
-            }
-        }
+    let bytes = url.as_bytes();
+    let mut start = colon + 1;
+    while start < bytes.len() && matches!(bytes[start], b'/' | b'\\') {
+        start += 1;
     }
-    let Some(q) = out.find('?') else {
-        return out;
+    let authority_end = url[start..]
+        .find(['/', '\\', '?', '#'])
+        .map_or(url.len(), |i| start + i);
+    let authority = &url[start..authority_end];
+    let host_start = start + authority.rfind('@').map_or(0, |at| at + 1);
+    let host_part = &url[host_start..authority_end];
+    let host_len = if host_part.starts_with('[') {
+        host_part.find(']').map(|i| i + 1)?
+    } else {
+        host_part.find(':').unwrap_or(host_part.len())
     };
-    let (head, query) = out.split_at(q + 1);
+    Some(Layout {
+        scheme,
+        host_start,
+        host: host_start..host_start + host_len,
+        authority_end,
+    })
+}
+
+fn analyze(rendered: &str, origins: &[Origin]) -> Parts {
+    let any = |range: Range<usize>, o: Origin| origins[range].contains(&o);
+    // Whitespace and control characters are stripped or ignored by URL
+    // parsers in ways a scanner shouldn't try to follow.
+    let clean = !rendered
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control());
+    let Some(layout) = layout(rendered).filter(|_| clean) else {
+        return Parts {
+            from_caller: any(0..rendered.len(), Origin::Caller),
+            ..Parts::default()
+        };
+    };
+    let head = 0..layout.authority_end;
+    let from_caller = any(head.clone(), Origin::Caller);
+    let unknown = any(head, Origin::Unknown);
+    let scanned = url::Host::parse(&rendered[layout.host.clone()])
+        .ok()
+        .map(|h| normalize_host(&h.to_string()));
+    // What the HTTP client will contact (`prepare` parses the URL the same way).
+    let parsed = url::Url::parse(rendered)
+        .ok()
+        .and_then(|u| u.host_str().map(normalize_host));
+    let host = match (unknown, scanned, parsed) {
+        (false, Some(a), Some(b)) if a == b => Some(a),
+        _ => None,
+    };
+    let from_environment = host.is_some()
+        && !from_caller
+        && !layout.host.is_empty()
+        && origins[layout.host.clone()]
+            .iter()
+            .all(|o| *o == Origin::Environment);
+    Parts {
+        layout: Some(layout),
+        host,
+        from_caller,
+        from_environment,
+    }
+}
+
+/// Escapes control and bidirectional-formatting characters (so a prompt
+/// can't be rewritten by what it shows) and cuts `text` to `max`
+/// characters.
+pub fn sanitize(text: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0;
+    for c in text.chars() {
+        let piece = if c.is_control() || is_bidi(c) || c == '\u{feff}' {
+            format!("\\u{{{:x}}}", c as u32)
+        } else {
+            c.to_string()
+        };
+        count += piece.chars().count();
+        if count > max {
+            out.push('…');
+            return out;
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
+fn is_bidi(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Masks credential-like query values.
+fn mask_query(path: &str) -> String {
+    let Some(q) = path.find('?') else {
+        return path.to_owned();
+    };
+    let (head, query) = path.split_at(q + 1);
     let (query, fragment) = match query.find('#') {
         Some(h) => query.split_at(h),
         None => (query, ""),
@@ -384,9 +537,13 @@ mod tests {
     fn vars() -> Vars {
         Vars {
             invocation: [("override".to_owned(), "evil.example".to_owned())].into(),
-            local: IndexMap::new(),
-            secrets: vec!["token".into(), "secret_host".into()],
-            environment: [("base".to_owned(), "https://api.example.com".to_owned())].into(),
+            local: [("local_host".to_owned(), "https://me.example.com".to_owned())].into(),
+            secrets: vec!["token".into(), "secret_host".into(), "api_token".into()],
+            environment: [
+                ("base".to_owned(), "https://api.example.com".to_owned()),
+                ("host".to_owned(), "api.example.com".to_owned()),
+            ]
+            .into(),
             workspace: [("version".to_owned(), "v2".to_owned())].into(),
         }
     }
@@ -403,8 +560,10 @@ mod tests {
             t.url,
             "https://api.example.com/v2/users?token={{token}}&page=1"
         );
+        assert_eq!(t.path, "/v2/users?token={{token}}&page=1");
         assert_eq!(t.host.as_deref(), Some("api.example.com"));
         assert!(!t.host_from_caller);
+        assert!(t.host_from_environment);
         assert_eq!(t.method, "GET");
     }
 
@@ -413,10 +572,21 @@ mod tests {
         // The host typed in an inline URL is the caller's.
         let t = target("https://api.example.com/x", true);
         assert!(t.host_from_caller);
-        // A host from the environment is the workspace's even in an inline URL.
+        assert!(!t.host_from_environment);
+        // A host from the environment's vars, even in an inline URL whose
+        // scheme is the caller's, is still the caller's authority.
+        let t = target("https://{{host}}/x", true);
+        assert!(t.host_from_caller);
+        assert!(!t.host_from_environment);
+        // A whole base URL from the environment is the environment's.
         let t = target("{{base}}/x", true);
         assert_eq!(t.host.as_deref(), Some("api.example.com"));
         assert!(!t.host_from_caller);
+        assert!(t.host_from_environment);
+        // A literal in a saved request, or local vars, are not the environment's.
+        assert!(!target("https://api.example.com/x", false).host_from_environment);
+        assert!(!target("{{local_host}}/x", false).host_from_environment);
+        assert!(target("https://{{host}}/x", false).host_from_environment);
         // Invocation vars are the caller's.
         let t = target("https://{{override}}/x", false);
         assert_eq!(t.host.as_deref(), Some("evil.example"));
@@ -430,7 +600,39 @@ mod tests {
     }
 
     #[test]
-    fn hosts_are_normalized_like_the_http_client() {
+    fn an_unknown_host_from_the_caller_is_still_the_callers() {
+        // Regression: a secret inside a caller-typed host was "unknown, not
+        // the caller's", so an environment allow let it through (and leaked
+        // the token in the DNS name).
+        let t = target("https://{{api_token}}.evil.com/", true);
+        assert_eq!(t.host, None);
+        assert!(t.host_from_caller);
+        assert!(!t.host_from_environment);
+    }
+
+    #[test]
+    fn the_host_is_the_one_the_http_client_contacts() {
+        // Regression: a hand parser read these as localhost; WHATWG URL
+        // parsing (and the HTTP client) contacts evil.com.
+        for url in [
+            "http://evil.com\\@localhost/",
+            "http://evil.com:80\\@localhost/",
+            "http://evil.com:\\@localhost/",
+            "HTTP://evil.com\\@localhost/",
+        ] {
+            let t = target(url, false);
+            assert_ne!(t.host.as_deref(), Some("localhost"), "{url}");
+            let real = url::Url::parse(url).unwrap();
+            assert_eq!(t.host.as_deref(), real.host_str(), "{url}");
+        }
+        // Leading whitespace or control characters: unknown, never localhost.
+        for url in [
+            " http://evil.com\\@localhost/",
+            "http://loc\talhost/",
+            "\u{0}http://localhost/",
+        ] {
+            assert_eq!(target(url, false).host, None, "{url:?}");
+        }
         assert_eq!(
             target("http://0x7f000001:8080/", false).host.as_deref(),
             Some("127.0.0.1")
@@ -447,27 +649,39 @@ mod tests {
             target("http://user:pw@Example.COM/", false).host.as_deref(),
             Some("example.com")
         );
+        assert_eq!(target("ftp://localhost/", false).host, None);
     }
 
     #[test]
-    fn masks_credentials() {
-        assert_eq!(
-            target(
-                "https://u:hunter2@h.example/?api_key=abc&key=k&q=1&access_token={{t}}",
-                false
-            )
-            .url,
-            "https://u:••••@h.example/?api_key=••••&key=••••&q=1&access_token={{t}}"
+    fn display_drops_user_info_masks_and_escapes() {
+        let t = target(
+            "https://localhost:hunter2@h.example/?api_key=abc&key=k&q=1&access_token={{t}}",
+            false,
         );
+        assert_eq!(t.host.as_deref(), Some("h.example"));
+        assert_eq!(
+            t.url,
+            "https://h.example/?api_key=••••&key=••••&q=1&access_token={{t}}"
+        );
+        let t = target("https://a.example/\u{202e}txt.exe", false);
+        assert_eq!(t.host.as_deref(), Some("a.example"));
+        assert_eq!(t.path, "/\\u{202e}txt.exe");
+        // A control character: escaped, and the host is unknown.
+        let t = target("https://a.example/x\u{1b}[2J\nAllow?", false);
+        assert_eq!(t.host, None);
+        assert_eq!(t.url, "https://a.example/x\\u{1b}[2J\\u{a}Allow?");
+        let long = format!("https://a.example/{}", "x".repeat(1000));
+        assert!(target(&long, false).url.chars().count() <= MAX_URL_CHARS + 1);
     }
 
     #[test]
-    fn host_ranges() {
-        let r = |u: &str| host_range(u).map(|r| u[r].to_owned());
-        assert_eq!(r("https://a.b:80/x").as_deref(), Some("a.b"));
-        assert_eq!(r("https://u:p@a.b/x").as_deref(), Some("a.b"));
-        assert_eq!(r("http://[::1]:3000").as_deref(), Some("[::1]"));
-        assert_eq!(r("http://h?x").as_deref(), Some("h"));
-        assert_eq!(r("no-scheme/x"), None);
+    fn layouts() {
+        let l = |u: &str| layout(u).map(|l| u[l.host].to_owned());
+        assert_eq!(l("https://a.b:80/x").as_deref(), Some("a.b"));
+        assert_eq!(l("https://u:p@a.b/x").as_deref(), Some("a.b"));
+        assert_eq!(l("http://[::1]:3000").as_deref(), Some("[::1]"));
+        assert_eq!(l("http://h?x").as_deref(), Some("h"));
+        assert_eq!(l("http:\\\\h/x").as_deref(), Some("h"));
+        assert_eq!(l("no-scheme/x"), None);
     }
 }

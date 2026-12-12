@@ -8,7 +8,7 @@
 //! headers and text body, [`SecretMasker`]), so `response.get` can't leak
 //! them either, even when the server echoes a secret back.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -21,18 +21,22 @@ use serde_json::json;
 use super::patch::RequestPatch;
 use super::request::refresh;
 use super::resolve;
-use crate::action::{Action, ActionContext, ActionError, ProgressUpdate, SideEffect};
+use crate::action::{
+    Action, ActionContext, ActionError, ApprovalBroker, Caller, GrantScope, ProgressUpdate,
+    SideEffect,
+};
 use crate::events::Event;
 use crate::id::RequestId;
 use crate::interpolate::{PrepareError, Scope, ScopeError, prepare};
 use crate::mask::{MaskedResponse, SecretMasker};
 use crate::model::{Body, CookieSource, KeyValue, Method, Request, RequestSettings, SendMode};
+use crate::policy::{PolicyService, RequestTarget, RuleDecision, Subject, resolve_request};
 use crate::secrets::SecretStore;
 use crate::session::{BrowserSession, DomainUse, SessionCookie, SessionError, cookie_header};
 use crate::state::{ResponseId, ResponseStore, WorkspaceHandle};
 use crate::transport::{
-    Header, PreparedRequest, Timing, TransportError, TransportErrorKind, TransportProfile,
-    TransportResponse, Transports,
+    Header, PreparedRequest, RedirectGuard, Timing, TransportError, TransportErrorKind,
+    TransportProfile, TransportResponse, Transports,
 };
 use crate::workspace::{ENVIRONMENTS_DIR, LOCAL_FILE, MANIFEST_FILE, Workspace};
 
@@ -187,6 +191,13 @@ Secret values and cookies are masked as •••• in everything returned.";
             // Read under the lock; the guard is dropped at the end of each
             // branch, before any `.await`. Secrets are looked up lazily by
             // `prepare`, outside the lock (a keychain may prompt).
+            let url_overridden = input
+                .overrides
+                .as_ref()
+                .is_some_and(|o| o.url.is_some());
+            // What is actually about to be sent, from the files as reloaded
+            // here, for the approval policy's re-check.
+            let sending: (RequestTarget, Option<PathBuf>);
             let (request, scope, workspace_id, request_id) = match (input.id, input.request) {
                 (Some(id), None) => {
                     let handle = resolve(&cx, input.workspace.as_deref())?;
@@ -196,6 +207,16 @@ Secret values and cookies are masked as •••• in everything returned.";
                         overrides.apply(&mut request);
                     }
                     reload_scope_files(&cx, &handle, &mut ws, input.env.as_deref())?;
+                    sending = (
+                        resolve_request(
+                            Some(&ws),
+                            &request,
+                            url_overridden,
+                            input.env.as_deref(),
+                            &input.vars,
+                        ),
+                        Some(handle.root().to_owned()),
+                    );
                     let scope =
                         Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &**secrets)
                             .map_err(scope_error)?;
@@ -211,6 +232,16 @@ Secret values and cookies are masked as •••• in everything returned.";
                             let handle = resolve(&cx, Some(selector))?;
                             let mut ws = handle.write();
                             reload_scope_files(&cx, &handle, &mut ws, input.env.as_deref())?;
+                            sending = (
+                                resolve_request(
+                                    Some(&ws),
+                                    &request,
+                                    true,
+                                    input.env.as_deref(),
+                                    &input.vars,
+                                ),
+                                Some(handle.root().to_owned()),
+                            );
                             let scope = Scope::for_workspace(
                                 &ws,
                                 input.env.as_deref(),
@@ -227,6 +258,10 @@ Secret values and cookies are masked as •••• in everything returned.";
                                 ))
                                 .with_details(json!([{ "path": "/env", "message": "needs `workspace`" }])));
                             }
+                            sending = (
+                                resolve_request(None, &request, true, None, &input.vars),
+                                None,
+                            );
                             (request, Scope::from_vars(input.vars), String::new(), None)
                         }
                     }
@@ -244,8 +279,10 @@ Secret values and cookies are masked as •••• in everything returned.";
                     .with_details(json!([{ "path": "/id", "message": "required unless `request` is given" }])));
                 }
             };
+            let guard = recheck_policy(&cx, &sending.0, sending.1.as_deref())?;
             let mut prepared = prepare(&request, &scope).map_err(prepare_error)?;
             drop(scope);
+            prepared.redirect_guard = guard;
 
             let transport = transports
                 .get(prepared.mode)
@@ -319,6 +356,85 @@ Secret values and cookies are masked as •••• in everything returned.";
         }
         .boxed()
     }
+}
+
+/// For agents and MCP clients whose invocation went through a policy that
+/// resolves requests ([`InteractivePolicy`](crate::action::InteractivePolicy)):
+/// refuses to send anything other than what the policy evaluated (and a
+/// human may have approved), unless that is allowed on its own, since files
+/// can change between the check and the send. Returns the redirect guard:
+/// a redirect to another host is followed only if the policy would allow a
+/// request there.
+fn recheck_policy(
+    cx: &ActionContext,
+    sending: &RequestTarget,
+    root: Option<&Path>,
+) -> Result<Option<RedirectGuard>, ActionError> {
+    if !matches!(cx.caller(), Caller::Agent { .. } | Caller::Mcp { .. }) {
+        return Ok(None);
+    }
+    let (Some(checked), Some(policy)) = (cx.policy_target(), cx.services().get::<PolicyService>())
+    else {
+        return Ok(None);
+    };
+    let broker = cx.services().get::<ApprovalBroker>();
+    if checked != sending && !allowed(&policy, broker.as_deref(), cx.caller(), sending, root) {
+        return Err(ActionError::denied(format!(
+            "refusing to send: the request changed after it was checked (checked {} {}, now {} {}); \
+             a workspace file was edited in between. Send it again to be asked about the new request",
+            checked.method, checked.url, sending.method, sending.url
+        ))
+        .with_details(json!({ "checked": checked, "sending": sending })));
+    }
+    let caller = cx.caller().clone();
+    let root = root.map(Path::to_owned);
+    let environment = sending.environment.clone();
+    let (workspace, workspace_id) = (sending.workspace.clone(), sending.workspace_id.clone());
+    Ok(Some(RedirectGuard::new(move |method, url| {
+        let method = Method::new(method).unwrap_or_else(|_| Method::get());
+        // The server picked this host: like a caller's, environments don't
+        // vouch for it.
+        let mut hop = resolve_request(
+            None,
+            &Request::new("", method, url),
+            true,
+            None,
+            &IndexMap::new(),
+        );
+        hop.environment.clone_from(&environment);
+        hop.workspace.clone_from(&workspace);
+        hop.workspace_id.clone_from(&workspace_id);
+        if allowed(&policy, broker.as_deref(), &caller, &hop, root.as_deref()) {
+            Ok(())
+        } else {
+            Err(format!("a redirect to {} needs approval", hop.url))
+        }
+    })))
+}
+
+/// Whether the policy allows `target` without asking, or a session grant
+/// covers it.
+fn allowed(
+    policy: &PolicyService,
+    broker: Option<&ApprovalBroker>,
+    caller: &Caller,
+    target: &RequestTarget,
+    root: Option<&Path>,
+) -> bool {
+    let subject = Subject {
+        caller,
+        action: SendRequest::ID,
+        effect: SideEffect::External,
+        request: Some(target),
+    };
+    policy.evaluate(&subject, root).decision == RuleDecision::Allow
+        || broker.is_some_and(|b| {
+            b.is_granted_scoped(
+                caller,
+                SendRequest::ID,
+                &GrantScope::Key(target.grant_scope()),
+            )
+        })
 }
 
 /// Re-reads the manifest, the selected environment (`env`, else the

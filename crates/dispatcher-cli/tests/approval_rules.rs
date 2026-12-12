@@ -114,7 +114,7 @@ fn add_list_test_and_remove() {
     );
     let human = stdout(&env.dispatch(&cwd, &[]).success());
     assert!(human.contains("user:ask-prod"), "{human}");
-    assert!(human.contains("builtin:local-hosts"), "{human}");
+    assert!(human.contains("builtin:loopback"), "{human}");
 
     // A read to the staging host is allowed by the user rule...
     let t = env.json(
@@ -148,12 +148,22 @@ fn add_list_test_and_remove() {
         out.contains("would cover write requests to api.staging.example.com (no environment)"),
         "{out}"
     );
+    // The user (not the agent) is shown how to allow it; callers are labels,
+    // so the suggestion doesn't pretend to scope by one.
+    assert!(
+        out.contains(
+            "to allow it without asking: dispatch approvals rules add allow --host \
+             api.staging.example.com --method write"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("--caller"), "{out}");
     // Local hosts are allowed by default; approvals are never.
     let t = env.json(
         &cwd,
         &["test", "request.send", "http://localhost:3000/h", "--json"],
     );
-    assert_eq!(t["rule"], "builtin:local-hosts");
+    assert_eq!(t["rule"], "builtin:loopback");
     let t = env.json(&cwd, &["test", "approval.respond", "--json"]);
     assert_eq!(t["decision"], "deny");
     assert_eq!(t["rule"], "fixed:approvals");
@@ -197,7 +207,7 @@ fn test_uses_the_workspace_around_the_current_directory() {
 
     let t = env.json(&root, &["test", "request.send", "{{base}}/users", "--json"]);
     assert_eq!(t["decision"], "allow");
-    assert_eq!(t["rule"], "builtin:dev-environments");
+    assert_eq!(t["rule"], "builtin:dev-environment-reads");
     assert_eq!(t["request"]["url"], "https://api.dev.example.com/users");
 
     let t = env.json(
@@ -232,9 +242,8 @@ fn test_uses_the_workspace_around_the_current_directory() {
     assert_eq!(t["decision"], "ask");
 
     // The workspace's own rules tighten.
-    std::fs::create_dir_all(root.join(".dispatcher")).unwrap();
     std::fs::write(
-        root.join(".dispatcher/policy.toml"),
+        root.join("dispatcher.policy.toml"),
         "[[rule]]\nid = \"no-writes\"\nmethod = \"write\"\ndecision = \"deny\"\n",
     )
     .unwrap();

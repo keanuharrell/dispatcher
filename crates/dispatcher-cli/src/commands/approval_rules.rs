@@ -84,7 +84,9 @@ pub struct AddArgs {
     /// A name for the rule (default: made from its conditions).
     #[arg(long)]
     pub id: Option<String>,
-    /// agent, agent:<session>, mcp or mcp:<client> (default: any).
+    /// agent, agent:<session>, mcp or mcp:<client> (default: any). A label
+    /// the client declares, not authentication: don't rely on it to trust
+    /// one client over another.
     #[arg(long)]
     pub caller: Option<String>,
     /// An action id or prefix ending in `*` (default: any).
@@ -413,6 +415,11 @@ async fn test(backend: &dyn Backend, args: &TestArgs) -> anyhow::Result<Code> {
                 args.action
             ),
         }
+    }
+    if out.decision == RuleDecision::Ask {
+        let d = dim();
+        let rule = dispatcher_core::policy::suggest_rule(&args.action, out.request.as_ref());
+        println!("  {d}to allow it without asking: {rule}{d:#}");
     }
     let d = dim();
     println!("{d}checked:{d:#}");

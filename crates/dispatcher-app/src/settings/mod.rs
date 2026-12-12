@@ -1947,7 +1947,7 @@ impl Settings {
     fn render_approvals(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = vec![muted(
             "Agents and MCP clients are asked before they act, unless a rule allows it. The first \
-             matching rule decides; the workspace's .dispatcher/policy.toml can only make a \
+             matching rule decides; a workspace's dispatcher.policy.toml can only make a \
              decision stricter. Add rules with `dispatch approvals rules add`, try them with \
              `dispatch approvals rules test`.",
             cx,

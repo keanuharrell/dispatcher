@@ -822,12 +822,10 @@ async fn no_responder_fails_fast_and_session_grants_are_scoped() {
     assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(denied_code(&err), Some(ErrorCode::Denied), "{err}");
     let text = err.to_string();
-    assert!(text.contains("GET http://127.0.0.1:1/x"), "{text}");
+    assert!(text.contains("to 127.0.0.1: GET /x"), "{text}");
     assert!(text.contains("dispatch approvals watch"), "{text}");
-    assert!(
-        text.contains("dispatch approvals rules add allow --caller mcp:claude --host 127.0.0.1"),
-        "{text}"
-    );
+    // No hint for the agent on how to loosen the policy.
+    assert!(!text.contains("rules add"), "{text}");
 
     // A window connects and answers.
     let ui = Client::connect(&socket).await.unwrap();
@@ -889,13 +887,13 @@ async fn no_responder_fails_fast_and_session_grants_are_scoped() {
     assert_ne!(denied_code(&result.unwrap_err()), Some(ErrorCode::Denied));
 
     // A write to the same host, and a read to another host, ask again.
-    for (method, url) in [
-        ("POST", "http://127.0.0.1:1/c"),
-        ("GET", "http://localhost:1/d"),
+    for (method, url, shown) in [
+        ("POST", "http://127.0.0.1:1/c", "to 127.0.0.1: POST /c"),
+        ("GET", "http://localhost:1/d", "to localhost: GET /d"),
     ] {
         let pending = call(method, url);
         let (id, _, summary) = next_approval(&mut events).await;
-        assert!(summary.contains(url), "{summary}");
+        assert!(summary.contains(shown), "{summary}");
         ui.invoke(
             "approval.respond",
             json!({ "approval_id": id, "decision": "deny" }),

@@ -10,6 +10,7 @@ use super::approval::{ApprovalContext, GrantScope};
 use super::context::Caller;
 use crate::policy::{
     Evaluation, PolicyService, RequestTarget, RuleDecision, RuleSource, caller_label, effect_word,
+    sanitize,
 };
 pub use crate::policy::{PolicyFileError, PolicyRule};
 
@@ -69,6 +70,19 @@ impl Decision {
 /// `input`. Runs after input validation, so `input` matches the schema.
 pub trait ApprovalPolicy: Send + Sync {
     fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision;
+
+    /// [`check`](Self::check), plus the resolved request it decided on (for
+    /// `request.send`). The registry hands that to the handler, which
+    /// refuses to send something else (a file edited during the approval).
+    /// Wrapping policies must forward it.
+    fn check_with_target(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+    ) -> (Decision, Option<RequestTarget>) {
+        (self.check(caller, spec, input), None)
+    }
 
     /// The rules behind this policy, if it has a [`PolicyService`], so the
     /// host can share them with the `policy.*` actions.
@@ -171,36 +185,49 @@ impl InteractivePolicy {
 
 impl ApprovalPolicy for InteractivePolicy {
     fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision {
+        self.check_with_target(caller, spec, input).0
+    }
+
+    fn check_with_target(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+    ) -> (Decision, Option<RequestTarget>) {
         let (evaluation, target) = self.service.check(caller, spec, input);
         let id = spec.id.as_str();
         let who = caller_label(caller);
-        match evaluation.decision {
+        let decision = match evaluation.decision {
             RuleDecision::Allow => Decision::Allow,
             RuleDecision::Deny => Decision::Deny(match evaluation.source {
                 RuleSource::Fixed => format!("{who} cannot run {id}: {}", evaluation.reason),
                 _ => format!(
                     "{who} cannot run {id}: denied by rule {} ({})",
-                    evaluation.rule, evaluation.reason
+                    sanitize(&evaluation.rule, 80),
+                    sanitize(&evaluation.reason, 200)
                 ),
             }),
             RuleDecision::Ask => {
-                let prompt = prompt(&who, spec, target.as_ref(), &evaluation);
-                let scope = match (&target, evaluation.allow_session) {
-                    (_, false) => GrantScope::Never,
-                    (Some(t), true) => GrantScope::Key(t.grant_scope()),
-                    (None, true) => GrantScope::Action,
+                let edit = edit_of(id, input);
+                let prompt = prompt(&who, spec, target.as_ref(), edit.as_ref(), &evaluation);
+                let scope = match (&target, &edit, evaluation.allow_session) {
+                    (_, _, false) => GrantScope::Never,
+                    (Some(t), _, true) => GrantScope::Key(t.grant_scope()),
+                    (None, Some(edit), true) => edit.scope.clone(),
+                    (None, None, true) => GrantScope::Action,
                 };
                 Decision::AskWith(Box::new(AskRequest {
                     prompt,
                     scope,
                     context: Some(ApprovalContext {
                         rule: evaluation.rule,
-                        reason: evaluation.reason,
-                        request: target,
+                        reason: sanitize(&evaluation.reason, 200),
+                        request: target.clone(),
                     }),
                 }))
             }
-        }
+        };
+        (decision, target)
     }
 
     fn policy_service(&self) -> Option<Arc<PolicyService>> {
@@ -208,19 +235,76 @@ impl ApprovalPolicy for InteractivePolicy {
     }
 }
 
+/// What a request or workspace edit sets, for its prompt, and what a
+/// session grant for it covers: never the whole action, since a saved URL
+/// is sent later.
+struct Edit {
+    detail: String,
+    scope: GrantScope,
+}
+
+fn edit_of(action: &str, input: &Value) -> Option<Edit> {
+    let str_at = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
+    let (method, url) = match action {
+        "request.create" => (str_at(input.get("method")), str_at(input.get("url"))),
+        "request.update" => {
+            let patch = input.get("patch");
+            (
+                str_at(patch.and_then(|p| p.get("method"))),
+                str_at(patch.and_then(|p| p.get("url"))),
+            )
+        }
+        "workspace.create" => {
+            let path = str_at(input.get("path")).unwrap_or_default();
+            return Some(Edit {
+                detail: format!("create a workspace at {}", sanitize(&path, 200)),
+                scope: GrantScope::Never,
+            });
+        }
+        _ => return None,
+    };
+    let creating = action == "request.create";
+    let detail = match (&method, &url) {
+        (m, Some(u)) if creating => format!(
+            "save {} {}",
+            sanitize(m.as_deref().unwrap_or("GET"), 20),
+            sanitize(u, 300)
+        ),
+        (Some(m), Some(u)) => format!("set {} {}", sanitize(m, 20), sanitize(u, 300)),
+        (None, Some(u)) => format!("set the URL to {}", sanitize(u, 300)),
+        (Some(m), None) => format!("set the method to {}", sanitize(m, 20)),
+        (None, None) => "change neither the URL nor the method".to_owned(),
+    };
+    // A literal URL's host (as the HTTP client parses it); a templated or
+    // unparseable one can't be scoped, so it asks every time.
+    let host = url.as_deref().filter(|u| !u.contains("{{")).and_then(|u| {
+        url::Url::parse(u)
+            .ok()
+            .and_then(|u| u.host_str().map(crate::policy::normalize_host))
+    });
+    let scope = match (&method, &url, host) {
+        (None, None, _) => GrantScope::Key(format!("{action} without URL or method changes")),
+        (_, Some(_), Some(host)) => GrantScope::Key(format!("{action} with URLs on {host}")),
+        _ => GrantScope::Never,
+    };
+    Some(Edit { detail, scope })
+}
+
 /// One line: who wants what, where, and which rule asked. The same text is
 /// shown by the app, `dispatch approvals` and in errors MCP clients see.
+/// Everything shown that a caller or a file controls is escaped and cut.
 fn prompt(
     who: &str,
     spec: &ActionSpec,
     target: Option<&RequestTarget>,
+    edit: Option<&Edit>,
     evaluation: &Evaluation,
 ) -> String {
     let what = match target {
         Some(t) => {
             let mut place = Vec::new();
             if let Some(env) = &t.environment {
-                place.push(format!("environment {env}"));
+                place.push(format!("environment {}", sanitize(env, 60)));
             }
             if let Some(ws) = &t.workspace {
                 place.push(format!("workspace {ws:?}"));
@@ -230,19 +314,35 @@ fn prompt(
             } else {
                 format!(" ({})", place.join(", "))
             };
-            format!("send {} {}{place}", t.method, t.url)
+            // Lead with the host the client will contact.
+            match &t.host {
+                Some(host) => format!("send a request to {host}: {} {}{place}", t.method, t.path),
+                None => format!(
+                    "send a request to a host not known before sending: {} {}{place}",
+                    t.method, t.url
+                ),
+            }
         }
-        None => format!(
-            "run {} ({}, {})",
-            spec.id,
-            spec.title,
-            effect_word(spec.side_effect)
-        ),
+        None => {
+            let mut what = format!(
+                "run {} ({}, {})",
+                spec.id,
+                sanitize(&spec.title, 60),
+                effect_word(spec.side_effect)
+            );
+            if let Some(edit) = edit {
+                what.push_str(": ");
+                what.push_str(&edit.detail);
+            }
+            what
+        }
     };
-    format!(
+    let line = format!(
         "{who} wants to {what}. Asked by {}: {}.",
-        evaluation.rule, evaluation.reason
-    )
+        sanitize(&evaluation.rule, 80),
+        sanitize(&evaluation.reason, 200)
+    );
+    sanitize(&line, 900)
 }
 
 /// `*` matches everything, `prefix*` matches ids starting with `prefix`,

@@ -2104,15 +2104,17 @@ user didn't allow.
 #### Policy file
 
 Goal: approvals that only interrupt when it matters. An agent hitting
-localhost or a dev environment just works; touching staging or production
-asks once, with a prompt that says exactly what, and "Allow for session"
-covers only that host and environment.
+localhost, or reading from a dev environment, just works; touching staging
+or production asks once, with a prompt that says exactly what, and "Allow
+for session" covers only that host and environment.
 
 **Where.** The user's rules: `$DISPATCHER_POLICY`, else
 `<config dir>/dispatcher/policy.toml` (`dirs::config_dir()`, e.g.
 `~/Library/Application Support/dispatcher/policy.toml` on macOS,
 `~/.config/dispatcher/policy.toml` on Linux). A workspace may add
-`.dispatcher/policy.toml` (same format, `[[rule]]` only). Both are re-read
+`dispatcher.policy.toml` at its root (same format, `[[rule]]` only): meant
+to be committed and shared with the team, and only able to make decisions
+stricter. Both are re-read
 when they change (an mtime and size check per evaluation), so edits apply
 without restarting the daemon; `[approvals]` timeouts apply when the host is
 built. A user file that doesn't parse is logged and its last good rules
@@ -2159,58 +2161,113 @@ most-specific-wins because the order is visible in the file and in
    agent-driven CLI calls are #55).
 2. **User** (`user:<id>`): `policy.toml`, top to bottom.
 3. **Built-in** (`builtin:*`), the defaults for a developer at a company:
-   `local-hosts` allows `request.send` to `loopback` (`localhost`,
-   `*.localhost`, `127/8`, `::1`), `private` (RFC 1918, link-local, ULA
-   `fc00::/7`), `*.local` and `*.test`; `dev-environments` allows
-   `request.send` in environments named `local`, `dev` or `test`; `reads`
-   allows `read` actions; `ask` asks for everything else.
-4. **Workspace** (`workspace:<id>`): evaluated on its own (first match
-   wins) and the stricter of the two results wins (`deny` > `ask` >
-   `allow`), so a workspace can only tighten; its `allow` rules have no
-   effect (listed as such).
+   `loopback` allows `request.send` with any method to `localhost`,
+   `*.localhost`, `127/8` and `::1`; `local-network-reads` allows reads
+   (GET, HEAD, OPTIONS) from `private` addresses (RFC 1918, link-local,
+   ULA `fc00::/7`), `*.local` and `*.test`; `dev-environment-reads` allows
+   reads in environments named `local`, `dev` or `test` (from hosts the
+   environment defines, below); `reads` allows `read` actions; `ask` asks
+   for everything else. Writes to a VPN or corporate network (`10.x`,
+   `corp.local`) ask: they are often shared.
+4. **Workspace** (`workspace:<id>`): the workspace's
+   `dispatcher.policy.toml`, evaluated on its own (first match wins
+   *within the file*) and the stricter of the two results wins (`deny` >
+   `ask` > `allow`), so a workspace can only tighten; its `allow` rules
+   have no effect (listed as such). It applies to saved requests of the
+   workspace and to inline sends that name it (`workspace`).
+
+`caller` conditions are labels, not authentication: an MCP client declares
+its own name, and anything that can run a shell as the user can call
+itself anything. Use them to organize rules, not to trust one client over
+another. Likewise, until #55 the fixed `policy.add`/`policy.remove` denial
+only stops agents going through MCP or the built-in agent: an agent with a
+shell can run `dispatch approvals rules add` (a `Cli` caller) or edit the
+file.
 
 **Matching a request.** `request.send` is resolved before it is decided
 (`policy::resolve_send`, no secret is read and the keychain is never
-asked): the saved or inline request plus `overrides`, the environment
-(`env`, else the default), and the plain variable layers (invocation `vars`,
-`local.toml`, environment and workspace `[vars]`). Declared secrets,
-`{{$dynamic}}` values and undefined variables stay `{{name}}`, so a host
-behind one is unknown and only rules without host conditions match. The host
-is normalized the way the HTTP client will (`url::Host`: IDNA, `0x7f.1` →
-`127.0.0.1`); hostnames are never resolved, so `private` matches IP
-literals only. Each byte of the rendered URL remembers where it came from:
-**an environment `allow` vouches only for hosts the workspace defines**, so
-`env = "dev"` doesn't allow an agent's inline `https://api.example.com` (or
-`vars`/`overrides.url` pointing elsewhere) sent "in dev"; `ask` and `deny`
-rules match regardless (tightening is always safe). Other actions have no
-request: rules with `host`, `env` or `method` don't match them.
+asked). It first re-reads what the send will re-read (the manifest, the
+environment, `local.toml`, the saved request), then takes the request plus
+`overrides`, the environment (`env`, else the default), and the plain
+variable layers (invocation `vars`, `local.toml`, environment and workspace
+`[vars]`). Declared secrets, `{{$dynamic}}` values and undefined variables
+stay `{{name}}`.
+
+- **The host is the one the HTTP client contacts**: `url::Url::parse` of
+  the rendered URL, as `prepare` parses it (WHATWG: `\` is a path
+  separator, `http://evil.com\@localhost/` is `evil.com`; IDNA; `0x7f.1` is
+  `127.0.0.1`). A scanner following the same authority rules finds which
+  bytes are the scheme, authority and host, and must agree with `url`. If
+  they disagree, the URL has whitespace or control characters, the scheme
+  isn't http(s), or a secret or undefined variable is in the authority, the
+  host is unknown: only rules without host conditions match (so it asks).
+  Hostnames are never resolved, so `private` matches IP literals only.
+- **Origins.** Each rendered byte remembers where it came from: the
+  environment's own `[vars]`, the workspace's other files (request
+  literals, `local.toml`, workspace `[vars]`), the caller (inline URL,
+  `vars`, `overrides.url`) or unknown. `host_from_caller` is set when any
+  scheme or authority byte is the caller's, even if the host is unknown.
+  **An environment `allow` rule matches only when the host is known and
+  every byte of it came from that environment's `[vars]`**
+  (`host_from_environment`, e.g. its `base_url`), so `env = "dev"` doesn't
+  allow an agent's inline `https://api.example.com`, a `{{secret}}.evil.com`
+  host, or a request file's literal URL. `ask` and `deny` env rules match
+  regardless (tightening is always safe). Other actions have no request:
+  rules with `host`, `env` or `method` don't match them.
+- **Checked again at send time.** The policy's `RequestTarget` reaches the
+  handler (`ApprovalPolicy::check_with_target`, `ActionContext::policy_target`;
+  wrapping policies forward it). For agents and MCP clients, `request.send`
+  resolves the target again from the files it actually reloaded and
+  refuses (`denied`, "changed after it was checked") when it differs and
+  isn't allowed on its own (a rule or a session grant): a file edited while
+  an approval waited can't swap the request.
+- **Redirects.** For agents and MCP clients, `request.send` sets
+  `PreparedRequest::redirect_guard`: before following a redirect to another
+  host, the engine asks the policy about that hop (as a caller-chosen host:
+  environments don't vouch for it); unless it would be allowed (a rule or a
+  session grant), the redirect isn't followed and the 3xx is returned. On
+  any cross-origin hop, besides `Authorization` and cookies, every header
+  whose value contains a secret of the request is dropped.
 
 **Prompts.** An `ask` becomes `Decision::AskWith(AskRequest { prompt, scope,
 context })`. The prompt is one line, the same in the app, `dispatch
-approvals`, the agent REPL and the error an MCP client gets: `MCP client
-"claude-code" wants to send POST https://api.example.com/v2/users?token={{token}}
-(environment prod, workspace "Shop API"). Asked by builtin:ask: no rule
-allows it.` The URL has plain variables resolved, secrets as `{{name}}`,
-userinfo passwords and credential-like query values (`is_sensitive_key`,
-`key`, `apikey`, `sig`, ...) as `••••`. `context` (`ApprovalContext { rule,
-reason, request: RequestTarget { method, url, host, environment, workspace,
-host_from_caller } }`) rides along in `PendingApproval` and
-`ApprovalRequested`.
+approvals`, the agent REPL and the error an MCP client gets, and leads with
+the parsed host: `MCP client "claude-code" wants to send a request to
+api.example.com: POST /v2/users?token={{token}} (environment prod,
+workspace "Shop API"). Asked by builtin:ask: no rule allows it.` (an
+unknown host reads "a host not known before sending" with the whole URL).
+The URL has plain variables resolved, secrets as `{{name}}`, user info
+dropped, credential-like query values (`is_sensitive_key`, `key`, `apikey`,
+`sig`, ...) as `••••`. Everything a caller or a file controls (client
+names, URLs, environment and workspace names, rule notes) has control and
+bidirectional characters escaped (`policy::sanitize`) and is cut (the URL
+at 300 characters). `request.create` and `request.update` prompts say what
+they set (`save POST https://…`, `set the URL to …`), `workspace.create`
+its path. `context` (`ApprovalContext { rule, reason, request:
+RequestTarget { method, url, path, host, environment, workspace,
+workspace_id, host_from_caller, host_from_environment } }`) rides along in
+`PendingApproval` and `ApprovalRequested`.
 
 **Scoped grants.** For a request, "Allow for session" stores the grant key
-`<read|write> requests to <host> in <env>` (or `(no environment)`): the
-same caller may then send requests of that method class to that host in
-that environment, nothing else. Other actions keep the per-action grant;
-`allow_session = false` makes an ask non-grantable.
+`<read|write> requests to <host> in <env> (workspace <id>)` (or `(no
+environment)`, and no workspace part outside one): the same caller may then
+send requests of that method class to that host in that environment of
+that workspace, nothing else. `request.create`/`request.update` grants are
+never action-wide (a saved URL is sent later): `<action> with URLs on
+<host>` for a literal URL, `<action> without URL or method changes`, and a
+templated URL always asks. `workspace.create` always asks. Other actions
+keep the per-action grant; `allow_session = false` makes an ask
+non-grantable.
 
 **No responder.** The daemon gives the broker a `ResponderProbe`: a UI or
 CLI connection subscribed to `approval_requested` events (an app window,
 `dispatch approvals watch`, `dispatch agent`) counts as a responder
 (`ServerStats::approval_responders`). With none, a prompt waits only
-`no_responder_timeout` (5 s) and is then denied with the prompt, "Open the
-Dispatcher app or run `dispatch approvals watch`", and a suggested rule
-(`details.suggested_rule`, e.g. `dispatch approvals rules add allow --caller
-mcp:claude-code --host api.example.com --method read`); if a responder
+`no_responder_timeout` (5 s) and is then denied with the prompt and "Ask
+the user to open the Dispatcher app or run `dispatch approvals watch`"
+(`details.no_responder`). It never suggests a rule: the caller is the
+agent, and loosening the policy is the user's call (`rules test` shows the
+user a `rules add` command, `policy::suggest_rule`, without `--caller`); if a responder
 connects during the short wait, the prompt gets the rest of the normal
 timeout. Without a probe (embedded hosts, the app's embedded fallback) the
 broker assumes someone can answer.

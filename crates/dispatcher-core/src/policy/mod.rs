@@ -45,13 +45,16 @@ pub use rule::{
     CompiledRule, EffectMatch, OneOrMany, PolicyRule, RuleDecision, RuleError, RuleSource, Subject,
     caller_label, caller_text, is_read_method,
 };
-pub use target::{RequestTarget, ResolvedSend, resolve_send, test_target};
+pub use target::{
+    RequestTarget, ResolvedSend, resolve_request, resolve_send, sanitize, test_target,
+};
 
 use crate::action::{ActionSpec, Caller, SideEffect};
 use crate::state::Workspaces;
 
-/// The workspace policy file, relative to the workspace root.
-pub const WORKSPACE_POLICY_FILE: &str = ".dispatcher/policy.toml";
+/// The workspace policy file, relative to the workspace root: committed and
+/// shared with the team, and only able to make decisions stricter.
+pub const WORKSPACE_POLICY_FILE: &str = "dispatcher.policy.toml";
 
 /// What the policy decided, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -132,21 +135,32 @@ static BUILTIN: LazyLock<Vec<CompiledRule>> = LazyLock::new(|| {
     };
     vec![
         rule(
-            "local-hosts",
-            "requests to this machine and private networks are allowed",
+            "loopback",
+            "requests to this machine are allowed",
             RuleDecision::Allow,
             &|r| {
                 r.action = "request.send".into();
-                r.host = many(&["loopback", "private", "*.local", "*.test"]);
+                r.host = Some(OneOrMany::One("loopback".into()));
             },
         ),
         rule(
-            "dev-environments",
-            "requests in development environments are allowed",
+            "local-network-reads",
+            "reads from private networks, *.local and *.test hosts are allowed",
+            RuleDecision::Allow,
+            &|r| {
+                r.action = "request.send".into();
+                r.host = many(&["private", "*.local", "*.test"]);
+                r.method = Some(OneOrMany::One("read".into()));
+            },
+        ),
+        rule(
+            "dev-environment-reads",
+            "reads in development environments, from hosts they define, are allowed",
             RuleDecision::Allow,
             &|r| {
                 r.action = "request.send".into();
                 r.env = many(&["local", "dev", "test"]);
+                r.method = Some(OneOrMany::One("read".into()));
             },
         ),
         rule(
@@ -501,17 +515,14 @@ fn evaluation_of(rule: &CompiledRule) -> Evaluation {
 }
 
 /// A `dispatch approvals rules add` command that would allow what was
-/// asked, for error messages: scoped to the caller and the host when there
-/// is one.
-pub fn suggest_rule(caller: &Caller, action: &str, request: Option<&RequestTarget>) -> String {
-    let mut cmd = format!(
-        "dispatch approvals rules add allow --caller {}",
-        caller_text(caller)
-    );
+/// asked, scoped to the host when there is one. For the user only (`rules
+/// test`, the app), never for agents: it's how to loosen the policy.
+pub fn suggest_rule(action: &str, request: Option<&RequestTarget>) -> String {
+    let mut cmd = "dispatch approvals rules add allow".to_owned();
     match request.and_then(|r| r.host.as_deref().map(|h| (r, h))) {
         Some((r, host)) => {
             cmd.push_str(&format!(" --host {host}"));
-            if let Some(env) = r.environment.as_deref().filter(|_| !r.host_from_caller) {
+            if let Some(env) = r.environment.as_deref() {
                 cmd.push_str(&format!(" --env {env}"));
             }
             cmd.push_str(&format!(" --method {}", r.method_class()));

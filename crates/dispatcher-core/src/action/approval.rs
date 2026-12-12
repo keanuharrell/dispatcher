@@ -26,7 +26,7 @@ use super::policy::AskRequest;
 use super::redact::redact_action_input;
 use super::{ActionSpec, now_ms, time_ordered_id};
 use crate::events::{Event, EventBus};
-use crate::policy::{RequestTarget, suggest_rule};
+use crate::policy::RequestTarget;
 
 /// How long a pending approval waits before it is denied as expired.
 pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -616,24 +616,19 @@ impl ApprovalBroker {
             });
             return Err(match outcome {
                 ApprovalOutcome::Cancelled => ActionError::cancelled(reason),
-                _ if no_responder => {
-                    let suggestion = suggest_rule(
-                        caller,
-                        action,
-                        info.context.as_ref().and_then(|c| c.request.as_ref()),
-                    );
-                    ActionError::denied(format!(
-                        "{}\n{reason}. Open the Dispatcher app or run `dispatch approvals watch` \
-                         in a terminal, then retry; or allow it with a rule: `{suggestion}`",
-                        info.summary
-                    ))
-                    .with_details(json!({
-                        "approval_id": id,
-                        "no_responder": true,
-                        "prompt": info.summary,
-                        "suggested_rule": suggestion,
-                    }))
-                }
+                // No rule suggestion here: the caller is an agent or MCP
+                // client, and how to loosen the policy is the user's call
+                // (`dispatch approvals rules test` shows it to them).
+                _ if no_responder => ActionError::denied(format!(
+                    "{}\n{reason}. Ask the user to open the Dispatcher app or run `dispatch \
+                     approvals watch` in a terminal, then retry.",
+                    info.summary
+                ))
+                .with_details(json!({
+                    "approval_id": id,
+                    "no_responder": true,
+                    "prompt": info.summary,
+                })),
                 _ => ActionError::denied(format!("{reason}; {APPROVAL_HINT}"))
                     .with_details(json!({ "approval_id": id })),
             });

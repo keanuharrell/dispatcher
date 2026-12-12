@@ -14,6 +14,7 @@ use super::error::ActionError;
 use super::id::ActionId;
 use super::jobs::{JobId, LogLevel, ProgressUpdate};
 use crate::events::{Event, EventBus};
+use crate::policy::RequestTarget;
 
 /// Who is invoking an action. Recorded in events and the audit log, and the
 /// main input of the approval policy.
@@ -155,6 +156,8 @@ pub struct ActionContext {
     events: EventBus,
     cancel: CancellationToken,
     job: Option<JobId>,
+    /// The request the approval policy decided on (`request.send`).
+    policy_target: Option<Arc<RequestTarget>>,
 }
 
 impl ActionContext {
@@ -173,7 +176,20 @@ impl ActionContext {
             events,
             cancel,
             job,
+            policy_target: None,
         }
+    }
+
+    pub(crate) fn with_policy_target(mut self, target: Option<RequestTarget>) -> Self {
+        self.policy_target = target.map(Arc::new);
+        self
+    }
+
+    /// The resolved request the approval policy evaluated (and a human may
+    /// have approved) for this invocation, if it sends one. `request.send`
+    /// compares it with what it is about to send.
+    pub fn policy_target(&self) -> Option<&RequestTarget> {
+        self.policy_target.as_deref()
     }
 
     /// The shared service of type `T`, or an `internal` error naming the type

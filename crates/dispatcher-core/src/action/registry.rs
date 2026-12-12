@@ -587,7 +587,10 @@ impl Registry {
         }
 
         // 3. Approval policy.
-        let ask = match self.policy.check(&inv.caller, &entry.spec, &inv.input) {
+        let (decision, policy_target) =
+            self.policy
+                .check_with_target(&inv.caller, &entry.spec, &inv.input);
+        let ask = match decision {
             Decision::Allow => None,
             Decision::Deny(reason) => return Err(ActionError::denied(reason)),
             Decision::Ask(prompt) => Some(AskRequest {
@@ -636,7 +639,8 @@ impl Registry {
             self.events.clone(),
             inv.cancel.clone(),
             job,
-        );
+        )
+        .with_policy_target(policy_target);
         let handler = entry.handler.call(cx, inv.input.clone());
         let output = match select(handler, pin!(inv.cancel.cancelled())).await {
             Either::Left((result, _)) => result?,

@@ -125,7 +125,8 @@ pub struct PolicyRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// `agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent
-    /// or MCP client, the default).
+    /// or MCP client, the default). Names are labels the client declares
+    /// (an MCP client picks its own name), not authentication.
     #[serde(default = "star", skip_serializing_if = "is_star")]
     pub caller: String,
     /// An action id, or a prefix ending in `*` such as `request.*`; `*`
@@ -141,9 +142,11 @@ pub struct PolicyRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<OneOrMany>,
     /// Environment names, with `*` wildcards (`prod*`), case-insensitive.
-    /// In an `allow` rule it only matches when the request's host comes
-    /// from the workspace, not from the caller (an inline URL, `vars` or
-    /// `overrides`): an environment vouches for the hosts it defines.
+    /// In an `allow` rule it only matches when the request's host is known
+    /// and comes entirely from that environment's own `[vars]` (e.g. its
+    /// `base_url`): not from a request's literal URL, `local.toml` or
+    /// workspace vars, and nothing from the caller (an inline URL, `vars`
+    /// or `overrides`). An environment vouches for the hosts it defines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<OneOrMany>,
     /// HTTP methods (`POST`), or `read` (GET, HEAD, OPTIONS) and `write`
@@ -459,13 +462,21 @@ impl CompiledRule {
                     }
                 }
             }
-            // An environment vouches for the hosts it defines, not for one
-            // the caller picked; tightening (ask, deny) always applies.
-            if request.host_from_caller && self.rule.decision == RuleDecision::Allow {
+            // An environment vouches only for the hosts its own [vars]
+            // define, not for request literals, local or workspace vars, or
+            // anything the caller picked; tightening (ask, deny) always
+            // applies.
+            if self.rule.decision == RuleDecision::Allow && !request.host_from_environment {
+                let host = request.host.as_deref().unwrap_or("(unknown)");
+                let why = if request.host_from_caller {
+                    "was chosen by the caller"
+                } else if request.host.is_none() {
+                    "isn't known before sending"
+                } else {
+                    "doesn't come from the environment's [vars]"
+                };
                 return Err(format!(
-                    "environment allow rules don't apply: the host {} was chosen by the caller, \
-                     not defined by the workspace",
-                    request.host.as_deref().unwrap_or("?")
+                    "environment allow rules don't apply: the host {host} {why}"
                 ));
             }
         }
@@ -558,13 +569,16 @@ pub fn caller_text(caller: &Caller) -> String {
     }
 }
 
-/// `MCP client "claude-code"`, `Agent session "s1"`.
+/// `MCP client "claude-code"`, `Agent session "s1"`. Names are the
+/// caller's own (an MCP client declares its name), so they are escaped and
+/// cut for display.
 pub fn caller_label(caller: &Caller) -> String {
+    let clean = |s: &str| super::target::sanitize(s, 60);
     match caller {
-        Caller::Agent { session } => format!("Agent session {session:?}"),
-        Caller::Mcp { client } => format!("MCP client {client:?}"),
-        Caller::Ui { client } => format!("Dispatcher window {client:?}"),
-        Caller::Cli { client } => format!("CLI {client:?}"),
+        Caller::Agent { session } => format!("Agent session {:?}", clean(session)),
+        Caller::Mcp { client } => format!("MCP client {:?}", clean(client)),
+        Caller::Ui { client } => format!("Dispatcher window {:?}", clean(client)),
+        Caller::Cli { client } => format!("CLI {:?}", clean(client)),
     }
 }
 
