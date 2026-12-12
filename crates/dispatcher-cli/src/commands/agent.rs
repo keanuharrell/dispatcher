@@ -50,7 +50,18 @@ use crate::commands::{
 use crate::daemon_spawn::SpawnOptions;
 use crate::exit::{Code, Exit};
 
+const AGENT_EXAMPLES: &str = "\
+Examples:
+  dispatch agent \"create a request that lists users and send it\"
+  dispatch agent login
+  dispatch agent status";
+
 const AGENT_HELP: &str = "\
+Examples:
+  dispatch agent \"create a request that lists users and send it\"
+  dispatch agent login
+  dispatch agent status
+
 Modes:
   dispatch agent \"PROMPT\"      one turn, then exit
   echo PROMPT | dispatch agent  the prompt from stdin (also `dispatch agent -`)
@@ -77,7 +88,11 @@ Exit codes:
   130  cancelled with Ctrl-C";
 
 #[derive(Debug, Args)]
-#[command(args_conflicts_with_subcommands = true, after_long_help = AGENT_HELP)]
+#[command(
+    args_conflicts_with_subcommands = true,
+    after_help = AGENT_EXAMPLES,
+    after_long_help = AGENT_HELP
+)]
 pub struct AgentArgs {
     #[command(subcommand)]
     pub command: Option<AgentCommand>,
@@ -964,6 +979,34 @@ fn local_secret_store() -> anyhow::Result<Arc<dyn SecretStore>> {
         Some(SecretStoreChoice::Memory) => Arc::new(MemorySecretStore::new()),
         Some(SecretStoreChoice::Custom(store)) => store,
     })
+}
+
+/// The configured provider (`anthropic` or `openai_compat`) and where its
+/// credential would come from in this shell (`None`: nowhere), for the
+/// `dispatch` status screen. Never prints the value.
+pub async fn configured_credential(
+    backend: &dyn Backend,
+) -> anyhow::Result<(String, Option<String>)> {
+    let config = invoke(backend, "agent.config", json!({}))
+        .await
+        .map_err(|e| anyhow::anyhow!("agent.config: {e}"))?;
+    let configured = config["config"]["provider"]
+        .as_str()
+        .unwrap_or("anthropic")
+        .to_owned();
+    let (provider, kind) = if configured == "openai_compat" {
+        (ProviderArg::Openai, CredentialKind::OpenAi)
+    } else {
+        (ProviderArg::Anthropic, CredentialKind::Anthropic)
+    };
+    let resolver = CredentialResolver::new(kind, Some(local_secret_store()?), EnvLookup::Process);
+    let source = match resolver.resolve().await {
+        Ok((_, CredentialSource::SecretStore)) => Some("keychain".to_owned()),
+        Ok((_, CredentialSource::Env)) => Some(format!("environment ({})", provider.env_var())),
+        Ok((_, CredentialSource::AntCli)) => Some("`ant auth login` profile".to_owned()),
+        Ok((_, CredentialSource::None)) | Err(_) => None,
+    };
+    Ok((configured, source))
 }
 
 async fn status(global: &GlobalArgs) -> anyhow::Result<Code> {
