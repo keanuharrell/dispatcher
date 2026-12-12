@@ -4,7 +4,7 @@
 
 use dispatcher_core::action::{ActionError, ErrorCode};
 use dispatcher_core::convert::CredentialReport;
-use dispatcher_core::transport::Header;
+use dispatcher_core::transport::{Header, Timing};
 use serde_json::Value;
 
 /// The palette slot a method badge uses.
@@ -85,6 +85,28 @@ pub fn format_duration(ms: f64) -> String {
     } else {
         format!("{:.2} s", ms / 1000.0)
     }
+}
+
+/// A traced send's connection phases, `DNS 3 ms · TCP 12 ms · TLS 25 ms ·
+/// TTFB 40 ms`; `None` when they weren't measured (`settings.trace`).
+pub fn format_phases(timing: &Timing) -> Option<String> {
+    if !timing.has_phases() {
+        return None;
+    }
+    let phases = [
+        ("Redirect", timing.redirect_ms),
+        ("DNS", timing.dns_ms),
+        ("TCP", timing.connect_ms),
+        ("TLS", timing.tls_ms),
+        ("TTFB", timing.ttfb_ms),
+    ];
+    Some(
+        phases
+            .iter()
+            .filter_map(|(name, ms)| ms.map(|ms| format!("{name} {}", format_duration(ms))))
+            .collect::<Vec<_>>()
+            .join(" · "),
+    )
 }
 
 /// An action error, split into a headline and detail lines for display.
@@ -275,6 +297,22 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn phases_only_for_traced_sends() {
+        let mut timing = Timing {
+            total_ms: 80.0,
+            ..Timing::default()
+        };
+        assert_eq!(format_phases(&timing), None);
+        timing.dns_ms = Some(3.2);
+        timing.connect_ms = Some(12.0);
+        timing.ttfb_ms = Some(40.0);
+        assert_eq!(
+            format_phases(&timing).as_deref(),
+            Some("DNS 3 ms · TCP 12 ms · TTFB 40 ms")
+        );
+    }
 
     #[test]
     fn badges() {
