@@ -26,19 +26,33 @@ dispatcher-core = { path = "../dispatcher-core" }
 futures.workspace = true
 # The types reqwest and wreq share (both use http 1.x), for the common engine.
 http.workspace = true
+# The trace path (`settings.trace`, src/trace.rs): reqwest's own stack
+# (hyper conn handshake, tokio-rustls with the platform verifier,
+# tower-http decompression), driven by hand to time DNS, TCP and TLS.
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio", "client-proxy", "client-proxy-system"] }
 reqwest.workspace = true
-# Only to recognize TLS errors in reqwest's source chain; same copy reqwest uses.
-rustls = { version = "0.23", default-features = false, features = ["std"] }
+# TLS errors in reqwest's source chain, and the trace path's client config;
+# same copy (and aws-lc-rs provider) reqwest uses.
+rustls = { workspace = true, features = ["std", "tls12", "aws-lc-rs"] }
+rustls-platform-verifier.workspace = true
 serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["net", "time", "rt"] }
+tokio-rustls = { workspace = true, features = ["tls12", "aws-lc-rs"] }
+tower-http = { workspace = true, features = ["decompression-gzip", "decompression-br", "decompression-zstd", "decompression-deflate"] }
+tower-service.workspace = true
 url.workspace = true
 wreq = { workspace = true, optional = true }
 wreq-util = { workspace = true, optional = true }
 
 [dev-dependencies]
 flate2 = "1"
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+rcgen.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time", "io-util"] }
 wiremock.workspace = true
 
 [lints]

@@ -4,6 +4,10 @@
 //! - `ImpersonatedTransport` for `SendMode::Impersonated`, on wreq with
 //!   wreq-util's browser profiles, behind the cargo feature `impersonate`.
 //!
+//! `settings.trace = true` sends a direct request through the trace path
+//! instead (a fresh, hand-driven hyper connection per hop) to time DNS, TCP
+//! and TLS; see the `trace` module.
+//!
 //! Both share one engine (redirects, timeouts, body cap, timing, error
 //! masking). The host calls [`install`] while building the registry;
 //! `request.send` then picks the transport from the [`Transports`] service
@@ -13,6 +17,7 @@ mod direct;
 mod engine;
 #[cfg(feature = "impersonate")]
 mod impersonate;
+mod trace;
 
 use std::sync::Arc;
 
