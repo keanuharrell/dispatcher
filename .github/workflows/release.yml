@@ -4,7 +4,8 @@ name: Release
 # - macOS: Dispatcher.app in a signed, notarized universal DMG, plus
 #   `dispatch` tarballs for both architectures (scripts/bundle-mac.sh).
 # - Linux: `dispatch` tarballs for x86_64 and aarch64 (gnu).
-# - A GitHub Release with every asset and SHA256SUMS.
+# - A GitHub Release with every asset, its .sha256 (site/public/install.sh
+#   fetches it) and SHA256SUMS.
 # - The Homebrew cask and formula in keanuharrell/homebrew-tap.
 #
 # Publishing rules:
@@ -246,6 +247,11 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
+          # One .sha256 per asset (install.sh downloads <asset>.sha256);
+          # fail before publishing if one is missing.
+          for asset in ./*.dmg ./*.tar.gz; do
+            [ -f "$asset.sha256" ] || { echo "::error::no $asset.sha256"; exit 1; }
+          done
           cat ./*.sha256 | sort -k 2 >SHA256SUMS
           sha256sum --check SHA256SUMS
           cat SHA256SUMS
@@ -271,7 +277,10 @@ jobs:
             echo
             echo "## Install"
             echo
+            echo "Homebrew 7 asks you to trust a third-party tap once:"
+            echo
             echo '```sh'
+            echo "brew trust keanuharrell/tap"
             echo "brew install --cask keanuharrell/tap/dispatcher   # Dispatcher.app and the dispatch CLI"
             echo "brew install keanuharrell/tap/dispatch            # the CLI only (macOS, Linux)"
             echo '```'
@@ -293,7 +302,7 @@ jobs:
           flags=()
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
           if [ "$SIGNED" != true ]; then flags+=(--draft); fi
-          gh release create "$TAG" dist/*.dmg dist/*.tar.gz dist/SHA256SUMS \
+          gh release create "$TAG" dist/*.dmg dist/*.tar.gz dist/*.sha256 dist/SHA256SUMS \
             --verify-tag --title "Dispatcher $VERSION" --notes-file notes.md "${flags[@]}"
 
   tap:

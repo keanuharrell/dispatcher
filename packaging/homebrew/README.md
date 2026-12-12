@@ -1,8 +1,10 @@
 # Homebrew templates
 
-Templates for the `keanuharrell/homebrew-tap` repository, which serves:
+Templates for the `keanuharrell/homebrew-tap` repository, which serves
+(Homebrew 7 asks you to trust a third-party tap once):
 
 ```sh
+brew trust keanuharrell/tap
 brew install --cask keanuharrell/tap/dispatcher   # Dispatcher.app, and `dispatch` on PATH
 brew install keanuharrell/tap/dispatch            # the CLI only (macOS and Linux)
 ```
@@ -50,6 +52,7 @@ packaging/homebrew/render.sh 0.1.0 path/to/sha256-files path/to/homebrew-tap
 
 ```sh
 brew tap keanuharrell/tap
+brew trust keanuharrell/tap
 brew audit --cask --strict keanuharrell/tap/dispatcher
 brew audit --strict keanuharrell/tap/dispatch
 brew install --cask keanuharrell/tap/dispatcher && dispatch --version

@@ -6,12 +6,13 @@ Dispatcher is an HTTP client with a bridge to your browser, in one fast native
 app that your coding agent can drive safely. Workspaces are plain TOML files you
 commit next to your code, secrets stay in your OS keychain, and **everything
 you can do, an AI agent can do too**: every capability is a typed action that
-the app, the `dispatch` CLI and (soon) agents over MCP all call the same way.
+the app, the `dispatch` CLI and agents over MCP all call the same way.
 
-> **Status:** Milestones 1–3 are done: workspace format, action registry, direct
-> HTTP sending, the `dispatch` CLI, a background daemon, the desktop app, the
-> built-in agent and MCP, cURL/HAR import and the browser extension.
-> It's early and nothing is stable yet.
+> **Status:** 0.1.0 is out, as a signed macOS app and a CLI for macOS and Linux.
+> It covers workspaces, HTTP, the `dispatch` CLI and daemon, the desktop app, MCP
+> and the built-in agent, cURL/HAR import, the Chrome extension bridge,
+> impersonated browser fingerprints and CDP agent browsing. It's early: expect
+> changes before 1.0.
 
 ![The Dispatcher desktop app showing the Acme API workspace](docs/screenshot.png)
 
@@ -27,16 +28,13 @@ The script verifies the download's SHA-256 and never uses sudo; pass
 `sh -s -- --version X --dir DIR` to pin a release or install elsewhere. Every
 option is on [dispatche.rs/install](https://dispatche.rs/install).
 
-**macOS, the app and the CLI** (Dispatcher.app, with `dispatch` on your PATH):
+**With Homebrew**: the app on macOS, or the CLI on macOS and Linux. Homebrew 7
+asks you to trust a third-party tap once:
 
 ```sh
-brew install --cask keanuharrell/tap/dispatcher
-```
-
-**The CLI with Homebrew** (macOS and Linux):
-
-```sh
-brew install keanuharrell/tap/dispatch
+brew trust keanuharrell/tap
+brew install --cask keanuharrell/tap/dispatcher   # macOS: Dispatcher.app, with `dispatch` on your PATH
+brew install keanuharrell/tap/dispatch            # or the CLI only (macOS and Linux)
 ```
 
 **Without Homebrew:** download `Dispatcher-<version>-universal.dmg` (signed and
@@ -49,10 +47,11 @@ bundle; to use it from a terminal, link
 The cask and the formula both provide `dispatch`, so install one or the
 other. Releasing is described in [docs/releasing.md](docs/releasing.md).
 
-## Quickstart
+### Build from source
 
-**Install from source** (or use a release, above). You need [rustup](https://rustup.rs); the toolchain is
-pinned in `rust-toolchain.toml` (Rust 1.100.0) and installed automatically.
+For contributors, and for platforms without a release (musl, Windows). You
+need [rustup](https://rustup.rs); the toolchain is pinned in
+`rust-toolchain.toml` (Rust 1.100.0) and installed automatically.
 You also need cmake, which builds BoringSSL for the impersonated send mode
 (`brew install cmake` on macOS; build with `--no-default-features` to leave
 that mode out). On Linux, also install the GPUI system packages:
@@ -66,7 +65,10 @@ sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
 ```sh
 git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
 cargo install --locked --path crates/dispatcher-cli   # installs the `dispatch` binary
+cargo run -p dispatcher-app                           # runs the desktop app
 ```
+
+## Quickstart
 
 **Send a request.** No workspace or setup needed:
 
@@ -119,10 +121,10 @@ dispatch run . --env dev --output json --fail-on-status 500    # everything; JSO
 Exit codes: `0` all passed, `1` a status ≥ `--fail-on-status` (default 400) or
 a network error, `2` a usage or workspace problem such as a missing variable.
 
-**Open the app** on the workspace (from the repository checkout):
+**Open the app** on the workspace:
 
 ```sh
-cargo run -p dispatcher-app -- path/to/my-api
+dispatch open path/to/my-api    # from a checkout: cargo run -p dispatcher-app -- path/to/my-api
 ```
 
 The app has a request tree, an editor (method, URL, query, headers, body) that

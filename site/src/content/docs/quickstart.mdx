@@ -1,40 +1,52 @@
 ---
 title: Quickstart
-description: Build Dispatcher from source, create a workspace and send your first request.
+description: Install Dispatcher with Homebrew or the install script, create a workspace and send your first request.
 ---
 
 import { Steps, Tabs, TabItem, Aside } from '@astrojs/starlight/components';
 
-There are no binary releases yet, so you build Dispatcher from source. It takes a few
-minutes the first time.
+Install a release, send a request, then save it in a workspace.
 
 <Steps>
 
-1. **Install Rust.** Install [rustup](https://rustup.rs). The repository pins its toolchain,
-   and rustup installs the right version the first time you run `cargo` there.
+1. **Install Dispatcher.**
 
    <Tabs syncKey="os">
      <TabItem label="macOS">
-       Nothing else is needed.
-     </TabItem>
-     <TabItem label="Linux">
-       Install the system packages the desktop app links against:
+       The desktop app, with the `dispatch` CLI on your PATH. Homebrew 7 asks you to trust a
+       third-party tap once:
 
        ```sh
-       sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
-         libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+       brew trust keanuharrell/tap
+       brew install --cask keanuharrell/tap/dispatcher   # or the CLI only: keanuharrell/tap/dispatch
+       ```
+
+       Without Homebrew, the install script puts the CLI in `~/.local/bin`:
+
+       ```sh
+       curl -fsSL https://dispatche.rs/install | sh
+       ```
+     </TabItem>
+     <TabItem label="Linux">
+       The `dispatch` CLI (x86_64 and aarch64, glibc 2.35 or later), into `~/.local/bin`:
+
+       ```sh
+       curl -fsSL https://dispatche.rs/install | sh
+       ```
+
+       Or with Homebrew, which asks you to trust a third-party tap once (Homebrew 7):
+
+       ```sh
+       brew trust keanuharrell/tap
+       brew install keanuharrell/tap/dispatch
        ```
      </TabItem>
    </Tabs>
 
-2. **Install the `dispatch` command.**
+   The [install page](/install/) has the signed DMG, checksums and every option. Check it
+   worked with `dispatch --version`.
 
-   ```sh
-   git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
-   cargo install --locked --path crates/dispatcher-cli
-   ```
-
-3. **Send a request.** One-off requests need no setup:
+2. **Send a request.** One-off requests need no setup:
 
    ```sh
    dispatch get https://httpbin.org/get
@@ -43,14 +55,14 @@ minutes the first time.
 
    Run `dispatch` alone to see what to try next.
 
-4. **Create a workspace** to save requests. `dispatch init` creates `dispatcher.toml`, a
+3. **Create a workspace** to save requests. `dispatch init` creates `dispatcher.toml`, a
    `dev` environment and an empty `requests/` folder.
 
    ```sh
    dispatch init my-api && cd my-api
    ```
 
-5. **Add a variable and a request.** Variables go in the environment file; each request is
+4. **Add a variable and a request.** Variables go in the environment file; each request is
    its own file under `requests/`.
 
    ```toml title="environments/dev.toml" ins={3-4}
@@ -66,7 +78,7 @@ minutes the first time.
    url = "{{base_url}}/users"
    ```
 
-6. **Send it.** A request id is its path under `requests/` without the extension.
+5. **Send it.** A request id is its path under `requests/` without the extension.
 
    ```sh
    dispatch run users/list-users
@@ -95,10 +107,10 @@ problem such as a missing variable. That makes it a drop-in API check for CI: se
 
 ## Open the app
 
-From the repository checkout, point the app at your workspace:
+Open your workspace in the desktop app (macOS):
 
 ```sh
-cargo run -p dispatcher-app -- path/to/my-api
+dispatch open path/to/my-api
 ```
 
 The app has a request tree, an editor that saves as you type, a response viewer and a
@@ -108,3 +120,34 @@ command palette (<kbd>⌘</kbd> <kbd>K</kbd>) that lists every action. <kbd>⌘<
   Edits you make by hand, by `git pull` or by an agent show up in the app. Saves from the
   app keep your comments and key order.
 </Aside>
+
+## Build from source
+
+For contributing, or for the desktop app on Linux. Install [rustup](https://rustup.rs): the
+repository pins its toolchain, and rustup installs the right version the first time you run
+`cargo` there. You also need cmake, which builds BoringSSL for the impersonated send mode.
+
+<Tabs syncKey="os">
+  <TabItem label="macOS">
+    ```sh
+    brew install cmake
+    ```
+  </TabItem>
+  <TabItem label="Linux">
+    Install the system packages the desktop app links against, and the BoringSSL build tools:
+
+    ```sh
+    sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+      libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 \
+      cmake clang libclang-dev
+    ```
+  </TabItem>
+</Tabs>
+
+Then build the `dispatch` command and run the app:
+
+```sh
+git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
+cargo install --locked --path crates/dispatcher-cli
+cargo run -p dispatcher-app -- path/to/my-api
+```
