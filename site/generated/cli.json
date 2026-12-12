@@ -4913,21 +4913,81 @@
               "subcommands": []
             },
             {
-              "about": "Save a capture as a workspace request",
+              "about": "The captured endpoints: one line per method and path template (ids collapsed into {id}), with counts; noise (preflights, beacons, static assets, analytics) left out",
               "after_help": null,
               "args": [
                 {
                   "defaults": [],
                   "env": null,
                   "global": false,
-                  "help": "The capture id from `capture list`, e.g. c12",
+                  "help": "Only this site and its subdomains",
+                  "id": "site",
+                  "long": "site",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "SITE"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Also list noise (preflights, beacons, static assets, analytics)",
+                  "id": "include_noise",
+                  "long": "include-noise",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Print JSON",
+                  "id": "json",
+                  "long": "json",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                }
+              ],
+              "long_about": null,
+              "name": "groups",
+              "path": "dispatch browser capture groups",
+              "subcommands": []
+            },
+            {
+              "about": "Save captured endpoints as workspace requests: pick them on a terminal, or `--all` / `--match GLOB`; or one capture by id. Credential-safe: {{base_url}} per environment, credentials as declared secrets, the browser session instead of copied cookies",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "One capture id from `capture list` (e.g. c12). Without it, endpoints from `capture groups` are saved",
                   "id": "id",
                   "long": null,
                   "long_help": null,
                   "multiple": false,
                   "positional": true,
                   "possible_values": [],
-                  "required": true,
+                  "required": false,
                   "short": null,
                   "takes_value": true,
                   "value_names": [
@@ -4938,7 +4998,142 @@
                   "defaults": [],
                   "env": null,
                   "global": false,
-                  "help": "Folder under requests/",
+                  "help": "Choose the endpoints from a numbered list (the default on a terminal)",
+                  "id": "pick",
+                  "long": "pick",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Save every endpoint",
+                  "id": "all",
+                  "long": "all",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Save the endpoints matching a glob, tried on \"METHOD /path\" and the path: \"GET /api/*\", \"*users*\"",
+                  "id": "matching",
+                  "long": "match",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "GLOB"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Only endpoints of this site; its origin becomes {{base_url}}",
+                  "id": "site",
+                  "long": "site",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "SITE"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Also consider noise (preflights, beacons, static assets, analytics)",
+                  "id": "include_noise",
+                  "long": "include-noise",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The environment holding {{base_url}} (default: the one for the site's origin, found or created)",
+                  "id": "environment",
+                  "long": "env",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ENV"
+                  ]
+                },
+                {
+                  "defaults": [
+                    "auto"
+                  ],
+                  "env": null,
+                  "global": false,
+                  "help": "Whether the saved requests send your browser session",
+                  "id": "cookies",
+                  "long": "cookies",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [
+                    {
+                      "help": "The browser session when the capture sent cookies or the site has cookie sync on",
+                      "name": "auto"
+                    },
+                    {
+                      "help": "Always send with the browser session (`cookies = \"browser\"`)",
+                      "name": "browser"
+                    },
+                    {
+                      "help": "Never",
+                      "name": "none"
+                    }
+                  ],
+                  "required": false,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "COOKIES"
+                  ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Folder under requests/ (default: the site's host; the top level for one capture)",
                   "id": "folder",
                   "long": "folder",
                   "long_help": null,
@@ -4956,7 +5151,7 @@
                   "defaults": [],
                   "env": null,
                   "global": false,
-                  "help": "Display name (default \"<METHOD> <path>\")",
+                  "help": "Display name, for one capture (default \"<METHOD> <path>\")",
                   "id": "name",
                   "long": "name",
                   "long_help": null,
@@ -4969,6 +5164,38 @@
                   "value_names": [
                     "NAME"
                   ]
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Show what would be saved without writing anything",
+                  "id": "dry_run",
+                  "long": "dry-run",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
+                },
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "Print JSON",
+                  "id": "json",
+                  "long": "json",
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": false,
+                  "possible_values": [],
+                  "required": false,
+                  "short": null,
+                  "takes_value": false,
+                  "value_names": []
                 },
                 {
                   "defaults": [],

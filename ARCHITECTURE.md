@@ -2147,7 +2147,16 @@ dispatch browser uninstall [--browser B]...
   one line per capture (id, status, method, host and path, the query
   elided as `?…`) cut to the terminal's width on a TTY (`terminal_size`,
   then `$COLUMNS`); `--json` keeps full URLs, headers and bodies.
-  `capture save` prints the output's `warnings` on stderr.
+  `capture save` prints the output's `warnings` on stderr. `capture
+  groups` prints the deduplicated endpoints (`browser.capture.groups`,
+  numbered, with counts and statuses, then the noise left out).
+  `capture save` without a capture id saves groups through
+  `browser.capture.import`: `--all`, `--match GLOB`, or a numbered picker
+  (`1,3-5`, Enter for all, `q` to cancel) on a terminal, the default when
+  stdin and stdout are TTYs and `--json` isn't given; otherwise it is a
+  usage error (exit 2) naming the choices. `--env`, `--cookies
+  auto|browser|none`, `--site`, `--include-noise`, `--dry-run` and
+  `--json` pass through.
 
 ## 8b. Agents, approvals and MCP (M2)
 
@@ -2940,7 +2949,7 @@ Unknown `type`s are ignored (additive changes don't bump the version).
 | daemon → ext | `fetch` | `id`, `url`, `method`, `headers`, `body_base64?`, `timeout_ms?`, `redirect: "follow"\|"manual"` |
 | daemon → ext | `cookies.get` | `id`, `domain` |
 | ext → daemon | `result` | `id`, `ok`, `result?`, `error?: {code, message}` |
-| ext → daemon | `action` | `id`, `action`, `input`: the popup runs one of `browser.cookies.allow/revoke`, `browser.in_page.allow/revoke`, `browser.capture.start/stop`; answered with a `result` |
+| ext → daemon | `action` | `id`, `action`, `input`: the popup runs one of `browser.cookies.allow/revoke`, `browser.in_page.allow/revoke`, `browser.capture.start/stop`, `browser.capture.groups`, `browser.capture.import`; answered with a `result` |
 | daemon → ext | `result` | the answer to an `action` |
 | host → ext | `bridge` | `state: "connected"\|"waiting"`, `detail?` |
 | ext → host | `start_daemon` | (none) |
@@ -3053,7 +3062,9 @@ page_auth = false                  # M4: in-page sends over CDP may borrow the p
   with sensitive header values (`Cookie`, `Authorization`, `Set-Cookie`,
   `X-API-Key`, `X-Goog-Api-Key`, and any name `redact` considers
   sensitive) and sensitive JSON/form body fields replaced by `••••` **on
-  arrival**: the raw values are never stored. Identifiers that are not
+  arrival**: the raw values are never stored. An `Authorization` value
+  keeps its scheme (`Bearer ••••`), so a saved request can say `Bearer
+  {{token}}`. Identifiers that are not
   credentials (`X-Goog-Visitor-Id`, `X-Goog-AuthUser`, request ids) are
   kept: requests often need them to replay. Captures are lost when the
   daemon exits.
@@ -3067,18 +3078,109 @@ page_auth = false                  # M4: in-page sends over CDP may borrow the p
   opaque unmasked bytes, and the reason goes in `body_omitted`. Decoding
   uses `flate2` and `brotli-decompressor`, already in the tree through
   reqwest.
-- `browser.capture.save { capture_id, workspace?, folder?, name? }` turns a
-  capture into a workspace request: it runs core's `request.create` and
-  `request.update` handlers in-process (one approval for the save, one
-  audit record, the usual `RequestChanged` events). Masked and
-  browser-controlled headers (`Cookie`, `Authorization`, `Host`, `Sec-*`,
-  `X-Client-Data`, …) are left out, and so are `Content-Length` and
-  `Content-Encoding`: the saved body is the decoded one (or none) and
-  Dispatcher sends it plain. A JSON body becomes a `json` body, any other
-  text body a `text` body with its content type. When the saved request
-  has no body although the capture had one (omitted, binary, or not
-  reported by the browser), the output's `warnings` say so and why;
+- `browser.capture.save { capture_id, workspace?, folder?, name?,
+  environment?, cookies? }` turns one capture into a workspace request
+  through the pipeline below (no deduplication). Browser-controlled
+  headers (`Host`, `Sec-*`, `X-Client-Data`, …) are left out, and so are
+  `Content-Length` and `Content-Encoding`: the saved body is the decoded
+  one (or none) and Dispatcher sends it plain. A JSON body becomes a `json`
+  body, any other text body a `text` body with its content type. When the
+  saved request has no body although the capture had one (omitted, binary,
+  or not reported by the browser), the output's `warnings` say so and why;
   `dispatch browser capture save` prints them. Never a silent empty body.
+
+### From capture to saved requests (issue #58)
+
+The flow the bridge exists for: capture an internal tool behind a browser
+login, save its endpoints in one step, and let an agent call them as the
+user without ever seeing the session. `flow.rs` is pure (noise, grouping,
+conversion); `save.rs` has the actions.
+
+- **Noise.** `noise_reason` leaves out, with a reason: `OPTIONS`
+  (`preflight`), ping/beacon resource types and `/collect`, `/beacon`,
+  `/telemetry`, `/rum`, `/cdn-cgi` paths (`beacon`), websockets and status
+  101 (`websocket`), static resource types, asset extensions and
+  `/_next/static/` (`static`), HMR and dev-server pings (`dev_server`), and
+  well-known analytics, monitoring, ad and font hosts (`analytics`). The
+  extension captures only `xmlhttprequest`, so most of this matters for
+  CDP captures and SPAs that fetch assets. `[capture]` in `browser.toml`
+  adds `ignore_hosts` (covering subdomains) and `ignore_paths` (globs, `*`
+  any characters) as `ignored`, and `builtin_noise = false` turns the list
+  off. The file is re-read on every groups/import call, so hand edits apply
+  at once.
+- **Groups.** Captures group by method, origin and path template: path
+  segments that look like ids (numbers, UUIDs, hex of 12+ characters with
+  a digit, 16+ character tokens mixing letters and digits, email
+  addresses) become `{id}`. Key: `GET https://app.example.com/api/users/{id}`.
+  The group remembers its count, statuses, query parameter **names**, the
+  **names** of credential headers seen, and its representative capture:
+  the newest successful one (the newest failure only if none succeeded).
+- **Conversion** (`flow::draft`, core's `convert::MaskedTemplater`). The
+  representative capture becomes a request named `METHOD /path/{id}` with
+  the concrete URL (`{{base_url}}/api/users/42`, so it works as saved), the
+  query split into `query`, the kept headers and the body. Values masked on
+  arrival become variables, the same header (or parameter, form field,
+  JSON key) getting the same variable across the save and different ones
+  never sharing one: `Authorization: Bearer ••••` → `Bearer {{token}}`,
+  `?api_token=••••` → `{{api_token}}`, `"password":"••••"` →
+  `"{{password}}"`. `request.from_inline` (run in-process) then scrubs
+  anything credential-like the masking didn't know (`sig=`): those become
+  variables too, their values dropped. **Cookies are never copied**: the
+  `Cookie` header is dropped and the request gets `cookies = "browser"`
+  (`cookies: "auto"`, the default: when the capture had a `Cookie` header
+  or the site has cookie sync on; `"browser"` always; `"none"` never).
+  Chrome hides `Cookie` from `webRequest` without `extraHeaders`, which the
+  extension doesn't ask for, so in practice "auto" follows the site's
+  cookie sync; the popup turns cookie sync on from the Save click when
+  "Send with my browser session" is ticked.
+- **Environment.** The most captured origin (the `site`'s, when given) is
+  `{{base_url}}`; other origins get `<first label>_base_url` variables.
+  The environment is `environment` when given (created if missing; an
+  error if its `base_url` differs), else the one whose `base_url` is the
+  origin, else the default environment if it has no `base_url`, else a new
+  one named after the host (`app-example-com`). Variables are written with
+  `environment.update` (in-process), and the credential variables are
+  declared as `[secrets]` **without values** (description: where it came
+  from and the `dispatch secret set` command). Values are never stored:
+  they were masked before they reached the daemon, and storing what the
+  browser sent would plant credentials the user never chose. Agents never
+  add `base_url` (or other origins) to an existing environment: changing
+  where an existing environment sends requests is the kind of change
+  `environment.update` always asks about; they get a new environment
+  instead.
+- **Deduplication.** `browser.capture.import` skips groups whose key
+  matches a request already in the workspace (its URL resolved through the
+  environment's vars), reporting `skipped: [{key, reason, existing}]`, so
+  saving again after more browsing adds only what is new.
+- **Replay.** Saved requests are ordinary requests. A send with `cookies =
+  "browser"` gets the synced cookies inside the daemon (`SyncedSession`,
+  §6); the response masker masks cookie values that look secret, as for
+  any browser-cookie send. For agents, `BrowserPolicy` resolves a
+  templated URL's host (from plain variables only, `policy::resolve_send`)
+  so per-site `agents = "allow"` applies, and the prompt says it: "MCP
+  client "x" wants to send GET https://app.example.com/api/me (environment
+  dev) using your browser session for app.example.com, with your browser
+  cookies (synced to the keychain; added inside Dispatcher, never shown to
+  the agent)." "Allow for session" covers that host, environment and
+  method class only (`AskScoped`); an unknown host asks every time.
+- **Agents read summaries only.** `browser.capture.groups` (a read, so the
+  inner policy decides: allowed by default) has no header values, query
+  values or bodies. `browser.captures` (raw captures) is denied to agents
+  and MCP clients (`USER_ONLY_READS`) and hidden from MCP: masking catches
+  the usual credentials, but a page can put a secret in any header, body
+  or path. `browser.capture.import` and `.save` are session actions
+  (asked unless every site involved has `agents = "allow"`; the hosts come
+  from `site`, else from the group keys).
+- **Where the user does it.** The popup lists the current site's groups
+  under **Capture this site** (refreshed as captures arrive), with a
+  workspace choice when several are open in the daemon and **Save to
+  workspace**; the CLI has `capture groups` and `capture save` (picker,
+  `--all`, `--match`); the app's palette runs "Browser: Save Captured
+  Requests" (`browser.capture.import` for the open workspace) and
+  summarizes the result. The site's guide (`/guides/browser-sessions/`)
+  walks through it with the demo API's cookie session, whose sign-in page
+  now calls `/session/me` and `/users/:id` with `fetch` once signed in, so
+  there is something to capture.
 
 ### In-page transport
 
@@ -3111,11 +3213,16 @@ Cancelling drops the pending call; the extension's late answer is ignored.
     `browser.impersonate.allow`, `browser.agents.allow` and
     `browser.page_auth.allow` (M4) are denied:
     consent is the user's;
+  - `browser.captures` (raw captures) is denied: agents get
+    `browser.capture.groups`, a summary without values (see "From capture
+    to saved requests");
   - the actions that touch the browser session (`browser.capture.start`,
-    `browser.captures`, `browser.capture.save`, `browser.cookies.sync`) are
+    `browser.capture.save`, `browser.capture.import`,
+    `browser.cookies.sync`) are
     **always asked**, even when a user rule in `policy.toml` would allow
     them, unless every domain they involve (`domain`, `domains`, or the
-    capture's host; none named means every site) has `agents = "allow"`,
+    capture's host, `site`, or the hosts of `groups` keys; none named
+    means every site) has `agents = "allow"`,
     which allows them outright. A `deny` from the inner policy still wins;
   - the rest follow the inner policy: `browser.status`, `browser.domains`
     and `browser.cookies.list` are reads (allowed), revokes and
@@ -3155,7 +3262,9 @@ Cancelling drops the pending call; the extension's late answer is ignored.
 | `browser.capture.start` | external | `{ domains?, max? }` → `{ active, domains, count, peers }`; `failed` (`details.kind: not_connected`) without an extension or a CDP session (M4) |
 | `browser.capture.stop` | write | `{}` → `{ active, domains, count, peers }` |
 | `browser.captures` | read | `{ limit? (50, ≤500), after?, domain? }` → `{ captures: [Capture], total, active }` |
-| `browser.capture.save` | write | `{ capture_id, workspace?, folder?, name? }` → `request.create`'s output plus `body_decoded_from?`, `warnings?` |
+| `browser.capture.save` | write | `{ capture_id, workspace?, folder?, name?, environment?, cookies? }` → `request.create`'s output plus `body_decoded_from?`, `warnings?`, `environment?`, `secrets?`, `hints?` |
+| `browser.capture.groups` | read | `{ site?, include_noise? }` → `{ groups: [{key, method, origin, host, path, count, capture_id, statuses, query?, credentials?, has_body, last_ms}], total, noise?, active, workspaces: [{id, name, root}] }` |
+| `browser.capture.import` | write | `{ workspace?, site?, groups?, match?, include_noise?, folder?, environment?, cookies?: "auto"\|"browser"\|"none", dry_run? }` → `{ saved: [{key, id?, revision?, name, method, url, browser_cookies, count, warnings?}], skipped?, environment?: {name, base_url, created, vars_added?, default}, secrets?: [{variable, source, existing}], noise?, dry_run, hints? }` |
 | `browser.capture.clear` | write | `{}` → `{ cleared }` |
 
 `Event::BrowserChanged { connected, peers, capturing, captured, sessions }`
@@ -3340,8 +3449,13 @@ site, when the user asks:
   cookies in direct/impersonated sends shipped in M4, §6).
 - Windows native-host registration; Firefox (`runtime.connectNative` works,
   but its manifest format and ids differ).
-- App UI beyond a status indicator and the palette: a captures panel with
-  "save as request", and domain toggles.
+- App UI beyond a status indicator and the palette (which runs
+  `browser.capture.import`): a captures panel with per-endpoint picking,
+  and domain toggles.
+- Storing a credential the browser sent (an `Authorization` token) as a
+  secret on the user's confirmation: captures mask it on arrival, so the
+  flow declares the secret and the user sets it. Keeping raw values in
+  memory for a confirm step would undo "never stored".
 
 ## 8d. Agent browsing over CDP (M4)
 

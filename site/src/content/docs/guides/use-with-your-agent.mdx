@@ -152,7 +152,7 @@ More tools are opt-in, as groups:
 | --- | --- |
 | `core` | the 8 above (the default) |
 | `extra` | `workspace.create`, `request.delete`, `request.to_curl`, imports and exports, `transport.list` |
-| `browser` | the browser bridge: status, captures, cookies, in-page sends |
+| `browser` | the browser bridge: status, captured endpoints (summaries) and saving them, cookies, in-page sends |
 | `mcp-servers` | `mcp.servers`, `mcp.reload`, `mcp.server_tools` |
 | `all` | every group |
 
@@ -162,7 +162,9 @@ dispatch mcp config --client cursor --http --tools all                  # URL: .
 ```
 
 Tools an agent can never use (answering approvals, writing secrets, giving browser
-consent with `*.allow`, installing the native host) are never listed.
+consent with `*.allow`, installing the native host, reading raw browser captures) are
+never listed. Saved requests that use your browser session are just `request.send` in
+the `core` group: see [Call APIs behind your browser login](/guides/browser-sessions/).
 
 ## Approvals from a terminal
 

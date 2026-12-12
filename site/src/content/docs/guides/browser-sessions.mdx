@@ -1,0 +1,139 @@
+---
+title: Call APIs behind your browser login
+description: Capture an internal tool in the browser, save its endpoints in one step, and let your agent call them with your session, without ever seeing the cookie.
+---
+
+import { Aside, Steps } from '@astrojs/starlight/components';
+
+Internal tools, admin panels and staging sites usually sit behind a single sign-on that a
+script can't get through. Your browser already is through. With the Dispatcher extension
+you capture what the site's own pages call, save those endpoints as requests, and send
+them (or have your coding agent send them) **as yourself**: Dispatcher adds the cookies
+synced from your browser inside the daemon, at send time. They are never written to a
+file, never shown to the agent, and masked in every response.
+
+This walkthrough uses the [demo API](/demo-api/)'s cookie session, so it works for anyone.
+The same steps work on your own sites.
+
+## Once: install the extension
+
+```sh
+dispatch browser install      # register the native-messaging host
+dispatch daemon start         # the extension talks to the daemon
+dispatch init my-api && cd my-api
+```
+
+Install the extension from the Chrome Web Store, or build it from `extension/` and load
+it unpacked ([README](https://github.com/keanuharrell/dispatcher#browser-extension)).
+Its popup should say **Connected to Dispatcher**.
+
+## Capture, save, replay
+
+<Steps>
+
+1. **Sign in.** Open
+   [dispatche.rs/demo/api/session/login](https://dispatche.rs/demo/api/session/login)
+   and click **Sign in** (the demo account is filled in). You land on `/session/me`;
+   go back to the sign-in page, which now says who you are.
+
+2. **Capture this site.** Open the Dispatcher popup on that tab and click
+   **Capture this site**. Chrome asks once for access to `dispatche.rs`. Then click
+   **Load my profile and three users** on the page: it calls the API with your session
+   cookie, like an internal tool would.
+
+3. **Save to workspace.** The popup now lists the captured endpoints, deduplicated:
+
+   ```
+   GET /demo/api/session/me      ×1 · 200
+   GET /demo/api/users/{id}      ×3 · 200
+   ```
+
+   Ids in paths collapse into `{id}`; CORS preflights, beacons, static files and
+   analytics are left out. Keep **Send with my browser session** ticked and click
+   **Save to workspace** (the popup saves into a workspace open in Dispatcher: the app,
+   or any `dispatch` command you ran in it). From a terminal instead:
+
+   ```sh
+   dispatch browser cookies allow dispatche.rs   # the popup's "Sync cookies", if not on yet
+   dispatch browser capture save                 # numbered picker: 1,3-5, Enter for all
+   dispatch browser capture save --all           # or --match "GET /demo/api/users/*", --json
+   ```
+
+   The requests land in `requests/dispatche.rs/`, credential-safe:
+
+   ```toml title="requests/dispatche.rs/get-demo-api-session-me.toml"
+   name = "GET /demo/api/session/me"
+   method = "GET"
+   url = "{{base_url}}/demo/api/session/me"
+   cookies = "browser"
+
+   [[headers]]
+   name = "Accept"
+   value = "application/json"
+   ```
+
+   - The origin is `{{base_url}}`, set in the environment for the site (the default
+     environment when it had none, else one named after the site, such as
+     `dispatche-rs`).
+   - Cookies are never copied. `cookies = "browser"` makes each send use the session
+     synced from your browser. It is set when cookie sync is on for the site (the
+     popup's **Save** turns it on when **Send with my browser session** is ticked) or
+     the page sent cookies Chrome let the extension see; `--cookies browser` forces it.
+   - Other credentials the page sent (`Authorization`, API keys, tokens in bodies) were
+     masked when captured, so they become `{{variables}}` declared as secrets of the
+     environment, without values. Set them yourself with `dispatch secret set token` if
+     the API needs them.
+
+4. **Send it yourself.**
+
+   ```sh
+   dispatch run dispatche.rs/get-demo-api-session-me
+   ```
+
+   ```json
+   { "user": { "id": 1, "name": "Demo User", … }, "authenticated_by": "cookie" }
+   ```
+
+5. **Ask your agent.** With Dispatcher's MCP server set up
+   ([Use with your agent](/guides/use-with-your-agent/)), ask:
+
+   > Use Dispatcher to send `dispatche.rs/get-demo-api-session-me` and tell me who I'm
+   > signed in as.
+
+   The agent calls `request.send`. Before anything goes out, Dispatcher asks you:
+
+   ```
+   MCP client "claude-code" wants to send GET https://dispatche.rs/demo/api/session/me
+   (environment dev) using your browser session for dispatche.rs, with your browser
+   cookies (synced to the keychain; added inside Dispatcher, never shown to the agent).
+   ```
+
+   Approve it in the app or with `dispatch approvals watch`. The agent gets the
+   response with the cookie value masked as `••••`. To stop being asked on a site you
+   trust, run `dispatch browser agents allow dispatche.rs`.
+
+</Steps>
+
+## What agents can and can't see
+
+- `browser.capture.groups`: the endpoint list above (method, path template, counts,
+  statuses, query parameter **names**). No header values, query values or bodies.
+- `browser.capture.import`: saving endpoints, asked for approval unless the site allows
+  agents.
+- `browser.captures`, the raw captures, is yours only: masking catches the usual
+  credentials, but a page can put a secret anywhere.
+- `request.send` with `cookies = "browser"` is asked for every site that doesn't allow
+  agents, and every use is in the audit log (`browser.cookies.use`).
+
+<Aside type="tip" title="Too much noise, or not enough?">
+Add hosts and paths to ignore in `browser.toml`, or turn the built-in list off:
+
+```toml
+[capture]
+ignore_hosts = ["status.example.com"]
+ignore_paths = ["/healthz", "/api/poll/*"]
+builtin_noise = true
+```
+
+`dispatch browser capture groups --include-noise` shows what was left out.
+</Aside>

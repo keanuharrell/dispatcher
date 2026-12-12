@@ -523,12 +523,46 @@ const LOGIN_FORM = `<!doctype html>
 <title>Demo API session login</title>
 <style>body{font:16px system-ui,sans-serif;background:#0a0b0d;color:#e8e9ec;max-width:28rem;margin:4rem auto;padding:0 1rem}input,button{font:inherit;display:block;width:100%;margin:.25rem 0 1rem;padding:.5rem;border-radius:6px;border:1px solid #23252b;background:#121317;color:inherit}button{background:#f2b705;color:#0a0b0d;border:0;font-weight:600}</style>
 <h1>Demo API session</h1>
-<p>Signs in to the Dispatcher demo API and sets the <code>${SESSION_COOKIE}</code> cookie, for trying browser cookie sync. Nothing here is real.</p>
+<p>Signs in to the Dispatcher demo API and sets the <code>${SESSION_COOKIE}</code> cookie, for trying browser cookie sync and capture. Nothing here is real.</p>
+<section id="app" hidden>
+<p id="who"></p>
+<p>This page calls the API with your session cookie, like an internal tool would. Capture it with the Dispatcher extension, then click:</p>
+<button id="load" type="button">Load my profile and three users</button>
+<pre id="out"></pre>
+<button id="logout" type="button">Sign out</button>
+</section>
+<div id="login">
 <form method="post" action="${PREFIX}/session/login">
 <label>Email <input name="email" type="email" value="${DEMO_CREDENTIALS.email}"></label>
 <label>Password <input name="password" type="password" value="${DEMO_CREDENTIALS.password}"></label>
 <button type="submit">Sign in</button>
 </form>
+</div>
+<script>
+const api = '${PREFIX}';
+const get = (path) => fetch(api + path, { headers: { Accept: 'application/json' } });
+async function show() {
+  const me = await get('/session/me');
+  if (!me.ok) return;
+  const { user } = await me.json();
+  document.getElementById('who').textContent = 'Signed in as ' + user.name + ' (' + user.email + ').';
+  document.getElementById('app').hidden = false;
+  document.getElementById('login').hidden = true;
+}
+document.getElementById('load').addEventListener('click', async () => {
+  const out = [];
+  for (const path of ['/session/me', '/users/1', '/users/2', '/users/3']) {
+    const res = await get(path);
+    out.push('GET ' + api + path + ' → ' + res.status);
+  }
+  document.getElementById('out').textContent = out.join('\\n');
+});
+document.getElementById('logout').addEventListener('click', async () => {
+  await fetch(api + '/session/logout', { method: 'POST' });
+  location.reload();
+});
+show();
+</script>
 `;
 
 export const ROUTES: Route[] = [

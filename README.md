@@ -433,9 +433,13 @@ Agents and MCP clients can never answer approvals or write stored secrets.
 The Chrome extension connects your browser to Dispatcher (Chrome, Chromium,
 Brave and Edge on macOS and Linux):
 
-- **Capture** the XHR/fetch requests a page makes and save them as workspace
-  requests. Cookies, tokens and other credentials are masked before they are
-  stored.
+- **Capture** the XHR/fetch requests a page makes and save its endpoints as
+  workspace requests in one step (deduplicated, noise left out). Cookies,
+  tokens and other credentials are masked before they are stored; saved
+  requests use `{{base_url}}`, `{{variables}}` for credentials and your
+  synced browser session instead of copied cookies, so your agent can call
+  an internal tool behind SSO as you without ever seeing the session.
+  Walkthrough: [Call APIs behind your browser login](https://dispatche.rs/guides/browser-sessions/).
 - **Cookie sync** for sites you allow: their cookies go into your OS keychain,
   never into workspace files or logs.
 - **In-page requests**: `mode = "in_page"` sends a request with `fetch` from
@@ -454,9 +458,9 @@ dispatch browser status
 
 dispatch browser in-page allow app.example.com     # or use the extension's popup
 dispatch browser cookies allow example.com
-dispatch browser capture start --domain api.example.com
-dispatch browser capture list
-dispatch browser capture save c3 --folder captured
+dispatch browser capture start --domain app.example.com   # or "Capture this site" in the popup
+dispatch browser capture groups                            # endpoints, ids collapsed into {id}
+dispatch browser capture save                              # pick them (or --all, --match "GET /api/*")
 ```
 
 Only you can allow a site; agents and MCP clients ask for approval before they
