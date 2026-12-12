@@ -71,9 +71,10 @@ pub struct GetResponseInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ResponseView {
     pub id: ResponseId,
-    /// Workspace id the request was sent from.
+    /// Workspace id the request was sent from; empty for an inline
+    /// request sent outside any workspace.
     pub workspace_id: String,
-    /// The saved request that was sent; absent for ad-hoc requests.
+    /// The saved request that was sent; absent for inline requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<RequestId>,
     /// When it was received, in Unix milliseconds.

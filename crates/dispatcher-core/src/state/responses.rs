@@ -73,7 +73,8 @@ impl JsonSchema for ResponseId {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Response {
     pub id: ResponseId,
-    /// The workspace the request was sent from (its manifest id).
+    /// The workspace the request was sent from (its manifest id); empty
+    /// for an inline request sent outside any workspace.
     pub workspace_id: String,
     /// The saved request that was sent; `None` for an ad-hoc request.
     pub request_id: Option<RequestId>,

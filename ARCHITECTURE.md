@@ -474,7 +474,7 @@ an empty `MemorySecretStore` is used (headless, tests).
 | `request.create`  | write    | `{ workspace?, folder?, name, method?, url? }` | `{ id, request, revision }` |
 | `request.update`  | write    | `{ workspace?, id, patch: RequestPatch, expected_revision? }` | `{ request, revision }` |
 | `request.delete`  | write    | `{ workspace?, id, expected_revision? }`      | `{ id }`                    |
-| `request.send`    | external, long-running | `{ workspace?, id, env?, vars?: {name: value}, overrides?: RequestPatch }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms }` |
+| `request.send`    | external, long-running | `{ workspace?, id? \| request?: InlineRequest, env?, vars?: {name: value}, overrides?: RequestPatch }` | `{ response_id, status, http_version, url, timing, body_size, redirects, duration_ms }` |
 | `transport.list`  | read     | `{}`                                          | `{ transports: [{ mode, default_profile?, profiles?: [{ name, alias_of? }] }] }` (M4) |
 | `response.get`    | read     | `{ response_id? , workspace?, request_id? , body?: "none" \| "text" \| "base64", max_bytes? }` | response metadata + `body`, `body_encoding`, `body_size`, `body_truncated` |
 
@@ -505,6 +505,30 @@ an empty `MemorySecretStore` is used (headless, tests).
   them into the `Transports` service (`builder.get_service::<Transports>()`).
 - **`request.send` with overrides** sends a modified request without saving it,
   which agents need.
+- **`request.send` with an inline `request`** sends a request that was never
+  saved (`dispatch get URL`, an agent poking a new endpoint). Exactly one of
+  `id` and `request` is given (`invalid_input` otherwise).
+  - `InlineRequest` is the request-file shape with `name` and `method`
+    optional (GET); a unit test round-trips a full `Request` through it, so
+    a new request field can't be forgotten.
+  - With `workspace`, the workspace's manifest, environment and local files
+    are re-read and its variables, environments and secrets apply, as for a
+    saved request. Without it, the request is sent outside any workspace:
+    only `vars` interpolate, `env` is `invalid_input`, and the response is
+    stored with an empty `workspace_id` and no `request_id` (fetch it by
+    `response_id`). Omitting `workspace` never picks the single open
+    workspace implicitly: the CLI always says which one it means.
+  - No `ResponseReceived` is emitted for inline sends (the event names a
+    request, and the UI shows responses next to their request).
+  - Why not a separate `request.send_inline` action: one action keeps one
+    policy entry and one approval surface. Agents' and MCP clients'
+    `request.send` calls are `external`, so inline sends are asked like
+    saved ones, and an `allow_session` grant for `request.send` covers both;
+    this widens nothing, since `overrides.url` could already point a saved
+    request anywhere. Inline headers are masked in approvals and audit by
+    the usual name rules (`Authorization`, `Cookie`, ...).
+  - Saving is separate: `dispatch get URL --save ID` calls `request.create`
+    then `request.update` with the headers, query and body.
 - **`request.send` steps.** Re-read the request file under the lock, apply
   `overrides` to the copy, build the `Scope` (`env`, `vars`, secrets) and
   release the lock; `prepare` (secrets are looked up here, outside the lock),

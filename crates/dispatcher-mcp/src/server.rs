@@ -309,7 +309,9 @@ impl ServerHandler for DispatcherMcpServer {
         .with_instructions(
             "Dispatcher is a local HTTP workbench. Open a workspace with workspace.open \
              (a directory containing dispatcher.toml), browse requests with request.get, \
-             send them with request.send and read responses with response.get. Writes and \
+             send them with request.send and read responses with response.get. request.send \
+             also takes an inline `request` ({ method, url, headers, body }) to send a \
+             one-off request without saving it. Writes and \
              network sends wait for the user's approval in Dispatcher; a denied or \
              unanswered approval comes back as a tool error.",
         )
