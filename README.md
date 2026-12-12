@@ -186,6 +186,21 @@ base_url = "http://localhost:8080"
 token = { description = "API token for dev" }
 ```
 
+Store a secret's value once, from inside the workspace; it is prompted (never
+an argument, so never in shell history or an agent's transcript), saved in the
+OS keychain and declared by name in the environment file:
+
+```sh
+dispatch secret set token              # or: pbpaste | dispatch secret set token
+dispatch get :8080/me -H 'Authorization: Bearer {{token}}'
+dispatch secret list                   # names and where each value comes from
+```
+
+`--save` keeps credentials out of the files it writes: a literal
+`Authorization`, `Cookie` or API-key value becomes `{{token}}`-style variables
+(reusing a stored secret with the same value, or offering to store it), and a
+URL starting with the environment's `base_url` becomes `{{base_url}}/...`.
+
 Variables resolve from `--var`, then `.dispatcher/local.toml`, then secrets,
 then the environment, then the manifest. An unresolved variable fails the send
 and names every missing variable; Dispatcher never sends `{{token}}` literally.
@@ -240,7 +255,8 @@ in-process ("embedded"); the CLI never starts a daemon unless you pass
 ## Use in CI
 
 In CI there is no keychain, so secrets come from `DISPATCHER_SECRET_<NAME>`
-environment variables (the name uppercased). A GitHub Actions job that runs a
+environment variables (the name uppercased). They are read from the shell that
+runs `dispatch`, with or without a daemon. A GitHub Actions job that runs a
 whole workspace against an environment `environments/ci.toml`:
 
 ```yaml
@@ -377,6 +393,12 @@ Saved requests (a workspace is a folder with dispatcher.toml, TOML files in git)
   dispatch run . --output json                           # CI-style run with a JSON report
 Inside a workspace, {{variables}} in URLs, headers and bodies come from --var, the
 environment (--env, default from dispatcher.toml) and the OS keychain for secrets.
+
+Secrets: never put a real token in a command, file or --var. Write {{token}} instead
+(-H 'Authorization: Bearer {{token}}') and ask the user to run `dispatch secret set token`
+once (it prompts; the value goes to the keychain, never to you). `dispatch secret list`
+shows which are set. --save turns literal Authorization, Cookie and API-key values into
+{{variables}} and the host into {{base_url}}, so saved files are safe to commit.
 
 Discover: `dispatch` (status and next steps), `dispatch --help`, `dispatch <command> --help`,
 `dispatch actions list` and `dispatch call <action> --input JSON` (every capability as JSON).
