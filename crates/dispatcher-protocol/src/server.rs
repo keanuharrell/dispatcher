@@ -558,7 +558,8 @@ async fn dispatch(
             )),
             Ok(p) if p.detach => {
                 // A fresh token: the job outlives this connection.
-                let invocation = Invocation::new(p.action, p.input, caller);
+                let invocation =
+                    Invocation::new(p.action, p.input, caller).with_secret_env(p.secret_env);
                 backend
                     .spawn_job(invocation)
                     .await
@@ -566,7 +567,9 @@ async fn dispatch(
                     .and_then(|job_id| to_value(DetachedResult { job_id }))
             }
             Ok(p) => {
-                let invocation = Invocation::new(p.action, p.input, caller).with_cancel(cancel);
+                let invocation = Invocation::new(p.action, p.input, caller)
+                    .with_cancel(cancel)
+                    .with_secret_env(p.secret_env);
                 backend.invoke(invocation).await.map_err(action)
             }
         },

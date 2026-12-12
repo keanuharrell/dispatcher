@@ -63,6 +63,10 @@ impl fmt::Debug for KeychainSecretStore {
 }
 
 impl SecretStore for KeychainSecretStore {
+    fn kind(&self) -> &'static str {
+        "keychain"
+    }
+
     fn get(&self, key: &SecretKey) -> Result<Option<Secret>, SecretError> {
         let entry = self.entry(key)?;
         match blocking(|| entry.get_password()) {

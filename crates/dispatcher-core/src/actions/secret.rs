@@ -96,7 +96,7 @@ fn key_of(workspace_id: &str, environment: &str, name: &str) -> Result<SecretKey
 }
 
 fn store(cx: &ActionContext) -> Result<Arc<dyn SecretStore>, ActionError> {
-    Ok(Arc::clone(&*cx.service::<Arc<dyn SecretStore>>()?))
+    cx.secret_store()
 }
 
 fn store_error(key: &SecretKey, e: SecretError) -> ActionError {

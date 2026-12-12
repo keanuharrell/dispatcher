@@ -15,7 +15,6 @@
 //!   them, and is refused to agents and MCP clients.
 
 use std::path::Path;
-use std::sync::Arc;
 
 use futures::future::{BoxFuture, FutureExt};
 use indexmap::IndexMap;
@@ -34,7 +33,7 @@ use crate::convert::{
 use crate::id::RequestId;
 use crate::interpolate::{Scope, prepare};
 use crate::model::{Method, Request, SecretSpec};
-use crate::secrets::{SecretKey, SecretStore};
+use crate::secrets::SecretKey;
 use crate::state::WorkspaceHandle;
 use crate::workspace::Revision;
 
@@ -112,7 +111,7 @@ fn store_secrets(
     if secrets.is_empty() {
         return Ok(());
     }
-    let store = cx.service::<Arc<dyn SecretStore>>()?;
+    let store = cx.secret_store()?;
     if !store.is_writable() {
         return Err(ActionError::unsupported(
             "no writable secret store (keychain) is available to store imported credentials; \
@@ -426,11 +425,11 @@ form fields are included.";
                 let (command, warnings) = convert::to_curl(&request);
                 return Ok(ToCurlOutput { command, warnings });
             }
-            let secrets = cx.service::<Arc<dyn SecretStore>>()?;
+            let secrets = cx.secret_store()?;
             let (request, scope) = {
                 let mut ws = handle.write();
                 let (request, _) = refresh(&cx, &handle, &mut ws, &input.id)?;
-                let scope = Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &**secrets)
+                let scope = Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &*secrets)
                     .map_err(scope_error)?;
                 (request, scope)
             };

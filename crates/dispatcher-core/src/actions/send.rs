@@ -27,7 +27,6 @@ use crate::id::RequestId;
 use crate::interpolate::{PrepareError, Scope, ScopeError, prepare};
 use crate::mask::{MaskedResponse, SecretMasker};
 use crate::model::{Body, CookieSource, KeyValue, Method, Request, RequestSettings, SendMode};
-use crate::secrets::SecretStore;
 use crate::session::{BrowserSession, DomainUse, SessionCookie, SessionError, cookie_header};
 use crate::state::{ResponseId, ResponseStore, WorkspaceHandle};
 use crate::transport::{
@@ -180,7 +179,7 @@ Secret values and cookies are masked as •••• in everything returned.";
         input: SendRequestInput,
     ) -> BoxFuture<'static, Result<SendRequestOutput, ActionError>> {
         async move {
-            let secrets = cx.service::<Arc<dyn SecretStore>>()?;
+            let secrets = cx.secret_store()?;
             let transports = cx.service::<Transports>()?;
             let responses = cx.service::<ResponseStore>()?;
 
@@ -197,7 +196,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                     }
                     reload_scope_files(&cx, &handle, &mut ws, input.env.as_deref())?;
                     let scope =
-                        Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &**secrets)
+                        Scope::for_workspace(&ws, input.env.as_deref(), input.vars, &*secrets)
                             .map_err(scope_error)?;
                     (request, scope, handle.id().to_owned(), Some(id))
                 }
@@ -215,7 +214,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                                 &ws,
                                 input.env.as_deref(),
                                 input.vars,
-                                &**secrets,
+                                &*secrets,
                             )
                             .map_err(scope_error)?;
                             (request, scope, handle.id().to_owned(), None)
