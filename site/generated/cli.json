@@ -3201,8 +3201,8 @@
       "subcommands": []
     },
     {
-      "about": "Import requests from a cURL command or a HAR file",
-      "after_help": "Examples:\n  dispatch import curl 'curl https://api.example.com/users -H \"Accept: application/json\"'\n  pbpaste | dispatch import curl --folder users\n  dispatch import har session.har --host api.example.com --dry-run",
+      "about": "Import requests from a cURL command, a HAR file or an .http file",
+      "after_help": "Examples:\n  dispatch import curl 'curl https://api.example.com/users -H \"Accept: application/json\"'\n  pbpaste | dispatch import curl --folder users\n  dispatch import har session.har --host api.example.com --dry-run\n  dispatch import http api.http --folder api",
       "args": [],
       "long_about": null,
       "name": "import",
@@ -3625,12 +3625,159 @@
           "name": "har",
           "path": "dispatch import har",
           "subcommands": []
+        },
+        {
+          "about": "Create one request per request in an .http file (JetBrains HTTP Client, VS Code REST Client)",
+          "after_help": "Requests are separated by `###` lines and named by `### Name` or\n`# @name`. {{variables}} are kept as written. File variables\n(`@host = ...`), scripts and response handlers (`> {% %}`), file bodies\n(`< ./file`) and output redirects (`>> file`) are not imported: each is\nreported with its line number. Define file variables in an environment,\nor pass them with `dispatch run ... --var NAME=VALUE`.\n\nCredentials (Authorization, Cookie, API-key headers and parameters) are not\nwritten to request files by default: each value becomes a {{variable}}.\nUse --secret-env ENV to also store the values in the keychain as that\nenvironment's secrets, --credentials drop to remove them, or\n--credentials keep to write them verbatim.",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The .http file, or `-` for stdin",
+              "id": "file",
+              "long": null,
+              "long_help": null,
+              "multiple": false,
+              "positional": true,
+              "possible_values": [],
+              "required": true,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "FILE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Folder under requests/ for the new requests. Default: the top level",
+              "id": "folder",
+              "long": "folder",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "f",
+              "takes_value": true,
+              "value_names": [
+                "FOLDER"
+              ]
+            },
+            {
+              "defaults": [
+                "variable"
+              ],
+              "env": null,
+              "global": false,
+              "help": "What to do with credentials",
+              "id": "credentials",
+              "long": "credentials",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [
+                {
+                  "help": "Replace each value with a {{variable}}",
+                  "name": "variable"
+                },
+                {
+                  "help": "Remove them",
+                  "name": "drop"
+                },
+                {
+                  "help": "Write them verbatim",
+                  "name": "keep"
+                }
+              ],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "CREDENTIALS"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Store credential values as secrets of this environment (keychain) and declare them in its file",
+              "id": "secret_env",
+              "long": "secret-env",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ENV"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Show what would be imported without writing anything",
+              "id": "dry_run",
+              "long": "dry-run",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the action's JSON output",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+              "id": "workspace",
+              "long": "workspace",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "w",
+              "takes_value": true,
+              "value_names": [
+                "DIR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "http",
+          "path": "dispatch import http",
+          "subcommands": []
         }
       ]
     },
     {
-      "about": "Export a saved request as a cURL command",
-      "after_help": "Examples:\n  dispatch export curl users/create-user\n  dispatch export curl users/create-user --resolve --env dev",
+      "about": "Export saved requests as a cURL command or an .http file",
+      "after_help": "Examples:\n  dispatch export curl users/create-user\n  dispatch export curl users/create-user --resolve --env dev\n  dispatch export http --folder users -o users.http",
       "args": [],
       "long_about": null,
       "name": "export",
@@ -3764,6 +3911,104 @@
           "long_about": null,
           "name": "curl",
           "path": "dispatch export curl",
+          "subcommands": []
+        },
+        {
+          "about": "Print saved requests as an .http file (JetBrains HTTP Client, VS Code REST Client)",
+          "after_help": "Without IDs or --folder, every request in the workspace is exported.\n{{variables}} are kept as written; disabled headers are commented out.\nWhat .http can't express (disabled query parameters and form fields, send\nmodes, browser cookies) is printed as warnings. `dispatch import http`\nreads the file back.",
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Request ids, e.g. `users/create-user`, in the order to write them",
+              "id": "ids",
+              "long": null,
+              "long_help": null,
+              "multiple": true,
+              "positional": true,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": true,
+              "value_names": [
+                "ID"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Every request under this folder (and its subfolders)",
+              "id": "folder",
+              "long": "folder",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "f",
+              "takes_value": true,
+              "value_names": [
+                "FOLDER"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Write to FILE instead of stdout",
+              "id": "output",
+              "long": "output",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "o",
+              "takes_value": true,
+              "value_names": [
+                "FILE"
+              ]
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print the action's JSON output",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            },
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "The workspace (or a directory inside it). Default: found by walking up from the current directory",
+              "id": "workspace",
+              "long": "workspace",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": "w",
+              "takes_value": true,
+              "value_names": [
+                "DIR"
+              ]
+            }
+          ],
+          "long_about": null,
+          "name": "http",
+          "path": "dispatch export http",
           "subcommands": []
         }
       ]

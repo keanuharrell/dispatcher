@@ -72,7 +72,7 @@ impl Command {
 
 /// Percent-encodes the literal parts of a template and keeps its
 /// `{{variables}}` as written.
-fn encode_template(template: &str) -> String {
+pub(crate) fn encode_template(template: &str) -> String {
     match parse(template) {
         Ok(segments) => segments
             .iter()

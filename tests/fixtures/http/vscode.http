@@ -1,0 +1,45 @@
+// Requests in the VS Code REST Client style.
+@baseUrl = http://localhost:3000
+@contentType = application/json
+
+### Log in
+# @name login
+POST {{baseUrl}}/auth/login
+Content-Type: application/x-www-form-urlencoded
+
+username=ada&password={{password}}
+
+### Who am I
+# @name me
+GET {{baseUrl}}/users/me
+Authorization: Bearer {{login.response.body.$.token}}
+
+### Create a note
+POST {{baseUrl}}/notes HTTP/1.1
+Content-Type: {{contentType}}
+X-Request-Id: {{$guid}}
+
+{
+    "title": "hello",
+    "body": "from {{$processEnv USER}}"
+}
+
+### Send XML
+POST {{baseUrl}}/import
+Content-Type: application/xml
+
+<?xml version="1.0"?>
+<notes><note>hi</note></notes>
+
+### Upload from disk
+POST {{baseUrl}}/upload
+Content-Type: application/json
+
+<@ ./note.json
+
+### Prompted
+# @prompt otp One-time password
+POST {{baseUrl}}/auth/otp
+Content-Type: text/plain
+
+{{otp}}

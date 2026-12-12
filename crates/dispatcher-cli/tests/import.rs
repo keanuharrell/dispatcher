@@ -1,4 +1,4 @@
-//! `dispatch import curl|har` and `dispatch export curl` end to end,
+//! `dispatch import curl|har|http` and `dispatch export curl|http` end to end,
 //! embedded (`--no-daemon`), against a temp copy of `tests/fixtures/basic`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -255,4 +255,92 @@ fn call_request_to_curl() {
         .success();
     let output: Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert!(output["command"].as_str().unwrap().contains("--data-raw"));
+}
+
+#[test]
+fn import_http_reports_skipped_lines() {
+    let env = Env::new();
+    let file = fixtures().join("http/jetbrains.http");
+    let out = env
+        .dispatch(&["import", "http", file.to_str().unwrap(), "--folder", "jb"])
+        .assert()
+        .success();
+    let listed = stdout(&out);
+    assert!(
+        listed.contains("jb/create-project  POST {{host}}/v1/projects"),
+        "{listed}"
+    );
+    let err = stderr(&out);
+    assert!(err.contains("Imported 6 requests"), "{err}");
+    assert!(err.contains("line 22: response handler"), "{err}");
+    assert!(err.contains("line 2: file variable @host"), "{err}");
+    assert!(!err.contains("not-a-real-token"), "{err}");
+    assert!(env.ws().join("requests/jb/search.toml").exists());
+
+    // stdin, dry run, JSON.
+    let out = env
+        .dispatch(&["import", "http", "-", "--dry-run", "--json"])
+        .write_stdin("### Ping\nGET https://x.io/ping\n")
+        .assert()
+        .success();
+    let output: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(output["imported"][0]["name"], "Ping");
+    assert!(!env.ws().join("requests/ping.toml").exists());
+
+    env.dispatch(&["import", "http", "missing.http"])
+        .assert()
+        .code(2);
+    env.dispatch(&["import", "http", "-"])
+        .write_stdin("# nothing here\n")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("invalid_input"));
+}
+
+#[test]
+fn export_http_round_trips_through_import() {
+    let env = Env::new();
+    env.dispatch(&["export", "http", "users/create-user"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("### "))
+        .stdout(predicate::str::contains("POST {{base_url}}/users\n"))
+        .stdout(predicate::str::contains("Bearer {{token}}"));
+
+    let out_file = env.dir.path().join("all.http");
+    let out = env
+        .dispatch(&["export", "http", "-o", out_file.to_str().unwrap()])
+        .assert()
+        .success();
+    assert!(stderr(&out).contains("Wrote "), "{}", stderr(&out));
+    let text = std::fs::read_to_string(&out_file).unwrap();
+    assert!(text.contains("### "), "{text}");
+
+    env.dispatch(&[
+        "import",
+        "http",
+        out_file.to_str().unwrap(),
+        "--folder",
+        "copy",
+    ])
+    .assert()
+    .success();
+    let again = env
+        .dispatch(&["export", "http", "--folder", "copy"])
+        .assert()
+        .success();
+    // Same sections (ids, and so the order, differ).
+    let sections = |text: &str| {
+        let mut parts: Vec<String> = text.split("### ").map(|p| p.trim().to_owned()).collect();
+        parts.sort();
+        parts
+    };
+    assert_eq!(sections(&stdout(&again)), sections(&text));
+
+    env.dispatch(&["export", "http", "--folder", "nope"])
+        .assert()
+        .code(2);
+    env.dispatch(&["export", "http", "a", "--folder", "b"])
+        .assert()
+        .code(2);
 }

@@ -4384,6 +4384,87 @@
     "title": "Browser: Wait For"
   },
   {
+    "description": "Render saved requests as one .http file (JetBrains HTTP Client, VS Code REST Client): `ids` in that order, every request under `folder`, or the whole workspace. {{variables}} stay as written; disabled headers are written commented out (`# Name: value`), the body's Content-Type is written as a header, and `# @no-redirect` / `# @timeout` carry the settings. What .http can't express (disabled query parameters and form fields, send modes, browser cookies) is in `warnings`. import.http reads the result back.",
+    "id": "export.http",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `export.http`.",
+      "properties": {
+        "folder": {
+          "description": "Export every request under this folder (and its subfolders), e.g.\n\"users\".",
+          "pattern": "^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ids": {
+          "description": "Request ids to export, in this order. Give this or `folder`, or\nneither for every request.",
+          "items": {
+            "description": "Request id: the file path relative to requests/ without .toml, with '/' separators, e.g. \"users/create-user\".",
+            "examples": [
+              "health",
+              "users/create-user"
+            ],
+            "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ExportHttpInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `export.http`.",
+      "properties": {
+        "content": {
+          "description": "The .http text, one `### Name` section per request.",
+          "type": "string"
+        },
+        "ids": {
+          "description": "The requests exported, in order.",
+          "items": {
+            "description": "Request id: the file path relative to requests/ without .toml, with '/' separators, e.g. \"users/create-user\".",
+            "examples": [
+              "health",
+              "users/create-user"
+            ],
+            "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "description": "What .http can't express (disabled query parameters and form fields,\nsend modes, browser cookies).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "content",
+        "ids",
+        "warnings"
+      ],
+      "title": "ExportHttpOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Export as .http File"
+  },
+  {
     "description": "Parse a cURL command (bash syntax, e.g. a browser's \"Copy as cURL\") into a request without saving it; use request.from_curl to save one. Understands -X, -H, -d/--data/--data-raw/--data-binary, --data-urlencode, --json, -G, -I, -u, -b, -A, -e, --url, -m, -L, --compressed, quoting, $'...' strings and line continuations. Unsupported options (-F multipart, -k, @file data, proxies) become `warnings`, not errors. Credentials (Authorization, Cookie, API-key headers and parameters) become {{variables}} by default (`credentials`: \"variable\" | \"drop\" | \"keep\"); `credentials` in the output lists them, never their values. Shell variables ($TOKEN) become {{TOKEN}}.",
     "id": "import.curl",
     "input_schema": {
@@ -4996,6 +5077,317 @@
     },
     "side_effect": "write",
     "title": "Import HAR File"
+  },
+  {
+    "description": "Create one request per request in an .http file (JetBrains HTTP Client, VS Code REST Client) under `folder` (default: the top level). Give `path` (absolute) or `content`. Requests are separated by `###` lines and named by `### Name` or `# @name`; each is a `METHOD URL [HTTP/x]` line (no method: GET), headers, a blank line and the body. `# Name: value` headers become disabled headers; {{variables}} are kept as written. File variables (`@name = value`, listed in `variables`), scripts and response handlers (`< {% %}`, `> {% %}`), file bodies (`< ./file`) and output redirects (`>> file`) are skipped and reported in `diagnostics` with line numbers. Credentials become {{variables}} as in request.from_curl. `dry_run: true` reports what would be created.",
+    "id": "import.http",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `import.http`.",
+      "properties": {
+        "content": {
+          "description": "The .http text itself. Give this or `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "credentials": {
+          "default": "variable",
+          "description": "\"variable\" (default), \"drop\" or \"keep\"; see import.curl.",
+          "oneOf": [
+            {
+              "const": "variable",
+              "description": "Replace each value with a `{{variable}}` (the default). The values are\nnot written to workspace files.",
+              "type": "string"
+            },
+            {
+              "const": "drop",
+              "description": "Remove the header, query parameter or form field.",
+              "type": "string"
+            },
+            {
+              "const": "keep",
+              "description": "Keep the values verbatim in the request.",
+              "type": "string"
+            }
+          ]
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Report what would be imported without writing anything.",
+          "type": "boolean"
+        },
+        "folder": {
+          "description": "Folder under requests/ for the new requests, e.g. \"users\". Created if\nmissing. Omit for the top level.",
+          "pattern": "^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Absolute path of the .http file. Give this or `content`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret_env": {
+          "description": "Store credential values as secrets of this environment; see\nrequest.from_curl. Not available to agents.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ImportHttpInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `import.http`.",
+      "properties": {
+        "credentials": {
+          "description": "Credentials found, and what happened to them. Values are never shown.",
+          "items": {
+            "description": "One credential found in an import. Never holds the value.",
+            "properties": {
+              "action": {
+                "description": "`variable`, `dropped` or `kept`.",
+                "type": "string"
+              },
+              "count": {
+                "description": "How many requests had it (HAR imports repeat headers).",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "location": {
+                "description": "`header`, `query` or `form`.",
+                "type": "string"
+              },
+              "name": {
+                "description": "The header, parameter or field name, as written.",
+                "type": "string"
+              },
+              "variable": {
+                "description": "The variable now standing for the value (`variable` mode).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "location",
+              "name",
+              "action",
+              "count"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "diagnostics": {
+          "description": "What was skipped or approximated, with line numbers: file variables,\ndirectives, scripts and response handlers, file bodies, output\nredirects, unsupported requests and variables.",
+          "items": {
+            "description": "Something in the file that was skipped or approximated.",
+            "properties": {
+              "kind": {
+                "description": "What a diagnostic is about.",
+                "oneOf": [
+                  {
+                    "const": "file_variable",
+                    "description": "`@name = value`: a file variable (listed in `variables`, not imported).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "directive",
+                    "description": "A `# @directive` Dispatcher doesn't use.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "pre_request_script",
+                    "description": "`< {% ... %}` or `< script.js` before the request line.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "response_handler",
+                    "description": "`> {% ... %}` or `> handler.js` after the request.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "response_reference",
+                    "description": "`<> previous-response.json`.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "file_body",
+                    "description": "`< ./file` as (part of) the body: the body is not imported.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "output_redirect",
+                    "description": "`>> file` or `>>! file`.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unsupported_request",
+                    "description": "A `WEBSOCKET`, `GRPC` or `GRAPHQL` request: skipped.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "multipart",
+                    "description": "A multipart body, imported as text.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "variable",
+                    "description": "A `{{...}}` Dispatcher can't resolve as written.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "invalid_line",
+                    "description": "A line that doesn't fit where it is (ignored).",
+                    "type": "string"
+                  }
+                ]
+              },
+              "line": {
+                "description": "1-based line number in the file.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "line",
+              "kind",
+              "message"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "imported": {
+          "items": {
+            "description": "One request created (or, with `dry_run`, that would be).",
+            "properties": {
+              "id": {
+                "description": "The new request's id (absent with `dry_run`).",
+                "examples": [
+                  "health",
+                  "users/create-user"
+                ],
+                "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "line": {
+                "description": "1-based line of its request line in the file.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "method": {
+                "description": "HTTP method token, normalized to uppercase. Custom methods are allowed.",
+                "examples": [
+                  "GET",
+                  "POST",
+                  "PUT",
+                  "PATCH",
+                  "DELETE",
+                  "HEAD",
+                  "OPTIONS"
+                ],
+                "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "method",
+              "url",
+              "line"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "variables": {
+          "description": "`@name = value` file variables. They are not imported: define them\nin an environment or pass them as `vars` when sending. Values whose\nname looks like a credential are left out.",
+          "items": {
+            "description": "An `@name = value` line.",
+            "properties": {
+              "line": {
+                "description": "1-based line number in the file.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "description": "The value as written; absent when the name looks like a credential\n(token, password, key, ...).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "name",
+              "line"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "imported",
+        "variables",
+        "diagnostics",
+        "warnings",
+        "credentials",
+        "dry_run"
+      ],
+      "title": "ImportHttpOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Import .http File"
   },
   {
     "description": "Create a new saved request file. The id is `folder/slug-of-name` (\"Create user\" in folder \"users\" becomes \"users/create-user\"); if that id is taken, `-2`, `-3`, … is appended, so always use the returned `id`. Only name, method and URL are set here; add headers, query params, a body or settings afterwards with request.update.",
