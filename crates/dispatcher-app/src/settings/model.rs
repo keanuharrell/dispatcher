@@ -183,6 +183,10 @@ pub fn caller_label(caller: &dispatcher_core::action::Caller) -> String {
         Caller::Mcp { client } => format!("MCP client · {client}"),
         Caller::Ui { client } => format!("App · {client}"),
         Caller::Cli { client } => format!("CLI · {client}"),
+        Caller::AgentCli { harness } => format!(
+            "{} · via the CLI",
+            dispatcher_core::policy::harness_name(harness)
+        ),
     }
 }
 

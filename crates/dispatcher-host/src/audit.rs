@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 
-use dispatcher_core::action::{AuditRecord, AuditSink, Caller, redact_action_input};
+use dispatcher_core::action::{AuditRecord, AuditSink, redact_action_input};
 
 /// Rotate the audit file once it would grow past this many bytes.
 pub const DEFAULT_AUDIT_MAX_BYTES: u64 = 20 * 1024 * 1024;
@@ -32,7 +32,7 @@ enum Msg {
 
 /// Appends one JSON line per audited invocation to a file:
 ///
-/// - every invocation by an `Agent` or `Mcp` caller;
+/// - every invocation by an `Agent`, `Mcp` or `AgentCli` caller;
 /// - every `approval.respond` call, whoever makes it;
 /// - every `browser.*` invocation, whoever makes it, and every in-page
 ///   fetch (`browser.in_page.fetch`): they touch the user's browser session
@@ -124,7 +124,7 @@ impl FileAudit {
 
     /// Whether `record` belongs in the audit log.
     pub fn wants(record: &AuditRecord) -> bool {
-        matches!(record.caller, Caller::Agent { .. } | Caller::Mcp { .. })
+        record.caller.is_agent()
             || record.action == "approval.respond"
             || record.action.starts_with("browser.")
     }
@@ -190,7 +190,7 @@ fn open_append(path: &Path) -> io::Result<File> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use dispatcher_core::action::{AuditOutcome, REDACTED};
+    use dispatcher_core::action::{AuditOutcome, Caller, REDACTED};
     use serde_json::{Value, json};
 
     use super::*;
@@ -231,9 +231,19 @@ mod tests {
             Caller::Ui { client: "w".into() },
             "approval.respond",
         ));
+        audit.record(&record(
+            Caller::AgentCli {
+                harness: "codex".into(),
+            },
+            "request.send",
+        ));
         audit.flush();
         let got = lines(&path);
-        assert_eq!(got.len(), 3);
+        assert_eq!(got.len(), 4);
+        assert_eq!(
+            got[3]["caller"],
+            json!({"kind": "agent_cli", "harness": "codex"})
+        );
         assert_eq!(got[0]["caller"], json!({"kind": "agent", "session": "s"}));
         assert_eq!(got[0]["input"]["password"], REDACTED);
         assert_eq!(got[0]["input"]["id"], "x");

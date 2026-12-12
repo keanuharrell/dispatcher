@@ -44,8 +44,8 @@ pub use file::{
 pub use host::{HostPattern, HostPatternError, normalize_host};
 pub use known::KnownWorkspaces;
 pub use rule::{
-    CompiledRule, EffectMatch, OneOrMany, PolicyRule, RuleDecision, RuleError, RuleSource, Subject,
-    caller_label, caller_text, is_read_method,
+    AGENT_CLI, CompiledRule, EffectMatch, OneOrMany, PolicyRule, RuleDecision, RuleError,
+    RuleSource, Subject, caller_label, caller_text, harness_name, is_read_method,
 };
 pub use target::{
     RequestTarget, ResolvedSend, TargetCheck, resolve_request, resolve_send, sanitize, test_target,

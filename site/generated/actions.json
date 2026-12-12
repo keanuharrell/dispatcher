@@ -1042,6 +1042,23 @@
                       "client"
                     ],
                     "type": "object"
+                  },
+                  {
+                    "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "agent_cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "harness"
+                    ],
+                    "type": "object"
                   }
                 ]
               },
@@ -1117,6 +1134,23 @@
                     "required": [
                       "kind",
                       "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "agent_cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "harness"
                     ],
                     "type": "object"
                   }
@@ -1253,6 +1287,23 @@
                     "required": [
                       "kind",
                       "client"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "const": "agent_cli",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "harness"
                     ],
                     "type": "object"
                   }
@@ -1525,6 +1576,23 @@
                 "client"
               ],
               "type": "object"
+            },
+            {
+              "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+              "properties": {
+                "harness": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "agent_cli",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "harness"
+              ],
+              "type": "object"
             }
           ]
         },
@@ -1662,6 +1730,23 @@
                     "client"
                   ],
                   "type": "object"
+                },
+                {
+                  "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                  "properties": {
+                    "harness": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "agent_cli",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "harness"
+                  ],
+                  "type": "object"
                 }
               ]
             },
@@ -1737,6 +1822,23 @@
                   "required": [
                     "kind",
                     "client"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "description": "A coding agent running `dispatch` through its shell tool, detected\nby the CLI from the environment its harness sets (`CLAUDECODE`,\n`CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;\nARCHITECTURE.md §8b, \"Agent-driven CLI calls\"). `harness` names it\n(`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an\nMCP client; one harness's CLI calls share session grants. Detection\nis best effort: this is a label, not authentication.",
+                  "properties": {
+                    "harness": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "const": "agent_cli",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "harness"
                   ],
                   "type": "object"
                 }
@@ -6371,7 +6473,7 @@
               "type": "boolean"
             },
             "caller": {
-              "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+              "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`,\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`) or `*` (any of them, the default). Names\nare labels the client declares (an MCP client picks its own name),\nnot authentication.",
               "type": "string"
             },
             "decision": {
@@ -6523,7 +6625,7 @@
                   "type": "boolean"
                 },
                 "caller": {
-                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`,\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`) or `*` (any of them, the default). Names\nare labels the client declares (an MCP client picks its own name),\nnot authentication.",
                   "type": "string"
                 },
                 "decision": {
@@ -6751,7 +6853,7 @@
                   "type": "boolean"
                 },
                 "caller": {
-                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                  "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`,\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`) or `*` (any of them, the default). Names\nare labels the client declares (an MCP client picks its own name),\nnot authentication.",
                   "type": "string"
                 },
                 "decision": {
@@ -6997,7 +7099,7 @@
                     "type": "boolean"
                   },
                   "caller": {
-                    "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent\nor MCP client, the default). Names are labels the client declares\n(an MCP client picks its own name), not authentication.",
+                    "description": "`agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`,\n`agent-cli:<harness>` (a coding agent running `dispatch`, e.g.\n`agent-cli:claude-code`) or `*` (any of them, the default). Names\nare labels the client declares (an MCP client picks its own name),\nnot authentication.",
                     "type": "string"
                   },
                   "decision": {
@@ -7210,7 +7312,7 @@
           ]
         },
         "caller": {
-          "description": "`agent:<session>` or `mcp:<client>` (default `mcp:test`).",
+          "description": "`agent:<session>`, `mcp:<client>` or `agent-cli:<harness>` (default\n`mcp:test`).",
           "type": [
             "string",
             "null"

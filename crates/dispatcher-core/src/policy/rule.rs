@@ -124,9 +124,11 @@ pub struct PolicyRule {
     /// Why the rule exists; shown in approval prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// `agent`, `agent:<session>`, `mcp`, `mcp:<client>` or `*` (any agent
-    /// or MCP client, the default). Names are labels the client declares
-    /// (an MCP client picks its own name), not authentication.
+    /// `agent`, `agent:<session>`, `mcp`, `mcp:<client>`, `agent-cli`,
+    /// `agent-cli:<harness>` (a coding agent running `dispatch`, e.g.
+    /// `agent-cli:claude-code`) or `*` (any of them, the default). Names
+    /// are labels the client declares (an MCP client picks its own name),
+    /// not authentication.
     #[serde(default = "star", skip_serializing_if = "is_star")]
     pub caller: String,
     /// An action id, or a prefix ending in `*` such as `request.*`; `*`
@@ -211,7 +213,10 @@ impl PolicyRule {
 /// Why a rule is invalid.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RuleError {
-    #[error("invalid caller {0:?}: expected agent, agent:<session>, mcp, mcp:<client> or *")]
+    #[error(
+        "invalid caller {0:?}: expected agent, agent:<session>, mcp, mcp:<client>, agent-cli, \
+         agent-cli:<harness> or *"
+    )]
     Caller(String),
     #[error("the action pattern is empty")]
     EmptyAction,
@@ -538,10 +543,14 @@ pub(crate) fn wildcard_matches(pattern: &str, text: &str) -> bool {
     true
 }
 
+/// The caller kind of agent-driven CLI calls in rules and texts
+/// (`agent-cli:claude-code`).
+pub const AGENT_CLI: &str = "agent-cli";
+
 pub(crate) fn valid_caller_pattern(pattern: &str) -> bool {
     match pattern.split_once(':') {
-        None => matches!(pattern, "*" | "agent" | "mcp"),
-        Some((kind, name)) => matches!(kind, "agent" | "mcp") && !name.is_empty(),
+        None => matches!(pattern, "*" | "agent" | "mcp" | AGENT_CLI),
+        Some((kind, name)) => matches!(kind, "agent" | "mcp" | AGENT_CLI) && !name.is_empty(),
     }
 }
 
@@ -551,6 +560,7 @@ pub(crate) fn caller_matches(pattern: &str, caller: &Caller) -> bool {
     let (kind, name) = match caller {
         Caller::Agent { session } => ("agent", session),
         Caller::Mcp { client } => ("mcp", client),
+        Caller::AgentCli { harness } => (AGENT_CLI, harness),
         Caller::Ui { .. } | Caller::Cli { .. } => return false,
     };
     match pattern.split_once(':') {
@@ -559,13 +569,15 @@ pub(crate) fn caller_matches(pattern: &str, caller: &Caller) -> bool {
     }
 }
 
-/// `mcp:claude-code`, `agent:s1`, `ui:window`, `cli:dispatch`.
+/// `mcp:claude-code`, `agent:s1`, `ui:window`, `cli:dispatch`,
+/// `agent-cli:codex`.
 pub fn caller_text(caller: &Caller) -> String {
     match caller {
         Caller::Agent { session } => format!("agent:{session}"),
         Caller::Mcp { client } => format!("mcp:{client}"),
         Caller::Ui { client } => format!("ui:{client}"),
         Caller::Cli { client } => format!("cli:{client}"),
+        Caller::AgentCli { harness } => format!("{AGENT_CLI}:{harness}"),
     }
 }
 
@@ -579,6 +591,25 @@ pub fn caller_label(caller: &Caller) -> String {
         Caller::Mcp { client } => format!("MCP client {:?}", clean(client)),
         Caller::Ui { client } => format!("Dispatcher window {:?}", clean(client)),
         Caller::Cli { client } => format!("CLI {:?}", clean(client)),
+        Caller::AgentCli { harness } => format!("{} (via the CLI)", harness_name(harness)),
+    }
+}
+
+/// A harness id as people call it: `claude-code` is `Claude Code`. Ids
+/// we don't know are shown escaped and cut, in quotes.
+pub fn harness_name(harness: &str) -> String {
+    match harness {
+        "claude-code" => "Claude Code".to_owned(),
+        "codex" => "Codex".to_owned(),
+        "grok" => "Grok Build".to_owned(),
+        "cursor" => "Cursor".to_owned(),
+        "gemini-cli" => "Gemini CLI".to_owned(),
+        "copilot" => "GitHub Copilot".to_owned(),
+        "opencode" => "OpenCode".to_owned(),
+        "amp" => "Amp".to_owned(),
+        "goose" => "Goose".to_owned(),
+        "agent" => "A coding agent".to_owned(),
+        other => format!("Agent {:?}", super::target::sanitize(other, 40)),
     }
 }
 

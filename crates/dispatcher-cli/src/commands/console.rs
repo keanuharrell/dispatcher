@@ -68,14 +68,10 @@ impl StdinLines {
     }
 }
 
-/// `agent:<session>`, `mcp:<client>`, `cli:<client>` or `ui:<client>`.
+/// `agent:<session>`, `mcp:<client>`, `cli:<client>`, `ui:<client>` or
+/// `agent-cli:<harness>`.
 pub fn caller_label(caller: &Caller) -> String {
-    match caller {
-        Caller::Ui { client } => format!("ui:{client}"),
-        Caller::Cli { client } => format!("cli:{client}"),
-        Caller::Agent { session } => format!("agent:{session}"),
-        Caller::Mcp { client } => format!("mcp:{client}"),
-    }
+    dispatcher_core::policy::caller_text(caller)
 }
 
 /// `value` as one line of JSON, cut to about `max` characters.

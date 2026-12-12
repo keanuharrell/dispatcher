@@ -108,6 +108,11 @@ impl ApprovalPolicy for DefaultPolicy {
                 "MCP client {client:?} cannot run {} yet: MCP approval arrives in a later milestone",
                 spec.id
             )),
+            Caller::AgentCli { .. } => Decision::Deny(format!(
+                "{} cannot run {} under this policy",
+                caller_label(caller),
+                spec.id
+            )),
         }
     }
 }
@@ -201,7 +206,7 @@ impl ApprovalPolicy for InteractivePolicy {
         // An agent may open only workspaces the user has opened before
         // (ARCHITECTURE.md §5, "Secrets").
         if id == "workspace.open"
-            && matches!(caller, Caller::Agent { .. } | Caller::Mcp { .. })
+            && caller.is_agent()
             && evaluation.decision != RuleDecision::Deny
             && let Some((decision, reason)) = self.service.workspace_open_check(input)
         {
