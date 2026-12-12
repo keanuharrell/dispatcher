@@ -140,6 +140,9 @@ pub fn rex_split_args(
         "approvals".into(),
         // Keep typing in the agent's pane; click over to answer.
         "--focus=false".into(),
+        // Start the command directly, so its arguments stay argv (a socket
+        // path with spaces) instead of going through a shell.
+        "--shell=none".into(),
         "--".into(),
         exe.to_owned(),
     ]);
@@ -519,7 +522,7 @@ mod tests {
         assert_eq!(
             args.join(" "),
             "split -s session:1 -b block:2 --split=right --label approvals --focus=false \
-             -- /x/dispatch --socket /s approvals watch"
+             --shell=none -- /x/dispatch --socket /s approvals watch"
         );
         let outside = RexEnv {
             session: None,
