@@ -23,6 +23,16 @@
       <label><input type="checkbox" id="in-page" /> Allow in-page requests</label>
       <button id="capture" data-active="false">Capture this site</button>
       <p id="capture-note" class="muted"></p>
+      <div id="captured" hidden>
+        <h3>Captured <span id="captured-count" class="muted"></span></h3>
+        <ul id="groups"></ul>
+        <p id="noise" class="muted"></p>
+        <label id="workspace-row" hidden>Workspace <select id="workspace"></select></label>
+        <label title="Saved requests get cookies = &quot;browser&quot;: each send uses the cookies synced to your keychain, never copied into files"><input type="checkbox" id="use-session" checked /> Send with my browser session</label>
+        <button id="save">Save to workspace</button>
+        <p id="saved"></p>
+        <ul id="saved-notes" class="muted"></ul>
+      </div>
     </section>
     <section id="access" hidden>
       <p id="access-note" class="muted"></p>
