@@ -1352,19 +1352,20 @@ pub trait Transport: Send + Sync {
   stable releases).
   - **Never wreq-util 0.1, 2.x or 3.0 RCs before rc.12**: those are
     GPL-3.0 or LGPL-3.0.
-  - It is behind the cargo feature `impersonate` of `dispatcher-http`, off
-    by default there. `dispatcher-host` forwards it, and **`dispatcher-cli`
-    and `dispatcher-app` turn it on by default**, so the shipped `dispatch`
-    binary, the daemon it runs and the app have it. Building without cmake:
-    `cargo build --no-default-features -p dispatcher-cli`. We decided this
-    because the cost is small and a feature only enabled in a special build
-    would go untested. Measured on an M-series Mac (December 2026):
-    BoringSSL (`btls-sys`'s build script) takes ~20 s of a clean dev build,
-    cached afterwards; a clean release build of `dispatch` takes about the
-    same time either way (~1 min); the release binary grows from 39.2 MB to
-    45.0 MB (+5.8 MB, unstripped).
-  - Build needs: cmake, a C/C++ compiler, perl and libclang (bindgen). CI
-    installs `cmake clang libclang-dev` on Linux; macOS runners have them.
+  - It is behind the cargo feature `impersonate` of `dispatcher-http`.
+    `dispatcher-host`, `dispatcher-cli` and `dispatcher-app` forward it, and
+    **it is off by default everywhere, release binaries included** (parked,
+    §14): `cargo build --features impersonate -p dispatcher-cli`. Without
+    it, `dispatcher_http::install` marks the mode unavailable
+    (`Transports::set_unavailable`), so an impersonated send fails with
+    `unsupported` and "this build of Dispatcher was compiled without
+    impersonation; rebuild with --features impersonate". Until #59 the CLI
+    and app turned it on by default; measured then on an M-series Mac:
+    BoringSSL (`btls-sys`'s build script) took ~20 s of a clean dev build,
+    and the release `dispatch` grew from 39.2 MB to 45.0 MB (+5.8 MB,
+    unstripped).
+  - Build needs: cmake, a C/C++ compiler, perl and libclang (bindgen). CI's
+    `impersonate` job installs `cmake clang libclang-dev` on Linux.
     wreq's MSRV is 1.98.
   - BoringSSL and reqwest's aws-lc both link fine: aws-lc prefixes its
     symbols.
@@ -1672,7 +1673,12 @@ pub trait Transport: Send + Sync {
       (`not_found`), which reads "runs in the daemon".
     - **Approvals**: `approval.grants`, each with Revoke
       (`approval.revoke`).
-    - **Built-in agent**, last and low-key (the app doesn't push it):
+    - **Advanced**: "Show built-in agent" (off by default; parked, §14),
+      kept as `show_agent` in `app.json` and a `ShowAgent` global the main
+      window observes. Off, the window has no agent panel, toolbar button,
+      ⌘I or agent palette entries, and the next section is not listed.
+    - **Built-in agent**, last and low-key (the app doesn't push it; only
+      listed with "Show built-in agent" on):
       `agent.credential_status` per provider (source only), Set key… (a
       masked dialog straight into `secret.set` at the location the status
       gives; each dialog has a fresh input, cleared however it closes) and
@@ -1699,7 +1705,7 @@ pub trait Transport: Send + Sync {
   `dispatcher::Invoke { id: "request.send" }`, ⌘. cancels the send (through
   the invocation's `CancellationToken`), ⌘K / ⌘⇧P open the palette, ⌘B
   toggles the sidebar, ⌘L focuses the URL, ⌘O opens a workspace, ⌘I toggles
-  the agent panel, ⌘, opens Settings and ⌘Q quits (both in every window).
+  the agent panel (only with "Show built-in agent" on), ⌘, opens Settings and ⌘Q quits (both in every window).
   ⌘F in the response viewer (`ResponseViewer`) searches the body. In a
   focused approval card (context `ApprovalCard`) ⌘↵ allows once and ⌘⌫
   denies; in the agent panel (`AgentPanel`) ⌘↵ sends
@@ -2225,6 +2231,10 @@ decision = "ask"
   stored secret.
 
 ### Built-in agent (`dispatcher-agent`)
+
+> **Parked (§14).** Hidden by default since #59: the app shows it only with
+> Settings → Advanced → "Show built-in agent", and `dispatch agent` is
+> hidden from the top-level help (it still works).
 
 The agent loop runs locally, on the Messages API:
 - its tools are the user's local actions;
@@ -2981,6 +2991,10 @@ site, when the user asks:
 
 ## 8d. Agent browsing over CDP (M4)
 
+> **Parked (§14).** Off by default since #59: the actions below exist only
+> with `agent_browsing = true` in `browser.toml` (or
+> `DISPATCHER_AGENT_BROWSING=1`), and the CLI commands are hidden.
+
 Agents (the built-in one, Claude Code through `dispatch mcp`) can drive a
 browser: open a page, read it as an accessibility snapshot, click, type,
 take screenshots. The same Chrome DevTools Protocol (CDP) connection also
@@ -3347,10 +3361,12 @@ cost money to run or serve teams:
   - fmt: `cargo fmt --check`
   - clippy: `cargo clippy --workspace --all-targets -- -D warnings`
   - tests: `cargo test --workspace`
-  - Because the CLI and app enable `impersonate` by default, the workspace
-    build compiles BoringSSL: Linux installs `cmake clang libclang-dev`.
-    A separate step runs clippy and tests on `dispatcher-http` alone, which
-    builds it without the feature, so both configurations stay green.
+  - The default build has no `impersonate` (§14), so no BoringSSL, cmake or
+    libclang. A separate `impersonate` job (Linux, not required) installs
+    `cmake clang libclang-dev` and runs clippy and tests on
+    `dispatcher-http`, `dispatcher-host` and `dispatcher-cli` with
+    `--features dispatcher-cli/impersonate`, so both configurations stay
+    green.
 
 ## 12. Website and generated docs
 
@@ -3592,3 +3608,42 @@ checklist and every secret are in `docs/releasing.md`.
   Prerelease tags (`-rc.1`, …) publish a GitHub prerelease and leave the tap
   alone. A build without signing secrets is ad-hoc signed, stays a draft with
   a warning and doesn't touch the tap.
+
+## 14. Parked features
+
+**Decision (December 2026, #59):** Dispatcher is the API tool your coding
+agent uses: not another agent, and not a scraping tool. Three features that
+pull away from that are **parked**: hidden and off by default, kept in the
+tree and tested, but no longer on the main path of the CLI, the app, MCP or
+the docs. A later issue deletes what stays unused. Nothing here is gated
+behind payment (§10); each is one switch away.
+
+| Feature | Off by default because | How it is parked | Turn it on |
+|---|---|---|---|
+| Agent browsing over CDP (§8d) | Playwright MCP and Chrome DevTools MCP already drive browsers, better | `dispatcher_browser::register` skips the agent browsing actions (`AGENT_BROWSING_ACTIONS`: `browser.session.*`, `navigate`, `snapshot`, `click`, `type`, `screenshot`, `wait_for`, `eval`, `page_auth.allow`), so no MCP group, `actions list`, palette or reference lists them. The CLI subcommands are hidden from help and say how to turn it on. | `agent_browsing = true` in `browser.toml`, or `DISPATCHER_AGENT_BROWSING=1`; read when the host is built (restart the daemon) |
+| The built-in agent (§8b) | Developers already have Claude Code, Codex or Grok Build; Dispatcher serves them | The app hides the agent panel, its toolbar button, ⌘I, its palette entries and Settings' "Built-in agent" section. `dispatch agent` still works but is hidden from the top-level help and the CLI reference; `dispatch setup` no longer offers its login. The `agent.*` actions stay registered (never offered over MCP, §8b) but are left out of the generated reference. | App: Settings → Advanced → "Show built-in agent" (`show_agent` in `app.json`). CLI: `dispatch agent` as before |
+| Impersonated TLS (§6) | BoringSSL from source put cmake, libclang and ~20 s of build into every build for a niche, sensitive mode | `impersonate` is a non-default cargo feature of the CLI and app (forwarded to host and http). Release builds (`scripts/bundle-mac.sh`, `release.yml`) leave it out. Without it, `mode = "impersonated"` fails with `unsupported`: "this build of Dispatcher was compiled without impersonation; rebuild with --features impersonate" (`Transports::set_unavailable`). | `cargo build --features impersonate` (needs cmake, a C/C++ compiler, perl, libclang) |
+
+Reasons for the shape:
+
+- **Hidden, not removed.** The code is recent, tested and cheap to keep for a
+  release; removing it is easy to do later and hard to undo. Parking makes
+  the main path honest now.
+- **Agent browsing is a runtime flag, not a cargo feature.** It adds no
+  dependencies (the CDP client is our own code over a pipe), so a feature
+  would save nothing in binary size or build time, and a build-only switch
+  would mean a rebuild to try it. The CDP session plumbing (`CdpSessions`,
+  the in-page fallback, `cdp:` capture sources) stays compiled and is inert
+  with no sessions. `browser.page_auth.revoke` stays registered so a domain
+  allowed earlier can always be cleaned up.
+- **Impersonation is a cargo feature, not a flag.** Its cost is the build
+  (BoringSSL, cmake, libclang), so only a cargo feature removes it. CI keeps
+  one job (`clippy + test (impersonate)`, Linux) that builds and tests
+  `dispatcher-http`, `dispatcher-host` and `dispatcher-cli` with it, so it
+  doesn't rot; the default jobs, the reference drift check and the release
+  builds no longer install cmake or libclang. The per-domain consent
+  (`browser.impersonate.allow`) stays registered in every build: it is only
+  a `browser.toml` entry.
+- **The built-in agent's switch is the app's own preference**, not an action:
+  it changes what one app window draws, like the panel's open state, and
+  agents, MCP and the CLI are unaffected.
