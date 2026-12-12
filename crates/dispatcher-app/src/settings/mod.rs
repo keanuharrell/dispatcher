@@ -88,6 +88,22 @@ impl Section {
         Section::Agent,
     ];
 
+    /// `general`, `daemon`, `browser`, `mcp`, `approvals`, `agent`.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.key() == name)
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Section::General => "general",
+            Section::Daemon => "daemon",
+            Section::Browser => "browser",
+            Section::Mcp => "mcp",
+            Section::Approvals => "approvals",
+            Section::Agent => "agent",
+        }
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Section::General => "General",
@@ -154,6 +170,33 @@ pub fn open(api: Api, cx: &mut App) {
 
 /// [`open`] with the `dispatch` binary and daemon socket given.
 pub fn open_with(api: Api, dispatch: Option<PathBuf>, socket: Option<PathBuf>, cx: &mut App) {
+    open_at(api, dispatch, socket, Section::General, cx);
+}
+
+/// Debug builds only: `DISPATCHER_DEBUG_SETTINGS=<section>` opens Settings
+/// on that section at launch (screenshots of the real window).
+pub fn open_for_debug(api: &Api, cx: &mut App) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let Some(section) = std::env::var("DISPATCHER_DEBUG_SETTINGS")
+        .ok()
+        .and_then(|name| Section::parse(&name))
+    else {
+        return;
+    };
+    let dispatch = crate::api::find_dispatch();
+    let socket = dispatcher_protocol::default_socket_path().ok();
+    open_at(api.clone(), dispatch, socket, section, cx);
+}
+
+fn open_at(
+    api: Api,
+    dispatch: Option<PathBuf>,
+    socket: Option<PathBuf>,
+    section: Section,
+    cx: &mut App,
+) {
     let existing = cx.try_global::<SettingsWindow>().and_then(|w| w.0);
     if let Some(handle) = existing
         && handle
@@ -172,8 +215,12 @@ pub fn open_with(api: Api, dispatch: Option<PathBuf>, socket: Option<PathBuf>, c
         }),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
-        let settings = cx.new(|cx| Settings::new(api, dispatch, socket, window, cx));
+    let opened = cx.open_window(options, move |window, cx| {
+        let settings = cx.new(|cx| {
+            let mut settings = Settings::new(api, dispatch, socket, window, cx);
+            settings.section = section;
+            settings
+        });
         let focus = settings.read(cx).focus_handle.clone();
         focus.focus(window, cx);
         ui::root(settings, window, cx)
@@ -1357,8 +1404,8 @@ impl Settings {
                 } else {
                     status
                         .hint
-                        .clone()
-                        .unwrap_or_else(|| "Not connected".to_owned())
+                        .as_deref()
+                        .map_or_else(|| "Not connected".to_owned(), capitalize)
                 };
                 ui::h_flex()
                     .gap_2()
