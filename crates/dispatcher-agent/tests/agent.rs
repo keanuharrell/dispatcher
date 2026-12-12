@@ -53,13 +53,22 @@ impl Harness {
     }
 
     fn with(config_toml: &str, provider: Option<Arc<dyn Provider>>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let env = EnvLookup::fixed([("ANTHROPIC_API_KEY", "test-key"), ("PATH", "")]);
+        Self::with_env(config_toml, provider, env, tempfile::tempdir().unwrap())
+    }
+
+    fn with_env(
+        config_toml: &str,
+        provider: Option<Arc<dyn Provider>>,
+        env: EnvLookup,
+        dir: TempDir,
+    ) -> Self {
         let config_path = dir.path().join("agent.toml");
         std::fs::write(&config_path, config_toml).unwrap();
         let options = AgentOptions {
             sessions_dir: dir.path().join("sessions"),
             config_path,
-            env: EnvLookup::fixed([("ANTHROPIC_API_KEY", "test-key"), ("PATH", "")]),
+            env,
         };
         let mut builder = Registry::builder().policy(ReadOnlyAgents);
         dispatcher_core::actions::register(&mut builder).unwrap();
@@ -940,4 +949,51 @@ async fn credential_status_names_the_source_never_the_value() {
         .await
         .unwrap();
     assert_eq!(status(&h).await["providers"][0]["source"], "environment");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn credential_status_only_runs_ant_when_asked() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let marker = dir.path().join("ran");
+    let ant = bin.join("ant");
+    std::fs::write(
+        &ant,
+        format!(
+            "#!/bin/sh\necho x >> '{}'\necho tok-123\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&ant, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let env = EnvLookup::fixed([("PATH", bin.to_str().unwrap())]);
+    let h = Harness::with_env("", None, env, dir);
+    let caller = Caller::Cli { client: "t".into() };
+    let out = h
+        .registry
+        .invoke(Invocation::new(
+            "agent.credential_status",
+            json!({}),
+            caller.clone(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out["providers"][0]["source"], "ant_cli");
+    assert_eq!(out["providers"][0]["verified"], false);
+    assert!(!marker.exists(), "ant is not run by default");
+    let out = h
+        .registry
+        .invoke(Invocation::new(
+            "agent.credential_status",
+            json!({ "check_ant": true }),
+            caller,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out["providers"][0]["verified"], true);
+    assert!(marker.exists());
+    assert!(!out.to_string().contains("tok-123"));
 }

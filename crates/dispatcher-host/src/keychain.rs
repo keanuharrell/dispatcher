@@ -72,6 +72,16 @@ impl SecretStore for KeychainSecretStore {
         }
     }
 
+    /// Finds the item without reading its password.
+    fn contains(&self, key: &SecretKey) -> Result<bool, SecretError> {
+        let entry = self.entry(key)?;
+        match blocking(|| entry.get_credential()) {
+            Ok(_) => Ok(true),
+            Err(KeyringError::NoEntry) => Ok(false),
+            Err(e) => Err(backend("cannot read from the keychain", &e)),
+        }
+    }
+
     fn set(&self, key: &SecretKey, value: &Secret) -> Result<(), SecretError> {
         let entry = self.entry(key)?;
         blocking(|| entry.set_password(value.expose()))

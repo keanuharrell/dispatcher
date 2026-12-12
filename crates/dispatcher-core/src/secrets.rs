@@ -120,6 +120,13 @@ pub trait SecretStore: Send + Sync + fmt::Debug {
     /// Removes the value for `key`. Removing a missing value is not an error.
     fn delete(&self, key: &SecretKey) -> Result<(), SecretError>;
 
+    /// Whether a value is stored for `key`. Stores that can tell without
+    /// reading the value (the OS keychain) override this, so a status
+    /// screen never pulls secrets into memory.
+    fn contains(&self, key: &SecretKey) -> Result<bool, SecretError> {
+        Ok(self.get(key)?.is_some())
+    }
+
     /// Whether `set` and `delete` can succeed. [`ChainSecretStore`] writes to
     /// the first writable store.
     fn is_writable(&self) -> bool {
@@ -280,6 +287,15 @@ impl SecretStore for ChainSecretStore {
 
     fn set(&self, key: &SecretKey, value: &Secret) -> Result<(), SecretError> {
         self.writable()?.set(key, value)
+    }
+
+    fn contains(&self, key: &SecretKey) -> Result<bool, SecretError> {
+        for store in &self.0 {
+            if store.contains(key)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {

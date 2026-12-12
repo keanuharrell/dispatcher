@@ -133,3 +133,13 @@ async fn works_inside_a_current_thread_runtime() {
     store.set(&key(), &Secret::new("s3cret")).unwrap();
     assert_eq!(store.get(&key()).unwrap().unwrap().expose(), "s3cret");
 }
+
+#[test]
+fn contains_reports_presence() {
+    let store = KeychainSecretStore::with_store(mock_store());
+    assert!(!store.contains(&key()).unwrap());
+    store.set(&key(), &Secret::new("s3cret")).unwrap();
+    assert!(store.contains(&key()).unwrap());
+    store.delete(&key()).unwrap();
+    assert!(!store.contains(&key()).unwrap());
+}
