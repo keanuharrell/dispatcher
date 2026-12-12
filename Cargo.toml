@@ -92,6 +92,7 @@ strsim = "0.11"
 terminal_size = "0.4"
 # Hidden API key input (`dispatch agent login`).
 rpassword = "7.5"
+zeroize = "1.8"
 # OS keychain (dispatcher-host only). Not the `keyring` crate: its `v1`
 # feature installs the platform store itself and blocks mock injection.
 keyring-core = "1.1"

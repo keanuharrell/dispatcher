@@ -16,6 +16,7 @@ use clap::{Args, Subcommand};
 use dispatcher_core::actions::{EnvironmentSummary, ListSecretsOutput, WorkspaceSummary};
 use dispatcher_protocol::Backend;
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use crate::cli::GlobalArgs;
 use crate::commands::{
@@ -167,14 +168,21 @@ fn check_name(name: &str) -> anyhow::Result<()> {
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
     if valid {
-        Ok(())
-    } else {
-        Err(Exit::usage(format!(
-            "{name:?} can't be a secret name: use letters, digits, `_`, `.` and `-`, starting \
-             with a letter or `_` (it is used as {{{{{name}}}}})"
-        ))
-        .into())
+        return Ok(());
     }
+    // `token=VALUE`: never echo the value.
+    if let Some((before, _)) = name.split_once('=') {
+        return Err(Exit::usage(format!(
+            "don't put the value on the command line (it would stay in your shell history): \
+             run `dispatch secret set {before}` and paste it at the hidden prompt, or pipe it in"
+        ))
+        .into());
+    }
+    Err(Exit::usage(format!(
+        "{name:?} can't be a secret name: use letters, digits, `_`, `.` and `-`, starting \
+         with a letter or `_` (it is used as {{{{{name}}}}})"
+    ))
+    .into())
 }
 
 /// The environment a command targets, and whether it must be created
@@ -224,9 +232,10 @@ fn environment<'a>(
 }
 
 /// The value: a hidden prompt on a terminal, else stdin (one value, the
-/// trailing newline dropped).
-fn read_value(name: &str, env: &str) -> anyhow::Result<String> {
-    let value = if std::io::stdin().is_terminal() {
+/// trailing newline dropped). Its buffers are zeroed when dropped (the copy
+/// in the `secret.set` request is not).
+fn read_value(name: &str, env: &str) -> anyhow::Result<Zeroizing<String>> {
+    let raw = Zeroizing::new(if std::io::stdin().is_terminal() {
         rpassword::prompt_password(format!("Value for {name} ({env}, input hidden): "))
             .context("cannot read the value from the terminal")?
     } else {
@@ -235,8 +244,8 @@ fn read_value(name: &str, env: &str) -> anyhow::Result<String> {
             .read_to_string(&mut text)
             .context("cannot read the value from stdin")?;
         text
-    };
-    let value = value.trim_end_matches(['\r', '\n']).to_owned();
+    });
+    let value = Zeroizing::new(raw.trim_end_matches(['\r', '\n']).to_owned());
     if value.trim().is_empty() {
         return Err(Exit::usage(format!(
             "no value given for {name}: type it at the prompt, or pipe it in \
@@ -265,7 +274,7 @@ async fn set_secret(
         "workspace_id": workspace.id,
         "environment": env,
         "name": args.name,
-        "value": value,
+        "value": value.as_str(),
     });
     drop(value);
     if let Err(e) = invoke(backend, "secret.set", input).await {
