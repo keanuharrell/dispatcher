@@ -1142,6 +1142,17 @@ pub trait Transport: Send + Sync {
     release builds.
 - **Toolchain.** GPUI tracks the latest stable Rust, so `rust-toolchain.toml`
   pins `1.100.0` and is bumped together with gpui.
+- **Occluded windows (#16).** On macOS a window that is fully covered,
+  minimized or on another Space draws no frames: gpui 0.3 stops its display
+  link on `windowDidChangeOcclusionState` and reports
+  `WindowVisibility::Hidden`. Entity updates and `cx.notify()` still run and
+  mark the window dirty; when it becomes visible again the display link
+  restarts and the next tick draws the latest state (within one frame,
+  ~10 ms in the repro). This is the intended behaviour, so the app adds no
+  workaround. A screenshot of a covered window (`screencapture -l`) shows its
+  last presented frame, which is what made it look frozen. The
+  `occlusion_repro` example in `dispatcher-app` (`cargo run -p
+  dispatcher-app --example occlusion_repro`) checks this after a gpui bump.
 - **Widgets: `gpui-component`.** It provides input, a code editor with
   tree-sitter JSON, tree, virtual list, tabs, resizable panes, select, command
   palette, themes and notifications. Writing a code editor ourselves would take
@@ -1275,8 +1286,9 @@ pub trait Transport: Send + Sync {
     - The app config (`app.json`) remembers whether the panel was open and
       the session it showed. At startup that session, the session list, the
       agent config and `approval.list` are read before the event loop (like
-      the workspace), so the first frame shows them: an occluded window may
-      not redraw until it is uncovered (#16). Loading a session whose run is
+      the workspace), so the first frame shows them, even for a window that
+      opens behind others and draws nothing more until uncovered (#16).
+      Loading a session whose run is
       still going keeps its open tool calls running and re-applies pending
       approvals to them.
     - API key: a masked dialog calls `secret.set { workspace_id:
