@@ -9,6 +9,28 @@ pull requests (Conventional Commits); see `docs/releasing.md`.
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/keanuharrell/dispatcher/compare/v0.1.1...v0.1.2) - 2026-12-13
+
+### Added
+
+- **app:** Environment editor for variables and secrets ([#81](https://github.com/keanuharrell/dispatcher/pull/81))
+- **mcp:** Slim default tool set with inline responses ([#67](https://github.com/keanuharrell/dispatcher/pull/67))
+- **cli:** Dispatch secret, credential-safe --save, caller-side secret env ([#68](https://github.com/keanuharrell/dispatcher/pull/68))
+- **policy:** Scoped approval rules by host, environment and method ([#69](https://github.com/keanuharrell/dispatcher/pull/69))
+- Park impersonation, CDP agent browsing and the built-in agent ([#73](https://github.com/keanuharrell/dispatcher/pull/73))
+- **cli:** Apply the approval policy to agent-driven CLI calls ([#72](https://github.com/keanuharrell/dispatcher/pull/72))
+- **http:** Corporate proxies, custom CAs, mTLS and dispatch doctor ([#74](https://github.com/keanuharrell/dispatcher/pull/74))
+- Assertions and captures in request files ([#76](https://github.com/keanuharrell/dispatcher/pull/76))
+- **browser:** Capture a site, save it as requests, let your agent replay them ([#80](https://github.com/keanuharrell/dispatcher/pull/80))
+- **browser:** Confirm consent changes from the extension in Dispatcher ([#84](https://github.com/keanuharrell/dispatcher/pull/84))
+
+### Fixed
+
+- **core:** Mask secret values echoed back in responses ([#61](https://github.com/keanuharrell/dispatcher/pull/61))
+- **http:** Make traced phases add up to the total ([#79](https://github.com/keanuharrell/dispatcher/pull/79))
+- **policy:** Resolve run variables like the send does ([#82](https://github.com/keanuharrell/dispatcher/pull/82))
+- **daemon:** Wait for an exiting daemon whose socket refuses connections ([#85](https://github.com/keanuharrell/dispatcher/pull/85))
+
 ### Changed
 
 - **cli:** A coding agent running `dispatch` (detected from `CLAUDECODE`,
