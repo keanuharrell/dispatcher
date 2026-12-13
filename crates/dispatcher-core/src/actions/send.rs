@@ -328,6 +328,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                             url_overridden,
                             input.env.as_deref(),
                             &input.vars,
+                            &run_vars,
                         ),
                         Some(handle.root().to_owned()),
                     );
@@ -355,6 +356,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                                     true,
                                     input.env.as_deref(),
                                     &input.vars,
+                                    &run_vars,
                                 ),
                                 Some(handle.root().to_owned()),
                             );
@@ -377,7 +379,7 @@ Secret values and cookies are masked as •••• in everything returned.";
                                 .with_details(json!([{ "path": "/env", "message": "needs `workspace`" }])));
                             }
                             sending = (
-                                resolve_request(None, &request, true, None, &input.vars),
+                                resolve_request(None, &request, true, None, &input.vars, &run_vars),
                                 None,
                             );
                             let scope =
@@ -597,6 +599,28 @@ fn recheck_policy(
         return Ok(None);
     };
     let broker = cx.services().get::<ApprovalBroker>();
+    // Rules and session grants don't look at how the browser session is
+    // used, so "allowed on its own" below would let a request approved
+    // without cookies start sending them: any change there is refused.
+    if let Some(was) = checked
+        && (was.mode != sending.mode || was.cookies != sending.cookies)
+    {
+        let session = |t: &RequestTarget| {
+            format!(
+                "mode {}, cookies {}",
+                json!(t.mode).as_str().unwrap_or("?"),
+                json!(t.cookies).as_str().unwrap_or("?")
+            )
+        };
+        return Err(ActionError::denied(format!(
+            "refusing to send: how the request uses the browser session changed after it was \
+             checked ({} then; now {}); a workspace file was edited in between. Send it again \
+             to be asked about the new request",
+            session(was),
+            session(sending)
+        ))
+        .with_details(json!({ "checked": checked, "sending": sending })));
+    }
     if checked != Some(sending) && !allowed(&policy, broker.as_deref(), cx.caller(), sending, root)
     {
         let was = match checked {
@@ -625,6 +649,7 @@ fn recheck_policy(
             &Request::new("", method, url),
             true,
             None,
+            &IndexMap::new(),
             &IndexMap::new(),
         );
         hop.environment.clone_from(&environment);
