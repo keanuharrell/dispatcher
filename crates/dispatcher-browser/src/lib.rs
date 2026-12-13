@@ -23,6 +23,7 @@ pub mod browse;
 pub mod capture;
 pub mod cdp;
 pub mod config;
+pub mod consent;
 pub mod flow;
 pub mod framing;
 pub mod host_setup;

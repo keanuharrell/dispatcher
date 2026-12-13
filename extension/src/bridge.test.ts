@@ -217,3 +217,34 @@ test("in-page access accepts a scheme-specific grant (Chrome's site menu)", asyn
     ["ok", "no_host_access"],
   );
 });
+
+test("pushed consents reach the popup's config", async () => {
+  const { client, posted } = fake();
+  await client.handle({ type: "bridge", state: "connected" });
+  await client.handle({
+    type: "welcome",
+    protocol: 1,
+    daemon: { version: "0.1.0" },
+    config: { domains: [], capture: { active: false, domains: [], max_body_bytes: 1 } },
+  });
+  assert.deepEqual(client.config.consents, []);
+  const pending = {
+    id: "a1",
+    kind: "cookies" as const,
+    action: "browser.cookies.allow",
+    domain: "example.com",
+    state: "pending" as const,
+    created_ms: 1,
+    expires_ms: 2,
+  };
+  await client.handle({
+    type: "config",
+    domains: [],
+    capture: { active: false, domains: [], max_body_bytes: 1 },
+    consents: [pending],
+  });
+  assert.deepEqual(client.config.consents, [pending]);
+  // Not allowed yet: no cookie snapshot is sent.
+  await new Promise((r) => setImmediate(r));
+  assert.ok(!posted.some((m) => m.type === "cookies"));
+});

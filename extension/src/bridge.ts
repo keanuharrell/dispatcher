@@ -156,7 +156,7 @@ export class BridgeClient {
         this.applyConfig(message.config, true);
         return;
       case "config":
-        this.applyConfig({ domains: message.domains, capture: message.capture }, false);
+        this.applyConfig({ domains: message.domains, capture: message.capture, consents: message.consents }, false);
         return;
       case "error":
         this.setState({ kind: "refused", code: message.code, detail: message.message });
@@ -221,7 +221,7 @@ export class BridgeClient {
   }
 
   private applyConfig(config: PeerConfig, initial: boolean): void {
-    this.config = config;
+    this.config = { ...config, consents: config.consents ?? [] };
     const allowed = new Set(config.domains.filter((d) => d.cookies).map((d) => d.domain));
     const added = [...allowed].filter((d) => initial || !this.cookieDomains.has(d));
     this.cookieDomains = allowed;

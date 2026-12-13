@@ -3987,6 +3987,125 @@
           "description": "Whether any extension is connected.",
           "type": "boolean"
         },
+        "consents": {
+          "description": "Consent changes from the extension's popup waiting for your\nconfirmation (`dispatch approvals allow <id>`), and recently denied\nor expired ones.",
+          "items": {
+            "description": "A consent change that arrived through the bridge, as the extension and\n`browser.status` see it. Applied ones leave the list (the settings show\nthem); withdrawn ones too.",
+            "properties": {
+              "action": {
+                "description": "The action that applies it once confirmed.",
+                "type": "string"
+              },
+              "created_ms": {
+                "description": "Unix milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "domain": {
+                "description": "The domain it is for (`None`: capture of every site, or of\n`domains`).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "domains": {
+                "description": "For a capture of several sites.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "expires_ms": {
+                "description": "Unix milliseconds: a pending consent expires then.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The approval's id: `dispatch approvals allow <id>` confirms it.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "What a consent change turns on.",
+                "oneOf": [
+                  {
+                    "const": "cookies",
+                    "description": "Cookie sync into the keychain (`browser.cookies.allow`).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "in_page",
+                    "description": "In-page requests (`browser.in_page.allow`).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "impersonate",
+                    "description": "Impersonated requests (`browser.impersonate.allow`).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "agents",
+                    "description": "Agents without approval (`browser.agents.allow`).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "page_auth",
+                    "description": "Borrowing the page's Authorization (`browser.page_auth.allow`).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "capture",
+                    "description": "Capture of every site, or of several (`browser.capture.start`\nwithout exactly one domain).",
+                    "type": "string"
+                  }
+                ]
+              },
+              "message": {
+                "description": "Why it was denied or failed.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "description": "Where a consent stands.",
+                "oneOf": [
+                  {
+                    "const": "pending",
+                    "description": "Waiting for the user's confirmation in Dispatcher.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "denied",
+                    "description": "The user declined it.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "expired",
+                    "description": "Nobody confirmed it in time.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "failed",
+                    "description": "Confirmed, but applying it failed (`message` says why).",
+                    "type": "string"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "kind",
+              "action",
+              "state",
+              "created_ms",
+              "expires_ms"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "domains": {
           "items": {
             "description": "One configured domain.",

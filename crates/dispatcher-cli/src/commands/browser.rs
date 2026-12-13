@@ -4,6 +4,9 @@
 //! - `cookies list|allow|revoke|sync`, `in-page allow|revoke`,
 //!   `impersonate allow|revoke`, `agents allow|revoke`: per-domain consent
 //!   (`browser.*` actions);
+//! - `consents [allow|deny <id>]`: consent changes from the extension's
+//!   popup waiting for your confirmation (§8c, "Confirming consent from
+//!   the popup"); answering is `approval.respond`, which agents can't call;
 //! - `capture ...` ([`super::browser_capture`]);
 //! - `session start|stop|list` ([`super::browser_session`]) and the page
 //!   commands `navigate`, `snapshot`, `click`, `type`, `screenshot`,
@@ -61,6 +64,9 @@ pub enum BrowserCommand {
     /// Google's SAPISIDHASH), in memory only.
     #[command(name = "page-auth", subcommand, hide = true)]
     PageAuth(ConsentCommand),
+    /// Consent changes from the extension's popup waiting for your
+    /// confirmation (cookie sync, in-page requests, capture of every site).
+    Consents(ConsentsArgs),
     /// Record the requests the browser makes, and save them as requests.
     #[command(subcommand)]
     Capture(browser_capture::CaptureCommand),
@@ -104,6 +110,30 @@ pub struct JsonArgs {
     /// Print JSON.
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ConsentsArgs {
+    #[command(subcommand)]
+    pub command: Option<ConsentsCommand>,
+    /// Print JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConsentsCommand {
+    /// Apply a pending consent change (only if you asked for it in the
+    /// popup).
+    Allow {
+        /// The consent id (from `dispatch browser consents`).
+        id: String,
+    },
+    /// Refuse a pending consent change.
+    Deny {
+        /// The consent id (from `dispatch browser consents`).
+        id: String,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -175,6 +205,7 @@ pub fn run(global: &GlobalArgs, args: &BrowserArgs) -> anyhow::Result<Code> {
         C::Agents(ConsentCommand::Revoke(d)) => consent(global, "browser.agents.revoke", d),
         C::PageAuth(ConsentCommand::Allow(d)) => consent(global, "browser.page_auth.allow", d),
         C::PageAuth(ConsentCommand::Revoke(d)) => consent(global, "browser.page_auth.revoke", d),
+        C::Consents(a) => block_on(global, consents(global, a)),
         C::Capture(c) => browser_capture::run(global, c),
         C::Session(c) => browser_session::run(global, c),
         C::Navigate(a) => browser_page::navigate(global, a),
@@ -240,6 +271,93 @@ fn consent(global: &GlobalArgs, action: &str, domain: &DomainArg) -> anyhow::Res
         }
         Ok(Code::OK)
     })
+}
+
+/// `dispatch browser consents`: lists them (from `browser.status`), or
+/// answers one through `approval.respond` (the id is the approval's).
+async fn consents(global: &GlobalArgs, args: &ConsentsArgs) -> anyhow::Result<Code> {
+    let (id, decision, word) = match &args.command {
+        None => {
+            let output = call(global, "browser.status", json!({})).await?;
+            let list = output["consents"].as_array().cloned().unwrap_or_default();
+            if args.json {
+                let out = json!({ "consents": list });
+                println!("{}", to_json(&out, stdout_is_tty())?);
+            } else {
+                print_consents(&list, output["bridge_socket"].is_null());
+            }
+            return Ok(Code::OK);
+        }
+        Some(ConsentsCommand::Allow { id }) => (id, "allow_once", "applied"),
+        Some(ConsentsCommand::Deny { id }) => (id, "deny", "refused"),
+    };
+    let output = call(
+        global,
+        "approval.respond",
+        json!({ "approval_id": id, "decision": decision }),
+    )
+    .await?;
+    println!("{word} {id} ({})", output["action"].as_str().unwrap_or("?"));
+    Ok(Code::OK)
+}
+
+fn print_consents(list: &[Value], embedded: bool) {
+    if list.is_empty() {
+        if embedded {
+            println!(
+                "no consent changes here: the extension's popup asks the daemon \
+                 (`dispatch daemon start`)"
+            );
+        } else {
+            println!("no consent changes waiting");
+        }
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    for c in list {
+        let id = c["id"].as_str().unwrap_or("?");
+        let state = c["state"].as_str().unwrap_or("?");
+        let when = if state == "pending" {
+            let secs = c["expires_ms"].as_u64().unwrap_or(0).saturating_sub(now) / 1000;
+            format!("pending, expires in {}m{:02}s", secs / 60, secs % 60)
+        } else {
+            state.to_owned()
+        };
+        println!("{id}  {}  ({when})", consent_text(c));
+    }
+    if list.iter().any(|c| c["state"] == "pending") {
+        println!(
+            "confirm with `dispatch browser consents allow <id>` (or in the Dispatcher app) \
+             only if you asked for it in the popup; `deny <id>` refuses"
+        );
+    }
+}
+
+/// `turn on cookie sync for bank.example`.
+fn consent_text(consent: &Value) -> String {
+    let domain = consent["domain"].as_str().unwrap_or("?");
+    match consent["kind"].as_str().unwrap_or("") {
+        "cookies" => format!("turn on cookie sync for {domain}"),
+        "in_page" => format!("allow in-page requests on {domain}"),
+        "impersonate" => format!("allow impersonated requests to {domain}"),
+        "agents" => format!("let agents use the browser on {domain} without asking"),
+        "page_auth" => format!("let in-page requests on {domain} borrow page auth"),
+        "capture" => {
+            let domains: Vec<&str> = consent["domains"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if domains.is_empty() {
+                "capture every site".to_owned()
+            } else {
+                format!("capture {}", domains.join(", "))
+            }
+        }
+        other => other.to_owned(),
+    }
 }
 
 /// `cookie sync, in-page requests, ...` or `nothing allowed`.
@@ -311,6 +429,15 @@ async fn status(global: &GlobalArgs, json: bool) -> anyhow::Result<Code> {
         println!("sessions   {n} running (`dispatch browser session list`)");
     }
     print_domains(&output);
+    let waiting = output["consents"]
+        .as_array()
+        .map_or(0, |a| a.iter().filter(|c| c["state"] == "pending").count());
+    if waiting > 0 {
+        println!(
+            "consents   {waiting} from the popup waiting for your confirmation \
+             (`dispatch browser consents`)"
+        );
+    }
     if let Some(hint) = output["hint"].as_str() {
         eprintln!("hint: {hint}");
     }

@@ -20,9 +20,16 @@
     <section id="site" hidden>
       <h2 id="site-name"></h2>
       <label><input type="checkbox" id="cookies" /> Sync cookies to the keychain</label>
+      <p id="cookies-consent" class="consent"></p>
       <label><input type="checkbox" id="in-page" /> Allow in-page requests</label>
+      <p id="in-page-consent" class="consent"></p>
       <button id="capture" data-active="false">Capture this site</button>
       <p id="capture-note" class="muted"></p>
+      <p id="capture-consent" class="consent"></p>
+      <div id="confirm" hidden>
+        <p><strong>Confirm in Dispatcher.</strong> Open the Dispatcher app: it shows a card to confirm. No app open? Run <code>dispatch approvals</code> in a terminal.</p>
+        <p class="muted">What you turn on here applies only once you confirm it in Dispatcher, so no other program can turn it on in your name. Untick to cancel.</p>
+      </div>
       <div id="captured" hidden>
         <h3>Captured <span id="captured-count" class="muted"></span></h3>
         <ul id="groups"></ul>

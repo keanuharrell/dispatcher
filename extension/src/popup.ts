@@ -6,12 +6,20 @@
 // approved agent) get a "Grant access" button. Below the capture button,
 // the captured endpoints (browser.capture.groups) can be saved to a
 // workspace in one click (browser.capture.import).
+//
+// Turning something on (cookie sync, in-page requests) doesn't apply at
+// once: the daemon asks the user to confirm it in the Dispatcher app (or
+// `dispatch approvals`), since it can't tell this popup from another program
+// speaking the bridge protocol. The popup shows "Waiting for confirmation in
+// Dispatcher" with a countdown, and what happened if it was declined or
+// expired. Turning things off applies at once.
 
 import { ALL_SITES, missingSites, originsFor, originsForSites, wantedSites } from "./access.ts";
 import { type GroupsOutput, type ImportOutput, importInput, importSummary, noiseNote, rows } from "./captured.ts";
+import { anyPending, consentFor, consentNote } from "./consents.ts";
 import { covers, entryFor, hostOf } from "./domains.ts";
 import type { PopupRequest, PopupResponse, PopupState, StateChanged } from "./messages.ts";
-import type { PopupAction } from "./protocol.ts";
+import type { PeerConsent, PopupAction } from "./protocol.ts";
 
 function el<T extends HTMLElement>(id: string): T {
   const found = document.getElementById(id);
@@ -29,6 +37,10 @@ const cookies = el<HTMLInputElement>("cookies");
 const inPage = el<HTMLInputElement>("in-page");
 const capture = el<HTMLButtonElement>("capture");
 const captureNote = el<HTMLParagraphElement>("capture-note");
+const cookiesConsent = el<HTMLParagraphElement>("cookies-consent");
+const inPageConsent = el<HTMLParagraphElement>("in-page-consent");
+const captureConsent = el<HTMLParagraphElement>("capture-consent");
+const confirm = el<HTMLDivElement>("confirm");
 const error = el<HTMLParagraphElement>("error");
 const access = el<HTMLElement>("access");
 const accessNote = el<HTMLParagraphElement>("access-note");
@@ -86,11 +98,19 @@ function render(s: PopupState): void {
 
   const connected = st.kind === "connected";
   site.hidden = !host;
+  const now = Date.now();
+  let waiting = false;
   if (host) {
     siteName.textContent = host;
     const entry = entryFor(s.config.domains, host);
-    cookies.checked = entry?.cookies ?? false;
-    inPage.checked = entry?.in_page ?? false;
+    const cookieAsk = consentFor(s.config.consents, "cookies", host);
+    const inPageAsk = consentFor(s.config.consents, "in_page", host);
+    // A pending change shows as on (what the user asked for), with a note.
+    cookies.checked = (entry?.cookies ?? false) || cookieAsk?.state === "pending";
+    inPage.checked = (entry?.in_page ?? false) || inPageAsk?.state === "pending";
+    showConsent(cookiesConsent, entry?.cookies ? undefined : cookieAsk, now);
+    showConsent(inPageConsent, entry?.in_page ? undefined : inPageAsk, now);
+    waiting = cookieAsk?.state === "pending" || inPageAsk?.state === "pending";
     // An entry for a parent domain is changed where it was set.
     cookies.title = inPage.title = entry && entry.domain !== host ? `set for ${entry.domain}` : "";
   }
@@ -101,8 +121,28 @@ function render(s: PopupState): void {
   captureNote.textContent = active
     ? `Recording ${s.config.capture.domains.length ? s.config.capture.domains.join(", ") : "every site"} · ${s.captureSent} sent`
     : "";
+  const captureAsk = consentFor(s.config.consents, "capture", host);
+  showConsent(captureConsent, captureAsk, now);
+  waiting ||= captureAsk?.state === "pending";
+  confirm.hidden = !waiting;
+  // The countdown ticks while something waits.
+  clearTimeout(tick);
+  if (anyPending(s.config.consents)) {
+    tick = setTimeout(() => {
+      if (last === s) render(s);
+    }, 1000);
+  }
   void renderAccess(s);
   scheduleGroups(s);
+}
+
+let tick: ReturnType<typeof setTimeout> | undefined;
+
+/** A consent's note under its toggle (nothing when there is none). */
+function showConsent(note: HTMLElement, consent: PeerConsent | undefined, now: number): void {
+  note.textContent = consent ? consentNote(consent, now) : "";
+  note.dataset.state = consent?.state ?? "";
+  note.title = consent?.state === "pending" ? `dispatch approvals allow ${consent.id}` : (consent?.message ?? "");
 }
 
 // --- captured endpoints ---------------------------------------------------

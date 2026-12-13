@@ -122,7 +122,9 @@ pub enum ToDaemon {
 }
 
 /// The actions the extension's popup may run, as a `Ui` caller (the user
-/// clicked in the browser's own UI, which pages can't reach).
+/// clicked in the browser's own UI, which pages can't reach). Those that
+/// grant consent wait for the user's confirmation in Dispatcher first
+/// ([`crate::consent`]).
 pub const POPUP_ACTIONS: &[&str] = &[
     "browser.cookies.allow",
     "browser.cookies.revoke",
@@ -182,6 +184,11 @@ pub struct DaemonInfo {
 pub struct PeerConfig {
     pub domains: Vec<PeerDomain>,
     pub capture: PeerCapture,
+    /// Consent changes from the popup waiting for the user's confirmation
+    /// in Dispatcher, and recently denied or expired ones (§8c,
+    /// "Confirming consent from the popup").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consents: Vec<crate::consent::PeerConsent>,
 }
 
 /// One configured domain, as the extension sees it.

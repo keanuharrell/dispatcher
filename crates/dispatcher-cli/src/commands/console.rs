@@ -118,6 +118,17 @@ pub fn print_approval_prompt(p: &PendingApproval) {
     let mut err = anstream::stderr();
     let q = style(AnsiColor::Yellow).bold();
     let action = &p.action;
+    if p.is_consent() {
+        let _ = writeln!(err, "{q}?{q:#} {}", p.summary);
+        let d = dim();
+        let _ = writeln!(
+            err,
+            "  {d}only if you just clicked this in the extension's popup{d:#}"
+        );
+        let _ = write!(err, "{q}Confirm?{q:#} [y]es / [n]o: ");
+        let _ = err.flush();
+        return;
+    }
     if p.context.as_ref().is_some_and(|c| c.request.is_some()) {
         let _ = writeln!(err, "{q}?{q:#} {}", p.summary);
     } else {

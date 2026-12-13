@@ -333,3 +333,31 @@ fn page_auth_consent_is_written_to_browser_toml() {
     .success()
     .stdout(predicate::str::contains("nothing allowed"));
 }
+
+#[test]
+fn consents_list_and_answering_is_for_the_user() {
+    let dir = tempfile::tempdir().unwrap();
+    // Embedded: the popup's consents live in the daemon.
+    dispatch(dir.path(), &["browser", "consents"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("no consent changes here"));
+    let out = dispatch(dir.path(), &["browser", "consents", "--json"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(out["consents"], serde_json::json!([]));
+    // An unknown id: nothing pending.
+    dispatch(dir.path(), &["browser", "consents", "allow", "nope"])
+        .assert()
+        .code(2);
+    // A coding agent can't confirm a consent (approval.* is the user's).
+    dispatch(dir.path(), &["browser", "consents", "allow", "nope"])
+        .env("DISPATCHER_CALLER", "agent")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("only you can answer approvals"));
+}

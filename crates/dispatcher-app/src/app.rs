@@ -543,8 +543,19 @@ impl DispatcherApp {
                     grant_scope: grant_scope.clone(),
                     context: context.clone(),
                 };
+                let consent = approval.is_consent();
                 self.approvals
                     .update(cx, |a, cx| a.requested(approval, window, cx));
+                // A consent change from the browser popup: the user just
+                // clicked there and waits for this card, so bring the app
+                // forward with the card focused (⌘↵ confirms).
+                if consent {
+                    cx.activate(true);
+                    window.activate_window();
+                    if let Some(focus) = self.approvals.read(cx).focus_of(approval_id) {
+                        focus.focus(window, cx);
+                    }
+                }
                 return;
             }
             Event::ApprovalResolved { approval_id, .. } => {

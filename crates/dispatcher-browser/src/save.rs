@@ -645,6 +645,16 @@ async fn save(
         .filter(|h| !config.settings_for_host(h).cookies)
         .collect();
     for host in &cookie_hosts {
+        if bridge
+            .pending_consent(crate::consent::ConsentKind::Cookies, host)
+            .is_some()
+        {
+            hints.push(format!(
+                "cookie sync for {host} waits for your confirmation in Dispatcher (the app, or \
+                 `dispatch approvals` in a terminal); until then sends with browser cookies fail"
+            ));
+            continue;
+        }
         hints.push(format!(
             "cookie sync is off for {host}: turn on \"Sync cookies\" in the extension popup on that site \
              (or run `dispatch browser cookies allow {host}`); until then sends with browser cookies fail"
