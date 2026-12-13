@@ -5,6 +5,11 @@
 //! Cards come from `ApprovalRequested` events and from `approval.list`
 //! (startup and re-sync) and leave on `ApprovalResolved`, whoever answered.
 //! The buttons call `approval.respond` as this window's `Ui` caller.
+//!
+//! A consent change from the browser extension's popup
+//! ([`PendingApproval::is_consent`], ARCHITECTURE.md §8c) is a confirmation:
+//! "Confirm" / "Decline", no session grant, and a reminder to confirm only
+//! what the user just asked for in the popup.
 
 use std::{
     collections::HashMap,
@@ -12,7 +17,7 @@ use std::{
 };
 
 use dispatcher_core::{
-    action::{ApprovalDecision, Caller, ErrorCode, PendingApproval},
+    action::{ApprovalDecision, BROWSER_EXTENSION_CLIENT, Caller, ErrorCode, PendingApproval},
     actions::ListApprovalsOutput,
 };
 use gpui::{
@@ -57,6 +62,9 @@ pub fn caller_label(caller: &Caller, session_titles: &HashMap<String, String>) -
             None => format!("Agent · session {}", short(session)),
         },
         Caller::Mcp { client } => format!("MCP client · {client}"),
+        Caller::Ui { client } if client.starts_with(BROWSER_EXTENSION_CLIENT) => {
+            "Chrome extension".to_owned()
+        }
         Caller::Ui { client } => format!("App · {client}"),
         Caller::Cli { client } => format!("CLI · {client}"),
         Caller::AgentCli { harness } => format!(
@@ -195,6 +203,11 @@ impl ApprovalStack {
             .first()
             .and_then(|a| self.cards.get(&a.approval_id))
             .map(|card| card.focus.clone())
+    }
+
+    /// The focus handle of `approval_id`'s card.
+    pub fn focus_of(&self, approval_id: &str) -> Option<FocusHandle> {
+        self.cards.get(approval_id).map(|card| card.focus.clone())
     }
 
     /// `ApprovalRequested`.
@@ -366,11 +379,15 @@ impl ApprovalStack {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let id = approval.approval_id.clone();
-        let title = self
-            .titles
-            .get(&approval.action)
-            .cloned()
-            .unwrap_or_else(|| approval.action.clone());
+        let consent = approval.is_consent();
+        let title = if consent {
+            "Confirm a browser consent".to_owned()
+        } else {
+            self.titles
+                .get(&approval.action)
+                .cloned()
+                .unwrap_or_else(|| approval.action.clone())
+        };
         let caller = caller_label(&approval.caller, &self.session_titles);
         let left = countdown(approval.expires_ms, now);
         let urgent = approval.expires_ms.saturating_sub(now) < 60_000;
@@ -424,6 +441,12 @@ impl ApprovalStack {
                     ),
             )
             .child(div().text_sm().child(approval.summary.clone()))
+            .when(consent, |el| {
+                el.child(div().text_xs().text_color(theme.muted_foreground).child(
+                    "Confirm only if you just asked for this in the extension's popup. \
+                             Turning it off later needs no confirmation.",
+                ))
+            })
             .when_some(
                 approval
                     .grant_scope
@@ -472,7 +495,7 @@ impl ApprovalStack {
                         Button::new(SharedString::from(format!("deny-{id}")))
                             .small()
                             .danger()
-                            .label("Deny")
+                            .label(if consent { "Decline" } else { "Deny" })
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.respond(&deny_id, ApprovalDecision::Deny, window, cx);
@@ -498,7 +521,7 @@ impl ApprovalStack {
                         Button::new(SharedString::from(format!("once-{id}")))
                             .small()
                             .primary()
-                            .label("Allow once")
+                            .label(if consent { "Confirm" } else { "Allow once" })
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.respond(&allow_id, ApprovalDecision::AllowOnce, window, cx);
@@ -589,6 +612,10 @@ mod tests {
             client: "cursor".into(),
         };
         assert_eq!(caller_label(&mcp, &titles), "MCP client · cursor");
+        let popup = Caller::Ui {
+            client: "browser-extension:abc".into(),
+        };
+        assert_eq!(caller_label(&popup, &titles), "Chrome extension");
     }
 
     #[test]
