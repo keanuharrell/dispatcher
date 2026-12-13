@@ -1399,3 +1399,89 @@ fn the_app_asks_before_opening_a_copy_of_a_known_workspace() {
     .unwrap_err();
     assert_eq!(err.code, ErrorCode::ApprovalRequired);
 }
+
+#[test]
+fn consent_asks_wait_without_a_responder_and_are_never_granted() {
+    use dispatcher_core::action::{ApprovalContext, ApprovalDecision, AskRequest, CONSENT_RULE};
+    use dispatcher_core::events::EventBus;
+
+    // Nobody can answer now: a normal ask would give up after 50 ms.
+    let broker = ApprovalBroker::interactive()
+        .with_timeout(Duration::from_millis(600))
+        .with_no_responder_timeout(Duration::from_millis(50));
+    broker.set_responder_probe(Arc::new(|| false));
+    let events = EventBus::default();
+    let ask = || AskRequest {
+        prompt: "Chrome extension wants to turn on cookie sync for bank.example".into(),
+        scope: GrantScope::Never,
+        context: Some(ApprovalContext {
+            rule: CONSENT_RULE.into(),
+            reason: "consent".into(),
+            request: None,
+        }),
+    };
+    let caller = Caller::Ui {
+        client: "browser-extension:abc".into(),
+    };
+    let input = json!({ "domain": "bank.example" });
+    let (pending, wait) = broker
+        .ask_patiently(
+            &events,
+            &caller,
+            "browser.cookies.allow",
+            &input,
+            ask(),
+            dispatcher_core::action::CancellationToken::new(),
+        )
+        .unwrap();
+    assert!(pending.is_consent());
+    assert!(!pending.grantable);
+    assert_eq!(broker.pending().len(), 1);
+    // Answered after the no-responder timeout: still waiting, so allowed.
+    let answering = broker.clone();
+    let id = pending.approval_id.clone();
+    let bus = events.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        answering
+            .respond(&bus, &id, ApprovalDecision::AllowSession, None, &ui())
+            .unwrap();
+    });
+    block_on(wait).unwrap();
+    t.join().unwrap();
+    assert!(broker.grants().is_empty(), "never remembered");
+
+    // Unanswered: expires after the full timeout, saying so.
+    let started = Instant::now();
+    let (_, wait) = broker
+        .ask_patiently(
+            &events,
+            &caller,
+            "browser.cookies.allow",
+            &input,
+            ask(),
+            dispatcher_core::action::CancellationToken::new(),
+        )
+        .unwrap();
+    let err = block_on(wait).unwrap_err();
+    assert!(started.elapsed() >= Duration::from_millis(550));
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert_eq!(err.details.unwrap()["outcome"], "expired");
+    assert!(broker.pending().is_empty());
+
+    // Cancelled: withdrawn.
+    let cancel = dispatcher_core::action::CancellationToken::new();
+    let (_, wait) = broker
+        .ask_patiently(
+            &events,
+            &caller,
+            "browser.cookies.allow",
+            &input,
+            ask(),
+            cancel.clone(),
+        )
+        .unwrap();
+    cancel.cancel();
+    assert_eq!(block_on(wait).unwrap_err().code, ErrorCode::Cancelled);
+    assert!(broker.pending().is_empty());
+}

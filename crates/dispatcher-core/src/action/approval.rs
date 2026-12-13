@@ -54,6 +54,16 @@ pub struct ApprovalContext {
     pub request: Option<RequestTarget>,
 }
 
+/// The [`ApprovalContext::rule`] of a consent change only the user may
+/// make, asked through [`ApprovalBroker::ask_patiently`] (a consent that
+/// arrived through the browser bridge, ARCHITECTURE.md §8c). Clients show
+/// these as confirmations ("Confirm" / "Decline", no session grant).
+pub const CONSENT_RULE: &str = "builtin:consent";
+
+/// The `Ui` client prefix of the browser extension's popup
+/// (`browser-extension:<extension id>`).
+pub const BROWSER_EXTENSION_CLIENT: &str = "browser-extension:";
+
 /// The denial message of [`BrokerMode::NoResponder`].
 pub const NO_RESPONDER_MESSAGE: &str = "this action needs your approval, but nobody can answer \
 approvals in embedded mode: approve it in the Dispatcher app or with `dispatch approvals` \
@@ -212,6 +222,16 @@ pub struct PendingApproval {
     /// The deciding rule and the resolved request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Box<ApprovalContext>>,
+}
+
+impl PendingApproval {
+    /// Whether this asks the user to confirm a consent change
+    /// ([`CONSENT_RULE`]).
+    pub fn is_consent(&self) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|c| c.rule == CONSENT_RULE)
+    }
 }
 
 /// A remembered `allow_session` answer.
@@ -497,23 +517,16 @@ impl ApprovalBroker {
         ask: AskRequest,
         cancel: &CancellationToken,
     ) -> Result<(), ActionError> {
-        let AskRequest {
-            prompt,
-            scope,
-            context,
-        } = ask;
-        let action = spec.id.as_str();
-        if self.is_granted_scoped(caller, action, &scope) {
+        if self.is_granted_scoped(caller, spec.id.as_str(), &ask.scope) {
             return Ok(());
         }
         if self.inner.mode == BrokerMode::NoResponder {
             return Err(ActionError::denied(NO_RESPONDER_MESSAGE)
-                .with_details(json!({ "prompt": prompt, "action": action })));
+                .with_details(json!({ "prompt": ask.prompt, "action": spec.id.as_str() })));
         }
         if cancel.is_cancelled() {
-            return Err(cancelled(action));
+            return Err(cancelled(spec.id.as_str()));
         }
-
         // Nobody to answer: a short wait (someone may be opening the app),
         // then a denial that says what to do.
         let first_wait = if self.has_responder() {
@@ -521,6 +534,57 @@ impl ApprovalBroker {
         } else {
             self.inner.no_responder_timeout.min(self.inner.timeout)
         };
+        let (info, rx) = self.enqueue(events, caller, spec.id.as_str(), input, ask, first_wait);
+        self.wait(events, info, rx, first_wait, false, cancel).await
+    }
+
+    /// Asks the user to confirm a change only they may make (a consent
+    /// arriving through the browser bridge, ARCHITECTURE.md §8c). Unlike
+    /// [`request_with`](Self::request_with) it never uses a session grant
+    /// (pass [`GrantScope::Never`]) and waits the full timeout whether or
+    /// not anyone can answer right now: the user may open the app later.
+    ///
+    /// Returns the pending approval at once (it is already listed and
+    /// announced) and a future that resolves like `request_with`'s. The
+    /// future owns what it needs; drop it to withdraw the approval.
+    pub fn ask_patiently(
+        &self,
+        events: &EventBus,
+        caller: &Caller,
+        action: &str,
+        input: &Value,
+        ask: AskRequest,
+        cancel: CancellationToken,
+    ) -> Result<(PendingApproval, BoxFuture<'static, Result<(), ActionError>>), ActionError> {
+        if self.inner.mode == BrokerMode::NoResponder {
+            return Err(ActionError::denied(NO_RESPONDER_MESSAGE)
+                .with_details(json!({ "prompt": ask.prompt, "action": action })));
+        }
+        let wait = self.inner.timeout;
+        let (info, rx) = self.enqueue(events, caller, action, input, ask, wait);
+        let broker = self.clone();
+        let events = events.clone();
+        let pending = info.clone();
+        let future =
+            Box::pin(async move { broker.wait(&events, pending, rx, wait, true, &cancel).await });
+        Ok((info, future))
+    }
+
+    /// Stores a pending approval and announces it.
+    fn enqueue(
+        &self,
+        events: &EventBus,
+        caller: &Caller,
+        action: &str,
+        input: &Value,
+        ask: AskRequest,
+        first_wait: Duration,
+    ) -> (PendingApproval, oneshot::Receiver<Answer>) {
+        let AskRequest {
+            prompt,
+            scope,
+            context,
+        } = ask;
         let created_ms = now_ms();
         let wait_ms = u64::try_from(first_wait.as_millis()).unwrap_or(u64::MAX);
         let info = PendingApproval {
@@ -535,21 +599,14 @@ impl ApprovalBroker {
             grant_scope: scope.key(),
             context: context.map(Box::new),
         };
-        let id = info.approval_id.clone();
         let (tx, rx) = oneshot::channel();
         self.state().pending.insert(
-            id.clone(),
+            info.approval_id.clone(),
             Pending {
                 info: info.clone(),
                 tx,
             },
         );
-        // Removes the pending entry if this future is dropped while waiting
-        // (e.g. the host shut down).
-        let _guard = PendingGuard {
-            broker: self,
-            id: &id,
-        };
         events.emit(Event::ApprovalRequested {
             approval_id: info.approval_id.clone(),
             caller: info.caller.clone(),
@@ -562,7 +619,30 @@ impl ApprovalBroker {
             grant_scope: info.grant_scope.clone(),
             context: info.context.clone(),
         });
+        (info, rx)
+    }
 
+    /// Waits for the answer to an enqueued approval, its cancellation or
+    /// its expiry. `patient`: the first wait is the whole timeout, and a
+    /// missing responder doesn't change the message.
+    async fn wait(
+        &self,
+        events: &EventBus,
+        info: PendingApproval,
+        rx: oneshot::Receiver<Answer>,
+        first_wait: Duration,
+        patient: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), ActionError> {
+        let id = info.approval_id.clone();
+        let action = info.action.as_str();
+        let caller = &info.caller;
+        // Removes the pending entry if this future is dropped while waiting
+        // (e.g. the host shut down).
+        let _guard = PendingGuard {
+            broker: self,
+            id: &id,
+        };
         let mut rx = rx;
         let mut waited = Duration::ZERO;
         let mut wait = first_wait;
@@ -593,7 +673,8 @@ impl ApprovalBroker {
             }
         };
         if let Some(outcome) = ended {
-            let no_responder = outcome == ApprovalOutcome::Expired && !self.has_responder();
+            let no_responder =
+                !patient && outcome == ApprovalOutcome::Expired && !self.has_responder();
             let reason = match outcome {
                 ApprovalOutcome::Expired if no_responder => format!(
                     "nobody answered the approval to run {action} within {}: no Dispatcher window \
@@ -628,9 +709,10 @@ impl ApprovalBroker {
                     "approval_id": id,
                     "no_responder": true,
                     "prompt": info.summary,
+                    "outcome": "expired",
                 })),
                 _ => ActionError::denied(format!("{reason}; {APPROVAL_HINT}"))
-                    .with_details(json!({ "approval_id": id })),
+                    .with_details(json!({ "approval_id": id, "outcome": "expired" })),
             });
         }
         match answer {
@@ -646,7 +728,8 @@ impl ApprovalBroker {
                     Some(reason) => format!("the user denied {action}: {reason}"),
                     None => format!("the user denied {action}"),
                 };
-                Err(ActionError::denied(message).with_details(json!({ "approval_id": id })))
+                Err(ActionError::denied(message)
+                    .with_details(json!({ "approval_id": id, "outcome": "deny" })))
             }
             // The sender is only dropped with its entry, which only `respond`
             // (which sends first) or our own guard removes.

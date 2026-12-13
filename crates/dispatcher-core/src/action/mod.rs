@@ -40,9 +40,10 @@ use serde_json::Value;
 
 pub use crate::policy::RuleDecision;
 pub use approval::{
-    APPROVAL_HINT, ApprovalBroker, ApprovalContext, ApprovalDecision, ApprovalOutcome, BrokerMode,
-    DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, GrantScope, NO_RESPONDER_MESSAGE,
-    PendingApproval, ResponderProbe, SessionGrant, ThreadTimer, Timer,
+    APPROVAL_HINT, ApprovalBroker, ApprovalContext, ApprovalDecision, ApprovalOutcome,
+    BROWSER_EXTENSION_CLIENT, BrokerMode, CONSENT_RULE, DEFAULT_APPROVAL_TIMEOUT,
+    DEFAULT_NO_RESPONDER_TIMEOUT, GrantScope, NO_RESPONDER_MESSAGE, PendingApproval,
+    ResponderProbe, SessionGrant, ThreadTimer, Timer,
 };
 pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};

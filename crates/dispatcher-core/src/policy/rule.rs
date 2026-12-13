@@ -598,6 +598,9 @@ pub fn caller_label(caller: &Caller) -> String {
     match caller {
         Caller::Agent { session } => format!("Agent session {:?}", clean(session)),
         Caller::Mcp { client } => format!("MCP client {:?}", clean(client)),
+        Caller::Ui { client } if client.starts_with(crate::action::BROWSER_EXTENSION_CLIENT) => {
+            "Chrome extension".to_owned()
+        }
         Caller::Ui { client } => format!("Dispatcher window {:?}", clean(client)),
         Caller::Cli { client } => format!("CLI {:?}", clean(client)),
         Caller::AgentCli { harness } => format!("{} (via the CLI)", harness_name(harness)),
