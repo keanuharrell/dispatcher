@@ -5,6 +5,7 @@
 
 import { BridgeClient, BridgeFailure } from "./bridge.ts";
 import { CaptureRecorder, type RequestDetails } from "./capture.ts";
+import { anyPending } from "./consents.ts";
 import { toWireCookie } from "./cookies.ts";
 import { MAX_RESPONSE_BYTES, hostPattern, pageFetch, pickTab } from "./fetch.ts";
 import type { PopupRequest, PopupResponse, PopupState, StateChanged } from "./messages.ts";
@@ -101,8 +102,11 @@ function popupState(): PopupState {
 async function updateBadge(): Promise<void> {
   const capturing = client.connected && client.config.capture.active;
   const off = client.state.kind !== "connected";
-  await chrome.action.setBadgeText({ text: capturing ? "REC" : off ? "off" : "" });
-  await chrome.action.setBadgeBackgroundColor({ color: capturing ? "#d93025" : "#5f6368" });
+  // A consent change waits for confirmation in Dispatcher.
+  const waiting = client.connected && anyPending(client.config.consents);
+  const text = capturing ? "REC" : off ? "off" : waiting ? "?" : "";
+  await chrome.action.setBadgeText({ text });
+  await chrome.action.setBadgeBackgroundColor({ color: capturing ? "#d93025" : waiting ? "#f5d90a" : "#5f6368" });
 }
 
 function connect(): void {

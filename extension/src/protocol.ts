@@ -22,9 +22,38 @@ export interface PeerCapture {
   max_body_bytes: number;
 }
 
+export type ConsentKind = "cookies" | "in_page" | "impersonate" | "agents" | "page_auth" | "capture";
+
+/**
+ * A consent change the popup asked for, waiting for the user's confirmation
+ * in Dispatcher, or recently denied, expired or failed (ARCHITECTURE.md §8c,
+ * "Confirming consent from the popup"). Applied ones leave the list.
+ */
+export interface PeerConsent {
+  /** The approval's id (`dispatch approvals allow <id>`). */
+  id: string;
+  kind: ConsentKind;
+  action: string;
+  domain?: string;
+  /** A capture of several sites. */
+  domains?: string[];
+  state: "pending" | "denied" | "expired" | "failed";
+  message?: string;
+  created_ms: number;
+  expires_ms: number;
+}
+
 export interface PeerConfig {
   domains: PeerDomain[];
   capture: PeerCapture;
+  /** Absent when empty. */
+  consents?: PeerConsent[];
+}
+
+/** A popup action's answer when it waits for confirmation in Dispatcher. */
+export interface PendingResult {
+  pending: true;
+  consent: PeerConsent;
 }
 
 export interface WireError {
