@@ -230,10 +230,16 @@ waits up to 5 s via `connect_or_spawn`. A reaper thread waits on the child
 so a long-lived parent (the app) never keeps a zombie.
 
 A starting daemon whose lock is held fails with `AlreadyRunning` at once if
-the socket exists (a daemon is serving). If the socket is absent, the holder
-is winding down (or still starting), so it retries for up to 10 s: a
-replacement started right after `daemon.shutdown_if_idle` waits for the old
-daemon instead of failing.
+a daemon answers on the socket. If nothing does (the file is absent, or
+there with connections refused: an exiting daemon stops listening a moment
+before it removes its socket, and `replace_if_outdated` takes a refused
+connection as released), the holder is winding down (or still starting), so
+it retries for up to 10 s, logging `waiting for the previous daemon to exit`
+once: a replacement started right after `daemon.shutdown_if_idle` waits for
+the old daemon instead of failing. Tests hold a daemon in that state with the
+debug-only `DISPATCHER_TEST_EXIT_GATE=<file>` (`DaemonConfig::exit_gate`): it
+keeps its lock after winding down while the file exists, so a test can watch
+the replacement wait and then let go, with no fixed delays.
 
 ### Upgrades: replacing a daemon of another build
 

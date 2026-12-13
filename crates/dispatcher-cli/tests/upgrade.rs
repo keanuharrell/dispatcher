@@ -107,10 +107,22 @@ impl Sandbox {
     fn lock_pid(&self) -> Option<u32> {
         dispatcher_daemon::lock_holder(&self.socket).flatten()
     }
+
+    /// The file a daemon started with `DISPATCHER_TEST_EXIT_GATE` keeps its
+    /// lock for, once it has stopped serving.
+    fn exit_gate(&self) -> PathBuf {
+        self.dir.path().join("exit-gate")
+    }
+
+    /// The daemons' shared log.
+    fn log(&self) -> String {
+        std::fs::read_to_string(dispatcher_daemon::log_path(&self.socket)).unwrap_or_default()
+    }
 }
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.exit_gate());
         let _ = self.dispatch("cleanup", None, &["daemon", "stop"]).output();
         if let Some(pid) = self.lock_pid() {
             let _ = std::process::Command::new("kill")
@@ -286,28 +298,77 @@ fn daemon_status_shows_the_build_and_a_mismatch() {
     assert_eq!(status["cli"]["freshness"], "outdated");
 }
 
+/// Polls `done` every 20 ms until it holds, failing after `timeout` with
+/// `what`. Only an upper bound: the tests wait on state, not on time.
+fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + timeout;
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The old daemon takes a while to wind down after it agreed to exit (its
-/// socket is gone, its lock still held): the restart waits it out.
+/// socket is gone, its lock still held): the restart waits it out. The old
+/// daemon holds its lock until the test removes its exit gate, which it
+/// does only once the replacement is waiting for that lock.
 #[test]
 fn slow_shutdown_still_restarts() {
     let sb = Sandbox::new();
+    let gate = sb.exit_gate();
+    std::fs::write(&gate, b"").unwrap();
     sb.dispatch("old", None, &["daemon", "start"])
-        .env("DISPATCHER_TEST_EXIT_DELAY_MS", "3000")
+        .env("DISPATCHER_TEST_EXIT_GATE", &gate)
         .assert()
         .success();
     let before = sb.status("old");
+    let old_pid = before["server"]["pid"].as_u64().unwrap();
 
-    let started = std::time::Instant::now();
-    let out = sb
-        .dispatch("new", None, &["get", &sb.url("/fast")])
-        .assert()
-        .success();
-    let err = stderr(&out);
-    assert!(err.contains("restarted the daemon (was "), "{err}");
-    assert!(
-        started.elapsed() >= Duration::from_secs(2),
-        "waited for the old daemon"
+    let mut get = sb.command("new", None);
+    let mut get = get
+        .args(["get", &sb.url("/fast")])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    // The old daemon stopped serving but holds its lock, and the new one,
+    // started by `get`, waits for it.
+    wait_until(
+        "the replacement waits for the old daemon's lock",
+        Duration::from_secs(30),
+        || {
+            if let Some(status) = get.try_wait().unwrap() {
+                let mut err = String::new();
+                std::io::Read::read_to_string(get.stderr.as_mut().unwrap(), &mut err).unwrap();
+                panic!("`get` ended ({status}) before the restart: {err}");
+            }
+            sb.log().contains("waiting for the previous daemon to exit")
+        },
     );
+    // It removes its socket before reaching the gate (a moment after it
+    // stops listening, which may be after the replacement started).
+    wait_until(
+        "the old daemon removes its socket",
+        Duration::from_secs(30),
+        || !sb.socket.exists(),
+    );
+    assert_eq!(
+        sb.lock_pid().map(u64::from),
+        Some(old_pid),
+        "the old daemon holds the lock"
+    );
+    assert!(get.try_wait().unwrap().is_none(), "`get` waits too");
+
+    std::fs::remove_file(&gate).unwrap();
+    wait_until("`get` finishes", Duration::from_secs(60), || {
+        get.try_wait().unwrap().is_some()
+    });
+    let out = get.wait_with_output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("restarted the daemon (was "), "{err}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("fast"));
     let after = sb.status("new");
     assert_eq!(after["server"]["build_id"], "new");
     assert_ne!(after["server"]["pid"], before["server"]["pid"]);

@@ -117,10 +117,12 @@ pub struct DaemonConfig {
     pub exe: Option<PathBuf>,
     /// How often a replaceable daemon checks [`exe`](Self::exe).
     pub exe_poll: Duration,
-    /// Tests only: an extra wait after the socket is gone and before the
-    /// lock is released, to simulate a slow shutdown.
+    /// Tests only: a slow shutdown, held open by the test. Once the socket
+    /// is gone and the daemon has wound down, it keeps its lock while this
+    /// file exists (at most 60 s), so a test can watch a
+    /// replacement wait for it and then let go by removing the file.
     #[doc(hidden)]
-    pub exit_delay: Duration,
+    pub exit_gate: Option<PathBuf>,
 }
 
 impl DaemonConfig {
@@ -137,7 +139,7 @@ impl DaemonConfig {
             replaceable: false,
             exe: std::env::current_exe().ok(),
             exe_poll: DEFAULT_EXE_POLL,
-            exit_delay: Duration::ZERO,
+            exit_gate: None,
         }
     }
 
@@ -379,8 +381,8 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     if let Some(browser) = dispatcher_browser::bridge(host.registry()) {
         browser.cdp().shutdown().await;
     }
-    if !config.exit_delay.is_zero() {
-        tokio::time::sleep(config.exit_delay).await;
+    if let Some(gate) = &config.exit_gate {
+        hold_exit_gate(gate).await;
     }
     drop(lock);
     tracing::info!("daemon stopped");
@@ -484,20 +486,54 @@ impl Stopper {
 }
 
 /// Takes the instance lock. A held lock is retried for [`LOCK_GRACE`] as
-/// long as `socket` doesn't exist (its holder is exiting, or still starting);
-/// a holder that serves the socket means a daemon is running: fail at once.
+/// long as nothing answers on `socket` (its holder is exiting, or still
+/// starting); a holder that serves the socket means a daemon is running:
+/// fail at once.
 async fn acquire_lock(path: &Path, socket: &Path) -> Result<InstanceLock, LockError> {
     let deadline = tokio::time::Instant::now() + LOCK_GRACE;
+    let mut waiting = false;
     loop {
         match InstanceLock::acquire(path) {
-            Err(LockError::Held(_))
-                if tokio::time::Instant::now() < deadline
-                    && fs::symlink_metadata(socket).is_err() =>
+            Err(LockError::Held(pid))
+                if tokio::time::Instant::now() < deadline && !serving(socket).await =>
             {
+                if !waiting {
+                    waiting = true;
+                    tracing::info!(?pid, "waiting for the previous daemon to exit");
+                }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             other => return other,
         }
+    }
+}
+
+/// Whether a daemon answers on `socket`. No file means none does, and so
+/// does a file nobody listens on: an exiting daemon stops listening a
+/// moment before it removes its socket (a client that saw the connection
+/// refused may already have started a replacement), and a daemon that died
+/// leaves the file behind. Any other error counts as serving, so a start
+/// that can't tell fails at once rather than waiting.
+async fn serving(socket: &Path) -> bool {
+    match tokio::net::UnixStream::connect(socket).await {
+        Ok(_) => true,
+        Err(e) => !matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+        ),
+    }
+}
+
+/// The most a [`DaemonConfig::exit_gate`] holds the lock, so a test that
+/// dies mid-way doesn't leave a daemon behind forever.
+const EXIT_GATE_MAX: Duration = Duration::from_secs(60);
+
+/// Waits while `gate` exists, for at most [`EXIT_GATE_MAX`].
+async fn hold_exit_gate(gate: &Path) {
+    tracing::info!(gate = %gate.display(), "holding the lock until the exit gate is removed");
+    let deadline = tokio::time::Instant::now() + EXIT_GATE_MAX;
+    while fs::symlink_metadata(gate).is_ok() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 

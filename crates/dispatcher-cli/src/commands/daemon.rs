@@ -139,7 +139,7 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     // Only a daemon started on demand with default settings may be replaced
     // by a client of another build: its replacement has the same settings.
     config.replaceable = args.detached && args.mcp_http.is_none() && args.idle_timeout.is_none();
-    config.exit_delay = test_exit_delay();
+    config.exit_gate = test_exit_gate();
     let level = global.log_level(LevelFilter::INFO);
     if args.detached {
         prepare_socket_dir(socket)
@@ -167,19 +167,19 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     Ok(Code::OK)
 }
 
-/// Debug builds only: `DISPATCHER_TEST_EXIT_DELAY_MS` simulates a daemon that
-/// is slow to wind down (tests of the upgrade path).
+/// Debug builds only: `DISPATCHER_TEST_EXIT_GATE=<file>` simulates a daemon
+/// that is slow to wind down: it keeps its lock while the file exists (tests
+/// of the upgrade path; see `DaemonConfig::exit_gate`).
 #[cfg(debug_assertions)]
-fn test_exit_delay() -> Duration {
-    std::env::var("DISPATCHER_TEST_EXIT_DELAY_MS")
-        .ok()
-        .and_then(|ms| ms.parse().ok())
-        .map_or(Duration::ZERO, Duration::from_millis)
+fn test_exit_gate() -> Option<std::path::PathBuf> {
+    std::env::var_os("DISPATCHER_TEST_EXIT_GATE")
+        .filter(|path| !path.is_empty())
+        .map(Into::into)
 }
 
 #[cfg(not(debug_assertions))]
-fn test_exit_delay() -> Duration {
-    Duration::ZERO
+fn test_exit_gate() -> Option<std::path::PathBuf> {
+    None
 }
 
 async fn start_daemon(
