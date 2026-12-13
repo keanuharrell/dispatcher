@@ -75,6 +75,7 @@ export default defineConfig({
             'guides/cli-and-daemon',
             'guides/use-with-your-agent',
             'guides/browser-sessions',
+            'guides/security',
             'guides/advanced',
             'guides/contributing',
           ],

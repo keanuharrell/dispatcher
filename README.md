@@ -1,17 +1,34 @@
 # Dispatcher
 
-**An AI-native, local-first developer workbench**, written in Rust with [GPUI](https://gpui.rs).
+**Let your coding agent call your real APIs, without handing it your credentials.**
 
-Dispatcher is an HTTP client with a bridge to your browser, in one fast native
-app that your coding agent can drive safely. Workspaces are plain TOML files you
-commit next to your code, secrets stay in your OS keychain, and **everything
-you can do, an AI agent can do too**: every capability is a typed action that
-the app, the `dispatch` CLI and agents over MCP all call the same way.
+Dispatcher is a local-first HTTP client, CLI and MCP server, written in Rust with
+[GPUI](https://gpui.rs). Claude Code, Codex, Cursor or any MCP client can send
+requests through it, while you keep control:
 
-> **Status:** 0.1.0 is out, as a signed macOS app and a CLI for macOS and Linux.
-> It covers workspaces, HTTP, the `dispatch` CLI and daemon, the desktop app,
-> MCP, cURL/HAR import and the Chrome extension bridge. It's early: expect
-> changes before 1.0.
+- **Approvals per host, environment and method.** Local and dev traffic runs at
+  once; a `DELETE` on production waits for your yes in the app or in
+  `dispatch approvals watch`.
+- **Secrets stay in your OS keychain.** The agent writes `{{token}}`; Dispatcher
+  fills it in at send time and masks it (`••••`) in every response, even when
+  the server echoes it back. Agents can't store secrets or answer approvals.
+- **Your browser session, without the cookies.** The Chrome extension syncs a
+  site's session into the keychain, so your agent can call an internal tool
+  behind SSO as you, and never sees the session.
+
+![Your agent sends on dev at once, waits for your approval on prod, and is refused when it tries to store a secret](docs/demo-approvals.gif)
+
+It is also a plain HTTP client for you: workspaces are TOML files you commit
+next to your code, `dispatch get :3000/users` works like curl, and a native
+desktop app edits the same files. Everything you can do, an agent can do too:
+every capability is a typed action that the app, the CLI and MCP all call the
+same way, under the same rules. The [security model](https://dispatche.rs/guides/security/)
+says what is protected and where the limits are.
+
+> **Status:** 0.1.x, as a signed macOS app and a CLI for macOS and Linux. It
+> covers workspaces, HTTP, the `dispatch` CLI and daemon, the desktop app,
+> MCP, approvals, cURL/HAR/.http import and the Chrome extension bridge. It's
+> early: expect changes before 1.0.
 
 ![The Dispatcher desktop app showing the Acme API workspace](docs/screenshot.png)
 

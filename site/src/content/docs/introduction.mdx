@@ -6,9 +6,11 @@ description: What Dispatcher is, what works today, and where it is going.
 import { Aside, CardGrid, Card } from '@astrojs/starlight/components';
 import status from '../../data/status.json';
 
-Dispatcher is a developer workbench that runs as a native desktop app, written in Rust.
-Today it is an HTTP client. Over time it grows into an LLM playground and a container
-manager in the same window.
+Dispatcher lets your coding agent call your real APIs without handing it your
+credentials. It is a local-first HTTP client, CLI and MCP server, written in Rust, with a
+native desktop app. Claude Code, Codex, Cursor or any MCP client sends requests through it;
+you approve by host, environment and method, and secrets stay in your keychain, masked in
+every response. The [security model](/guides/security/) says exactly what is protected.
 
 Three ideas shape it:
 
@@ -52,10 +54,8 @@ Three ideas shape it:
 | --- | --- |
 | M1 (done) | Workspace format, action registry, HTTP sending, `dispatch` CLI and daemon, desktop app |
 | M2 (done) | MCP server and client, approvals and an audit log for agent calls (the agent panel is [parked](/guides/advanced/)) |
-| M3 | cURL and HAR import, a Chrome extension for capture and in-page requests |
-| M4 | Sending with browser cookies (impersonated requests and agent browsing are [parked](/guides/advanced/)) |
-| M5 | AI module: prompt playground, model comparison, tool-call inspection, evals |
-| M6 | Containers (Docker and Podman) |
-| M7 | A stable plugin API (WASM components) |
+| M3 (done) | cURL and HAR import, a Chrome extension for capture, cookie sync and in-page requests |
+| M4 (done) | Sending with browser cookies (impersonated requests and agent browsing are [parked](/guides/advanced/)) |
+| M5 | A stable plugin API (WASM components) |
 
 Next: install Dispatcher and send your first request in the [quickstart](/quickstart/).
