@@ -4804,6 +4804,89 @@
           ]
         },
         {
+          "about": "Consent changes from the extension's popup waiting for your confirmation (cookie sync, in-page requests, capture of every site)",
+          "after_help": null,
+          "args": [
+            {
+              "defaults": [],
+              "env": null,
+              "global": false,
+              "help": "Print JSON",
+              "id": "json",
+              "long": "json",
+              "long_help": null,
+              "multiple": false,
+              "positional": false,
+              "possible_values": [],
+              "required": false,
+              "short": null,
+              "takes_value": false,
+              "value_names": []
+            }
+          ],
+          "long_about": null,
+          "name": "consents",
+          "path": "dispatch browser consents",
+          "subcommands": [
+            {
+              "about": "Apply a pending consent change (only if you asked for it in the popup)",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The consent id (from `dispatch browser consents`)",
+                  "id": "id",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ID"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "allow",
+              "path": "dispatch browser consents allow",
+              "subcommands": []
+            },
+            {
+              "about": "Refuse a pending consent change",
+              "after_help": null,
+              "args": [
+                {
+                  "defaults": [],
+                  "env": null,
+                  "global": false,
+                  "help": "The consent id (from `dispatch browser consents`)",
+                  "id": "id",
+                  "long": null,
+                  "long_help": null,
+                  "multiple": false,
+                  "positional": true,
+                  "possible_values": [],
+                  "required": true,
+                  "short": null,
+                  "takes_value": true,
+                  "value_names": [
+                    "ID"
+                  ]
+                }
+              ],
+              "long_about": null,
+              "name": "deny",
+              "path": "dispatch browser consents deny",
+              "subcommands": []
+            }
+          ]
+        },
+        {
           "about": "Record the requests the browser makes, and save them as requests",
           "after_help": null,
           "args": [],
