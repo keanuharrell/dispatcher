@@ -23,11 +23,13 @@ pub mod browse;
 pub mod capture;
 pub mod cdp;
 pub mod config;
+pub mod flow;
 pub mod framing;
 pub mod host_setup;
 pub mod install;
 pub mod native_host;
 pub mod policy;
+pub mod save;
 pub mod session;
 pub mod transport;
 pub mod wire;
@@ -42,7 +44,7 @@ use dispatcher_core::action::{
 };
 use dispatcher_core::secrets::SecretStore;
 use dispatcher_core::session::BrowserSession;
-use dispatcher_core::state::Workspaces;
+use dispatcher_core::state::{CaptureStore, Workspaces};
 use dispatcher_core::transport::Transports;
 use tokio::runtime::Handle;
 
@@ -167,7 +169,9 @@ pub fn register(
         .register(StartCapture)?
         .register(StopCapture)?
         .register(Captures)?
-        .register(SaveCapture)?
+        .register(save::SaveCapture)?
+        .register(save::CaptureGroups)?
+        .register(save::ImportCaptures)?
         .register(ClearCaptures)?;
     builder
         .register(host_setup::HostStatus)?
@@ -205,6 +209,9 @@ pub fn wrap_policy(
     let mut policy = BrowserPolicy::new(inner, Arc::clone(&*bridge));
     if let Some(workspaces) = builder.get_service::<Workspaces>() {
         policy = policy.with_workspaces(workspaces);
+    }
+    if let Some(captures) = builder.get_service::<CaptureStore>() {
+        policy = policy.with_captures(captures);
     }
     Arc::new(policy)
 }

@@ -864,6 +864,53 @@ fn a_request_edited_during_its_approval_is_refused() {
 }
 
 #[test]
+fn a_browser_session_request_edited_during_its_approval_is_refused_even_to_an_allowed_host() {
+    // The core rules allow loopback, but they know nothing about the
+    // browser session the user approved for one site: a changed
+    // browser-session send is refused, not re-checked against them.
+    let (_dir, root) = workspace();
+    let reg = registry(
+        InteractivePolicy::new(),
+        Some(ApprovalBroker::interactive()),
+    );
+    open(&reg, &root);
+    let mut events = reg.events().subscribe();
+    let reg2 = Arc::clone(&reg);
+    let file = root.join("requests/list-users.toml");
+    let answer = std::thread::spawn(move || {
+        let id = loop {
+            if let Ok(Event::ApprovalRequested { approval_id, .. }) = events.blocking_recv() {
+                break approval_id;
+            }
+        };
+        fs::write(
+            &file,
+            "name = \"List\"\nmethod = \"GET\"\nurl = \"http://localhost:9/x\"\ncookies = \"browser\"\n",
+        )
+        .unwrap();
+        block_on(reg2.invoke(Invocation::new(
+            "approval.respond",
+            json!({ "approval_id": id, "decision": "allow_once" }),
+            ui(),
+        )))
+        .unwrap()
+    });
+    let err = block_on(reg.invoke(Invocation::new(
+        "request.send",
+        json!({ "id": "list-users", "env": "prod" }),
+        mcp(),
+    )))
+    .unwrap_err();
+    answer.join().unwrap();
+    assert_eq!(err.code, ErrorCode::Denied, "{err:?}");
+    assert!(
+        err.message.contains("changed after it was checked"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
 fn a_session_change_during_its_approval_is_refused_even_with_a_grant() {
     // The policy ignores `mode` and `cookies`, so an "Allow for session"
     // grant also covers the same host with the user's browser cookies or

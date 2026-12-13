@@ -84,6 +84,43 @@ pub struct BrowserConfig {
     /// needs a daemon restart. `$DISPATCHER_AGENT_BROWSING=1` also turns it on.
     #[serde(default)]
     pub agent_browsing: bool,
+    /// How captures are filtered and grouped before they are saved
+    /// (`[capture]`).
+    #[serde(default)]
+    pub capture: CaptureConfig,
+}
+
+/// `[capture]` in `browser.toml`: which captured requests count as noise
+/// (left out of `browser.capture.groups` and `browser.capture.import`
+/// unless `include_noise` is set).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureConfig {
+    /// Use the built-in noise list: CORS preflights, beacons, websockets,
+    /// static assets, dev-server traffic and well-known analytics,
+    /// monitoring and ad hosts (default true).
+    #[serde(default = "yes")]
+    pub builtin_noise: bool,
+    /// More hosts to ignore; each covers its subdomains.
+    #[serde(default)]
+    pub ignore_hosts: Vec<String>,
+    /// Paths to ignore: globs where `*` matches any characters
+    /// (`/healthz`, `/api/poll/*`).
+    #[serde(default)]
+    pub ignore_paths: Vec<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            builtin_noise: true,
+            ignore_hosts: Vec::new(),
+            ignore_paths: Vec::new(),
+        }
+    }
 }
 
 impl BrowserConfig {
@@ -99,6 +136,7 @@ impl BrowserConfig {
             extension_ids: raw.extension_ids,
             domains,
             agent_browsing: raw.agent_browsing,
+            capture: raw.capture,
         })
     }
 

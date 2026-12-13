@@ -42,10 +42,11 @@ use serde_json::Value;
 pub const EXCLUDED_PREFIXES: &[&str] = &["approval.", "agent.", "secret."];
 
 /// Actions denied to every agent and MCP client by the policy (the browser
-/// module's user-only consent actions, and changing the approval rules), so
+/// module's user-only consent actions and raw captures, and changing the approval rules), so
 /// never listed. Besides these, every `*.allow` action is a consent only the
 /// user may give. `policy.rules` and `policy.test` are reads, in `extra`.
 pub const USER_ONLY_ACTIONS: &[&str] = &[
+    "browser.captures",
     "browser.host.install",
     "browser.host.uninstall",
     "policy.add",

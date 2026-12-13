@@ -130,6 +130,8 @@ pub const POPUP_ACTIONS: &[&str] = &[
     "browser.in_page.revoke",
     "browser.capture.start",
     "browser.capture.stop",
+    "browser.capture.groups",
+    "browser.capture.import",
 ];
 
 /// A message from the daemon to the extension (relayed by the native host).

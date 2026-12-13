@@ -334,6 +334,9 @@ async fn fixture(config: &str) -> Fixture {
     if let Some(ws) = builder.get_service::<dispatcher_core::state::Workspaces>() {
         policy = policy.with_workspaces(ws);
     }
+    if let Some(captures) = builder.get_service::<dispatcher_core::state::CaptureStore>() {
+        policy = policy.with_captures(captures);
+    }
     let registry = builder.policy(policy).build();
     dispatcher_browser::bind(&registry, tokio::runtime::Handle::current());
     let fake = Fake::default();

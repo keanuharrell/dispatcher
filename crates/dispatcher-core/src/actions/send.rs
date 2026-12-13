@@ -401,7 +401,9 @@ Secret values and cookies are masked as •••• in everything returned.";
                     .with_details(json!([{ "path": "/id", "message": "required unless `request` is given" }])));
                 }
             };
-            let guard = recheck_policy(&cx, &sending.0, sending.1.as_deref())?;
+            let uses_session =
+                request.cookies == CookieSource::Browser || request.mode == SendMode::InPage;
+            let guard = recheck_policy(&cx, &sending.0, sending.1.as_deref(), uses_session)?;
             let mut prepared = prepare(&request, &scope).map_err(prepare_error)?;
             drop(scope);
             prepared.redirect_guard = guard;
@@ -582,10 +584,16 @@ fn cut_value(value: &str) -> String {
 /// can change between the check and the send. Returns the redirect guard:
 /// a redirect to another host is followed only if the policy would allow a
 /// request there.
+///
+/// A request that uses the browser session (`cookies = "browser"` or
+/// in-page) was approved for that session on one host: if it changed, it is
+/// refused outright. The core rules don't know about the browser session,
+/// so "allowed on its own" isn't enough there.
 fn recheck_policy(
     cx: &ActionContext,
     sending: &RequestTarget,
     root: Option<&Path>,
+    browser_session: bool,
 ) -> Result<Option<RedirectGuard>, ActionError> {
     if !cx.caller().is_agent() {
         return Ok(None);
@@ -621,7 +629,11 @@ fn recheck_policy(
         ))
         .with_details(json!({ "checked": checked, "sending": sending })));
     }
-    if checked != Some(sending) && !allowed(&policy, broker.as_deref(), cx.caller(), sending, root)
+    // A browser-session send that changed in any other way (another host,
+    // path or environment) is refused too: it was approved for the session
+    // on what was checked, and the rules below don't know about sessions.
+    if checked != Some(sending)
+        && (browser_session || !allowed(&policy, broker.as_deref(), cx.caller(), sending, root))
     {
         let was = match checked {
             Some(t) => format!("checked {} {}", t.method, t.url),

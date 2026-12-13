@@ -174,6 +174,12 @@ impl BrowserBridge {
         })
     }
 
+    /// The registry, once bound: for actions that run other actions as
+    /// their caller (`browser.capture.import` writing an environment).
+    pub(crate) fn registry(&self) -> Option<Arc<Registry>> {
+        self.registry.get().and_then(Weak::upgrade)
+    }
+
     /// Gives the bridge the registry (for the popup's actions), its event
     /// bus, the secret store and the runtime to serve on. The first call
     /// wins.

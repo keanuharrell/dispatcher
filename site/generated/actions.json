@@ -1186,7 +1186,462 @@
     "title": "Browser: Clear Captures"
   },
   {
-    "description": "Create a workspace request from a captured browser request: method, URL, useful headers and the body (decoded when the page compressed it). Masked credentials and browser-controlled headers (Cookie, Authorization, Host, Sec-*, Content-Encoding, …) are left out; add them as {{variables}}. Output: request.create's, plus `warnings` saying what the saved request lacks (e.g. a body that was not captured).",
+    "description": "The captured browser requests grouped by method and path template (ids collapsed into {id}), with counts and statuses, noise (preflights, beacons, static assets, analytics) left out. A summary safe for agents: no header values, query values or bodies. Save groups as workspace requests with browser.capture.import.",
+    "id": "browser.capture.groups",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.capture.groups`.",
+      "properties": {
+        "include_noise": {
+          "default": false,
+          "description": "Also list noise: CORS preflights, beacons, static assets, analytics\n(see `[capture]` in browser.toml).",
+          "type": "boolean"
+        },
+        "site": {
+          "description": "Only this site and its subdomains, e.g. \"app.example.com\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "GroupsInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.capture.groups`.",
+      "properties": {
+        "active": {
+          "description": "Whether capture is on.",
+          "type": "boolean"
+        },
+        "groups": {
+          "description": "One entry per method and path template, in the order first seen.\nNo header values, query values or bodies.",
+          "items": {
+            "description": "Captured requests that differ only in ids, query values and bodies:\none method, origin and path template. Never holds header values, query\nvalues or bodies, so agents may read it.",
+            "properties": {
+              "capture_id": {
+                "description": "The capture that would be saved: the newest successful one.",
+                "type": "string"
+              },
+              "count": {
+                "description": "How many captures it has.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "credentials": {
+                "description": "Credential headers seen, by name (values are never shown).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "has_body": {
+                "description": "Whether some capture had a request body.",
+                "type": "boolean"
+              },
+              "host": {
+                "type": "string"
+              },
+              "key": {
+                "description": "`GET https://app.example.com/api/users/{id}`; pass it in `groups` to\nbrowser.capture.import.",
+                "type": "string"
+              },
+              "last_ms": {
+                "description": "When it was last seen, in Unix milliseconds.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "method": {
+                "type": "string"
+              },
+              "origin": {
+                "description": "`https://app.example.com` (scheme, host and port).",
+                "type": "string"
+              },
+              "path": {
+                "description": "The path with ids collapsed into `{id}`.",
+                "type": "string"
+              },
+              "query": {
+                "description": "Query parameter names seen (values are never shown).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "statuses": {
+                "description": "The statuses seen, ascending (failed requests have none).",
+                "items": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "method",
+              "origin",
+              "host",
+              "path",
+              "count",
+              "capture_id",
+              "statuses",
+              "has_body",
+              "last_ms"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "noise": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Noise left out, by reason (preflight, beacon, websocket, static,\ndev_server, analytics, ignored).",
+          "type": "object"
+        },
+        "total": {
+          "description": "Captures of the site held now.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "workspaces": {
+          "description": "The workspaces open in this Dispatcher, to save into.",
+          "items": {
+            "description": "An open workspace, to save into.",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "root": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "root"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "groups",
+        "total",
+        "active",
+        "workspaces"
+      ],
+      "title": "GroupsOutput",
+      "type": "object"
+    },
+    "side_effect": "read",
+    "title": "Browser: Captured Endpoints"
+  },
+  {
+    "description": "Save captured browser requests as workspace requests, one per group (method + path template, see browser.capture.groups): `groups` by key, `match` by glob, or every group. Credential-safe: the origin becomes {{base_url}} of an environment for the site (found or created), masked credentials become {{variables}} declared as secrets without values (`secrets`), and cookies are never copied: requests get cookies = \"browser\" so each send uses the session synced from the browser, inside Dispatcher. Groups already saved are `skipped`. `dry_run` reports without writing.",
+    "id": "browser.capture.import",
+    "input_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "description": "Input of `browser.capture.import`.",
+      "properties": {
+        "cookies": {
+          "default": "auto",
+          "description": "\"auto\" (default): send with the browser session (cookies = \"browser\")\nwhen the capture sent cookies or the site has cookie sync on;\n\"browser\": always; \"none\": never. Cookies are never copied.",
+          "oneOf": [
+            {
+              "const": "auto",
+              "description": "`browser` when the capture sent a Cookie header or the site has\ncookie sync on, else `none` (default).",
+              "type": "string"
+            },
+            {
+              "const": "browser",
+              "description": "Always `cookies = \"browser\"`: sends use the session synced from the\nbrowser.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Never.",
+              "type": "string"
+            }
+          ]
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Report what would be saved without writing anything.",
+          "type": "boolean"
+        },
+        "environment": {
+          "description": "The environment holding {{base_url}}. Default: the one whose\nbase_url is the site's origin, else the default environment if it\nhas no base_url, else a new one named after the site.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "folder": {
+          "description": "Folder under requests/. Default: the site's host.",
+          "pattern": "^/*([A-Za-z0-9_-][A-Za-z0-9._-]*/*)*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "groups": {
+          "description": "Group keys from browser.capture.groups to save. Omit `groups` and\n`match` to save every group.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_noise": {
+          "default": false,
+          "description": "Also consider noise (preflights, beacons, static assets, analytics).",
+          "type": "boolean"
+        },
+        "match": {
+          "description": "Save the groups matching this glob (`*` any characters), tried on\nthe key, on \"METHOD /path\" and on the path: \"GET /api/*\", \"*users*\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "site": {
+          "description": "Only this site and its subdomains; its origin becomes {{base_url}}.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "title": "ImportInput",
+      "type": "object"
+    },
+    "long_running": false,
+    "output_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "description": "Output of `browser.capture.import`.",
+      "properties": {
+        "dry_run": {
+          "type": "boolean"
+        },
+        "environment": {
+          "description": "The environment the requests use.",
+          "properties": {
+            "base_url": {
+              "description": "The site's origin, its `base_url`.",
+              "type": "string"
+            },
+            "created": {
+              "description": "It was created for this save.",
+              "type": "boolean"
+            },
+            "default": {
+              "description": "It is the workspace's default environment.",
+              "type": "boolean"
+            },
+            "name": {
+              "description": "Its key; send with `env` set to it unless it is the default.",
+              "type": "string"
+            },
+            "vars_added": {
+              "description": "Variables were added to it (`base_url`, extra origins).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "base_url",
+            "created",
+            "default"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "hints": {
+          "description": "What to do next.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "noise": {
+          "additionalProperties": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Noise left out, by reason.",
+          "type": "object"
+        },
+        "saved": {
+          "items": {
+            "description": "One saved (or, on a dry run, planned) request.",
+            "properties": {
+              "browser_cookies": {
+                "description": "`cookies = \"browser\"`: sends use the session synced from the browser.",
+                "type": "boolean"
+              },
+              "count": {
+                "description": "Captures in its group.",
+                "format": "uint",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "id": {
+                "description": "The new request's id (absent on a dry run).",
+                "examples": [
+                  "health",
+                  "users/create-user"
+                ],
+                "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "key": {
+                "description": "The group (or capture) it came from.",
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "revision": {
+                "description": "Content hash of a file on disk (16 hex digits). Pass it back when saving to detect concurrent edits.",
+                "pattern": "^[0-9a-f]{1,16}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "url": {
+                "description": "As saved, e.g. \"{{base_url}}/api/users/42\".",
+                "type": "string"
+              },
+              "warnings": {
+                "description": "What the saved request lacks (e.g. a body that was not captured).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "key",
+              "name",
+              "method",
+              "url",
+              "browser_cookies",
+              "count"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "secrets": {
+          "description": "Credentials the requests reference as {{variables}}, declared as\nsecrets without values.",
+          "items": {
+            "description": "A credential the saved requests need, declared as a secret of the\nenvironment without a value.",
+            "properties": {
+              "existing": {
+                "description": "It was already declared in the environment.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Where it was: \"header Authorization\", \"query api_key\", ...",
+                "type": "string"
+              },
+              "variable": {
+                "description": "The variable, e.g. \"token\" for `Authorization: Bearer {{token}}`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "variable",
+              "source",
+              "existing"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "skipped": {
+          "description": "Groups not saved (already saved in the workspace).",
+          "items": {
+            "description": "A group not saved, and why.",
+            "properties": {
+              "existing": {
+                "description": "The request it is already saved as.",
+                "examples": [
+                  "health",
+                  "users/create-user"
+                ],
+                "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "key": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "reason"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "saved",
+        "dry_run"
+      ],
+      "title": "ImportOutput",
+      "type": "object"
+    },
+    "side_effect": "write",
+    "title": "Browser: Save Captured Requests"
+  },
+  {
+    "description": "Create a workspace request from one captured browser request: method, URL, useful headers and the body (decoded when the page compressed it), credential-safe like browser.capture.import: {{base_url}} for the origin, masked credentials as {{variables}} (`secrets`), never cookies (cookies = \"browser\" instead). Browser-controlled headers (Host, Sec-*, Content-Encoding, …) are left out. Output: request.create's, plus `warnings` (e.g. a body that was not captured), `environment`, `secrets` and `hints`.",
     "id": "browser.capture.save",
     "input_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1197,6 +1652,34 @@
           "description": "The capture id from browser.captures, e.g. \"c12\".",
           "minLength": 1,
           "type": "string"
+        },
+        "cookies": {
+          "default": "auto",
+          "description": "\"auto\" (default), \"browser\" or \"none\"; see browser.capture.import.",
+          "oneOf": [
+            {
+              "const": "auto",
+              "description": "`browser` when the capture sent a Cookie header or the site has\ncookie sync on, else `none` (default).",
+              "type": "string"
+            },
+            {
+              "const": "browser",
+              "description": "Always `cookies = \"browser\"`: sends use the session synced from the\nbrowser.",
+              "type": "string"
+            },
+            {
+              "const": "none",
+              "description": "Never.",
+              "type": "string"
+            }
+          ]
+        },
+        "environment": {
+          "description": "The environment holding {{base_url}}; see browser.capture.import.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "folder": {
           "description": "Folder under requests/. Omit for the top level.",
@@ -1229,7 +1712,7 @@
     "long_running": false,
     "output_schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "description": "Output of `browser.capture.save`: request.create's, plus what the saved\nrequest lacks.",
+      "description": "Output of `browser.capture.save`: request.create's, plus what the saved\nrequest lacks and needs.",
       "properties": {
         "body_decoded_from": {
           "description": "The `Content-Encoding` the captured body was decoded from, if any.",
@@ -1237,6 +1720,51 @@
             "string",
             "null"
           ]
+        },
+        "environment": {
+          "description": "The environment holding its {{base_url}}.",
+          "properties": {
+            "base_url": {
+              "description": "The site's origin, its `base_url`.",
+              "type": "string"
+            },
+            "created": {
+              "description": "It was created for this save.",
+              "type": "boolean"
+            },
+            "default": {
+              "description": "It is the workspace's default environment.",
+              "type": "boolean"
+            },
+            "name": {
+              "description": "Its key; send with `env` set to it unless it is the default.",
+              "type": "string"
+            },
+            "vars_added": {
+              "description": "Variables were added to it (`base_url`, extra origins).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "base_url",
+            "created",
+            "default"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "hints": {
+          "description": "What to do next.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "id": {
           "description": "The new request's id.",
@@ -1248,7 +1776,7 @@
           "type": "string"
         },
         "request": {
-          "description": "One HTTP request, stored as `requests/<id>.toml`.",
+          "description": "The request as saved. Left out for agents and MCP clients: it holds\nwhat the page sent (bodies, query values, custom headers); they can\nread it with request.get, which the user's policy governs.",
           "properties": {
             "body": {
               "description": "Request body. Defaults to no body.",
@@ -1636,12 +2164,42 @@
             "method",
             "url"
           ],
-          "type": "object"
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "revision": {
           "description": "Content hash of a file on disk (16 hex digits). Pass it back when saving to detect concurrent edits.",
           "pattern": "^[0-9a-f]{1,16}$",
           "type": "string"
+        },
+        "secrets": {
+          "description": "Credentials it references as {{variables}}, declared without values.",
+          "items": {
+            "description": "A credential the saved requests need, declared as a secret of the\nenvironment without a value.",
+            "properties": {
+              "existing": {
+                "description": "It was already declared in the environment.",
+                "type": "boolean"
+              },
+              "source": {
+                "description": "Where it was: \"header Authorization\", \"query api_key\", ...",
+                "type": "string"
+              },
+              "variable": {
+                "description": "The variable, e.g. \"token\" for `Authorization: Bearer {{token}}`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "variable",
+              "source",
+              "existing"
+            ],
+            "type": "object"
+          },
+          "type": "array"
         },
         "warnings": {
           "description": "What the saved request lacks and why (e.g. a body that was not\ncaptured).",
@@ -1653,7 +2211,6 @@
       },
       "required": [
         "id",
-        "request",
         "revision"
       ],
       "title": "SaveCaptureOutput",

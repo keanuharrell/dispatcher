@@ -3,9 +3,12 @@
 // the app and agents see the same state. Turning something on for a site
 // first asks Chrome for access to it (the click is the user gesture
 // chrome.permissions.request needs); sites enabled elsewhere (the CLI, an
-// approved agent) get a "Grant access" button.
+// approved agent) get a "Grant access" button. Below the capture button,
+// the captured endpoints (browser.capture.groups) can be saved to a
+// workspace in one click (browser.capture.import).
 
 import { ALL_SITES, missingSites, originsFor, originsForSites, wantedSites } from "./access.ts";
+import { type GroupsOutput, type ImportOutput, importInput, importSummary, noiseNote, rows } from "./captured.ts";
 import { covers, entryFor, hostOf } from "./domains.ts";
 import type { PopupRequest, PopupResponse, PopupState, StateChanged } from "./messages.ts";
 import type { PopupAction } from "./protocol.ts";
@@ -30,6 +33,16 @@ const error = el<HTMLParagraphElement>("error");
 const access = el<HTMLElement>("access");
 const accessNote = el<HTMLParagraphElement>("access-note");
 const grant = el<HTMLButtonElement>("grant");
+const captured = el<HTMLDivElement>("captured");
+const capturedCount = el<HTMLSpanElement>("captured-count");
+const groupList = el<HTMLUListElement>("groups");
+const noise = el<HTMLParagraphElement>("noise");
+const workspaceRow = el<HTMLLabelElement>("workspace-row");
+const workspaceSelect = el<HTMLSelectElement>("workspace");
+const useSession = el<HTMLInputElement>("use-session");
+const save = el<HTMLButtonElement>("save");
+const saved = el<HTMLParagraphElement>("saved");
+const savedNotes = el<HTMLUListElement>("saved-notes");
 
 let host: string | undefined;
 let last: PopupState | undefined;
@@ -89,7 +102,147 @@ function render(s: PopupState): void {
     ? `Recording ${s.config.capture.domains.length ? s.config.capture.domains.join(", ") : "every site"} · ${s.captureSent} sent`
     : "";
   void renderAccess(s);
+  scheduleGroups(s);
 }
+
+// --- captured endpoints ---------------------------------------------------
+
+let groups: GroupsOutput | undefined;
+/** Keys the user unticked; new endpoints arrive ticked. */
+const unticked = new Set<string>();
+let groupsTimer: ReturnType<typeof setTimeout> | undefined;
+let lastSent = -1;
+
+/** Refreshes the list when the popup opens and as captures arrive. */
+function scheduleGroups(s: PopupState): void {
+  if (s.state.kind !== "connected" || !host) {
+    captured.hidden = true;
+    return;
+  }
+  if (s.captureSent === lastSent && groups) return;
+  lastSent = s.captureSent;
+  clearTimeout(groupsTimer);
+  groupsTimer = setTimeout(() => void loadGroups(), groups ? 400 : 0);
+}
+
+async function loadGroups(): Promise<void> {
+  if (!host) return;
+  const response = await send({ type: "action", action: "browser.capture.groups", input: { site: host } });
+  if (!response.ok) {
+    captured.hidden = true;
+    return;
+  }
+  groups = response.result as GroupsOutput;
+  renderGroups();
+}
+
+function renderGroups(): void {
+  if (!groups) return;
+  const list = rows(groups);
+  captured.hidden = list.length === 0 && !saved.textContent;
+  capturedCount.textContent = list.length ? `${list.length} endpoint${list.length === 1 ? "" : "s"}` : "";
+  groupList.replaceChildren(
+    ...list.map((row) => {
+      const li = document.createElement("li");
+      const label = document.createElement("label");
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = !unticked.has(row.key);
+      box.addEventListener("change", () => {
+        if (box.checked) unticked.delete(row.key);
+        else unticked.add(row.key);
+        save.disabled = picked().length === 0 || !workspaceReady();
+      });
+      const path = document.createElement("span");
+      path.className = "path";
+      path.textContent = row.label;
+      path.title = row.key;
+      const count = document.createElement("span");
+      count.className = "count";
+      count.textContent = row.detail;
+      label.append(box, path);
+      if (row.credentials) {
+        const key = document.createElement("span");
+        key.className = "key";
+        key.textContent = "⚿";
+        key.title = "Sends a credential header: saved as a {{variable}} you set yourself";
+        label.append(key);
+      }
+      label.append(count);
+      li.append(label);
+      return li;
+    }),
+  );
+  noise.textContent = noiseNote(groups.noise);
+  const spaces = groups.workspaces;
+  const current = workspaceSelect.value;
+  workspaceSelect.replaceChildren(
+    ...spaces.map((w) => {
+      const option = document.createElement("option");
+      option.value = w.id;
+      option.textContent = w.name;
+      option.title = w.root;
+      return option;
+    }),
+  );
+  if (spaces.some((w) => w.id === current)) workspaceSelect.value = current;
+  workspaceRow.hidden = spaces.length < 2;
+  if (spaces.length === 0) {
+    saved.textContent = "";
+    savedNotes.replaceChildren(note("Open a workspace in Dispatcher first (the app, or run `dispatch browser capture save` in one)."));
+  }
+  save.disabled = picked().length === 0 || !workspaceReady();
+}
+
+function workspaceReady(): boolean {
+  return (groups?.workspaces.length ?? 0) > 0;
+}
+
+function picked(): string[] {
+  return (groups?.groups ?? []).map((g) => g.key).filter((k) => !unticked.has(k));
+}
+
+function note(text: string): HTMLLIElement {
+  const li = document.createElement("li");
+  li.textContent = text;
+  return li;
+}
+
+save.addEventListener("click", () => {
+  const site = host;
+  if (!site || !groups || !last) return;
+  error.textContent = "";
+  const keys = picked();
+  const all = groups.groups.map((g) => g.key);
+  const workspace = groups.workspaces.length > 1 ? workspaceSelect.value : groups.workspaces[0]?.id;
+  const workspaceName = groups.workspaces.find((w) => w.id === workspace)?.name;
+  // Sending with the session needs cookie sync for the site: turn it on
+  // from this click (Chrome's prompt needs the gesture), as the toggle does.
+  const domain = settingDomain() ?? site;
+  const needsSync = useSession.checked && !(entryFor(last.config.domains, site)?.cookies ?? false);
+  const granted = needsSync ? askAccess(originsFor(domain), "read its cookies") : Promise.resolve(true);
+  if (needsSync) rememberRequested([domain]);
+  save.disabled = true;
+  void (async () => {
+    if (needsSync) {
+      await run("browser.cookies.allow", { domain });
+      if (!(await granted)) await run("browser.cookies.revoke", { domain });
+    }
+    const response = await send({
+      type: "action",
+      action: "browser.capture.import",
+      input: importInput({ site, picked: keys, all, workspace, useSession: useSession.checked }),
+    });
+    if (!response.ok) {
+      error.textContent = response.error;
+    } else {
+      const { line, notes } = importSummary(response.result as ImportOutput, workspaceName);
+      saved.textContent = line;
+      savedNotes.replaceChildren(...notes.map(note));
+    }
+    await loadGroups();
+  })();
+});
 
 async function renderAccess(s: PopupState): Promise<void> {
   let found: string[];

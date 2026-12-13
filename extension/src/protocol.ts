@@ -117,5 +117,7 @@ export const POPUP_ACTIONS = [
   "browser.in_page.revoke",
   "browser.capture.start",
   "browser.capture.stop",
+  "browser.capture.groups",
+  "browser.capture.import",
 ] as const;
 export type PopupAction = (typeof POPUP_ACTIONS)[number];
