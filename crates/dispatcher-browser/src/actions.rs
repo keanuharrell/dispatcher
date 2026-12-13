@@ -11,6 +11,7 @@ use serde_json::json;
 use crate::bridge::{BridgeError, BrowserBridge, CookieMeta, PeerInfo, SyncError};
 use crate::capture::{Capture, MAX_CAPTURES_LIMIT};
 use crate::config::{AgentAccess, ConfigError, DomainSettings, Setting, normalize_domain};
+use crate::consent::PeerConsent;
 
 fn bridge(cx: &ActionContext) -> Result<Arc<BrowserBridge>, ActionError> {
     Ok(Arc::clone(&*cx.service::<Arc<BrowserBridge>>()?))
@@ -115,6 +116,11 @@ pub struct StatusOutput {
     /// Running Dispatcher browser sessions (browser.session.list has details).
     #[serde(default)]
     pub sessions: usize,
+    /// Consent changes from the extension's popup waiting for your
+    /// confirmation (`dispatch approvals allow <id>`), and recently denied
+    /// or expired ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub consents: Vec<PeerConsent>,
     /// What to do next when nothing is connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
@@ -165,6 +171,7 @@ impl Action for Status {
                 domains: domain_entries(&bridge),
                 config_path: config_path(&bridge),
                 sessions: bridge.cdp().count(),
+                consents: bridge.consents(),
                 hint,
             })
         }

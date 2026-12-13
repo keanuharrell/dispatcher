@@ -1872,7 +1872,13 @@ unchanged; anything else is an environment's `[network]` table, and
     the event stream lagged), and leave on `ApprovalResolved`, whoever
     answered (another window, `dispatch approvals`, expiry); a `not_found`
     answer means someone was first and just drops the card. A status-bar
-    badge shows the pending count and focuses the oldest card.
+    badge shows the pending count and focuses the oldest card. A consent
+    change from the browser popup (`is_consent`, §8c "Confirming consent
+    from the popup") renders as a confirmation: caller "Chrome extension",
+    title "Confirm a browser consent", a reminder to confirm only what the
+    user just asked for, **Decline** / **Confirm**; its arrival brings the
+    app to the front (`cx.activate`, `activate_window`) with the card
+    focused.
   - **Browser indicator** (M3, `browser_status.rs`): a status-bar dot and
     `browser` label (green when the extension is connected, grey when not,
     red with `rec N` while capturing), with a tooltip saying what to do
@@ -2114,6 +2120,7 @@ dispatch export http [ID... | --folder F] [-o FILE] [--json]                  # 
 dispatch browser status [--json] | domains [--json]
 dispatch browser cookies list [--json] | allow <DOMAIN> | revoke <DOMAIN> | sync [DOMAIN]
 dispatch browser in-page allow|revoke <DOMAIN>    # also: impersonate|agents allow|revoke <DOMAIN>
+dispatch browser consents [--json] | allow <ID> | deny <ID>   # the popup's consent changes waiting for you
 dispatch browser capture start [--domain D]... [--max N] | stop | list [--limit N] [--domain D] [--json]
                          | save <ID> [--folder F] [--name N] [--workspace DIR] | clear
 dispatch browser install [--browser chrome|chromium|brave|edge]... [--extension-id ID]... [--print]
@@ -2463,6 +2470,12 @@ dispatch browser uninstall [--browser B]...
   usage error (exit 2) naming the choices. `--env`, `--cookies
   auto|browser|none`, `--site`, `--include-noise`, `--dry-run` and
   `--json` pass through.
+  `consents` lists the popup's consent changes from `browser.status`
+  (pending ones with their countdown, then recently denied, expired or
+  failed ones); `allow <id>` / `deny <id>` answer them through
+  `approval.respond`, so a coding agent running it is refused like
+  `dispatch approvals` (`approval.*` is the user's). `status` adds a
+  `consents` line while some wait.
 
 ## 8b. Agents, approvals and MCP (M2)
 
@@ -2518,6 +2531,15 @@ user didn't allow.
 
   Core has no tokio runtime, so the timeout runs on a `Timer` trait; the host
   supplies tokio's timer (`ThreadTimer` is the fallback).
+
+  `ask_patiently` (#78) is the same ask for a change only the user may
+  make, raised by a module rather than the policy: it returns the
+  `PendingApproval` at once with a `'static` future for the answer, never
+  uses a session grant (callers pass `GrantScope::Never`), and waits the
+  full timeout even when no responder is connected. Denials carry
+  `details.outcome` (`deny` or `expired`) so the module can tell them
+  apart. The browser bridge uses it for consent changes from the popup
+  (§8c).
 - **Host.** `HostBuilder::approvals(ApprovalMode::{Interactive, NoResponder,
   Disabled})`, default `NoResponder`; `approval_timeout(..)`, default 10
   minutes. The daemon uses `Interactive` and `FileAudit::open_default()`.
@@ -3265,13 +3287,13 @@ Unknown `type`s are ignored (additive changes don't bump the version).
 | host → daemon | `native_hello` | `protocol`, `origin` (`chrome-extension://<id>/`), `native_host: {version, pid}` |
 | ext → daemon | `hello` | `protocol`, `extension: {id, version, user_agent}` |
 | daemon → ext | `welcome` | `protocol`, `daemon: {version}`, `config` (below) |
-| daemon → ext | `config` | `domains: [{domain, cookies, in_page}]`, `capture: {active, domains, max_body_bytes}` |
+| daemon → ext | `config` | `domains: [{domain, cookies, in_page}]`, `capture: {active, domains, max_body_bytes}`, `consents?: [{id, kind, action, domain?, domains?, state, message?, created_ms, expires_ms}]` (absent when empty; "Confirming consent from the popup") |
 | ext → daemon | `captured` | `requests: [{request_id, ts_ms, method, url, tab_url?, resource_type, request_headers: [{name,value}], request_body?, body_encoding?: "utf8"\|"base64", body_omitted?, status?, response_headers?, error?, duration_ms?}]` |
 | ext → daemon | `cookies` | `domain`, `cookies: [{name, value, domain, path, secure, http_only, same_site, expires?}]` (pushed on change for allowed domains) |
 | daemon → ext | `fetch` | `id`, `url`, `method`, `headers`, `body_base64?`, `timeout_ms?`, `redirect: "follow"\|"manual"` |
 | daemon → ext | `cookies.get` | `id`, `domain` |
 | ext → daemon | `result` | `id`, `ok`, `result?`, `error?: {code, message}` |
-| ext → daemon | `action` | `id`, `action`, `input`: the popup runs one of `browser.cookies.allow/revoke`, `browser.in_page.allow/revoke`, `browser.capture.start/stop`, `browser.capture.groups`, `browser.capture.import`; answered with a `result` |
+| ext → daemon | `action` | `id`, `action`, `input`: the popup runs one of `browser.cookies.allow/revoke`, `browser.in_page.allow/revoke`, `browser.capture.start/stop`, `browser.capture.groups`, `browser.capture.import`; answered with a `result` (the action's output, or `{pending: true, consent}` for a consent change that waits for confirmation) |
 | daemon → ext | `result` | the answer to an `action` |
 | host → ext | `bridge` | `state: "connected"\|"waiting"`, `detail?` |
 | ext → host | `start_daemon` | (none) |
@@ -3300,7 +3322,9 @@ Unknown `type`s are ignored (additive changes don't bump the version).
   the same OS user, the same boundary as the daemon socket; a same-user
   process could impersonate the extension, but it could already drive the
   daemon as the CLI. There is no extra pairing code: it would add a step and
-  no protection against that same user.
+  no protection against that same user. What the popup turns on is
+  confirmed in Dispatcher before it applies ("Confirming consent from the
+  popup"), so impersonating the popup grants nothing by itself.
 - **Limits.** Daemon → extension messages are refused over 1 MiB before
   they are sent (an in-page request body over ~700 KB fails with
   `invalid_request`). Extension → daemon messages are capped at 64 MiB by
@@ -3332,20 +3356,84 @@ page_auth = false                  # M4: in-page sends over CDP may borrow the p
   runs as `Caller::Ui { client: "browser-extension:<id>" }` (a click in the
   browser's own UI, which pages can't reach), only for the actions listed
   above.
-  - **Known weakness:** the bridge can't tell the popup from anything else
-    that reaches its socket with a `native_hello` naming a trusted
-    extension: a process running as the user (an agent's shell piping
-    frames into `dispatch browser native-host`, or writing to the socket
-    directly) can claim to be the popup and run these actions as the user.
-    Mitigation (best effort, §8b "Agent-driven CLI calls"): a relay whose
-    environment looks like a coding agent's sends `agent_env: true` in
+  - **Consent changes from the popup are confirmed in Dispatcher** (issue
+    #78): the bridge can't tell the popup from another process running as
+    the user that reaches its socket with a `native_hello` naming a
+    trusted extension (an agent's shell piping frames into `dispatch
+    browser native-host`, or writing to the socket directly). So a popup
+    action that grants something waits for the user's confirmation in
+    the app (or `dispatch approvals` / `dispatch browser consents` in a
+    terminal) before it applies; turning things off applies at once. See
+    "Confirming consent from the popup" below.
+  - A relay whose environment looks like a coding agent's (§8b
+    "Agent-driven CLI calls", best effort) sends `agent_env: true` in
     `native_hello`; the peer is marked `agent_relay` (in `browser.status`)
-    and its `action` messages are refused (`not_allowed`), while captures
-    still flow. Follow-up: have the app confirm popup-originated `*.allow`
-    before applying it.
+    and its `action` messages are refused outright (`not_allowed`), while
+    captures still flow.
 - The daemon re-reads the file when an action changes it and pushes the
   new `config` to every peer. Hand edits apply on the next daemon start (or
   the next `browser.*.allow`/`revoke`).
+
+### Confirming consent from the popup
+
+`consent.rs` (pure: what an action changes and the prompt) and the
+bridge's pending list.
+
+- **What asks.** Of `POPUP_ACTIONS`: `browser.cookies.allow`,
+  `browser.in_page.allow` (and, if ever added to the allowlist,
+  `impersonate`/`agents`/`page_auth` `.allow`), and
+  `browser.capture.start` without exactly one domain (every site, or
+  several). **Capture this site** (one domain) runs at once: it changes no
+  consent, Chrome only reports sites it was granted, and captures are
+  masked. `capture.groups` and `capture.import` run at once. A grant
+  already in place (the domain already has cookie sync, capture of every
+  site already running) runs at once too: it changes nothing.
+- **How.** The bridge asks core's `ApprovalBroker::ask_patiently` as the
+  extension (`Caller::Ui { client: "browser-extension:<id>" }`), with a
+  prompt that says what it means ("Chrome extension wants to turn on
+  cookie sync for bank.example: the session cookies of that site will be
+  stored in your keychain and used by Dispatcher"), `GrantScope::Never`
+  (no session grant; "allow for session" counts once) and the context rule
+  `builtin:consent` (`CONSENT_RULE`; `PendingApproval::is_consent`). Unlike
+  a policy ask it waits the full approval timeout (10 minutes by default,
+  `[approvals] timeout`) whether or not an app window or `approvals watch`
+  is connected: the user may open the app after clicking. It returns at
+  once with the approval; the popup's `action` is answered `{pending:
+  true, consent}`, and a task waits for the answer, then invokes the
+  action through the registry as the extension (audited like before).
+  The same ask while one is pending returns it instead of asking twice.
+- **Who answers.** The app (an approval card, below), `dispatch approvals
+  [watch|allow <id>]` or `dispatch browser consents allow <id>`, all
+  through `approval.respond`, which agents, MCP clients and agent-driven
+  CLI calls can never call (§8b). An agent can neither grant the consent
+  directly (`BrowserPolicy` denies `*.allow`) nor through the popup path.
+- **State the extension sees.** `config.consents` (also `browser.status`
+  `consents`) lists the pending ones and, for 10 minutes after they end,
+  denied, expired and failed ones (`state`, `message`). Applied and
+  withdrawn ones leave the list; the settings show the applied ones. The
+  config is pushed when a consent is asked and when it ends.
+- **Withdrawing.** A revoke from the popup (`*.revoke`, `capture.stop`)
+  applies at once and cancels the pending ask of the same kind and
+  domain (the app's card goes away: `ApprovalResolved` `cancelled`), so
+  unticking the toggle, or refusing Chrome's site-access prompt (which runs
+  the revoke), cancels it.
+- **The popup.** A pending change shows its toggle on, with "Waiting for
+  confirmation in Dispatcher · 9:41" under it and a box saying to open the
+  app (native messaging can't open it) or run `dispatch approvals`, and
+  that unticking cancels. A denied one says "Declined in Dispatcher", an
+  expired one "Not confirmed in time. Turn it on again to retry." The
+  toolbar badge shows `?` while something waits.
+- **The app.** The card of a consent ask says "Chrome extension" and
+  "Confirm a browser consent", the prompt, "Confirm only if you just asked
+  for this in the extension's popup", and **Decline** / **Confirm** (no
+  session button). When one arrives the app comes to the front with the
+  card focused (⌘↵ confirms), so the flow is one click in the popup and
+  one in the app.
+- **What it doesn't stop.** A same-user process can still confirm through
+  the daemon socket as `Caller::Cli` (or edit `browser.toml`): the same
+  boundary as before ("Pairing and trust"). What it stops is a process
+  that impersonates the popup turning consent on silently, including a
+  coding agent whose relay detection missed it.
 
 ### Cookies
 
@@ -3468,8 +3556,14 @@ conversion); `save.rs` has the actions.
   or the site has cookie sync on; `"browser"` always; `"none"` never).
   Chrome hides `Cookie` from `webRequest` without `extraHeaders`, which the
   extension doesn't ask for, so in practice "auto" follows the site's
-  cookie sync; the popup turns cookie sync on from the Save click when
-  "Send with my browser session" is ticked.
+  cookie sync; the popup asks for cookie sync from the Save click when
+  "Send with my browser session" is ticked. That ask waits for the user's
+  confirmation in Dispatcher ("Confirming consent from the popup") while
+  the import proceeds at once: the requests are saved with `cookies =
+  "browser"`, and the output's `hints` say cookie sync waits for
+  confirmation (sends with browser cookies fail until then). Saving is
+  writing files the user picked, not a consent, so making it wait would
+  only delay the part that needs no confirmation.
 - **Environment.** The most captured origin (the `site`'s, when given) is
   `{{base_url}}`; other origins get `<first label>_base_url` variables.
   The environment is `environment` when given (created if missing; an
@@ -3606,7 +3700,7 @@ Cancelling drops the pending call; the extension's late answer is ignored.
 
 | id | effect | input → output |
 |---|---|---|
-| `browser.status` | read | `{}` → `{ connected, peers: [{extension_id, version, user_agent, connected_ms}], bridge_socket, capture: {active, domains, count}, domains: [DomainSettings], sessions (M4), hint? }` |
+| `browser.status` | read | `{}` → `{ connected, peers: [{extension_id, version, user_agent, connected_ms}], bridge_socket, capture: {active, domains, count}, domains: [DomainSettings], sessions (M4), consents?: [PeerConsent], hint? }` |
 | `browser.domains` | read | `{}` → `{ config_path, domains: [{domain, cookies, in_page, impersonate, agents, page_auth}] }` |
 | `browser.cookies.list` | read | `{}` → `{ domains: [{domain, stored_count?, synced_ms?}] }` (no names, no values) |
 | `browser.cookies.allow` | write | `{ domain }` → `{ domain, settings }`; the extension syncs at once |
@@ -3730,7 +3824,9 @@ into `.js`).
   listeners at top level (MV3 service workers restart), the badge (`REC`
   while capturing, `off` when not connected).
 - `popup.ts`: status, **Start daemon** / **Retry**, and for the current
-  tab's site the cookie and in-page toggles and **Capture this site**.
+  tab's site the cookie and in-page toggles and **Capture this site**,
+  with the state of consent changes waiting for confirmation
+  (`consents.ts`, pure).
 - `access.ts`: which sites the configuration needs and which Chrome
   hasn't granted (see "Site access").
 - Permissions: `nativeMessaging`, `cookies`, `webRequest`, `scripting`,
@@ -3748,10 +3844,13 @@ site, when the user asks:
   for that domain (`*://d/*` and `*://*.d/*`, matching how a
   `browser.toml` entry covers subdomains; an IP address gets only the
   first) straight from the click (Chrome requires a user gesture), and
-  runs the `browser.*` action at once, without waiting for the answer.
+  runs the `browser.*` action at once, without waiting for the answer
+  (a consent change is then pending until confirmed in Dispatcher, see
+  "Confirming consent from the popup").
   If the popup closes during Chrome's prompt, the setting is already on
-  and a grant takes effect when given (`permissions.onAdded` re-syncs). A
-  refusal runs the matching revoke or `capture.stop`. `activeTab` lets the
+  (or asked) and a grant takes effect when given (`permissions.onAdded`
+  re-syncs). A refusal runs the matching revoke or `capture.stop`, which
+  also withdraws a pending ask. `activeTab` lets the
   popup read the current tab's URL before any access is granted.
 - **Given back when unused.** The popup records (in its `localStorage`)
   the domains it asked access for. After a revoke or `capture.stop` it

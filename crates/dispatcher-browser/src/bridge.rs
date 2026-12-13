@@ -12,7 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use dispatcher_core::action::{Caller, CancellationToken, Invocation, Registry};
+use dispatcher_core::action::{
+    ApprovalBroker, BROWSER_EXTENSION_CLIENT, Caller, CancellationToken, ErrorCode, Invocation,
+    Registry,
+};
 use dispatcher_core::events::{Event, EventBus};
 use dispatcher_core::secrets::{Secret, SecretKey, SecretStore};
 use schemars::JsonSchema;
@@ -26,6 +29,10 @@ use tokio::sync::{mpsc, oneshot};
 use crate::capture::{CaptureBuffer, DEFAULT_MAX_CAPTURES, MAX_CAPTURE_BODY_BYTES};
 use crate::cdp::CdpSessions;
 use crate::config::{ConfigStore, covers, normalize_domain};
+use crate::consent::{
+    self, ConsentEffect, ConsentKind, ConsentRequest, ConsentState, ENDED_CONSENT_TTL_MS,
+    PeerConsent,
+};
 use crate::framing::{read_line, write_line};
 use crate::wire::POPUP_ACTIONS;
 use crate::wire::{
@@ -119,6 +126,15 @@ struct Pending {
     tx: oneshot::Sender<Result<Value, WireError>>,
 }
 
+/// A consent change from the popup (pending, or recently ended).
+struct ConsentRecord {
+    info: PeerConsent,
+    /// Withdraws the pending approval.
+    cancel: CancellationToken,
+    /// Unix milliseconds; `None` while pending.
+    ended_ms: Option<u64>,
+}
+
 #[derive(Default)]
 struct State {
     /// Oldest first.
@@ -129,6 +145,18 @@ struct State {
     cookies: BTreeMap<String, CookieMeta>,
     last_emit: Option<Instant>,
     emit_scheduled: bool,
+    /// Oldest first.
+    consents: Vec<ConsentRecord>,
+}
+
+impl State {
+    /// Drops consents that ended more than [`ENDED_CONSENT_TTL_MS`] ago.
+    fn prune_consents(&mut self, now: u64) {
+        self.consents.retain(|c| {
+            c.ended_ms
+                .is_none_or(|t| now.saturating_sub(t) < ENDED_CONSENT_TTL_MS)
+        });
+    }
 }
 
 /// The bridge service. Cheap to share (`Arc`); every method is safe to
@@ -275,7 +303,8 @@ impl BrowserBridge {
     /// The configuration as the extension sees it.
     pub fn peer_config(&self) -> PeerConfig {
         let domains = self.config.get().peer_domains();
-        let state = self.lock();
+        let mut state = self.lock();
+        state.prune_consents(now_ms());
         PeerConfig {
             domains,
             capture: PeerCapture {
@@ -283,7 +312,26 @@ impl BrowserBridge {
                 domains: state.capture.domains.clone(),
                 max_body_bytes: MAX_CAPTURE_BODY_BYTES,
             },
+            consents: state.consents.iter().map(|c| c.info.clone()).collect(),
         }
+    }
+
+    /// Consent changes from the popup: pending ones, then recently denied,
+    /// expired or failed ones, oldest first.
+    pub fn consents(&self) -> Vec<PeerConsent> {
+        let mut state = self.lock();
+        state.prune_consents(now_ms());
+        state.consents.iter().map(|c| c.info.clone()).collect()
+    }
+
+    /// The pending consent of `kind` whose domain covers `host`, if any.
+    pub fn pending_consent(&self, kind: ConsentKind, host: &str) -> Option<PeerConsent> {
+        self.lock()
+            .consents
+            .iter()
+            .filter(|c| c.ended_ms.is_none() && c.info.kind == kind)
+            .find(|c| c.info.domain.as_deref().is_some_and(|d| covers(d, host)))
+            .map(|c| c.info.clone())
     }
 
     /// Sends the current configuration to every peer (after a consent or
@@ -833,41 +881,20 @@ impl BrowserBridge {
                     .find(|p| p.id == peer)
                     .map(|p| (p.info.extension_id.clone(), p.info.agent_relay))
                     .unwrap_or_default();
-                let registry = self.registry.get().and_then(Weak::upgrade);
+                let me = self.me.clone();
                 let tx = tx.clone();
                 // Run it off the read loop: an action may wait on the bridge.
                 let run = async move {
-                    let outcome = match registry {
-                        _ if !POPUP_ACTIONS.contains(&action.as_str()) => Err(WireError {
-                            code: "not_allowed".into(),
-                            message: format!("the extension may not run {action}"),
-                        }),
-                        // Popup actions run as the user: not through a relay
-                        // a coding agent may have started (and be feeding).
-                        _ if agent_relay => Err(WireError {
-                            code: "not_allowed".into(),
-                            message: format!(
-                                "{action} refused: this browser connection's native host ran in a \
-                                 coding agent's shell. Start the browser yourself, or use \
-                                 `dispatch browser ...` in your own terminal"
-                            ),
-                        }),
+                    let outcome = match me.upgrade() {
+                        Some(bridge) => {
+                            bridge
+                                .popup_action(&extension, agent_relay, action, input)
+                                .await
+                        }
                         None => Err(WireError {
                             code: "failed".into(),
                             message: "the daemon is shutting down".into(),
                         }),
-                        Some(registry) => {
-                            let caller = Caller::Ui {
-                                client: format!("browser-extension:{extension}"),
-                            };
-                            registry
-                                .invoke(Invocation::new(action, input, caller))
-                                .await
-                                .map_err(|e| WireError {
-                                    code: e.code.as_str().to_owned(),
-                                    message: e.message,
-                                })
-                        }
                     };
                     let reply = json_result(&id, outcome);
                     if let Ok(line) = serde_json::to_string(&reply) {
@@ -882,6 +909,235 @@ impl BrowserBridge {
             ToDaemon::NativeHello { .. } | ToDaemon::Unknown => {}
         }
     }
+}
+
+impl BrowserBridge {
+    /// Runs one of [`POPUP_ACTIONS`] for the popup of `extension`. A
+    /// consent change becomes a pending approval and the answer says so
+    /// (`{"pending": true, "consent": ...}`); a revoke applies at once and
+    /// withdraws a pending ask for the same thing.
+    async fn popup_action(
+        self: &Arc<Self>,
+        extension: &str,
+        agent_relay: bool,
+        action: String,
+        input: Value,
+    ) -> Result<Value, WireError> {
+        if !POPUP_ACTIONS.contains(&action.as_str()) {
+            return Err(WireError {
+                code: "not_allowed".into(),
+                message: format!("the extension may not run {action}"),
+            });
+        }
+        // Popup actions run as the user: not through a relay a coding agent
+        // may have started (and be feeding).
+        if agent_relay {
+            return Err(WireError {
+                code: "not_allowed".into(),
+                message: format!(
+                    "{action} refused: this browser connection's native host ran in a coding \
+                     agent's shell. Start the browser yourself, or use `dispatch browser ...` in \
+                     your own terminal"
+                ),
+            });
+        }
+        let Some(registry) = self.registry() else {
+            return Err(WireError {
+                code: "failed".into(),
+                message: "the daemon is shutting down".into(),
+            });
+        };
+        let caller = Caller::Ui {
+            client: format!("{BROWSER_EXTENSION_CLIENT}{extension}"),
+        };
+        let effect = consent::classify(&action, &input).map_err(|message| WireError {
+            code: ErrorCode::InvalidInput.as_str().to_owned(),
+            message,
+        })?;
+        match effect {
+            ConsentEffect::Grant(request) => {
+                let capture = {
+                    let state = self.lock();
+                    state.capture.active.then(|| state.capture.domains.clone())
+                };
+                if !request.already_granted(&self.config.get(), capture.as_deref()) {
+                    let consent = self.ask_consent(&registry, caller, action, input, request)?;
+                    return Ok(serde_json::json!({ "pending": true, "consent": consent }));
+                }
+            }
+            ConsentEffect::Withdraw(kind, domain) => {
+                self.withdraw_consents(kind, domain.as_deref())
+            }
+            ConsentEffect::None => {}
+        }
+        invoke_as(&registry, action, input, caller).await
+    }
+
+    /// Parks a consent change until the user confirms it in Dispatcher
+    /// (the app's approval card, or `dispatch approvals`), then applies it
+    /// as `caller`. Returns the pending consent at once; an identical one
+    /// already pending is returned instead of asking twice.
+    fn ask_consent(
+        self: &Arc<Self>,
+        registry: &Arc<Registry>,
+        caller: Caller,
+        action: String,
+        input: Value,
+        request: ConsentRequest,
+    ) -> Result<PeerConsent, WireError> {
+        if let Some(existing) = self
+            .lock()
+            .consents
+            .iter()
+            .find(|c| c.ended_ms.is_none() && request.same_as(&c.info))
+        {
+            return Ok(existing.info.clone());
+        }
+        let unsupported = |message: &str| WireError {
+            code: ErrorCode::Unsupported.as_str().to_owned(),
+            message: message.to_owned(),
+        };
+        let handle = self
+            .runtime
+            .get()
+            .cloned()
+            .ok_or_else(|| unsupported("the browser bridge is not running in the daemon"))?;
+        let broker = registry.services().get::<ApprovalBroker>().ok_or_else(|| {
+            unsupported("confirming a consent change needs the daemon's approvals")
+        })?;
+        let cancel = CancellationToken::new();
+        let (pending, wait) = broker
+            .ask_patiently(
+                registry.events(),
+                &caller,
+                &action,
+                &input,
+                request.ask(),
+                cancel.clone(),
+            )
+            .map_err(|e| WireError {
+                code: e.code.as_str().to_owned(),
+                message: e.message,
+            })?;
+        let info = PeerConsent {
+            id: pending.approval_id.clone(),
+            kind: request.kind,
+            action: action.clone(),
+            domain: request.domain.clone(),
+            domains: request.domains.clone(),
+            state: ConsentState::Pending,
+            message: None,
+            created_ms: pending.created_ms,
+            expires_ms: pending.expires_ms,
+        };
+        {
+            let mut state = self.lock();
+            state.consents.retain(|c| !request.same_as(&c.info));
+            state.consents.push(ConsentRecord {
+                info: info.clone(),
+                cancel,
+                ended_ms: None,
+            });
+        }
+        tracing::info!(%action, id = %info.id, "a consent change from the browser waits for confirmation");
+        self.push_config();
+        let me = self.me.clone();
+        let registry = Arc::downgrade(registry);
+        let id = info.id.clone();
+        drop(handle.spawn(async move {
+            let answer = wait.await;
+            let ended = match answer {
+                Ok(()) => {
+                    let Some(registry) = registry.upgrade() else {
+                        return;
+                    };
+                    match invoke_as(&registry, action, input, caller).await {
+                        Ok(_) => None,
+                        Err(e) => Some((ConsentState::Failed, Some(e.message))),
+                    }
+                }
+                Err(e) if e.code == ErrorCode::Cancelled => None,
+                Err(e) => {
+                    let expired = e
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("outcome"))
+                        .and_then(Value::as_str)
+                        == Some("expired");
+                    let state = if expired {
+                        ConsentState::Expired
+                    } else {
+                        ConsentState::Denied
+                    };
+                    Some((state, Some(e.message)))
+                }
+            };
+            if let Some(bridge) = me.upgrade() {
+                bridge.finish_consent(&id, ended);
+            }
+        }));
+        Ok(info)
+    }
+
+    /// A consent ended: applied or withdrawn (`None`: it leaves the list),
+    /// or denied, expired or failed (kept a while, so the popup can say).
+    fn finish_consent(&self, id: &str, ended: Option<(ConsentState, Option<String>)>) {
+        {
+            let mut state = self.lock();
+            match ended {
+                None => state.consents.retain(|c| c.info.id != id),
+                Some((outcome, message)) => {
+                    if let Some(c) = state.consents.iter_mut().find(|c| c.info.id == id) {
+                        c.info.state = outcome;
+                        c.info.message = message;
+                        c.ended_ms = Some(now_ms());
+                    }
+                }
+            }
+        }
+        self.push_config();
+    }
+
+    /// A revoke from the popup: withdraws pending asks of `kind` (for
+    /// `domain`, or any) and forgets ended ones.
+    fn withdraw_consents(&self, kind: ConsentKind, domain: Option<&str>) {
+        let changed = {
+            let mut state = self.lock();
+            let before = state.consents.len();
+            state.consents.retain(|c| {
+                if !consent::withdraws(kind, domain, &c.info) {
+                    return true;
+                }
+                if c.ended_ms.is_none() {
+                    // The waiting task removes it once the broker reports
+                    // the cancellation.
+                    c.cancel.cancel();
+                    return true;
+                }
+                false
+            });
+            state.consents.len() != before
+        };
+        if changed {
+            self.push_config();
+        }
+    }
+}
+
+/// Invokes `action` as `caller`, with its error as a wire error.
+async fn invoke_as(
+    registry: &Registry,
+    action: String,
+    input: Value,
+    caller: Caller,
+) -> Result<Value, WireError> {
+    registry
+        .invoke(Invocation::new(action, input, caller))
+        .await
+        .map_err(|e| WireError {
+            code: e.code.as_str().to_owned(),
+            message: e.message,
+        })
 }
 
 /// A `result` message for the extension.

@@ -51,7 +51,13 @@ Its popup should say **Connected to Dispatcher**.
    Ids in paths collapse into `{id}`; CORS preflights, beacons, static files and
    analytics are left out. Keep **Send with my browser session** ticked and click
    **Save to workspace** (the popup saves into a workspace open in Dispatcher: the app,
-   or any `dispatch` command you ran in it). From a terminal instead:
+   or any `dispatch` command you ran in it). The requests are saved at once; turning on
+   cookie sync for the site waits for you to **Confirm** it in Dispatcher: the app comes
+   forward with a card ("Chrome extension wants to turn on cookie sync for dispatche.rs"),
+   or run `dispatch approvals` in a terminal. The popup says **Waiting for confirmation
+   in Dispatcher** until then (10 minutes at most). Anything you turn on from the popup
+   asks the same way, so no other program can turn it on in your name; turning things
+   off applies at once. From a terminal instead:
 
    ```sh
    dispatch browser cookies allow dispatche.rs   # the popup's "Sync cookies", if not on yet

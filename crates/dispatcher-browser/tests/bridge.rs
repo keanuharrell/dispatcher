@@ -59,11 +59,16 @@ fn agent() -> Caller {
 /// browser policy around `InteractivePolicy` (or `AllowAll`), a
 /// no-responder broker, an audit collector, in-memory secrets.
 async fn fixture(interactive: bool) -> Fixture {
+    fixture_with(interactive, ApprovalBroker::new(BrokerMode::NoResponder)).await
+}
+
+/// [`fixture`] with the given approval broker.
+async fn fixture_with(interactive: bool, broker: ApprovalBroker) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let secrets = Arc::new(MemorySecretStore::new());
     let audit = Arc::new(Audit::default());
     let mut builder = Registry::builder()
-        .approvals(ApprovalBroker::new(BrokerMode::NoResponder))
+        .approvals(broker)
         .audit(SharedAudit(Arc::clone(&audit)));
     builder.insert_service::<Arc<dyn SecretStore>>(secrets.clone());
     dispatcher_core::actions::register(&mut builder).unwrap();
@@ -890,34 +895,102 @@ fn err_is_nothing_to_save(err: &ActionError) -> bool {
     err.code == ErrorCode::InvalidInput && err.message.contains("nothing captured")
 }
 
+fn popup_caller() -> Caller {
+    Caller::Ui {
+        client: format!("browser-extension:{DEV_EXTENSION_ID}"),
+    }
+}
+
+fn app() -> Caller {
+    Caller::Ui {
+        client: "window-1".into(),
+    }
+}
+
+/// An interactive broker (as in the daemon) expiring after `timeout`.
+fn interactive_broker(timeout: Duration) -> ApprovalBroker {
+    ApprovalBroker::interactive().with_timeout(timeout)
+}
+
+/// The pending approvals.
+async fn approvals(fx: &Fixture) -> Vec<Value> {
+    fx.call(cli(), "approval.list", json!({})).await.unwrap()["approvals"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Waits until a pushed config's consents satisfy `want`.
+async fn recv_consents(peer: &mut Peer, want: impl Fn(&[Value]) -> bool) -> Value {
+    loop {
+        let config = peer.recv_type("config").await;
+        let consents = config["consents"].as_array().cloned().unwrap_or_default();
+        if want(&consents) {
+            return config;
+        }
+    }
+}
+
+/// Waits until `browser.status`'s consents satisfy `want` (when the order
+/// of config pushes and results isn't fixed).
+async fn status_consents(fx: &Fixture, want: impl Fn(&[Value]) -> bool) {
+    for _ in 0..100 {
+        let status = fx.call(cli(), "browser.status", json!({})).await.unwrap();
+        if want(status["consents"].as_array().map_or(&[][..], Vec::as_slice)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the consents never got there");
+}
+
+async fn domain_settings(fx: &Fixture, domain: &str) -> Option<Value> {
+    let out = fx.call(cli(), "browser.domains", json!({})).await.unwrap();
+    out["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["domain"] == domain)
+        .cloned()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn popup_runs_allowlisted_actions_as_the_user() {
-    let fx = fixture(true).await;
+    let fx = fixture_with(true, interactive_broker(Duration::from_secs(600))).await;
     let (mut peer, _) = Peer::connect(&fx.socket).await;
     peer.send(
         json!({"type": "action", "id": "x1", "action": "browser.in_page.allow",
         "input": {"domain": "app.test"}}),
     )
     .await;
-    // The action pushes the new config, then answers.
-    assert_eq!(
-        peer.recv_type("config").await["domains"][0]["domain"],
-        "app.test"
-    );
+    // A consent change: pending until the user confirms it in Dispatcher.
     let result = peer.recv_type("result").await;
     assert_eq!(result["ok"], true, "{result}");
-    assert_eq!(result["result"]["settings"]["in_page"], true);
-    // The audit sees the extension as a UI caller.
-    let audited = fx.audit.0.lock().unwrap().iter().any(|r| {
-        r.action == "browser.in_page.allow"
-            && r.caller
-                == Caller::Ui {
-                    client: format!("browser-extension:{DEV_EXTENSION_ID}"),
-                }
-    });
+    assert_eq!(result["result"]["pending"], true, "{result}");
+    let id = result["result"]["consent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fx.call(
+        app(),
+        "approval.respond",
+        json!({"approval_id": id, "decision": "allow_once"}),
+    )
+    .await
+    .unwrap();
+    let config = recv_consents(&mut peer, <[Value]>::is_empty).await;
+    assert_eq!(config["domains"][0]["domain"], "app.test", "{config}");
+    // Applied as the extension, a UI caller.
+    let audited = fx
+        .audit
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.action == "browser.in_page.allow" && r.caller == popup_caller());
     assert!(audited);
 
-    // The popup lists captured endpoints and saves them.
+    // The popup lists captured endpoints and saves them, without asking.
     peer.send(
         json!({"type": "action", "id": "x3", "action": "browser.capture.groups",
         "input": {"site": "app.test"}}),
@@ -937,6 +1010,279 @@ async fn popup_runs_allowlisted_actions_as_the_user() {
         assert_eq!(result["ok"], false);
         assert_eq!(result["error"]["code"], code, "{result}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_consent_waits_for_confirmation_in_dispatcher() {
+    let fx = fixture_with(true, interactive_broker(Duration::from_secs(600))).await;
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+    peer.send(
+        json!({"type": "action", "id": "x1", "action": "browser.cookies.allow",
+        "input": {"domain": "Bank.Example"}}),
+    )
+    .await;
+    let config = recv_consents(&mut peer, |c| !c.is_empty()).await;
+    assert_eq!(config["consents"][0]["state"], "pending", "{config}");
+    assert_eq!(config["consents"][0]["kind"], "cookies");
+    assert_eq!(config["consents"][0]["domain"], "bank.example");
+    let result = peer.recv_type("result").await;
+    assert_eq!(result["result"]["pending"], true, "{result}");
+    let id = result["result"]["consent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Not applied: no setting, and cookies pushed for the domain are dropped.
+    assert!(domain_settings(&fx, "bank.example").await.is_none());
+    peer.send(json!({"type": "cookies", "domain": "bank.example",
+        "cookies": [{"name": "sid", "value": "s3cret", "domain": "bank.example", "path": "/",
+                     "secure": true, "http_only": true}]}))
+        .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        fx.secrets
+            .get(&cookie_key("bank.example"))
+            .unwrap()
+            .is_none()
+    );
+
+    // The app sees a non-grantable consent ask from the extension that says
+    // what it means.
+    let pending = approvals(&fx).await;
+    assert_eq!(pending.len(), 1);
+    let ask: dispatcher_core::action::PendingApproval =
+        serde_json::from_value(pending[0].clone()).unwrap();
+    assert_eq!(ask.approval_id, id);
+    assert!(ask.is_consent());
+    assert!(!ask.grantable);
+    assert_eq!(ask.caller, popup_caller());
+    assert!(
+        ask.summary.contains("turn on cookie sync for bank.example")
+            && ask.summary.contains("keychain"),
+        "{}",
+        ask.summary
+    );
+    // `browser.status` lists it too.
+    let status = fx.call(cli(), "browser.status", json!({})).await.unwrap();
+    assert_eq!(status["consents"][0]["id"], id.as_str(), "{status}");
+
+    // Asking again while pending doesn't ask twice.
+    peer.send(
+        json!({"type": "action", "id": "x2", "action": "browser.cookies.allow",
+        "input": {"domain": "bank.example"}}),
+    )
+    .await;
+    let again = peer.recv_type("result").await;
+    assert_eq!(again["result"]["consent"]["id"], id.as_str(), "{again}");
+    assert_eq!(approvals(&fx).await.len(), 1);
+
+    // Agents can't answer it.
+    let err = fx
+        .call(
+            agent(),
+            "approval.respond",
+            json!({"approval_id": id, "decision": "allow_once"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(domain_settings(&fx, "bank.example").await.is_none());
+
+    // The user confirms (the app's card, or `dispatch approvals allow`):
+    // applied, and the extension syncs at once.
+    fx.call(
+        cli(),
+        "approval.respond",
+        json!({"approval_id": id, "decision": "allow_session"}),
+    )
+    .await
+    .unwrap();
+    let config = recv_consents(&mut peer, <[Value]>::is_empty).await;
+    assert_eq!(config["domains"][0]["cookies"], true, "{config}");
+    assert_eq!(
+        domain_settings(&fx, "bank.example").await.unwrap()["cookies"],
+        true
+    );
+    // `allow_session` on a consent counts once: no grant remembered.
+    let grants = fx.call(cli(), "approval.grants", json!({})).await.unwrap();
+    assert_eq!(grants["grants"], json!([]), "{grants}");
+
+    // Already on: asking again applies at once.
+    peer.send(
+        json!({"type": "action", "id": "x3", "action": "browser.cookies.allow",
+        "input": {"domain": "bank.example"}}),
+    )
+    .await;
+    let result = peer.recv_type("result").await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert!(result["result"].get("pending").is_none(), "{result}");
+
+    // Turning it off applies at once, no confirmation.
+    peer.send(
+        json!({"type": "action", "id": "x4", "action": "browser.cookies.revoke",
+        "input": {"domain": "bank.example"}}),
+    )
+    .await;
+    let result = peer.recv_type("result").await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["settings"]["cookies"], false, "{result}");
+    assert!(approvals(&fx).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_consent_denied_withdrawn_or_expired_is_not_applied() {
+    let fx = fixture_with(true, interactive_broker(Duration::from_millis(400))).await;
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+
+    // Denied in Dispatcher: not applied, and the popup is told.
+    peer.send(
+        json!({"type": "action", "id": "x1", "action": "browser.in_page.allow",
+        "input": {"domain": "a.test"}}),
+    )
+    .await;
+    let id = peer.recv_type("result").await["result"]["consent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fx.call(
+        app(),
+        "approval.respond",
+        json!({"approval_id": id, "decision": "deny"}),
+    )
+    .await
+    .unwrap();
+    let config = recv_consents(&mut peer, |c| c.iter().any(|c| c["state"] == "denied")).await;
+    assert!(config["domains"].as_array().unwrap().is_empty(), "{config}");
+    assert!(domain_settings(&fx, "a.test").await.is_none());
+
+    // Withdrawn from the popup (the toggle turned off, or Chrome's access
+    // refused): the pending ask goes away and nothing is applied.
+    peer.send(
+        json!({"type": "action", "id": "x2", "action": "browser.cookies.allow",
+        "input": {"domain": "b.test"}}),
+    )
+    .await;
+    peer.recv_type("result").await;
+    assert_eq!(approvals(&fx).await.len(), 1);
+    peer.send(
+        json!({"type": "action", "id": "x3", "action": "browser.cookies.revoke",
+        "input": {"domain": "b.test"}}),
+    )
+    .await;
+    assert_eq!(peer.recv_type("result").await["ok"], true);
+    status_consents(&fx, |c| !c.iter().any(|c| c["domain"] == "b.test")).await;
+    assert!(approvals(&fx).await.is_empty());
+    assert!(
+        domain_settings(&fx, "b.test")
+            .await
+            .is_none_or(|d| d["cookies"] == false)
+    );
+
+    // Unanswered: it expires, and the popup is told.
+    peer.send(
+        json!({"type": "action", "id": "x4", "action": "browser.cookies.allow",
+        "input": {"domain": "c.test"}}),
+    )
+    .await;
+    peer.recv_type("result").await;
+    let config = recv_consents(&mut peer, |c| {
+        c.iter()
+            .any(|c| c["domain"] == "c.test" && c["state"] == "expired")
+    })
+    .await;
+    assert!(config["domains"].as_array().unwrap().is_empty(), "{config}");
+    assert!(approvals(&fx).await.is_empty());
+    assert!(domain_settings(&fx, "c.test").await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_capture_of_every_site_waits_capture_of_this_site_does_not() {
+    let fx = fixture_with(true, interactive_broker(Duration::from_secs(600))).await;
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+    peer.send(
+        json!({"type": "action", "id": "x1", "action": "browser.capture.start",
+        "input": {}}),
+    )
+    .await;
+    let result = peer.recv_type("result").await;
+    assert_eq!(result["result"]["pending"], true, "{result}");
+    assert_eq!(result["result"]["consent"]["kind"], "capture");
+    let status = fx.call(cli(), "browser.status", json!({})).await.unwrap();
+    assert_eq!(status["capture"]["active"], false);
+    assert!(
+        approvals(&fx).await[0]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("every site")
+    );
+
+    // Stopping capture withdraws it.
+    peer.send(
+        json!({"type": "action", "id": "x2", "action": "browser.capture.stop",
+        "input": {}}),
+    )
+    .await;
+    peer.recv_type("result").await;
+    status_consents(&fx, <[Value]>::is_empty).await;
+    assert!(approvals(&fx).await.is_empty());
+
+    // "Capture this site": at once.
+    peer.send(
+        json!({"type": "action", "id": "x3", "action": "browser.capture.start",
+        "input": {"domains": ["app.test"]}}),
+    )
+    .await;
+    let result = peer.recv_type("result").await;
+    assert_eq!(result["ok"], true, "{result}");
+    assert_eq!(result["result"]["active"], true, "{result}");
+    assert!(approvals(&fx).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn popup_save_with_cookie_sync_off_imports_now_and_sync_waits() {
+    let fx = fixture_with(true, interactive_broker(Duration::from_secs(600))).await;
+    let (mut peer, _) = Peer::connect(&fx.socket).await;
+    peer.send(
+        json!({"type": "action", "id": "x1", "action": "browser.capture.start",
+        "input": {"domains": ["app.test"]}}),
+    )
+    .await;
+    peer.recv_type("result").await;
+    peer.send(json!({"type": "captured", "requests": [
+        {"request_id": "1", "ts_ms": 1.0e12, "method": "GET", "url": "https://app.test/api/me",
+         "resource_type": "xmlhttprequest", "request_headers": [], "status": 200,
+         "response_headers": []}
+    ]}))
+    .await;
+    captures(&fx, 1).await;
+
+    // The popup's Save with "Send with my browser session": cookie sync
+    // first (pending), then the import, which doesn't wait.
+    peer.send(
+        json!({"type": "action", "id": "x2", "action": "browser.cookies.allow",
+        "input": {"domain": "app.test"}}),
+    )
+    .await;
+    let pending = peer.recv_type("result").await;
+    assert_eq!(pending["result"]["pending"], true, "{pending}");
+    peer.send(
+        json!({"type": "action", "id": "x3", "action": "browser.capture.import",
+        "input": {"site": "app.test", "cookies": "browser"}}),
+    )
+    .await;
+    let saved = peer.recv_type("result").await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(
+        saved["result"]["saved"][0]["browser_cookies"], true,
+        "{saved}"
+    );
+    let hints = saved["result"]["hints"].to_string();
+    assert!(
+        hints.contains("cookie sync for app.test waits for your confirmation"),
+        "{hints}"
+    );
+    assert!(domain_settings(&fx, "app.test").await.is_none());
+    assert_eq!(approvals(&fx).await.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
