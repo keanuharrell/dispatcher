@@ -233,13 +233,111 @@ pub enum ScopeError {
     },
 }
 
-/// The environment's secrets: where to look them up.
+/// The environment's secrets: where to look them up. Which names are
+/// secrets is [`VarLayers::secrets`].
 #[derive(Debug)]
 struct SecretLayer<'a> {
     store: &'a dyn SecretStore,
     workspace_id: String,
     environment: String,
-    declared: Vec<String>,
+}
+
+/// The variable layers of a send, without the secret store: what
+/// [`Scope::resolve`] looks names up in, and what the approval policy
+/// (`policy::target`) resolves URLs with. Both go through
+/// [`candidates`](Self::candidates), so they can't disagree on which layer
+/// a name comes from.
+#[derive(Clone, Debug, Default)]
+pub struct VarLayers {
+    /// Invocation vars (`--var`, `request.send` `vars`).
+    pub invocation: IndexMap<String, String>,
+    /// Values captured earlier in the run (`[capture]`).
+    pub run: IndexMap<String, RunVar>,
+    /// `.dispatcher/local.toml` `[vars]`.
+    pub local: IndexMap<String, String>,
+    /// The names the environment declares as secrets.
+    pub secrets: Vec<String>,
+    /// The environment's `[vars]`.
+    pub environment: IndexMap<String, String>,
+    /// The manifest's `[vars]`.
+    pub workspace: IndexMap<String, String>,
+}
+
+/// One place a variable name may resolve from, in [`VarLayers::candidates`].
+#[derive(Clone, Copy, Debug)]
+pub enum Candidate<'a> {
+    /// A plain value: final.
+    Plain {
+        /// The value.
+        value: &'a str,
+        /// Its layer ([`Layer::Invocation`], [`Layer::Run`],
+        /// [`Layer::Local`], [`Layer::Environment`] or [`Layer::Workspace`]).
+        layer: Layer,
+    },
+    /// A secret captured earlier in the run: final.
+    RunSecret(&'a Secret),
+    /// A secret the environment declares: final if the secret store has a
+    /// value, otherwise the next candidate applies.
+    DeclaredSecret,
+}
+
+impl VarLayers {
+    /// The layers of `workspace` in environment `env` (a key; an unknown
+    /// one contributes nothing), with `invocation` vars and no run vars.
+    pub fn for_workspace(
+        workspace: &Workspace,
+        env: Option<&str>,
+        invocation: IndexMap<String, String>,
+    ) -> Self {
+        let mut layers = Self {
+            invocation,
+            local: workspace
+                .local()
+                .map(|l| l.vars.clone())
+                .unwrap_or_default(),
+            workspace: workspace.manifest().vars.clone(),
+            ..Self::default()
+        };
+        if let Some(e) = env.and_then(|k| workspace.environment(k)) {
+            layers.environment = e.vars.clone();
+            layers.secrets = e.secrets.keys().cloned().collect();
+        }
+        layers
+    }
+
+    /// Where `name` may come from, highest precedence first: invocation,
+    /// run, local, a declared secret, the environment's vars, the
+    /// workspace's vars.
+    pub fn candidates<'a>(&'a self, name: &'a str) -> impl Iterator<Item = Candidate<'a>> + 'a {
+        let plain = |map: &'a IndexMap<String, String>, layer| {
+            map.get(name).map(|v| Candidate::Plain {
+                value: v.as_str(),
+                layer,
+            })
+        };
+        [
+            plain(&self.invocation, Layer::Invocation),
+            self.run.get(name).map(|var| {
+                if var.secret {
+                    Candidate::RunSecret(&var.value)
+                } else {
+                    Candidate::Plain {
+                        value: var.value.expose(),
+                        layer: Layer::Run,
+                    }
+                }
+            }),
+            plain(&self.local, Layer::Local),
+            self.secrets
+                .iter()
+                .any(|s| s == name)
+                .then_some(Candidate::DeclaredSecret),
+            plain(&self.environment, Layer::Environment),
+            plain(&self.workspace, Layer::Workspace),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 /// Resolves variable names through the precedence layers, highest first:
@@ -260,12 +358,8 @@ struct SecretLayer<'a> {
 /// keychain prompts only for secrets that are needed.
 #[derive(Debug, Default)]
 pub struct Scope<'a> {
-    invocation: IndexMap<String, String>,
-    run: IndexMap<String, RunVar>,
-    local: IndexMap<String, String>,
+    layers: VarLayers,
     secrets: Option<SecretLayer<'a>>,
-    environment_vars: IndexMap<String, String>,
-    workspace_vars: IndexMap<String, String>,
     environment: Option<String>,
     process_env: bool,
     /// The environment's `[network]` table, rendered by [`prepare`].
@@ -290,12 +384,7 @@ impl<'a> Scope<'a> {
         let manifest = workspace.manifest();
         let env_key = env.or(manifest.default_environment.as_deref());
         let mut scope = Self {
-            invocation: invocation_vars,
-            local: workspace
-                .local()
-                .map(|l| l.vars.clone())
-                .unwrap_or_default(),
-            workspace_vars: manifest.vars.clone(),
+            layers: VarLayers::for_workspace(workspace, env_key, invocation_vars),
             ..Self::default()
         };
         if let Some(key) = env_key {
@@ -309,13 +398,11 @@ impl<'a> Scope<'a> {
                             .map(|(k, _)| k.to_owned())
                             .collect(),
                     })?;
-            scope.environment_vars = environment.vars.clone();
             scope.network = environment.network.clone();
             scope.secrets = Some(SecretLayer {
                 store: secrets,
                 workspace_id: manifest.id.clone(),
                 environment: key.to_owned(),
-                declared: environment.secrets.keys().cloned().collect(),
             });
             scope.environment = Some(key.to_owned());
         }
@@ -325,7 +412,10 @@ impl<'a> Scope<'a> {
     /// A scope with only invocation vars: no workspace, environment or secrets.
     pub fn from_vars(vars: IndexMap<String, String>) -> Self {
         Self {
-            invocation: vars,
+            layers: VarLayers {
+                invocation: vars,
+                ..VarLayers::default()
+            },
             ..Self::default()
         }
     }
@@ -333,7 +423,7 @@ impl<'a> Scope<'a> {
     /// Adds values captured earlier in the run, below invocation vars and
     /// above everything else.
     pub fn with_run_vars(mut self, run: IndexMap<String, RunVar>) -> Self {
-        self.run = run;
+        self.layers.run = run;
         self
     }
 
@@ -363,41 +453,24 @@ impl<'a> Scope<'a> {
     /// Resolves a variable name (not a `$` dynamic value). `Ok(None)` means
     /// no layer has it.
     pub fn resolve(&self, name: &str) -> Result<Option<Resolved>, SecretError> {
-        let plain = |value: &String, layer| {
-            Ok(Some(Resolved::Plain {
-                value: value.clone(),
-                layer,
-            }))
-        };
-        if let Some(v) = self.invocation.get(name) {
-            return plain(v, Layer::Invocation);
-        }
-        if let Some(var) = self.run.get(name) {
-            return Ok(Some(if var.secret {
-                Resolved::Secret(var.value.clone())
-            } else {
-                Resolved::Plain {
-                    value: var.value.expose().to_owned(),
-                    layer: Layer::Run,
+        for candidate in self.layers.candidates(name) {
+            match candidate {
+                Candidate::Plain { value, layer } => {
+                    return Ok(Some(Resolved::Plain {
+                        value: value.to_owned(),
+                        layer,
+                    }));
                 }
-            }));
-        }
-        if let Some(v) = self.local.get(name) {
-            return plain(v, Layer::Local);
-        }
-        if let Some(layer) = &self.secrets
-            && layer.declared.iter().any(|d| d == name)
-        {
-            let key = SecretKey::new(&layer.workspace_id, &layer.environment, name);
-            if let Some(secret) = layer.store.get(&key)? {
-                return Ok(Some(Resolved::Secret(secret)));
+                Candidate::RunSecret(secret) => return Ok(Some(Resolved::Secret(secret.clone()))),
+                Candidate::DeclaredSecret => {
+                    if let Some(layer) = &self.secrets {
+                        let key = SecretKey::new(&layer.workspace_id, &layer.environment, name);
+                        if let Some(secret) = layer.store.get(&key)? {
+                            return Ok(Some(Resolved::Secret(secret)));
+                        }
+                    }
+                }
             }
-        }
-        if let Some(v) = self.environment_vars.get(name) {
-            return plain(v, Layer::Environment);
-        }
-        if let Some(v) = self.workspace_vars.get(name) {
-            return plain(v, Layer::Workspace);
         }
         Ok(None)
     }

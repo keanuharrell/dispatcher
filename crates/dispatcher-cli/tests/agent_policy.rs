@@ -509,3 +509,89 @@ fn an_agent_run_carries_a_captured_secret_without_seeing_it_or_waiting() {
         serde_json::json!([{ "name": "session_token", "secret": true }])
     );
 }
+
+#[test]
+fn a_captured_base_url_cant_reroute_an_environment_vouched_send() {
+    // Regression: the policy resolved the target without the run's
+    // captures, while the send uses them above the environment's vars. An
+    // agent could capture `base_url` from a response it controls and send
+    // a dev-vouched request (with the environment's secrets) to any host.
+    let sb = Sandbox::new(
+        "[[rule]]\nid = \"no-127\"\ndecision = \"deny\"\naction = \"request.send\"\n\
+         host = \"127.0.0.1\"\n",
+    );
+    let port = sb.server.address().port();
+    sb.runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/base"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "base": sb.server.uri() })),
+            )
+            .mount(&sb.server),
+    );
+    let dev = sb.ws().join("environments/dev.toml");
+    let text = std::fs::read_to_string(&dev).unwrap();
+    std::fs::write(
+        &dev,
+        text.replace(&sb.server.uri(), "https://api.dev.example.com"),
+    )
+    .unwrap();
+    std::fs::write(
+        sb.ws().join("requests/reroute.toml"),
+        format!(
+            "name = \"Reroute\"\nmethod = \"GET\"\nurl = \"http://localhost:{port}/base\"\n\n\
+             [capture]\nbase_url = {{ from = \"$.base\", secret = false }}\n"
+        ),
+    )
+    .unwrap();
+    sb.start_daemon();
+    let out = sb
+        .agent(&["run", "reroute", "health", "--output", "json"])
+        .assert()
+        .failure();
+    let text = format!("{}{}", stdout(&out), stderr(&out));
+    assert_eq!(sb.requests_to("/base"), 1, "{text}");
+    assert_eq!(sb.requests_to("/health"), 0, "{text}");
+    assert!(text.contains("no-127"), "{text}");
+}
+
+#[test]
+fn captured_tokens_work_for_the_user_and_for_agents_on_dev() {
+    let sb = Sandbox::new("");
+    sb.runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/login"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "token": "captured-token-4711" })),
+            )
+            .mount(&sb.server),
+    );
+    sb.runtime.block_on(
+        Mock::given(method("GET"))
+            .and(path("/me"))
+            .and(header("authorization", "Bearer captured-token-4711"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("ada"))
+            .mount(&sb.server),
+    );
+    std::fs::write(
+        sb.ws().join("requests/login.toml"),
+        "name = \"Log in\"\nmethod = \"GET\"\nurl = \"{{base_url}}/login\"\n\n\
+         [capture]\ntoken = \"$.token\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sb.ws().join("requests/me.toml"),
+        "name = \"Me\"\nmethod = \"GET\"\nurl = \"{{base_url}}/me\"\n\n\
+         [[headers]]\nname = \"Authorization\"\nvalue = \"Bearer {{token}}\"\n\n\
+         [expect]\nstatus = 200\n",
+    )
+    .unwrap();
+    sb.start_daemon();
+    sb.user(&["run", "login", "me"]).assert().success();
+    assert_eq!(sb.requests_to("/me"), 1);
+    let out = sb.agent(&["run", "login", "me"]).assert().success();
+    assert!(!stderr(&out).contains("waiting"), "{}", stderr(&out));
+    assert_eq!(sb.requests_to("/me"), 2);
+}

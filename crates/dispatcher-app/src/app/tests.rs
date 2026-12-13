@@ -700,3 +700,44 @@ fn expect_rows_load_and_checks_show_in_the_viewer(cx: &mut TestAppContext) {
     let failed = viewer.read_with(h.cx, |v, _| v.checks().map(|c| c.failed));
     assert_eq!(failed, Some(1));
 }
+
+#[gpui::test]
+fn the_environment_select_opens_the_editor_and_follows_new_environments(cx: &mut TestAppContext) {
+    let h = open(cx);
+    // Picking "Edit environments…" keeps the environment and opens the editor.
+    let select = h.app.read_with(h.cx, |app, _| app.env.clone());
+    select.update_in(h.cx, |_, _, cx| {
+        cx.emit(SelectEvent::Confirm(Some(
+            crate::environments::EDIT_ENVIRONMENTS.into(),
+        )))
+    });
+    h.cx.run_until_parked();
+    let env = h.app.read_with(h.cx, |app, cx| app.selected_env(cx));
+    assert_eq!(env.as_deref(), Some("dev"));
+    assert_eq!(h.cx.windows().len(), 2, "the editor window opened");
+
+    // An environment created elsewhere joins the select.
+    futures::executor::block_on(h.host.invoke(dispatcher_core::action::Invocation::new(
+        "environment.update",
+        json!({ "workspace": WORKSPACE_ID, "env": "staging", "create": true }),
+        dispatcher_core::action::Caller::Ui {
+            client: "other".into(),
+        },
+    )))
+    .unwrap();
+    let app = h.app.clone();
+    wait_until(h.cx, |cx| {
+        app.read_with(cx, |app, cx| {
+            app.workspace
+                .as_ref()
+                .is_some_and(|w| w.environments.iter().any(|e| e.key == "staging"))
+                && app.env.read(cx).selected_value().map(|v| v.as_ref()) == Some("dev")
+        })
+    });
+    // It is one of the select's entries now.
+    select.update_in(h.cx, |s, window, cx| {
+        s.set_selected_value(&"staging".into(), window, cx)
+    });
+    let env = h.app.read_with(h.cx, |app, cx| app.selected_env(cx));
+    assert_eq!(env.as_deref(), Some("staging"));
+}

@@ -32,8 +32,9 @@ use serde_json::{Value, json};
 
 use crate::{
     actions::{
-        self, APP_CONTEXT, CancelSend, FocusApprovals, FocusUrl, Invoke, OpenCommandPalette,
-        OpenSettings, OpenWorkspace, Quit, SetApiKey, ToggleAgentPanel, ToggleSidebar,
+        self, APP_CONTEXT, CancelSend, EditEnvironments, FocusApprovals, FocusUrl, Invoke,
+        OpenCommandPalette, OpenSettings, OpenWorkspace, Quit, SetApiKey, ToggleAgentPanel,
+        ToggleSidebar,
     },
     agent_panel::{AgentPanel, AgentPanelEvent},
     api::{Api, decode},
@@ -65,6 +66,10 @@ pub fn run() {
     // nothing is blocked. A window opened behind others draws that first
     // frame and then nothing until it is uncovered, when it catches up (#16).
     let preloaded = initial_workspace().map(|path| preload(&api, path));
+    let preloaded_root = match &preloaded {
+        Some(Preloaded::Opened { workspace, .. }) => Some(PathBuf::from(&workspace.workspace.root)),
+        _ => None,
+    };
     let agent = preload_agent(&api);
     gpui_platform::application()
         .with_assets(ui::assets())
@@ -77,6 +82,7 @@ pub fn run() {
             let debug_api = api.clone();
             open_main_window(api, preloaded, agent, cx);
             crate::settings::open_for_debug(&debug_api, cx);
+            crate::environments::open_for_debug(&debug_api, preloaded_root, cx);
         });
 }
 
@@ -255,6 +261,9 @@ pub struct DispatcherApp {
     pub(crate) agent_panel: Entity<AgentPanel>,
     pub(crate) approvals: Entity<ApprovalStack>,
     env: Entity<SelectState<Vec<SharedString>>>,
+    /// The environment picked last, restored when "Edit environments…" (the
+    /// select's last entry) is chosen.
+    env_picked: Option<SharedString>,
     /// Tells the editor which variables the newly picked environment defines.
     _env_changed: Option<Subscription>,
     /// The `run` of this window's sends: values `[capture]` takes stay
@@ -392,6 +401,7 @@ impl DispatcherApp {
             agent_panel,
             approvals,
             env,
+            env_picked: None,
             _env_changed: None,
             run: format!("app-{}", uuid::Uuid::new_v4()),
             sidebar_visible: true,
@@ -609,7 +619,45 @@ impl DispatcherApp {
     }
 
     fn selected_env(&self, cx: &App) -> Option<String> {
-        self.env.read(cx).selected_value().map(ToString::to_string)
+        self.env
+            .read(cx)
+            .selected_value()
+            .filter(|v| v.as_ref() != crate::environments::EDIT_ENVIRONMENTS)
+            .map(ToString::to_string)
+    }
+
+    /// Opens the environment editor on the selected environment.
+    fn edit_environments(&mut self, _: &EditEnvironments, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(root) = self.workspace.as_ref().map(|w| PathBuf::from(&w.root)) {
+            let env = self.selected_env(cx);
+            crate::environments::open(self.api.clone(), root, env, cx);
+        }
+    }
+
+    /// Rebuilds the environment select's entries after the list changed
+    /// (one created in the editor or on disk), keeping the selection.
+    fn sync_env_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(summary) = self.workspace.as_ref() else {
+            return;
+        };
+        let labels =
+            crate::environments::select_labels(summary.environments.iter().map(|e| e.key.as_str()));
+        let selected = self.selected_env(cx);
+        let row = selected
+            .as_deref()
+            .and_then(|s| summary.environments.iter().position(|e| e.key == s))
+            .or_else(|| {
+                summary
+                    .default_environment
+                    .as_deref()
+                    .and_then(|d| summary.environments.iter().position(|e| e.key == d))
+            })
+            .or((!summary.environments.is_empty()).then_some(0));
+        self.env.update(cx, |s, cx| {
+            s.set_items(labels, window, cx);
+            s.set_selected_index(row.map(|r| ui::IndexPath::default().row(r)), window, cx);
+        });
+        self.env_picked = self.env.read(cx).selected_value().cloned();
     }
 
     fn input_context(&self, cx: &App) -> InputContext {
@@ -700,22 +748,40 @@ impl DispatcherApp {
                 format!("{n} file(s) in the workspace could not be loaded and were skipped");
             self.notify(NoticeKind::Warning, message, window, cx);
         }
-        let envs: Vec<SharedString> = summary
-            .environments
-            .iter()
-            .map(|e| SharedString::from(e.key.clone()))
-            .collect();
+        let envs =
+            crate::environments::select_labels(summary.environments.iter().map(|e| e.key.as_str()));
         let selected = summary
             .default_environment
             .as_ref()
             .and_then(|d| summary.environments.iter().position(|e| &e.key == d))
-            .or(if envs.is_empty() { None } else { Some(0) });
+            .or(if summary.environments.is_empty() {
+                None
+            } else {
+                Some(0)
+            });
         self.env = ui::string_select(envs, selected, window, cx);
+        self.env_picked = self.env.read(cx).selected_value().cloned();
         self._env_changed = Some(cx.subscribe_in(
             &self.env,
             window,
             // `Confirm` is the select's only event.
-            |this, _, SelectEvent::Confirm(_): &SelectEvent<Vec<SharedString>>, _, cx| {
+            |this,
+             select,
+             SelectEvent::Confirm(value): &SelectEvent<Vec<SharedString>>,
+             window,
+             cx| {
+                if value.as_ref().map(AsRef::as_ref) == Some(crate::environments::EDIT_ENVIRONMENTS)
+                {
+                    // Not an environment: put the last one back, open the editor.
+                    let picked = this.env_picked.clone();
+                    select.update(cx, |s, cx| match picked {
+                        Some(picked) => s.set_selected_value(&picked, window, cx),
+                        None => s.set_selected_index(None, window, cx),
+                    });
+                    this.edit_environments(&EditEnvironments, window, cx);
+                    return;
+                }
+                this.env_picked = value.clone();
                 this.push_variables(cx);
                 this.clear_captures(cx);
             },
@@ -796,7 +862,17 @@ impl DispatcherApp {
                         .update(cx, |s, cx| s.set_tree(&ws.id, &ws.name, &out.tree, cx));
                     // Environment and variable edits arrive this way too.
                     if this.workspace.as_ref().is_some_and(|w| w.id == ws.id) {
+                        let keys = |w: &WorkspaceSummary| {
+                            w.environments
+                                .iter()
+                                .map(|e| e.key.clone())
+                                .collect::<Vec<_>>()
+                        };
+                        let envs_changed = this.workspace.as_ref().map(keys) != Some(keys(ws));
                         this.workspace = Some(out.workspace);
+                        if envs_changed {
+                            this.sync_env_select(window, cx);
+                        }
                         this.push_variables(cx);
                     }
                 }
@@ -1232,6 +1308,9 @@ impl DispatcherApp {
                     PaletteCommand::Ui(UiCommand::OpenSettings) => {
                         crate::settings::open(this.api.clone(), cx)
                     }
+                    PaletteCommand::Ui(UiCommand::EditEnvironments) => {
+                        this.edit_environments(&EditEnvironments, window, cx)
+                    }
                 }
             },
         )
@@ -1362,6 +1441,18 @@ impl DispatcherApp {
                         .child("Environment"),
                 )
                 .child(div().w(px(140.)).child(Select::new(&self.env).small()))
+            })
+            .when(!has_envs && self.workspace.is_some(), |row| {
+                row.child(
+                    Button::new("edit-environments")
+                        .ghost()
+                        .small()
+                        .label("Environments…")
+                        .tooltip("Create and edit environments")
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(EditEnvironments), cx)
+                        }),
+                )
             })
             .child(
                 Button::new("palette")
@@ -1573,6 +1664,7 @@ impl Render for DispatcherApp {
             .on_action(cx.listener(Self::toggle_agent_panel))
             .on_action(cx.listener(Self::set_api_key))
             .on_action(cx.listener(Self::focus_approvals))
+            .on_action(cx.listener(Self::edit_environments))
             .relative()
             .size_full()
             .bg(theme.background)

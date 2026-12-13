@@ -44,7 +44,7 @@ use dispatcher_core::action::{
 };
 use dispatcher_core::secrets::SecretStore;
 use dispatcher_core::session::BrowserSession;
-use dispatcher_core::state::Workspaces;
+use dispatcher_core::state::{CaptureStore, Workspaces};
 use dispatcher_core::transport::Transports;
 use tokio::runtime::Handle;
 
@@ -209,6 +209,9 @@ pub fn wrap_policy(
     let mut policy = BrowserPolicy::new(inner, Arc::clone(&*bridge));
     if let Some(workspaces) = builder.get_service::<Workspaces>() {
         policy = policy.with_workspaces(workspaces);
+    }
+    if let Some(captures) = builder.get_service::<CaptureStore>() {
+        policy = policy.with_captures(captures);
     }
     Arc::new(policy)
 }

@@ -86,6 +86,9 @@ async fn fixture(interactive: bool) -> Fixture {
     if let Some(ws) = builder.get_service::<dispatcher_core::state::Workspaces>() {
         policy = policy.with_workspaces(ws);
     }
+    if let Some(captures) = builder.get_service::<dispatcher_core::state::CaptureStore>() {
+        policy = policy.with_captures(captures);
+    }
     let registry = builder.policy(policy).build();
     dispatcher_browser::bind(&registry, tokio::runtime::Handle::current());
     let daemon_socket = dir.path().join("daemon.sock");
@@ -1499,6 +1502,36 @@ async fn captured_site_becomes_requests_an_agent_replays_with_the_browser_sessio
         .unwrap();
     assert!(!response.to_string().contains("s3cret"), "{response}");
     assert!(response.to_string().contains("sid="), "{response}");
+
+    // A host shaped by a run's captured variable is not vouched for, even
+    // when it is the allowed site itself: asked (nobody answers here).
+    fx.registry
+        .services()
+        .get::<dispatcher_core::state::CaptureStore>()
+        .unwrap()
+        .set(
+            "r1",
+            "base_url",
+            dispatcher_core::state::RunVar {
+                value: dispatcher_core::secrets::Secret::new("https://app.test"),
+                secret: false,
+            },
+        );
+    let err = fx
+        .call(
+            agent(),
+            "request.send",
+            json!({"id": "app.test/get-api-session-me", "env": "app-test", "run": "r1"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied, "{err:?}");
+    let prompt = err.details.as_ref().unwrap()["prompt"].to_string();
+    assert!(
+        prompt.contains("using your browser session for app.test"),
+        "{prompt}"
+    );
+    assert_eq!(sent.lock().unwrap().len(), 1, "nothing more went out");
 
     // An agent saving a capture (allowed on the site) doesn't get what the
     // page sent back: no `request` in the output.

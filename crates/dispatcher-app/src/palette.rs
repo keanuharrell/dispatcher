@@ -24,6 +24,8 @@ pub enum UiCommand {
     /// `request.from_curl` with the clipboard's text.
     ImportCurlFromClipboard,
     OpenSettings,
+    /// The environment editor window.
+    EditEnvironments,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +52,7 @@ pub fn entries(specs: &[ActionSpec], show_agent: bool) -> Vec<PaletteEntry> {
     let ui = [
         ("Open Workspace…", UiCommand::OpenWorkspace),
         ("Settings…", UiCommand::OpenSettings),
+        ("Edit Environments…", UiCommand::EditEnvironments),
         ("Toggle Sidebar", UiCommand::ToggleSidebar),
         ("Focus URL", UiCommand::FocusUrl),
         ("Toggle Agent Panel", UiCommand::ToggleAgentPanel),

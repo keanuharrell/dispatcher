@@ -370,6 +370,21 @@
                   "request": {
                     "description": "What would be sent, for `request.send`.",
                     "properties": {
+                      "cookies": {
+                        "description": "`browser` when the user's synced browser cookies are added.",
+                        "oneOf": [
+                          {
+                            "const": "none",
+                            "description": "Only `Cookie` headers written in the request.",
+                            "type": "string"
+                          },
+                          {
+                            "const": "browser",
+                            "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                            "type": "string"
+                          }
+                        ]
+                      },
                       "environment": {
                         "description": "The environment key the request is sent in.",
                         "type": [
@@ -395,6 +410,26 @@
                       "method": {
                         "description": "The HTTP method, uppercase.",
                         "type": "string"
+                      },
+                      "mode": {
+                        "description": "How the request is sent (`direct` unless given): `impersonated` and\n`in_page` use the user's browser session.",
+                        "oneOf": [
+                          {
+                            "const": "direct",
+                            "description": "A plain HTTP client request from Dispatcher.",
+                            "type": "string"
+                          },
+                          {
+                            "const": "impersonated",
+                            "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                            "type": "string"
+                          },
+                          {
+                            "const": "in_page",
+                            "description": "A request sent from inside a browser page, with its cookies.",
+                            "type": "string"
+                          }
+                        ]
                       },
                       "path": {
                         "description": "Path and query of [`url`](Self::url), for prompts that lead with the\nhost (`to api.example.com: POST /users`).",
@@ -6818,6 +6853,21 @@
         "request": {
           "description": "The request as the policy sees it.",
           "properties": {
+            "cookies": {
+              "description": "`browser` when the user's synced browser cookies are added.",
+              "oneOf": [
+                {
+                  "const": "none",
+                  "description": "Only `Cookie` headers written in the request.",
+                  "type": "string"
+                },
+                {
+                  "const": "browser",
+                  "description": "Also the cookies synced from the browser for the URL's domain\n(`browser.toml` cookie consent; ARCHITECTURE.md §8c).",
+                  "type": "string"
+                }
+              ]
+            },
             "environment": {
               "description": "The environment key the request is sent in.",
               "type": [
@@ -6843,6 +6893,26 @@
             "method": {
               "description": "The HTTP method, uppercase.",
               "type": "string"
+            },
+            "mode": {
+              "description": "How the request is sent (`direct` unless given): `impersonated` and\n`in_page` use the user's browser session.",
+              "oneOf": [
+                {
+                  "const": "direct",
+                  "description": "A plain HTTP client request from Dispatcher.",
+                  "type": "string"
+                },
+                {
+                  "const": "impersonated",
+                  "description": "A request that impersonates a browser's TLS and HTTP fingerprint.",
+                  "type": "string"
+                },
+                {
+                  "const": "in_page",
+                  "description": "A request sent from inside a browser page, with its cookies.",
+                  "type": "string"
+                }
+              ]
             },
             "path": {
               "description": "Path and query of [`url`](Self::url), for prompts that lead with the\nhost (`to api.example.com: POST /users`).",

@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision};
 use dispatcher_core::policy::{RequestTarget, TargetCheck, caller_label, resolve_send, sanitize};
-use dispatcher_core::state::Workspaces;
+use dispatcher_core::state::{CaptureStore, Workspaces};
 use dispatcher_core::{CookieSource, RequestId, SendMode};
 use serde_json::Value;
 
@@ -60,6 +60,7 @@ pub struct BrowserPolicy {
     inner: Arc<dyn ApprovalPolicy>,
     bridge: Arc<BrowserBridge>,
     workspaces: OnceLock<Arc<Workspaces>>,
+    captures: OnceLock<Arc<CaptureStore>>,
 }
 
 impl fmt::Debug for BrowserPolicy {
@@ -94,7 +95,16 @@ impl BrowserPolicy {
             inner,
             bridge,
             workspaces: OnceLock::new(),
+            captures: OnceLock::new(),
         }
+    }
+
+    /// Lets the policy resolve `{{variables}}` a `run` captured, as
+    /// request.send will (`resolve_send`'s run-var layer). Without it, a
+    /// run-var-shaped host is unknown, so asked.
+    pub fn with_captures(self, captures: Arc<CaptureStore>) -> Self {
+        let _ = self.captures.set(captures);
+        self
     }
 
     /// Lets the policy look up a request's mode and URL for `request.send`.
@@ -313,10 +323,9 @@ impl ApprovalPolicy for BrowserPolicy {
         // request.send as the one decided on (its re-check compares).
         if spec.id.as_str() == "request.send"
             && target.target().is_none_or(|t| t.host.is_none())
-            && let Some(resolved) = self
-                .workspaces
-                .get()
-                .and_then(|ws| resolve_send(Some(ws), input).target)
+            && let Some(resolved) = self.workspaces.get().and_then(|ws| {
+                resolve_send(Some(ws), self.captures.get().map(|c| &**c), input).target
+            })
         {
             target = TargetCheck::Resolved(resolved);
         }
