@@ -718,19 +718,25 @@ async fn manual_daemon_ignores_executable_changes() {
 
 /// A daemon that is slow to wind down after `shutdown_if_idle` (its socket
 /// is gone, its lock still held) is still replaced: the new daemon waits for
-/// the lock instead of failing with `AlreadyRunning`.
+/// the lock instead of failing with `AlreadyRunning`. The old daemon holds
+/// its lock until the test removes its exit gate, after the replacement
+/// started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_shutdown_is_waited_out_by_the_replacement() {
     use dispatcher_protocol::{BuildInfo, Outcome, replace_if_outdated};
+    use std::sync::{Arc, Mutex};
 
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("dispatch");
     fs::write(&exe, b"v1").unwrap();
+    let gate = dir.path().join("exit-gate");
+    fs::write(&gate, b"").unwrap();
     let path = exe.clone();
+    let exit_gate = gate.clone();
     let old = Daemon::start_with(move |c| {
         c.replaceable = true;
         c.exe = Some(path);
-        c.exit_delay = Duration::from_secs(3);
+        c.exit_gate = Some(exit_gate);
     })
     .await;
     let client = Client::connect(&old.socket).await.unwrap();
@@ -740,42 +746,88 @@ async fn slow_shutdown_is_waited_out_by_the_replacement() {
         .unwrap();
 
     let socket = old.socket.clone();
-    let mut replacement = None;
+    let replacement: Arc<Mutex<Option<JoinHandle<_>>>> = Arc::default();
+    let spawned = Arc::new(tokio::sync::Notify::new());
     let local = BuildInfo {
         version: init.server.version.clone(),
         build_id: "newer-build".into(),
         exe: Some(exe.clone()),
         exe_fingerprint: None,
     };
-    let started = tokio::time::Instant::now();
-    let checked = replace_if_outdated(
+    let replace = replace_if_outdated(
         client,
         init,
         &socket,
         &local,
         ClientInfo::new("cli", ClientKind::Cli, "0"),
         || {
-            replacement = Some(spawn_daemon(config(&socket, |c| c.replaceable = true)));
+            // Started while the old daemon still holds the lock. Its socket
+            // file may still be there (it stops listening first, and a
+            // refused connection counts as released).
+            assert!(dispatcher_daemon::lock_holder(&socket).is_some());
+            *replacement.lock().unwrap() =
+                Some(spawn_daemon(config(&socket, |c| c.replaceable = true)));
+            spawned.notify_one();
             Ok(())
         },
         Duration::from_secs(15),
-    )
-    .await
-    .unwrap();
+    );
+    let release = async {
+        spawned.notified().await;
+        // Give the replacement a moment to reach the held lock; it must
+        // still be waiting (not failed), and the old lock still held.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let finished = replacement.lock().unwrap().as_ref().unwrap().is_finished();
+        assert!(!finished, "the replacement waits for the lock");
+        assert!(dispatcher_daemon::lock_holder(&socket).is_some());
+        fs::remove_file(&gate).unwrap();
+    };
+    let (checked, ()) = tokio::join!(replace, release);
+    let checked = checked.unwrap();
     assert!(
         matches!(checked.outcome, Outcome::Restarted { .. }),
         "{:?}",
         checked.outcome
     );
-    assert!(
-        started.elapsed() >= Duration::from_secs(2),
-        "it waited for the old lock"
-    );
     assert_ne!(checked.init.server.pid, 0);
     old.stopped().await.unwrap();
 
     checked.client.shutdown().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(10), replacement.unwrap())
+    let replacement = replacement.lock().unwrap().take().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), replacement)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+/// A daemon starting while another holds the lock and has stopped
+/// listening, but not yet removed its socket file, waits for the lock
+/// rather than failing: a client that saw the connection refused may start
+/// the replacement in that moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_socket_nobody_listens_on_does_not_refuse_the_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    // The exiting daemon: it holds the lock, and its socket file is still
+    // there with nobody listening.
+    let held = fs::File::create(dispatcher_daemon::lock_path(&socket)).unwrap();
+    held.try_lock().unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    let replacement = spawn_daemon(config(&socket, |_| {}));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!replacement.is_finished(), "it waits for the lock");
+    // The exiting daemon removes its socket, then lets go of the lock.
+    fs::remove_file(&socket).unwrap();
+    drop(held);
+    wait_ready(&socket).await;
+    let client = Client::connect(&socket).await.unwrap();
+    client
+        .initialize(ClientInfo::new("t", ClientKind::Cli, "0"))
+        .await
+        .unwrap();
+    client.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), replacement)
         .await
         .unwrap()
         .unwrap()
