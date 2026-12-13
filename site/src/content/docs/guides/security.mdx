@@ -1,0 +1,146 @@
+---
+title: Security model
+description: What Dispatcher protects when a coding agent uses it, how (approvals, the keychain, masking, the audit log), and where the limits are.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+Dispatcher exists so that a coding agent can call your real APIs without holding your
+credentials. This page says what that means in practice: what Dispatcher guarantees, how,
+and what it doesn't try to do. It describes the code as of 0.1; the design notes are in
+[ARCHITECTURE.md §9](https://github.com/keanuharrell/dispatcher/blob/main/ARCHITECTURE.md#9-security-model-forward-looking).
+
+## The short version
+
+- **Your agent asks; you decide.** Every action an agent or MCP client invokes goes
+  through an approval policy. Local and dev traffic runs at once; anything else waits
+  for you in the app or in `dispatch approvals watch`.
+- **Secrets never reach the agent.** Tokens live in your OS keychain and are referred to
+  as `{{token}}`. Dispatcher fills them in at send time and masks them in everything it
+  returns, including when the server echoes them back.
+- **Only you change the rules.** Storing secrets, answering approvals, editing the policy
+  and allowing a site in the browser bridge are refused to agents and MCP clients, by
+  rules no configuration file can change.
+- **Everything an agent does is logged**, in an append-only JSONL audit file, with secret
+  inputs redacted.
+- **Everything is local.** No account, no server, no telemetry. The daemon listens on a
+  Unix socket only you can open.
+
+## Who is calling
+
+Every action call carries a caller: the app (you), the CLI run by you, the CLI run by a
+coding agent, an MCP client, or the built-in agent. Rules are written against callers, so
+"allow my agent to read prod" and "allow me to delete in prod" are different rules.
+
+A coding agent running `dispatch` in a shell is recognized from the variables its harness
+sets (`CLAUDECODE`, `CODEX_SANDBOX`, `CURSOR_AGENT`, `GEMINI_CLI`, `AI_AGENT`, or
+`DISPATCHER_CALLER=agent:<name>` for others) and runs as `agent-cli:<harness>`. Over MCP,
+the client is identified by the MCP session.
+
+## Approvals
+
+The policy is checked in a fixed order, and the first rule that matches decides:
+
+1. **Fixed rules.** Answering approvals, writing secrets (`secret.set`, `secret.delete`)
+   and changing the policy are denied to every agent and MCP client. No file overrides
+   this.
+2. **Your rules**, from `policy.toml`, top to bottom. They match on caller, action and,
+   for sends, the resolved host, environment and method: for example "allow reads to
+   `api.example.com` in `prod`" or "deny `DELETE` anywhere in `prod`".
+3. **Built-in rules.** Sends to loopback and private addresses, `*.local` and `*.test`
+   hosts, and sends in the `local`, `dev` and `test` environments are allowed, as are
+   read-only actions. Everything else asks.
+
+A workspace can commit its own `dispatcher.policy.toml`. It is evaluated separately and
+can only make a decision stricter (`deny` beats `ask` beats `allow`), so cloning a
+repository can't loosen your rules.
+
+When a call asks, you see what will actually be sent (host, method, path, environment,
+workspace) and answer yes once, yes for the session (scoped to that host, environment and
+read or write), or no. If nobody can answer, because no app window or approval console is
+open, the call fails with exit code 3 and a message telling the agent to ask you. A denial
+is final.
+
+Agents can also only open workspaces you have opened before. Keychain secrets are keyed by
+workspace id, so this stops an agent from writing a directory that claims another
+workspace's id to read its secrets.
+
+## Secrets
+
+- **Where they live.** In the OS keychain (macOS Keychain, the Secret Service on Linux),
+  keyed by workspace id and environment. In CI, in `DISPATCHER_SECRET_<NAME>` environment
+  variables. Never in workspace files.
+- **How they get there.** Only through `dispatch secret set` or the app, which prompt with
+  hidden input or read stdin. Agents and MCP clients are refused, and the CLI refuses the
+  command when it runs under an agent, telling the agent to ask you instead.
+- **When they are used.** `{{token}}` in a URL, header or body is resolved at send time,
+  inside Dispatcher.
+- **What comes back.** Before a response is stored, every secret value used by the
+  request (and every synced browser cookie) is masked as `••••` in the URL, redirect
+  hops, headers and text body: raw, percent-encoded, form-encoded, JSON-escaped and
+  base64 forms, plus Basic auth. The CLI, MCP, the app and `response.get` all get the
+  masked copy. Only you, in the app, can reveal it.
+- **Imports.** A pasted cURL command or HAR file usually carries a live session.
+  Importing turns `Authorization`, `Cookie`, API-key headers and sensitive query or form
+  fields into `{{variables}}` by default, and never writes their values to the
+  workspace. Agents can't choose to keep them or store them as secrets.
+- **Logs.** Secret values never appear in logs, `Debug` output, errors, events or the
+  audit log. Inputs to `secret.*` are masked whole.
+
+## The browser bridge
+
+The Chrome extension lets Dispatcher use your logged-in browser session, so it gets the
+strictest rules:
+
+- **Off for every site until you turn it on.** The extension has no host access when
+  installed. It asks Chrome for access to a site when you enable something for it, and
+  you can withdraw that in Chrome at any time.
+- **Only you can allow a site**, for cookie sync, in-page requests or capture. The
+  `browser.*.allow` actions are denied to agents and MCP clients.
+- **Synced cookies are secrets.** They are stored in the keychain, sent only to the hosts
+  they were synced for, and masked in every output.
+- **Agents ask every time** before they capture, use synced cookies or send in-page
+  requests, unless you allow agents on that site (`dispatch browser agents allow
+  <domain>`). Every browser action is audited, whoever calls it.
+- **Captured traffic is masked on arrival.** Sensitive headers are replaced before they
+  are stored. Requests saved from a capture use `{{variables}}` and your synced session,
+  never copied cookies.
+- **No open port.** The extension talks to Dispatcher through Chrome's native messaging,
+  and the native host relays to the daemon over a private Unix socket.
+
+## Local surfaces
+
+- **The daemon socket** is in a directory only you can open (`0700`), and the socket
+  itself is `0600`.
+- **MCP over HTTP** is off unless you start the daemon with `--mcp-http`. It binds to
+  loopback only (binding elsewhere is refused), requires a bearer token stored in a
+  `0600` file, and rejects requests from non-loopback origins and hosts, against DNS
+  rebinding.
+- **The audit log** is at `<state dir>/dispatcher/audit.jsonl`
+  (`~/.local/state/dispatcher` on Linux), one JSON line per call by an agent, MCP client
+  or agent-run CLI, per approval answer and per browser action: timestamp, caller,
+  action, redacted input and outcome. It rotates at 20 MB.
+
+## Limits
+
+<Aside type="caution">
+Dispatcher is a guard rail for agents you already chose to run, not a sandbox.
+</Aside>
+
+- **Detection is best effort.** An agent with a shell can unset `CLAUDECODE` and look like
+  you, or reach Dispatcher over MCP under a name of its choosing. Write rules for
+  `caller = "any-agent"` when they must hold for every agent, and keep your harness's own
+  permission prompts on. The guarantee that does not depend on detection is that secret
+  values stay out of what Dispatcher returns.
+- **Same user, same machine.** Anything running as your OS user can read your files and
+  ask your keychain for secrets, as it can for every other tool. Dispatcher doesn't try to
+  defend against malware running as you.
+- **Masking has edges.** Values shorter than 6 characters are not masked (they would
+  match too often). Binary bodies are kept byte for byte. A server that transforms a
+  secret in another way (hashes it, slices it) can still reveal parts of it.
+- **The approval is only as good as the answer.** "Allow for session" means what it
+  says: later calls in that scope run without asking.
+- **It is pre-1.0 software** from one maintainer, and it has not had an external
+  audit. The tests cover these rules, but
+  treat it accordingly. Reports are welcome: see
+  [SECURITY.md](https://github.com/keanuharrell/dispatcher/blob/main/SECURITY.md).

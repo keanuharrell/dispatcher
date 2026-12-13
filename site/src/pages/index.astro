@@ -12,9 +12,9 @@ import actions from '../../generated/actions.json';
 import status from '../data/status.json';
 
 const GITHUB = 'https://github.com/keanuharrell/dispatcher';
-const title = 'Dispatcher: one native workbench for requests, models and containers';
+const title = 'Dispatcher: let your coding agent call your real APIs, safely';
 const description =
-  'A local-first developer workbench written in Rust. Workspaces are plain TOML files in git, secrets stay in your OS keychain, and every action is a typed tool your agents can call.';
+  'A local-first HTTP client, CLI and MCP server in Rust. Your coding agent sends requests through it; you approve per host, environment and method, and secrets stay in your OS keychain, masked in every response.';
 
 const requestToml = `name = "Create user"
 method = "POST"
@@ -88,16 +88,19 @@ const githubIcon =
       <section class="hero wrap" aria-labelledby="headline">
         <p class="kicker mono"><span class="dot" aria-hidden="true"></span>v{status.version} · macOS and Linux</p>
         <h1 id="headline">
-          One native workbench for requests, models and containers.{' '}
-          <span class="muted wide-only">Every action is open to your agents.</span>
+          Let your coding agent call your real APIs.{' '}
+          <span class="muted wide-only">Without handing it your credentials.</span>
         </h1>
         <p class="subline">
-          <span class="narrow-only">Every action is open to your agents. </span>Workspaces are plain TOML files in git. Secrets stay in your OS keychain. The app, the CLI and AI agents call
-          the same typed actions.
+          <span class="narrow-only">Without handing it your credentials. </span>Claude Code, Codex or any MCP client sends
+          requests through Dispatcher. You approve by host, environment and method, secrets stay in your OS keychain and are
+          masked in every response, and your browser session works without the agent seeing it. Workspaces are plain TOML
+          files in git.
         </p>
         <div class="actions">
           <a class="button solid" href="/install">Install</a>
           <a class="button outline" href="/quickstart/">Read the quickstart</a>
+          <a class="button outline" href="/guides/security/">Security model</a>
           <a class="button outline" href={GITHUB}>View on GitHub</a>
         </div>
       </section>
