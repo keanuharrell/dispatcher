@@ -105,6 +105,22 @@ const githubIcon =
         </div>
       </section>
 
+      <section class="wrap shot-section" aria-labelledby="the-demo">
+        <h2 id="the-demo" class="sr-only">Approvals in action</h2>
+        <figure class="shot">
+          <div class="mesh" aria-hidden="true"></div>
+          <figcaption class="mono">Your agent sends on dev at once, waits for you on prod, and can't store secrets.</figcaption>
+          <img
+            src="/demo-approvals.gif"
+            alt="Two terminals. Top: a coding agent runs dispatch; a request on dev returns at once with the token masked, a request on prod waits for approval and succeeds, a DELETE on prod is denied, and dispatch secret set is refused. Bottom: the user stores the prod token and answers the approvals with y and n."
+            width="1098"
+            height="1008"
+            loading="lazy"
+            style="display: block; max-width: 52rem; height: auto; margin-inline: auto;"
+          />
+        </figure>
+      </section>
+
       <section class="wrap" aria-labelledby="one-registry">
         <div class="panels two">
           <div class="panel text">
