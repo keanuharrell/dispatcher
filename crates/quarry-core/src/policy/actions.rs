@@ -237,7 +237,9 @@ impl Action for TestPolicy {
                 let handle = cx.service::<WorkspaceHandle>();
                 let known = cx.service::<KnownWorkspaces>();
                 match (handle, known) {
-                    (Ok(handle), Ok(known)) => resolve_call(&handle, &known, id, &tested),
+                    (Ok(handle), Ok(known)) => {
+                        resolve_call(&handle, &known, id, &tested, cx.client_root())
+                    }
                     _ => CallTarget {
                         unapproved: None,
                         resolved: false,

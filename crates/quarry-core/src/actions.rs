@@ -12,6 +12,7 @@ use serde_json::Value;
 use windlass_core::action::{
     Action, ActionContext, ActionError, ErrorCode, SideEffect, TargetCheck,
 };
+use windlass_core::known_roots::AddRootError;
 use windlass_core::secrets::{Secret, SecretStore};
 
 use crate::classify::{self, StatementKind, classify, statement_kind};
@@ -53,14 +54,14 @@ fn engine_error(e: EngineError) -> ActionError {
     }
 }
 
-/// The call's workspace: the one its input names, else the registry's
-/// default ([`WorkspaceHandle`]). For agents and MCP clients it must be
+/// The call's workspace: the one its input names, else the connection's
+/// client root, else the registry's default ([`WorkspaceHandle`]). For agents and MCP clients it must be
 /// [known](crate::known) (id and location), whatever the policy saw: the
 /// workspace may have appeared or changed since.
 fn open(cx: &ActionContext, named: Option<&str>) -> Result<Workspace, ActionError> {
     let workspace = cx
         .service::<WorkspaceHandle>()?
-        .open_named(named)
+        .open_in(named, cx.client_root())
         .map_err(workspace_error)?;
     if !cx.caller().acts_for_user() {
         cx.service::<KnownWorkspaces>()?
@@ -144,7 +145,7 @@ async fn connect(
 #[serde(deny_unknown_fields)]
 pub struct ConnectionListInput {
     /// The workspace: the absolute path of the directory holding
-    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    /// quarry.toml. Default: the one the CLI or `quarry mcp` runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
 }
@@ -235,7 +236,7 @@ impl Action for ConnectionList {
 #[serde(deny_unknown_fields)]
 pub struct ConnectionInput {
     /// The workspace: the absolute path of the directory holding
-    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    /// quarry.toml. Default: the one the CLI or `quarry mcp` runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     /// The connection name (`connections/<name>.toml`).
@@ -299,7 +300,7 @@ impl Action for ConnectionTest {
 #[serde(deny_unknown_fields)]
 pub struct SchemaDescribeInput {
     /// The workspace: the absolute path of the directory holding
-    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    /// quarry.toml. Default: the one the CLI or `quarry mcp` runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     pub connection: String,
@@ -367,7 +368,7 @@ impl Action for SchemaDescribe {
 #[serde(deny_unknown_fields)]
 pub struct QueryRunInput {
     /// The workspace: the absolute path of the directory holding
-    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    /// quarry.toml. Default: the one the CLI or `quarry mcp` runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     pub connection: String,
@@ -476,7 +477,7 @@ impl Action for QueryRun {
 #[serde(deny_unknown_fields)]
 pub struct QueryExplainInput {
     /// The workspace: the absolute path of the directory holding
-    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    /// quarry.toml. Default: the one the CLI or `quarry mcp` runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     pub connection: String,
@@ -565,7 +566,7 @@ impl Action for QueryExplain {
 #[serde(deny_unknown_fields)]
 pub struct QueryListInput {
     /// The workspace: the absolute path of the directory holding
-    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    /// quarry.toml. Default: the one the CLI or `quarry mcp` runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     /// Only queries under `queries/<folder>/`.
@@ -613,7 +614,7 @@ impl Action for QueryList {
 #[serde(deny_unknown_fields)]
 pub struct QuerySaveInput {
     /// The workspace: the absolute path of the directory holding
-    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    /// quarry.toml. Default: the one the CLI or `quarry mcp` runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     /// The query's name: `queries/<name>.sql` (letters, digits, `-`, `_`,
@@ -686,7 +687,7 @@ fn relative(workspace: &Workspace, path: &std::path::Path) -> String {
 #[serde(deny_unknown_fields)]
 pub struct ConnectionAddInput {
     /// The workspace: the absolute path of the directory holding
-    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    /// quarry.toml. Default: the one the CLI or `quarry mcp` runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     /// The connection name: `connections/<name>.toml`.
@@ -818,7 +819,7 @@ impl Action for ConnectionAdd {
 #[serde(deny_unknown_fields)]
 pub struct SecretSetInput {
     /// The workspace: the absolute path of the directory holding
-    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    /// quarry.toml. Default: the one the CLI or `quarry mcp` runs in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     pub connection: String,
@@ -1030,8 +1031,15 @@ impl Action for WorkspaceAdd {
                 .open_named(Some(&input.path))
                 .map_err(workspace_error)?;
             cx.service::<KnownWorkspaces>()?
-                .add(&workspace)
-                .map_err(|e| ActionError::failed(format!("cannot record the workspace: {e}")))
+                .add_for(cx.caller(), &workspace)
+                .map_err(|e| match e {
+                    AddRootError::NotTheUser => {
+                        ActionError::denied("only the user approves workspaces for agents")
+                    }
+                    AddRootError::Io(e) => {
+                        ActionError::failed(format!("cannot record the workspace: {e}"))
+                    }
+                })
         }
         .boxed()
     }

@@ -2,9 +2,7 @@
 //! registry in this process. Behavior is the same either way, except that
 //! only the daemon can wait for an approval.
 //!
-//! Modelled on dispatcher-cli's `backend.rs` and `daemon_spawn.rs`, which
-//! Quarry can't reuse: they live in Dispatcher's binary crate
-//! (docs/plans/quarry-friction.md, F20).
+//! The kernel's CLI wiring (`windlass-cli`) with Quarry's [`CliApp`]:
 //!
 //! - Auto (default): embedded when `$CI` is set (and no agent runs us);
 //!   else the daemon if one answers on the socket, else embedded. Never
@@ -13,68 +11,45 @@
 //! - `--daemon`: the daemon, started if needed.
 //! - `--no-daemon`: embedded.
 //!
-//! A daemon of another build is replaced when it is outdated and idle
-//! (`replace_if_outdated`); outdated and busy, Auto runs embedded.
+//! A daemon of another build is replaced when it is outdated and idle;
+//! outdated and busy, Auto runs embedded. The daemon connection names the
+//! workspace as its client root, and forwards `QUARRY_SECRET_*`
+//! ([`ForwardSecretEnv`]); when a coding agent runs `quarry`, the backend
+//! is an [`AgentCliBackend`] (the "waiting for approval" notice, exit 3
+//! when nobody can answer).
+//!
+//! [`windlass_cli::backend::open_backend`] would do all of this, but its
+//! handshake can't carry a client root (docs/plans/quarry-friction.md,
+//! F30): [`open`] is the same steps with one.
 
-use std::io;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use anyhow::Context;
-use quarry_core::{Options, Registry, WorkspaceHandle};
-use quarry_daemon::{CallDefaults, QUARRY, QuarryBackend};
-use windlass_cli::{AgentDetector, Detection};
+use quarry_core::{Options, Quarry, QuarryEvent, Registry, WorkspaceHandle};
+use quarry_daemon::QUARRY;
+use windlass_cli::CliApp;
+use windlass_cli::agent_backend::AgentCliBackend;
+use windlass_cli::backend::{
+    BackendKind, BackendMode, DynBackend, EmbeddedReason, ForwardSecretEnv, OpenedBackend, ci,
+    outcome_message,
+};
+use windlass_cli::spawn::{Connected, SpawnOptions, check_build, connect_or_start_as, local_build};
 use windlass_core::action::AuditSink;
 use windlass_core::file_audit::FileAudit;
-use windlass_protocol::{
-    BuildInfo, Client, ClientError, ClientInfo, ClientKind, InitializeResult, Outcome,
-    RegistryBackend, connect_or_spawn_with, prepare_socket_dir, replace_if_outdated,
-};
+use windlass_protocol::{Client, ClientError, ClientInfo, Outcome, RegistryBackend};
 
 use crate::secrets;
 
 /// Where the audit log goes, instead of `<state dir>/quarry/audit.jsonl`.
 pub const AUDIT_ENV: &str = "QUARRY_AUDIT_LOG";
 
-/// How long [`connect_or_start`] waits for a new daemon.
-pub const START_TIMEOUT: Duration = Duration::from_secs(5);
+static APP: LazyLock<CliApp> =
+    LazyLock::new(|| CliApp::new(QUARRY, "quarry", env!("CARGO_PKG_VERSION")));
 
-/// How long each step of replacing an outdated daemon may take.
-pub const RESTART_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Where actions run (`--daemon`, `--no-daemon`, or neither).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Mode {
-    #[default]
-    Auto,
-    Daemon,
-    Embedded,
-}
-
-impl Mode {
-    pub fn from_flags(daemon: bool, no_daemon: bool) -> Self {
-        match (daemon, no_daemon) {
-            (true, _) => Self::Daemon,
-            (_, true) => Self::Embedded,
-            _ => Self::Auto,
-        }
-    }
-}
-
-/// A backend, and whether it is the daemon.
-pub struct Opened {
-    pub backend: Arc<QuarryBackend>,
-    /// The daemon's pid, or `None` in-process.
-    pub daemon: Option<u32>,
-}
-
-/// The coding agent running `quarry`, if any (`QUARRY_CALLER` or a
-/// harness's own variables).
-pub fn detected_agent() -> Option<Detection> {
-    AgentDetector::for_identity(&QUARRY).detect_process()
+/// Quarry's CLI, as the kernel's CLI helpers see it.
+pub fn app() -> &'static CliApp {
+    &APP
 }
 
 /// The audit log: `$QUARRY_AUDIT_LOG`, else `<state dir>/quarry/audit.jsonl`.
@@ -125,260 +100,122 @@ pub fn embedded_registry(root: Option<&Path>) -> anyhow::Result<Arc<Registry>> {
     .context("internal error: cannot build Quarry's registry")
 }
 
-fn ci() -> bool {
-    std::env::var_os("CI").is_some_and(|v| !v.is_empty())
+/// Who the CLI is in `initialize` ([`CliApp::client_info`]), naming the
+/// workspace `root` as its client root.
+pub fn client_info(root: Option<&Path>) -> ClientInfo {
+    app().client_info().with_root(root.map(Path::to_path_buf))
 }
 
 /// A backend in `mode`, on the workspace `root`. Inside a tokio runtime.
 pub async fn open(
-    mode: Mode,
+    mode: BackendMode,
     socket: &Path,
     root: Option<&Path>,
     verbose: u8,
-) -> anyhow::Result<Opened> {
-    let embedded = || -> anyhow::Result<Opened> {
-        let registry = embedded_registry(root)?;
-        Ok(Opened {
-            backend: Arc::new(RegistryBackend::tokio(registry)),
-            daemon: None,
-        })
-    };
+) -> anyhow::Result<OpenedBackend<QuarryEvent>> {
+    let app = app();
     let spawn = SpawnOptions {
         verbose,
         ..SpawnOptions::default()
     };
+    let info = client_info(root);
     let connected = match mode {
-        Mode::Embedded => return embedded(),
+        BackendMode::Embedded => Err(EmbeddedReason::Requested),
         // Cursor's agent terminals set `CI=1`: an agent still prefers the
         // user's daemon, where its approvals can be answered.
-        Mode::Auto if ci() && detected_agent().is_none() => return embedded(),
-        Mode::Auto => {
-            let Some((client, init)) = connect(socket).await? else {
-                return embedded();
-            };
-            let connected = match check_build(client, init, socket, &spawn, client_info()).await {
-                Ok(connected) => connected,
-                Err(error) => {
-                    eprintln!("warning: {error:#}; running this command in-process");
-                    return embedded();
-                }
-            };
-            if let Outcome::Busy { busy } = &connected.outcome {
-                eprintln!(
-                    "notice: the daemon (pid {}) is outdated but busy ({}); running this \
-                     command in-process. Restart it once it is idle with `quarry daemon stop`",
-                    connected.init.server.pid,
-                    busy.join(", ")
-                );
-                return embedded();
-            }
-            connected
+        BackendMode::Auto if ci() && app.detected().is_none() => Err(EmbeddedReason::Ci),
+        BackendMode::Auto => auto(socket, &spawn, info).await,
+        BackendMode::Daemon => {
+            let connected = connect_or_start_as(app, socket, &spawn, info).await?;
+            report(&connected, false);
+            Ok(connected)
         }
-        Mode::Daemon => connect_or_start(socket, &spawn, client_info()).await?,
     };
-    report(&connected);
-    let pid = connected.init.server.pid;
-    let backend = CallDefaults::new(Arc::new(connected.client))
-        .workspace(root.map(|r| r.display().to_string()))
-        .secret_env(Some(CallDefaults::process_secret_env()));
-    Ok(Opened {
-        backend: Arc::new(backend),
-        daemon: Some(pid),
+    let opened = match connected {
+        Err(reason) => {
+            let registry = embedded_registry(root)?;
+            OpenedBackend {
+                backend: Arc::new(RegistryBackend::tokio(registry)) as DynBackend<QuarryEvent>,
+                kind: BackendKind::Embedded(reason),
+            }
+        }
+        Ok(connected) => OpenedBackend {
+            kind: BackendKind::Daemon {
+                pid: connected.init.server.pid,
+                started: connected.spawned.is_some(),
+            },
+            backend: Arc::new(ForwardSecretEnv::new(
+                connected.client,
+                &QUARRY.secret_env_prefix(),
+            )),
+        },
+    };
+    tracing::info!(socket = %socket.display(), "backend: {}", opened.kind);
+    Ok(match app.detected() {
+        Some(agent) => OpenedBackend {
+            backend: Arc::new(AgentCliBackend::<Quarry>::new(
+                app.clone(),
+                opened.backend,
+                agent.caller(),
+                !opened.kind.is_daemon(),
+            )),
+            kind: opened.kind,
+        },
+        None => opened,
     })
 }
 
-/// How the daemon is spawned.
-#[derive(Debug, Clone, Default)]
-pub struct SpawnOptions {
-    /// Passed as `--idle-timeout`.
-    pub idle_timeout: Option<String>,
-    /// Passed as that many `-v`.
-    pub verbose: u8,
-}
-
-/// Who the CLI is in `initialize`: `cli`, or `agent_cli` named after the
-/// harness when a coding agent runs `quarry`, so the daemon applies the
-/// approval policy.
-pub fn client_info() -> ClientInfo {
-    let version = env!("CARGO_PKG_VERSION");
-    match detected_agent() {
-        Some(agent) => ClientInfo::new(agent.harness, ClientKind::AgentCli, version),
-        None => ClientInfo::new("quarry-cli", ClientKind::Cli, version),
-    }
-}
-
-/// This build, as the daemon it would start sees itself.
-pub fn local_build() -> BuildInfo {
-    BuildInfo::current_for(&QUARRY)
-}
-
-/// Starts `quarry daemon run --detached --socket <socket>` in its own
-/// process group, stderr appended to the log next to the socket, and
-/// returns at once.
-pub fn spawn_daemon(socket: &Path, options: &SpawnOptions) -> io::Result<u32> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let exe = std::env::current_exe()?;
-    prepare_socket_dir(socket)?;
-    let stderr = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(quarry_daemon::log_path(socket))
-        .map_or_else(|_| Stdio::null(), Stdio::from);
-    let mut command = Command::new(exe);
-    command
-        .args(["daemon", "run", "--detached", "--socket"])
-        .arg(socket);
-    if let Some(idle) = &options.idle_timeout {
-        command.args(["--idle-timeout", idle]);
-    }
-    for _ in 0..options.verbose {
-        command.arg("-v");
-    }
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(stderr)
-        .process_group(0)
-        .spawn()?;
-    let pid = child.id();
-    // Reap it, so it never lingers as a zombie of a long-lived `quarry mcp`.
-    std::thread::Builder::new()
-        .name("quarry-daemon-reaper".into())
-        .spawn(move || {
-            let _ = child.wait();
-        })?;
-    Ok(pid)
-}
-
-/// Connects to a running daemon and initializes as the CLI. `None` if
-/// nothing listens on `socket`.
-pub async fn connect(
+/// Auto mode: the daemon if one answers (replaced when outdated and idle),
+/// else why not.
+async fn auto(
     socket: &Path,
-) -> anyhow::Result<Option<(Client<quarry_core::QuarryEvent>, InitializeResult)>> {
+    spawn: &SpawnOptions,
+    info: ClientInfo,
+) -> Result<Connected<QuarryEvent>, EmbeddedReason> {
     let client = match Client::connect(socket).await {
         Ok(client) => client,
-        Err(ClientError::Connect { .. }) => return Ok(None),
-        Err(e) => return Err(e.into()),
+        Err(ClientError::Connect { .. }) => return Err(EmbeddedReason::NoDaemon),
+        Err(error) => {
+            tracing::warn!(%error, "cannot reach the daemon; running embedded");
+            return Err(EmbeddedReason::NoDaemon);
+        }
     };
-    let init = client
-        .initialize(client_info())
-        .await
-        .context("the daemon refused the handshake")?;
-    Ok(Some((client, init)))
-}
-
-/// A connection from [`connect_or_start`] or [`check_build`].
-#[derive(Debug)]
-pub struct Connected {
-    pub client: Client<quarry_core::QuarryEvent>,
-    pub init: InitializeResult,
-    /// Whether this call started the daemon (or replaced an outdated one).
-    pub started: bool,
-    pub outcome: Outcome,
-}
-
-/// Connects to the daemon, starting it if nothing answers, and initializes
-/// the connection as `info`.
-pub async fn connect_or_start(
-    socket: &Path,
-    options: &SpawnOptions,
-    info: ClientInfo,
-) -> anyhow::Result<Connected> {
-    let mut started = false;
-    // A daemon still winding down delays the new one: wait as long as a
-    // restart does.
-    let budget = if quarry_daemon::lock_holder(socket).is_some() {
-        RESTART_TIMEOUT
-    } else {
-        START_TIMEOUT
+    let init = match client.initialize(info.clone()).await {
+        Ok(init) => init,
+        Err(error) => {
+            tracing::warn!(%error, socket = %socket.display(), "the daemon socket answered but the handshake failed; running embedded");
+            return Err(EmbeddedReason::NoDaemon);
+        }
     };
-    let client = connect_or_spawn_with(
-        socket,
-        || {
-            spawn_daemon(socket, options)?;
-            started = true;
-            Ok(())
-        },
-        budget,
-    )
-    .await
-    .with_context(|| {
-        format!(
-            "the daemon didn't answer on {} within {}s; see {}",
-            socket.display(),
-            budget.as_secs(),
-            quarry_daemon::log_path(socket).display()
-        )
-    })?;
-    let init = client
-        .initialize(info.clone())
-        .await
-        .context("the daemon refused the handshake")?;
-    if started {
-        return Ok(Connected {
-            client,
-            init,
-            started,
-            outcome: Outcome::Current,
-        });
+    match check_build(app(), client, init, socket, spawn, info).await {
+        Ok(connected) => {
+            let bypass = matches!(connected.outcome, Outcome::Busy { .. });
+            report(&connected, bypass);
+            if bypass {
+                Err(EmbeddedReason::OutdatedDaemon)
+            } else {
+                Ok(connected)
+            }
+        }
+        // The old daemon may be gone already: carry on without one rather
+        // than fail the command.
+        Err(error) => {
+            eprintln!("warning: {error:#}; running this command in-process");
+            Err(EmbeddedReason::NoDaemon)
+        }
     }
-    check_build(client, init, socket, options, info).await
-}
-
-/// Replaces the daemon behind `client` if it is an older build and idle.
-pub async fn check_build(
-    client: Client<quarry_core::QuarryEvent>,
-    init: InitializeResult,
-    socket: &Path,
-    options: &SpawnOptions,
-    info: ClientInfo,
-) -> anyhow::Result<Connected> {
-    let mut started = false;
-    let checked = replace_if_outdated(
-        client,
-        init,
-        socket,
-        &local_build(),
-        info,
-        || {
-            spawn_daemon(socket, options)?;
-            started = true;
-            Ok(())
-        },
-        RESTART_TIMEOUT,
-    )
-    .await
-    .with_context(|| {
-        format!(
-            "cannot restart the outdated daemon; see {}",
-            quarry_daemon::log_path(socket).display()
-        )
-    })?;
-    Ok(Connected {
-        client: checked.client,
-        init: checked.init,
-        started,
-        outcome: checked.outcome,
-    })
 }
 
 /// One stderr line for an upgrade or a mismatch, if any.
-pub fn report(connected: &Connected) {
-    let daemon = &connected.init.server;
-    match &connected.outcome {
-        Outcome::Current | Outcome::Busy { .. } => {}
-        Outcome::Restarted { was } => eprintln!(
-            "restarted the daemon (was {}, now {})",
-            was.label(),
-            daemon.label()
-        ),
-        Outcome::NotOlder(_) => eprintln!(
-            "warning: the daemon (pid {}) runs another build ({}) than this quarry ({}) and it \
-             isn't older; not restarting it (`quarry daemon stop` would)",
-            daemon.pid,
-            daemon.label(),
-            local_build().label()
-        ),
+pub fn report(connected: &Connected<QuarryEvent>, bypassed: bool) {
+    let app = app();
+    if let Some(message) = outcome_message(
+        app,
+        &connected.outcome,
+        &connected.init,
+        &local_build(app),
+        bypassed,
+    ) {
+        eprintln!("{message}");
     }
 }

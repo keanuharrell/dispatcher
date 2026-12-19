@@ -23,6 +23,8 @@ impl Product for Quarry {
     const NO_RESPONDER_ADVICE: &'static str = "Ask the user to run `quarry approvals watch` in a \
         terminal of their own, then retry.";
     const SECRET_ENV_PREFIX: &'static str = "QUARRY_SECRET_";
+    const NO_BROKER_MESSAGE: &'static str = "approvals live in the daemon (`quarry daemon \
+        start`); here an action that needs approval fails with approval_required";
 
     fn caller_label(caller: &Caller) -> String {
         windlass_core::text::caller_label(caller)

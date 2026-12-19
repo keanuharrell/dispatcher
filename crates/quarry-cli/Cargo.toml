@@ -15,7 +15,6 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-dirs.workspace = true
 futures.workspace = true
 quarry-core = { path = "../quarry-core" }
 quarry-daemon = { path = "../quarry-daemon" }
@@ -34,6 +33,8 @@ windlass-protocol = { path = "../windlass-protocol" }
 assert_cmd.workspace = true
 keyring-core.workspace = true
 predicates.workspace = true
+reqwest.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 serde_json.workspace = true
 tempfile.workspace = true
 
