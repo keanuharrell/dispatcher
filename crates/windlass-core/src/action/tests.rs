@@ -625,3 +625,15 @@ fn without_a_broker_the_approval_actions_say_so() {
     assert_eq!(err.code, ErrorCode::Unsupported);
     assert_eq!(err.message, TestApp::NO_BROKER_MESSAGE);
 }
+
+#[test]
+fn a_shared_broker_takes_a_new_no_responder_timeout() {
+    let broker = ApprovalBroker::<TestApp>::interactive();
+    let shared = broker.clone();
+    assert_eq!(shared.no_responder_timeout(), DEFAULT_NO_RESPONDER_TIMEOUT);
+    broker.set_no_responder_timeout(std::time::Duration::from_millis(50));
+    assert_eq!(
+        shared.no_responder_timeout(),
+        std::time::Duration::from_millis(50)
+    );
+}
