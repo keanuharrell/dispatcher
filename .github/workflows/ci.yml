@@ -82,13 +82,20 @@ jobs:
 
   fmt:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # No job-level `if`: the conflict-marker check covers every file, docs
+    # included, so the job always runs and only the cargo steps skip.
+    env:
+      RUST_CHANGED: ${{ needs.changes.outputs.rust }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: No merge-conflict markers
+        run: scripts/check-conflict-markers.sh
       - name: Install toolchain (from rust-toolchain.toml)
+        if: env.RUST_CHANGED == 'true'
         run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo fmt --all --check
+      - if: env.RUST_CHANGED == 'true'
+        run: cargo fmt --all --check
 
   check:
     name: clippy + test (${{ matrix.os }})
