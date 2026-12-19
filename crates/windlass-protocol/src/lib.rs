@@ -38,12 +38,16 @@ mod server;
 #[cfg(unix)]
 mod upgrade;
 
-pub use backend::{Backend, EventStream, RegistryBackend, WireEvent, event_stream, kernel_event};
+pub use backend::{
+    Backend, EventStream, InvocationMap, MapInvocation, NoRuntime, RegistryBackend, WireEvent,
+    event_stream, kernel_event,
+};
 pub use build_info::{BuildInfo, Freshness};
 pub use identity::{AppIdentity, SOCKET_FILE};
 pub use wire::{
     Capabilities, ClientInfo, ClientKind, DEFAULT_MAX_MESSAGE_BYTES, DaemonStatus, IdleShutdown,
-    InitializeResult, Lagged, PROTOCOL_VERSION, RpcError, ServerInfo, is_retryable,
+    InitializeResult, Lagged, PROTOCOL_VERSION, RpcError, ServerInfo, is_connection_error,
+    is_retryable,
 };
 
 #[cfg(unix)]

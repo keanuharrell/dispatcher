@@ -2,6 +2,7 @@
 //! actions run in-process or in the daemon (ARCHITECTURE.md §2b).
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::future::{self, BoxFuture, FutureExt};
@@ -171,6 +172,8 @@ pub fn event_stream<E: Clone + Send + 'static>(receiver: broadcast::Receiver<E>)
 pub struct RegistryBackend<P: Product> {
     registry: Arc<Registry<P>>,
     spawner: Arc<dyn Spawner>,
+    /// The client root of invocations that carry none.
+    client_root: Option<PathBuf>,
 }
 
 impl<P: Product> Clone for RegistryBackend<P> {
@@ -178,6 +181,7 @@ impl<P: Product> Clone for RegistryBackend<P> {
         Self {
             registry: Arc::clone(&self.registry),
             spawner: Arc::clone(&self.spawner),
+            client_root: self.client_root.clone(),
         }
     }
 }
@@ -186,30 +190,90 @@ impl<P: Product> fmt::Debug for RegistryBackend<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegistryBackend")
             .field("registry", &self.registry)
+            .field("client_root", &self.client_root)
             .finish_non_exhaustive()
     }
 }
 
+/// [`RegistryBackend::try_tokio`] was called outside a tokio runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "no tokio runtime is running here: build the backend inside the runtime that will run its \
+     jobs (in `Runtime::block_on` or a task)"
+)]
+pub struct NoRuntime;
+
 impl<P: Product> RegistryBackend<P> {
     pub fn new(registry: Arc<Registry<P>>, spawner: Arc<dyn Spawner>) -> Self {
-        Self { registry, spawner }
+        Self {
+            registry,
+            spawner,
+            client_root: None,
+        }
     }
 
-    /// Spawns jobs on the current tokio runtime.
-    ///
-    /// # Panics
-    ///
-    /// Outside a tokio runtime (`Handle::current`).
-    pub fn tokio(registry: Arc<Registry<P>>) -> Self {
-        let handle = tokio::runtime::Handle::current();
+    /// Spawns jobs on the current tokio runtime, or fails with [`NoRuntime`]
+    /// outside one.
+    pub fn try_tokio(registry: Arc<Registry<P>>) -> Result<Self, NoRuntime> {
+        let handle = tokio::runtime::Handle::try_current().map_err(|_| NoRuntime)?;
         let spawner = move |job: BoxFuture<'static, ()>| {
             handle.spawn(job);
+        };
+        Ok(Self::new(registry, Arc::new(spawner)))
+    }
+
+    /// Spawns jobs on the current tokio runtime. Never panics: built outside
+    /// a runtime, it spawns each job on the runtime current when the job is
+    /// started (and, with none at all, on a thread of its own). Prefer
+    /// [`try_tokio`](Self::try_tokio), which says when the runtime is missing.
+    pub fn tokio(registry: Arc<Registry<P>>) -> Self {
+        let handle = tokio::runtime::Handle::try_current().ok();
+        let spawner = move |job: BoxFuture<'static, ()>| match handle
+            .clone()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+        {
+            Some(handle) => drop(handle.spawn(job)),
+            None => spawn_on_own_thread(job),
         };
         Self::new(registry, Arc::new(spawner))
     }
 
+    /// Gives invocations that name no client root this one (the in-process
+    /// counterpart of a daemon connection's root, `ClientInfo::root`).
+    #[must_use]
+    pub fn with_client_root(mut self, root: Option<PathBuf>) -> Self {
+        self.client_root = root;
+        self
+    }
+
     pub fn registry(&self) -> &Arc<Registry<P>> {
         &self.registry
+    }
+
+    fn rooted(&self, mut invocation: Invocation) -> Invocation {
+        if invocation.client_root.is_none() {
+            invocation.client_root.clone_from(&self.client_root);
+        }
+        invocation
+    }
+}
+
+/// Runs `job` on a current-thread runtime of its own thread: a job started
+/// where no runtime exists.
+fn spawn_on_own_thread(job: BoxFuture<'static, ()>) {
+    let started = std::thread::Builder::new()
+        .name("windlass-job".into())
+        .spawn(move || {
+            match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime.block_on(job),
+                Err(e) => eprintln!("windlass: cannot start a runtime for a job: {e}"),
+            }
+        });
+    if let Err(e) = started {
+        eprintln!("windlass: cannot start a thread for a job: {e}");
     }
 }
 
@@ -226,11 +290,14 @@ where
 
     fn invoke(&self, invocation: Invocation) -> BoxFuture<'static, Result<Value, ActionError>> {
         let registry = Arc::clone(&self.registry);
+        let invocation = self.rooted(invocation);
         async move { registry.invoke(invocation).await }.boxed()
     }
 
     fn spawn_job(&self, invocation: Invocation) -> BoxFuture<'static, Result<JobId, ActionError>> {
-        let id = self.registry.spawn_job(invocation, &*self.spawner);
+        let id = self
+            .registry
+            .spawn_job(self.rooted(invocation), &*self.spawner);
         future::ready(Ok(id)).boxed()
     }
 
@@ -262,4 +329,96 @@ pub(crate) fn is_live(job: &Job) -> bool {
 /// Whether a job is in the `running` state.
 pub(crate) fn is_running(job: &Job) -> bool {
     matches!(job.state, JobState::Running)
+}
+
+/// Changes each invocation before a [`MapInvocation`] passes it on.
+/// Implemented for every `Fn(Invocation) -> Invocation`; implement it on a
+/// named type when the wrapper's type must be nameable.
+pub trait InvocationMap: Send + Sync + 'static {
+    fn map(&self, invocation: Invocation) -> Invocation;
+}
+
+impl<F> InvocationMap for F
+where
+    F: Fn(Invocation) -> Invocation + Send + Sync + 'static,
+{
+    fn map(&self, invocation: Invocation) -> Invocation {
+        self(invocation)
+    }
+}
+
+/// A backend that changes every invocation (of
+/// [`invoke`](Backend::invoke) and [`spawn_job`](Backend::spawn_job)) with
+/// `M` and forwards everything else to `inner` unchanged: a wrapper that
+/// fills in a default or attaches something writes only the change.
+///
+/// ```
+/// # use windlass_core::action::Invocation;
+/// # use windlass_protocol::{Backend, MapInvocation};
+/// # fn wrap<B: Backend>(inner: B) -> impl Backend {
+/// MapInvocation::wrap(inner, |mut invocation: Invocation| {
+///     if let Some(input) = invocation.input.as_object_mut() {
+///         input.entry("limit").or_insert(100.into());
+///     }
+///     invocation
+/// })
+/// # }
+/// ```
+#[derive(Debug, Clone)]
+pub struct MapInvocation<B, M> {
+    inner: B,
+    map: M,
+}
+
+impl<B, M> MapInvocation<B, M> {
+    /// `inner`, with every invocation changed by `map` first.
+    pub fn wrap(inner: B, map: M) -> Self {
+        Self { inner, map }
+    }
+
+    /// The wrapped backend.
+    pub fn inner(&self) -> &B {
+        &self.inner
+    }
+
+    /// What changes the invocations.
+    pub fn map(&self) -> &M {
+        &self.map
+    }
+}
+
+impl<B: Backend, M: InvocationMap> Backend for MapInvocation<B, M> {
+    type Event = B::Event;
+
+    fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
+        self.inner.specs()
+    }
+
+    fn invoke(&self, invocation: Invocation) -> BoxFuture<'static, Result<Value, ActionError>> {
+        self.inner.invoke(self.map.map(invocation))
+    }
+
+    fn spawn_job(&self, invocation: Invocation) -> BoxFuture<'static, Result<JobId, ActionError>> {
+        self.inner.spawn_job(self.map.map(invocation))
+    }
+
+    fn jobs(&self) -> BoxFuture<'static, Result<Vec<Job>, ActionError>> {
+        self.inner.jobs()
+    }
+
+    fn job(&self, id: JobId) -> BoxFuture<'static, Result<Option<Job>, ActionError>> {
+        self.inner.job(id)
+    }
+
+    fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>> {
+        self.inner.cancel_job(id)
+    }
+
+    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream<Self::Event>, ActionError>> {
+        self.inner.subscribe()
+    }
+
+    fn open_workspaces(&self) -> Option<usize> {
+        self.inner.open_workspaces()
+    }
 }

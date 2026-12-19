@@ -92,3 +92,49 @@ async fn the_handshake_root_reaches_the_handler() {
     drop((with_root, plain));
     let _ = server.await;
 }
+
+/// In-process, the backend's own root stands in for a connection's; an
+/// invocation that names one keeps it.
+#[tokio::test]
+async fn an_in_process_backend_gives_its_root() {
+    use windlass_core::action::{Caller, Invocation};
+    let backend = RegistryBackend::try_tokio(registry())
+        .unwrap()
+        .with_client_root(Some(PathBuf::from("/w/here")));
+    let caller = Caller::Cli { client: "t".into() };
+    let out = backend
+        .invoke(Invocation::new("notes.root", json!({}), caller.clone()))
+        .await
+        .unwrap();
+    assert_eq!(out, json!({ "root": "/w/here" }));
+    let named = Invocation::new("notes.root", json!({}), caller)
+        .with_client_root(Some(PathBuf::from("/w/named")));
+    let out = backend.invoke(named).await.unwrap();
+    assert_eq!(out, json!({ "root": "/w/named" }));
+}
+
+/// Outside a runtime, `try_tokio` says so and `tokio` doesn't panic: its
+/// jobs run on the runtime current when they start.
+#[test]
+fn outside_a_runtime() {
+    use windlass_core::action::{Caller, Invocation, JobState};
+    let error = RegistryBackend::try_tokio(registry()).unwrap_err();
+    assert!(error.to_string().contains("no tokio runtime"), "{error}");
+    let backend = RegistryBackend::tokio(registry());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let caller = Caller::Cli { client: "t".into() };
+        let id = backend
+            .spawn_job(Invocation::new("notes.root", json!({}), caller))
+            .await
+            .unwrap();
+        for _ in 0..200 {
+            let job = backend.job(id.clone()).await.unwrap().unwrap();
+            if matches!(job.state, JobState::Succeeded(_)) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the job never finished");
+    });
+}

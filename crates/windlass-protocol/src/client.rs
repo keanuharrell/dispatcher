@@ -66,17 +66,23 @@ impl ClientError {
     /// The error as an [`ActionError`], for the [`Backend`] impl: action
     /// errors pass through, anything else becomes `transport`.
     ///
-    /// When the request certainly didn't reach a daemon ([`Closed`](Self::Closed),
-    /// [`Connect`](Self::Connect)), the error's details are
-    /// `{ "daemon": "unreachable" }`: safe to retry on a new connection.
+    /// Every error but an action's carries `details.daemon`
+    /// ([`is_connection_error`](crate::is_connection_error)): when the
+    /// request certainly didn't reach a daemon ([`Closed`](Self::Closed),
+    /// [`Connect`](Self::Connect)) it is `"unreachable"`, safe to retry on a
+    /// new connection; when the connection broke after it was sent
+    /// ([`Lost`](Self::Lost)) `"lost"`; otherwise `"failed"`.
     pub fn into_action_error(self) -> ActionError {
-        match self {
-            Self::Action(e) => e,
-            other @ (Self::Closed | Self::Connect { .. }) => {
-                ActionError::transport(format!("daemon: {other}"))
-                    .with_details(json!({ "daemon": wire::DAEMON_UNREACHABLE }))
-            }
-            other => ActionError::transport(format!("daemon: {other}")),
+        let state = match &self {
+            Self::Action(_) => None,
+            Self::Closed | Self::Connect { .. } => Some(wire::DAEMON_UNREACHABLE),
+            Self::Lost => Some(wire::DAEMON_LOST),
+            _ => Some(wire::DAEMON_FAILED),
+        };
+        match (self, state) {
+            (Self::Action(e), _) => e,
+            (other, state) => ActionError::transport(format!("daemon: {other}"))
+                .with_details(json!({ "daemon": state.unwrap_or(wire::DAEMON_FAILED) })),
         }
     }
 }
