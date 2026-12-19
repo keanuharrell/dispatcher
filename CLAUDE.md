@@ -76,6 +76,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
   - Tests never start a browser: `CdpSessions::set_launcher` takes a fake (`tests/cdp.rs` has one speaking CDP over an in-memory pipe). The real-Chrome test is `#[ignore]` and gated on `DISPATCHER_TEST_CHROME=1`; tests must leave no Chrome behind (`pgrep -fl "Chrome.*dispatcher"`).
   - Agents never type credentials (`browser.type` refuses password/OTP/card fields for every caller), `browser.eval` is asked every time (`AskScoped { scope: None }`), and agent navigation is approved per host.
 - **`extension/`** is the Chrome MV3 extension (TypeScript, pnpm). `pnpm typecheck` (`tsc --noEmit`) and `pnpm test` must pass before commits that touch it; `pnpm build` writes `extension/dist/` (dev build, keeps the manifest `key`), `pnpm build:store` writes `extension/dist-store/` and the Chrome Web Store zip (no `key`). Store listing material: `extension/store/`.
+- **`windlass-ui`** is the Windlass app shell (ARCHITECTURE.md §7, §15): the `gpui-component` wrapper (`src/ui/`), the command palette (`Palette<C>`), the approval cards (`ApprovalStack`) and status-bar pieces. It depends on `windlass-core`, gpui and gpui-component only, never on a `dispatcher-*` crate, and names no product (no HTTP, requests, browser, Dispatcher, Quarry). Products plug in through `ActionClient` (invoking actions; the app's `Api` implements it) and `ApprovalPresenter` (caller labels, confirmation cards, error wording). Anything only Dispatcher draws stays in `dispatcher-app`.
 - **`dispatcher-cli`** and **`dispatcher-app`** are thin clients.
   - They invoke actions through the host and must not reimplement behavior.
   - The app may import core model types for rendering.
@@ -85,7 +86,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
   - Secrets are written only through `secret.set`/`secret.delete`; agents and MCP are denied `secret.*` in the policy, and its whole input is masked in approvals and audit (`redact_action_input`).
 - **`quarry-core`** and **`quarry-cli`** are the Quarry spike (docs/plans/windlass.md, codename): a database client built only on `windlass-core` (its own `Product`, `quarry_core::Quarry`). They never depend on a `dispatcher-*` crate, have their own `version = "0.0.1"`, `publish = false` and `release = false` in release-plz.toml. Kernel friction goes in `docs/plans/quarry-friction.md`. Tests use `QUARRY_SECRETS=memory`, `QUARRY_AUDIT_LOG` in a temp dir and remove every agent-detection variable; Postgres tests skip unless `QUARRY_TEST_POSTGRES_URL` is set.
 - **All mutation goes through actions.** If the UI needs to change something and no action does it, add the action (with schemas) first. This keeps the agent, MCP and CLI at parity with the UI.
-- **`gpui-component` stays inside `dispatcher-app/src/ui/`.** It churns weekly, so keep the blast radius small.
+- **`gpui-component` stays inside `windlass-ui/src/ui/` and `dispatcher-app/src/ui/`.** It churns weekly, so keep the blast radius small. The app's `ui` re-exports `windlass_ui::ui` and adds only app-only widgets.
 
 ## Conventions
 
@@ -114,6 +115,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 
 ```
 crates/windlass-core/       the Windlass kernel
+crates/windlass-ui/         the Windlass app shell (GPUI)
 crates/dispatcher-{core,http,host,protocol,daemon,mcp,agent,browser,cli,app}/
 extension/                 Chrome MV3 extension (TypeScript)
 tests/fixtures/            shared fixture workspaces

@@ -54,23 +54,8 @@ const DAEMON_RESTART_TIMEOUT: Duration = Duration::from_secs(6);
 /// Set (to anything but `0`) to skip the daemon and run embedded.
 pub const NO_DAEMON_ENV: &str = "DISPATCHER_NO_DAEMON";
 
-/// Where actions run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BackendMode {
-    /// In the per-user daemon, over its socket.
-    Daemon,
-    /// In this process, through an embedded `Host`.
-    Embedded,
-}
-
-impl BackendMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            BackendMode::Daemon => "daemon",
-            BackendMode::Embedded => "embedded",
-        }
-    }
-}
+/// Where actions run (the status bar's lamp).
+pub use windlass_ui::status::BackendMode;
 
 /// How serious a [`Api::startup_notice`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,6 +338,13 @@ impl Api {
     /// Asks a job to stop.
     pub fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>> {
         self.conn().backend.cancel_job(id)
+    }
+}
+
+/// The Windlass shell's views (the approval cards) run actions through it.
+impl windlass_ui::ActionClient for Api {
+    fn invoke(&self, action: &str, input: Value) -> BoxFuture<'static, Result<Value, ActionError>> {
+        Api::invoke(self, action, input)
     }
 }
 
