@@ -163,6 +163,32 @@ The CLI and the app depend on `protocol` (remote) and `host` (embedded).
 The CLI also depends on `daemon`, because the daemon process is
 `dispatch daemon run`.
 
+### Product identity (`AppIdentity`)
+
+The protocol and the daemon name no product themselves. Every
+product-specific value comes from one `dispatcher_protocol::AppIdentity`
+(`const`-constructible; §15): `name` (the server name in the handshake and
+`daemon.status`, and the `<name>-daemon` runtime threads), `display_name`,
+`config_dir` (the per-user socket directory name), `env_prefix`
+(`<PREFIX>_SOCKET`, `<PREFIX>_TEST_BUILD_ID`, `<PREFIX>_TEST_VERSION`),
+`keychain_service`, `socket_file` (`daemon.sock`; the lock, log and token
+files are named after the socket), `mcp_server_name` and `version`.
+
+Dispatcher's is `dispatcher_protocol::DISPATCHER` (`dispatcher`,
+`Dispatcher`, `DISPATCHER`, `daemon.sock`, the workspace version), so every
+path and variable below is the same as before identities. The one module
+that defines it also keeps the API from before identities working for
+Dispatcher callers: `default_socket_path()`, `SOCKET_PATH_ENV`,
+`build_info::TEST_BUILD_ID_ENV`/`TEST_VERSION_ENV`, `BuildInfo::current()`,
+`ServerConfig::default()`, `serve(...)` and `DaemonConfig::new`/`from_env`.
+Generic callers use `AppIdentity::default_socket_path`,
+`BuildInfo::current_for`, `ServerConfig::new(&identity)` and
+`DaemonConfig::for_identity`/`from_env_for`.
+`crates/dispatcher-daemon/tests/identity.rs` pins Dispatcher's socket, lock,
+log, token and bridge paths and its variable names. Not yet in the identity:
+the build-time `DISPATCHER_RELEASE_BUILD` input of `dispatcher-protocol`'s
+`build.rs` (it moves to the product with the crate, wave 2).
+
 ### Daemon lifecycle (as built, M1)
 
 `dispatcher_daemon::run(DaemonConfig, Host)` (or `run_blocking(config)`,
@@ -266,7 +292,8 @@ id is:
 `<fp>` is an FNV-1a hash of the executable's size and mtime, computed at run
 time, so processes started from one file agree and a replaced file differs.
 Debug builds only honour `DISPATCHER_TEST_BUILD_ID` and
-`DISPATCHER_TEST_VERSION` (tests run two fake builds from one binary);
+`DISPATCHER_TEST_VERSION` (the identity's `<PREFIX>_TEST_BUILD_ID` and
+`<PREFIX>_TEST_VERSION`; tests run two fake builds from one binary);
 release builds ignore them.
 
 The handshake's `server` gains optional `build_id` and `exe` (the daemon's
@@ -414,7 +441,8 @@ path with a `.log` extension (`daemon.log`), truncated once it passes
     `spawn_job`. Over the socket each call is a round trip, and a sync
     signature would block a thread (fatal on GPUI's executor).
   - In-process implementations return ready futures.
-- **Socket path.**
+- **Socket path** (`AppIdentity::default_socket_path`; Dispatcher's values
+  shown).
   - `$DISPATCHER_SOCKET` takes priority if it is set.
   - Otherwise the path is `~/Library/Application Support/dispatcher/daemon.sock`
     on macOS and `$XDG_RUNTIME_DIR/dispatcher/daemon.sock` on other Unix.
