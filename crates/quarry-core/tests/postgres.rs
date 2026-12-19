@@ -112,6 +112,7 @@ async fn setup(name: &str) -> Option<Pg> {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: store.clone(),
         known: known(&workspace),
+        policy_file: None,
         audit: None,
         approvals: None,
     })

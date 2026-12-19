@@ -18,8 +18,8 @@ use crate::backend::{
     SpawnOptions, audit_sink, client_info, connect, connect_or_start, local_build, report,
 };
 use crate::cli::GlobalArgs;
-use crate::exit::Code;
-use crate::keychain;
+use crate::secrets;
+use windlass_cli::Code;
 
 /// How long `daemon stop` waits for the daemon to let go.
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -148,8 +148,9 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     // `QUARRY_SECRETS` (`memory`, `env`) and `QUARRY_AUDIT_LOG` apply here
     // too: test and CI daemons never touch the keychain.
     let options = DaemonOptions {
-        secrets: keychain::secret_store(),
+        secrets: secrets::secret_store(),
         known: quarry_daemon::known_workspaces(),
+        policy_file: quarry_daemon::policy_path(),
         audit: audit_sink(),
     };
     quarry_daemon::run_blocking(config, options)?;

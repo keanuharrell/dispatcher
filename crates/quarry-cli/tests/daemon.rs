@@ -82,6 +82,7 @@ impl Sandbox {
                 self.dir.path().join("workspaces.json"),
             )
             .env("QUARRY_AUDIT_LOG", self.dir.path().join("audit.jsonl"))
+            .env("QUARRY_POLICY_FILE", self.dir.path().join("policy.toml"))
             .current_dir(cwd)
             .arg("--socket")
             .arg(&self.socket);

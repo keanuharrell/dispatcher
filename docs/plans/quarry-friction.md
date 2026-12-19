@@ -1,8 +1,9 @@
 # Quarry spike: where the kernel felt HTTP- or Dispatcher-shaped
 
 Status: **findings from workstream W1-D, December 2026, updated after
-W1-A (#91) extracted `windlass-core`, after W2-B moved the policy engine, and after W2-D put Quarry on
-`windlass-protocol`, `windlass-daemon` and `windlass-mcp` (F19–F26).** Input for seams S1 (approval
+W1-A (#91) extracted `windlass-core`, after W2-B moved the policy engine, after W2-D put Quarry on
+`windlass-protocol`, `windlass-daemon` and `windlass-mcp` (F19–F26), and after `quarry/on-kernel`
+moved Quarry onto the kernel's policy engine, secret stores, file audit and CLI helpers.** Input for seams S1 (approval
 target) and S5 (policy engine) in [`windlass.md`](windlass.md), and for
 the identity work.
 
@@ -24,18 +25,18 @@ the kernel's shape.
 | F2 policy-to-handler target | **Resolved**: `TargetCheck::Resolved(ApprovalTarget)`, `cx.approved_target::<T>()`; Quarry's `TargetLedger` is gone |
 | F3 invocation id | **Resolved (W2-B)**: `InvocationId` on `Invocation`, `ActionContext`, `ResolveContext`, `PendingApproval`, action/approval events and `AuditRecord` |
 | F4 async resolution with services | **Resolved (W2-B)**: per-action `TargetResolver` with `ResolveContext` (services, never the secret store), then `ApprovalPolicy::decide` |
-| F5 reusable rule engine | **Resolved (W2-B)**: `windlass_core::policy` (`PolicyEngine<R: Rule>`, pluggable `Condition`s) |
-| F6 fixed rules in the kernel | Partly (W2-B): the engine has a fixed-rule tier the product fills; no `user_only` spec flag yet |
-| F7 per-call side effect | **Resolved (W2-B)**: `ApprovalTarget::with_effect`; the policy and the audit get the stronger of declared and per-call |
+| F5 reusable rule engine | **Resolved (W2-B)**: `windlass_core::policy` (`PolicyEngine<R: Rule>`, pluggable `Condition`s); **Quarry uses it** (`QuarryRule`, see "Quarry on the policy engine") |
+| F6 fixed rules in the kernel | Partly (W2-B): the engine has a fixed-rule tier the product fills (Quarry's is `policy/fixed.toml`); no `user_only` spec flag yet |
+| F7 per-call side effect | **Resolved (W2-B)**: `ApprovalTarget::with_effect`; the policy and the audit get the stronger of declared and per-call. Quarry's resolvers report it; `query.run` stays declared `External` (see below) |
 | F8 text helpers | **Resolved**: `windlass_core::text` |
 | F9 `policy_service` hook | **Resolved**: `ApprovalPolicy::shared_services` |
 | F10 four ways to ask | **Resolved (W2-B)**: one `Ask` (`Ask::new`/`scoped`/`with_scope`/`with_context`, `Decision::into_ask`) and one broker entry (`ApprovalBroker::ask_for`); `Decision::Ask`/`AskScoped` and `ask`/`ask_scoped`/`ask_with` remain as wrappers |
 | F11 approval messages | **Resolved**: `Product` constants (`CONSENT_RULE` stays in the kernel, generic enough) |
-| F12 secrets naming and stores | **Resolved in the kernel** (W2-F): `EnvSecretStore<P>`, `windlass-keychain`, `SecretKey.scope`; Quarry not migrated yet (see "Migration") |
-| F13 audit sink and redaction | **Resolved in the kernel** (W2-F): `windlass_core::file_audit::FileAudit` with rotation and per-action redaction; Quarry not migrated yet |
-| F14 agent detection, CLI helpers | **Resolved in the kernel** (W2-F): `windlass-cli`; Quarry not migrated yet |
+| F12 secrets naming and stores | **Resolved** (W2-F, migrated in `quarry/on-kernel`): `EnvSecretStore<Quarry>`, `windlass-keychain` |
+| F13 audit sink and redaction | **Resolved** (W2-F, migrated in `quarry/on-kernel`): `FileAudit` with `redact_action` masking SQL literals |
+| F14 agent detection, CLI helpers | **Resolved** (W2-F, migrated in `quarry/on-kernel`): `windlass-cli` |
 | F15 product events | **Resolved**: `Product::Event`, `cx.event_bus::<E>()`; Quarry emits `QueryFinished` |
-| F16 builder takes trait objects by value | **Resolved** (W2-F): `RegistryBuilder::shared_policy` / `shared_audit` |
+| F16 builder takes trait objects by value | **Resolved** (W2-F): `RegistryBuilder::shared_policy` / `shared_audit`; Quarry's `SharedAudit` is gone |
 | F17 error code docs | Partly: `Internal` is generic; `Conflict` still documents `current_revision` |
 | F18 `Caller::Cli` docs | **Resolved**: "the app's CLI" |
 | F19 `approval.*` actions | Open (W2-D): copied into `quarry_core::approvals` |
@@ -45,7 +46,10 @@ the kernel's shape.
 | F23 hidden arguments per tool | Open (W2-D), small |
 | F24 no-responder timeout | Open (W2-D), small |
 | F25 MCP over HTTP | Open (W2-D): token helpers still in `dispatcher-daemon` |
-| F26 named workspaces are unchecked | **Fixed in Quarry** (known workspaces); the kernel should offer the mechanism |
+| F26 named workspaces are unchecked | **Fixed in Quarry** (known workspaces, now the fixed rule `known-workspaces`); the kernel should offer the mechanism |
+| F27 resolver errors fail the call | Open, small (`quarry/on-kernel`) |
+| F28 a handler can't read the registry's specs | Open, small (`quarry/on-kernel`) |
+| F29 `FileAudit` loses records at exit | Open, small (`quarry/on-kernel`) |
 
 What fit well, for the record: the `Action` trait, `ActionSpec` schemas,
 `RegistryBuilder::register`, the `Services` type map, `ActionError` codes,
@@ -54,57 +58,84 @@ What fit well, for the record: the `Action` trait, `ActionSpec` schemas,
 workaround there, and the approval broker worked unchanged in a test that
 waits on a real `ask`.
 
-## Quarry on the policy engine (after W2-B)
+## Quarry on the policy engine (done in `quarry/on-kernel`)
 
-W2-B moved the rule engine into `windlass_core::policy` and left Quarry
-untouched: `QuarryPolicy` still implements `check_with_target`, which the
-default `ApprovalPolicy::decide` calls. The follow-up (W2-D) is
-mechanical:
+W2-B moved the rule engine into `windlass_core::policy`; `quarry/on-kernel`
+put Quarry on it. `QuarryPolicy` no longer implements `check_with_target`
+and holds no workspace handle:
 
-1. **A rule type.** `QuarryRule` in `quarry-core`: a serde struct with
-   the kernel's fields (`id`, `note`, `caller`, `action`, `effect`,
-   `decision`, `allow_session`) and Quarry's own, implementing
-   `windlass_core::policy::Rule` with `type Target = DbTarget`:
-   - `connection` (names, `*` wildcards: `windlass_core::policy::wildcard_matches`);
-   - `kind` (`read`, `write`, `ddl`, `unknown`; one or a list), matched
-     against the statement kinds of the target;
-   - `tags` (any of the listed tags is on the connection: `tags = ["prod"]`).
+1. **A rule type.** `quarry_core::policy::QuarryRule`, with the kernel's
+   fields and Quarry's conditions over `CallTarget`: `connection` (names,
+   `*` wildcards), `kind` (`read`, `write`, `ddl`, `unknown`), `tags` (any
+   of them, case-insensitive), plus `workspace` (`approved`/`unapproved`)
+   and `resolved` (`false`: what the call names doesn't exist). Conditions
+   that need a connection fail with "`<action>` touches no connection".
+2. **Fixed and built-in rules as data** (`policy/fixed.toml`,
+   `policy/builtin.toml`). Fixed: `secrets`, `workspace-add`,
+   `known-workspaces` (F26), `approvals`, `policy` (all deny). Built-in, in
+   order: `query-save` (ask), `connection-add` (ask every time),
+   `unresolved` (allow: the handler reports the error and its target check
+   refuses anything that appears meanwhile), `prod` (`tags = ["prod",
+   "production"]`, ask every time), `reads` (allow), `write`, `ddl` (ask;
+   the grant key is `<connection>:<kind>`), `unknown` (ask every time),
+   `read-actions` (`effect = "read"`, allow), `ask`. The ids keep the
+   rule names approvals showed before (`builtin:ddl`, `builtin:prod`, ...).
+   Reasons that depend on the call (the prod connection's name, the
+   dangerous functions, the unapproved workspace) are filled in by Quarry
+   for those rules; every other rule's reason is its `note`.
+3. **Resolvers.** One `ResolveFn` (`policy::resolve_call`) for every action
+   that reads a workspace and `workspace.init`, through
+   `QuarryPolicy::resolvers`. It reads the `WorkspaceHandle` and
+   `KnownWorkspaces` services, never a secret, and builds a `CallTarget`
+   (workspace approval, resolved or not, the `DbTarget`, and the prompt
+   text of `query.save` and `connection.add`, so those prompts live with
+   resolution). The target reports `with_effect(Write)` for write, DDL and
+   unknown SQL. `decide` turns the `CallTarget` back into what the handler
+   checks: `Resolved(DbTarget)`, `Unresolved` or `NotApplicable`, as before.
+4. **The policy.** `QuarryPolicy` holds an `Arc<PolicyEngine<QuarryRule>>`,
+   shared as a service, with the user's file
+   (`$QUARRY_POLICY_FILE`, else `<config dir>/quarry/policy.toml`).
+   `policy.rules` and `policy.test` (`quarry policy rules|test`) list and
+   explain it; both are user-only (fixed rule `policy`, hidden from MCP),
+   since `policy.test` resolves any workspace it is given. No workspace
+   file (`quarry.policy.toml`) yet: nothing asked for one.
+5. **Invocation ids and effects** reach the audit log for free.
 
-   `conditions()` returns one `Condition<DbTarget>` per key present;
-   each returns `Err("<action> has no connection")` when the target is
-   `None`, as Dispatcher's `host` does for actions that send nothing.
-   `describe_conditions`, `write_conditions` and `id_subject` (the first
-   connection, else the first tag) mirror Dispatcher's.
-2. **Fixed and built-in rules as data.** Fixed: `approval.*` and
-   `secret.*` writes denied to agents. Built-in, in order: `prod` (`tags =
-   ["prod"]`, ask, `allow_session = false`), `reads` (`kind = "read"`,
-   allow), `writes` (`kind = ["write", "ddl"]`, ask), and a final
-   catch-all ask (`unknown` falls through to it). The session grant key
-   stays the connection plus kind: build it in `decide` from the target, as
-   `InteractivePolicy` builds `RequestTarget::grant_scope`.
-3. **Resolvers instead of check_with_target.** Register a `TargetResolver`
-   per action (`query.run`, `query.explain`, `query.save`,
-   `connection.add`, `schema.describe`) with
-   `RegistryBuilder::resolver`, or return them from
-   `QuarryPolicy::resolvers`. The resolver reads the workspace through
-   `ResolveContext::service` (no more `Arc<WorkspaceHandle>` inside the
-   policy) and builds the `DbTarget`; prompts for `query.save` and
-   `connection.add` move next to their resolvers. A statement classified
-   as a write in `query.run` (declared `Read`) sets
-   `ApprovalTarget::with_effect(SideEffect::Write)`, so `effect` rules,
-   prompts and the audit see a write, and `query.run` can be declared
-   `Read` for MCP annotations.
-4. **The policy.** `QuarryPolicy` holds a `PolicyEngine<QuarryRule>`
-   (`with_file(<config>/quarry/policy.toml)`, a workspace file
-   `quarry.policy.toml` that only tightens) and implements `decide`:
-   evaluate `Subject { caller, action, effect: spec.side_effect, target:
-   target.target().and_then(|t| t.get::<DbTarget>()) }`, then turn the
-   `Evaluation` into `Decision::Allow`, `Deny` or `Ask::new(prompt)
-   .with_scope(..).with_context(..)`. Install the engine as a shared
-   service so `policy.rules` / `policy.test` style actions can list and
-   explain it.
-5. **Invocation ids.** `JsonlAudit` gets `invocation_id` and `effect` in
-   its lines for free (they are `AuditRecord` fields).
+Decisions are pinned by `quarry-core/tests/policy_table.rs`, written before
+the move and unchanged by it.
+
+**`query.run` stays declared `External`.** The plan was to declare it
+`Read` and let `with_effect` raise writes; but the MCP annotations come
+from the declared effect, so `query.run` would be advertised
+`readOnlyHint: true` while it can write after an approval. Until the
+kernel splits reach from mutation (F7's second half), the resolvers set the
+per-call effect and the audit keeps logging `query.run` as `external`.
+
+### F27. A resolver's error fails the call (open, small)
+
+`TargetResolver::resolve` returns `Err(ActionError)` to fail the
+invocation before the policy runs. Quarry needs "couldn't resolve, let the
+policy decide" (an unknown connection is allowed through, the handler
+reports it), so its resolver never fails: it returns `Resolved` with a
+`CallTarget { resolved: false }` and `decide` hands the handler
+`TargetCheck::Unresolved`. Workable; a resolver returning `Unresolved`
+with a reason the rules can match would be more direct.
+
+### F28. A handler can't read the registry's specs (open, small)
+
+`policy.test` explains a hypothetical call, so it needs the tested
+action's title and declared side effect. `ActionContext` doesn't expose the
+registry's specs, so Quarry keeps a table built from its action types
+(`policy::actions::ACTIONS`, tested against `registry.specs()`). Dispatcher
+has the same need. A `cx.spec(id)` (or the specs as a service) would do.
+
+### F29. `FileAudit` can lose its last records at exit (open, small)
+
+`FileAudit` writes on a background thread and doesn't flush when dropped,
+so a short-lived CLI that returns from `main` can exit before the last
+line is written. `quarry` keeps the sink in a `OnceLock` and calls
+`flush()` before exiting. A flush in `Drop` (or a guard returned by
+`open`) would make it impossible to forget.
 
 ## Approval target (S1)
 
@@ -348,12 +379,9 @@ Original finding:
   `dispatcher:` prefix (Quarry's keychain copy uses `service_in("quarry")`);
   `Product::SECRET_ENV_PREFIX` scopes forwarded caller variables (Quarry:
   `QUARRY_SECRET_`).
-- **Still open:** `SecretKey.environment` is still Dispatcher's concept
-  (Quarry uses `"connections"`); the env-variable store (`EnvSecretStore`)
-  and the keychain store stayed in Dispatcher's crates, so Quarry keeps
-  `EnvPasswords` (now reading `QUARRY_SECRET_<CONNECTION>`) and its keychain
-  copy. The kernel should own both, parameterized by the product's
-  prefixes.
+- **Done (W2-F, `quarry/on-kernel`):** `SecretKey.scope` (Quarry's
+  `"connections"`), `EnvSecretStore<P>` and `windlass-keychain`; Quarry's
+  copies are gone.
 
 Original finding:
 
@@ -383,9 +411,8 @@ Original finding:
 - **Resolved:** the kernel's `redact_action_input` no longer knows
   Dispatcher's import actions; a product masks free text through
   `Product::redact_input` (used for approvals).
-- **Still open:** `FileAudit` is still in `dispatcher-host` (Quarry keeps
-  `JsonlAudit`); the hook is per product, not per action, and audit sinks
-  must call it themselves. Quarry's SQL literals are still audited verbatim.
+- **Done (W2-F, `quarry/on-kernel`):** `FileAudit` is in the kernel with a
+  per-action hook; Quarry masks SQL literals with it.
 
 Original finding:
 
@@ -578,22 +605,21 @@ over stdio only. Once they move, a `DaemonApp::spawn_tasks` running
   non-user callers before a handler opens a root) would serve both, and
   could bind `SecretKey` to the approved root instead of the id alone.
 
-## Migration: Quarry's copies and the kernel pieces that replace them
+## Migration: Quarry's copies and the kernel pieces that replaced them (done)
 
-W2-F (branch `windlass/batteries`) moved the batteries into the kernel
-without touching `crates/quarry-*`. To migrate Quarry (one PR, in
-`crates/quarry-*` only):
+W2-F moved the batteries into the kernel; `quarry/on-kernel` deleted
+Quarry's copies:
 
-| Quarry copy | Replace with | Notes |
+| Quarry copy (deleted) | Now | Notes |
 |---|---|---|
-| `quarry_core::secrets::EnvPasswords` (`QUARRY_SECRET_<CONNECTION>`) | `windlass_core::secrets::EnvSecretStore<Quarry>` | Same naming rule (`secret_var_name`): the key's name uppercased, non-alphanumerics to `_`, empty counts as unset. Forwarded variables come for free (`scoped_to_caller`). |
-| `quarry-cli/src/keychain.rs` (`KeychainSecretStore` copy, `service_in("quarry")`) | `windlass_keychain::KeychainSecretStore::platform(QUARRY.keychain_service)` and `windlass_keychain::secret_chain(keychain, env, "QUARRY_SECRET_")` | Same items (`quarry:<workspace id>` / `connections/<name>`). Tests: `KeychainSecretStore::with_store("quarry", mock::Store::new()?)`. |
-| `PASSWORD_SCOPE` passed as `SecretKey.environment` | `SecretKey.scope` (same position in `SecretKey::new`) | Nothing to change but the field name, if read. |
-| `quarry_core::audit::JsonlAudit` (rotation at 10 MB, three files) | `windlass_core::file_audit::FileAudit::builder(path).redact(Quarry::redact_input).redact_action("query.run", mask_sql_literals).open()` | Defaults are already 10 MB and three files. The kernel rotates when the next line would pass the limit (Quarry: once the file reached it), writes on a background thread (call `flush()` before reading the file in tests) and logs write errors with `tracing` instead of `eprintln!`. The path can come from `QUARRY.audit_path()` (`<state dir>/quarry/audit.jsonl`) unless `QUARRY_AUDIT_LOG` is set. |
-| `SharedAudit` newtype in `quarry-core/src/lib.rs` | `RegistryBuilder::shared_audit(Arc<dyn AuditSink>)` | Delete the newtype. |
-| `quarry-cli/src/agent_caller.rs` (`QUARRY_CALLER`, `DETECTION_VARS`, `detect`, `normalize`) | `windlass_cli::AgentDetector::for_identity(&QUARRY)` (`detect_process`, `detection_vars`) | Same harness list and normalization; `Detection.variable` is a `String`. |
-| `quarry-cli/src/exit.rs` (`Code`, `Exit`, `code_of`, `code_for`) | `windlass_cli::{Code, Exit, code_of, code_for}` | `Code::NO_APPROVER` is `Code::APPROVAL_NEEDED` (3). The kernel's `code_for` maps only `invalid_input`/`not_found` to 2; keep Quarry's `ApprovalRequired => Code::APPROVAL_NEEDED` arm before calling it. |
-| `Ctx::user_only` in `quarry-cli/src/commands/mod.rs` | `windlass_cli::user_only(detection, "quarry", command)` | The kernel's message says "run `<command>`" and "a secret value" (Quarry's said "run it" and "a password"); update Quarry's test expectation if it pins the text. |
+| `quarry_core::secrets::EnvPasswords` | `quarry_core::secrets::EnvSecretStore` = `windlass_core::secrets::EnvSecretStore<Quarry>` | Same `QUARRY_SECRET_<CONNECTION>` names (tested). |
+| `quarry-cli/src/keychain.rs` | `windlass_keychain::KeychainSecretStore::platform(QUARRY.keychain_service)` + `secret_chain` | Same `quarry:<workspace id>` / `connections/<name>` items (tested with the mock store). |
+| `quarry_core::audit::JsonlAudit` | `quarry_core::audit::file_audit(path)`: `FileAudit` with `Quarry::redact_input` and `redact_action` for `query.run`, `query.explain`, `query.save` and `policy.test` | SQL string and number literals become `?` (tokenized with `sqlparser`; SQL that doesn't tokenize is cut at its first quote). Rotation now happens before a line would pass 10 MB (it was: once the file reached it); write errors go to `tracing`. |
+| `SharedAudit` newtype | `RegistryBuilder::shared_audit` | |
+| `quarry-cli/src/agent_caller.rs` | `windlass_cli::AgentDetector::for_identity(&QUARRY)` | Same harness list. |
+| `quarry-cli/src/exit.rs` | `windlass_cli::{Code, Exit, code_of, code_for}` + `commands::code_for_error` | `ApprovalRequired` and `is_unanswerable::<Quarry>` map to `Code::APPROVAL_NEEDED` (3). |
+| `Ctx::user_only` text | `windlass_cli::user_only(detection, "quarry", command)` | The refusal now says "run `<command>`" and "a secret value". |
+| `QuarryPolicy::check_with_target` | the engine, resolvers and `decide` (above) | |
 
 ## Deferred in the spike (not kernel friction)
 
@@ -625,11 +651,8 @@ Closed after the spike (`quarry/hardening`):
   `SideEffect` can't express; Quarry's classifier returns `unknown` and
   the policy asks. A per-call effect on the resolved target would let MCP
   annotations say so.
-- **F4/F5 again:** `query.save` and `connection.add` build their approval
-  prompts in `QuarryPolicy` by reading raw JSON input, because the policy
-  is the only place a prompt is made. A per-action `resolve_target` hook
-  would keep each prompt with its action and typed input.
-- **F13 again:** rotation is now a second copy of `FileAudit`'s logic
-  (`quarry_core::audit::JsonlAudit`). A kernel `FileAudit` parameterized by
-  the product's state directory would remove both copies. SQL is still
-  audited verbatim.
+- **F4/F5 again (resolved in `quarry/on-kernel`):** the prompts of
+  `query.save` and `connection.add` are built by the resolver
+  (`CallTarget::summary`), not by the policy.
+- **F13 again (resolved in `quarry/on-kernel`):** the rotation copy is
+  gone; SQL literals are masked.

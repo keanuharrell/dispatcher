@@ -30,7 +30,7 @@ use crate::backend::{SpawnOptions, connect_or_start, embedded_registry, report};
 use crate::cli::GlobalArgs;
 use crate::commands::daemon::log_level;
 use crate::commands::workspace_root;
-use crate::exit::Code;
+use windlass_cli::Code;
 
 /// The server name in config snippets.
 pub const SERVER_NAME: &str = "quarry";

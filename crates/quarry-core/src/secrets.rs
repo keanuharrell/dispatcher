@@ -1,95 +1,38 @@
-//! Quarry's own environment-variable secret store.
+//! Quarry's secret stores are the kernel's, named for Quarry.
 //!
-//! The kernel's `EnvSecretStore` reads `DISPATCHER_SECRET_<NAME>`, a fixed
-//! prefix, so Quarry has its own: `QUARRY_SECRET_<CONNECTION>` (the
-//! connection name uppercased, every other character `_`). Read-only, for
-//! CI and tests.
+//! - [`EnvSecretStore`]: `QUARRY_SECRET_<CONNECTION>` (the connection name
+//!   uppercased, every other character `_`; empty counts as unset).
+//!   Read-only, for CI and tests. Through a daemon, the client's own
+//!   `QUARRY_SECRET_*` variables replace the daemon's.
+//! - The OS keychain (`windlass-keychain`, in `quarry-cli`): items
+//!   `quarry:<workspace id>` / `connections/<name>`.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use crate::product::Quarry;
 
-use windlass_core::secrets::{CallerSecretEnv, Secret, SecretError, SecretKey, SecretStore};
+/// Passwords from `QUARRY_SECRET_*` variables.
+pub type EnvSecretStore = windlass_core::secrets::EnvSecretStore<Quarry>;
 
-#[derive(Debug, Default)]
-pub struct EnvPasswords {
-    /// `None` reads the process environment.
-    fixed: Option<HashMap<String, String>>,
-}
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
 
-impl EnvPasswords {
-    pub const PREFIX: &'static str = "QUARRY_SECRET_";
+    use windlass_core::secrets::{SecretKey, SecretStore};
 
-    /// Reads the process environment.
-    pub fn new() -> Self {
-        Self::default()
-    }
+    use super::*;
+    use crate::workspace::PASSWORD_SCOPE;
 
-    /// Reads `vars` instead (tests).
-    pub fn from_vars<K: Into<String>, V: Into<String>>(
-        vars: impl IntoIterator<Item = (K, V)>,
-    ) -> Self {
-        Self {
-            fixed: Some(
-                vars.into_iter()
-                    .map(|(k, v)| (k.into(), v.into()))
-                    .collect(),
-            ),
-        }
-    }
-
-    /// The variable holding `connection`'s password.
-    pub fn var_name(connection: &str) -> String {
-        let suffix: String = connection
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_uppercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        format!("{}{suffix}", Self::PREFIX)
-    }
-}
-
-impl SecretStore for EnvPasswords {
-    fn get(&self, key: &SecretKey) -> Result<Option<Secret>, SecretError> {
-        let var = Self::var_name(&key.name);
-        let value = match &self.fixed {
-            Some(vars) => vars.get(&var).cloned(),
-            None => std::env::var(&var).ok(),
-        };
-        Ok(value.filter(|v| !v.is_empty()).map(Secret::from))
-    }
-
-    fn set(&self, _: &SecretKey, _: &Secret) -> Result<(), SecretError> {
-        Err(SecretError::ReadOnly {
-            store: "environment",
-        })
-    }
-
-    fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
-        Err(SecretError::ReadOnly {
-            store: "environment",
-        })
-    }
-
-    fn is_writable(&self) -> bool {
-        false
-    }
-
-    fn kind(&self) -> &'static str {
-        "environment variable"
-    }
-
-    /// Through a daemon, the client's own `QUARRY_SECRET_*` variables
-    /// replace the daemon's.
-    fn scoped_to_caller(&self, env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
-        Some(Arc::new(Self::from_vars(
-            env.iter()
-                .filter(|(name, _)| name.starts_with(Self::PREFIX))
-                .map(|(name, value)| (name.to_owned(), value.expose().to_owned())),
-        )))
+    #[test]
+    fn variables_are_named_as_before() {
+        assert_eq!(EnvSecretStore::PREFIX, "QUARRY_SECRET_");
+        assert_eq!(
+            EnvSecretStore::var_name("my-db.eu"),
+            "QUARRY_SECRET_MY_DB_EU"
+        );
+        let store =
+            EnvSecretStore::from_vars([("QUARRY_SECRET_APP", "pw"), ("QUARRY_SECRET_E", "")]);
+        let key = |name: &str| SecretKey::new("ws", PASSWORD_SCOPE, name);
+        assert_eq!(store.get(&key("app")).unwrap().unwrap().expose(), "pw");
+        assert!(store.get(&key("e")).unwrap().is_none(), "empty is unset");
+        assert!(!store.is_writable());
     }
 }
