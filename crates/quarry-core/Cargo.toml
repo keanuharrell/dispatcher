@@ -15,7 +15,8 @@ futures.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sqlparser.workspace = true
+# `visitor`: the classifier walks every function call.
+sqlparser = { workspace = true, features = ["visitor"] }
 sqlx.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }

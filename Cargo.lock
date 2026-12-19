@@ -1995,6 +1995,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
+ "windlass-ui",
  "wiremock",
 ]
 
@@ -7893,6 +7894,18 @@ checksum = "92e0d273b4f8ddd14a35ed36862acbc9cc96cec578e36ee1881a9d42e0e0f2c8"
 dependencies = [
  "log",
  "recursive",
+ "sqlparser_derive",
+]
+
+[[package]]
+name = "sqlparser_derive"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5fa4939c717eaef717f244768d35a5f93c62e1d440865097d2edef7d86ddb7e0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -9776,6 +9789,19 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "windlass-core",
+]
+
+[[package]]
+name = "windlass-ui"
+version = "0.1.2"
+dependencies = [
+ "futures",
+ "gpui",
+ "gpui-component",
+ "gpui-kit-assets",
+ "serde",
+ "serde_json",
  "windlass-core",
 ]
 

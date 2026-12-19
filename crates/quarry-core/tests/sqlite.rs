@@ -704,3 +704,245 @@ async fn query_run_emits_query_finished() {
     let json = serde_json::to_value(quarry_core::QuarryEvent::Quarry(found.unwrap())).unwrap();
     assert_eq!(json["type"], "query_finished");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn row_limits_stop_an_endless_query() {
+    let f = fixture().await;
+    let started = std::time::Instant::now();
+    let out = f
+        .run(
+            agent(),
+            "query.run",
+            json!({
+                "connection": "local",
+                "sql": "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r",
+                "limit": 3,
+                "timeout_ms": 30000
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(out["result_sets"][0]["rows"], json!([[1], [2], [3]]));
+    assert_eq!(out["truncated"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn describe_and_explain_time_out_too() {
+    let f = fixture().await;
+    let mut ddl = String::new();
+    for i in 0..300 {
+        ddl.push_str(&format!(
+            "CREATE TABLE t{i} (id INTEGER PRIMARY KEY, a TEXT, u INTEGER REFERENCES users(id));
+             CREATE INDEX t{i}_a ON t{i} (a);"
+        ));
+    }
+    f.run(
+        user(),
+        "query.run",
+        json!({ "connection": "local", "sql": ddl }),
+    )
+    .await
+    .unwrap();
+    let connection = f.workspace.connection("local").unwrap();
+    let limits = Limits {
+        row_limit: 10,
+        timeout: Duration::from_millis(1),
+    };
+    let mut db = engine::connect(
+        &f.workspace,
+        &connection,
+        None,
+        true,
+        Limits {
+            timeout: Duration::from_secs(5),
+            ..limits
+        },
+    )
+    .await
+    .unwrap();
+    let err = db
+        .describe(&quarry_core::schema::Filter::default(), limits)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, engine::EngineError::Timeout(1)), "{err}");
+    db.close().await;
+
+    // With room to finish, both work on a connection with the handler armed.
+    let generous = Limits {
+        row_limit: 10,
+        timeout: Duration::from_secs(10),
+    };
+    let mut db = engine::connect(&f.workspace, &connection, None, true, generous)
+        .await
+        .unwrap();
+    let tables = db
+        .describe(&quarry_core::schema::Filter::default(), generous)
+        .await
+        .unwrap();
+    assert!(tables.len() > 300);
+    db.close().await;
+    let mut db = engine::connect(&f.workspace, &connection, None, true, generous)
+        .await
+        .unwrap();
+    let plan = db
+        .explain("SELECT * FROM t1 WHERE a = 'x'", generous)
+        .await
+        .unwrap();
+    assert!(plan.text.contains("t1_a"), "{}", plan.text);
+    db.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_effecting_functions_ask_agents() {
+    let f = fixture().await;
+    let err = f
+        .run(
+            agent(),
+            "query.run",
+            json!({ "connection": "local", "sql": "SELECT load_extension('x')" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ApprovalRequired);
+    assert!(err.message.contains("an unknown"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_queries_list_and_save() {
+    let f = fixture().await;
+    let save = json!({ "name": "reports/top", "sql": "-- Top scores\nSELECT email FROM users ORDER BY score DESC" });
+    // Agents ask before saving; listing is a read.
+    let err = f
+        .run(agent(), "query.save", save.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ApprovalRequired);
+    assert!(
+        err.message
+            .contains("queries/reports/top.sql: -- Top scores SELECT email"),
+        "{err}"
+    );
+    let out = f.run(user(), "query.save", save.clone()).await.unwrap();
+    assert_eq!(
+        out,
+        json!({ "name": "reports/top", "path": "queries/reports/top.sql" })
+    );
+    let again = f.run(user(), "query.save", save).await.unwrap_err();
+    assert_eq!(again.code, ErrorCode::Conflict, "{again}");
+    let empty = f
+        .run(user(), "query.save", json!({ "name": "x", "sql": "  " }))
+        .await
+        .unwrap_err();
+    assert_eq!(empty.code, ErrorCode::InvalidInput);
+
+    let list = f.run(agent(), "query.list", json!({})).await.unwrap();
+    assert_eq!(
+        list["queries"],
+        json!([{ "name": "reports/top", "path": "queries/reports/top.sql", "description": "Top scores" }])
+    );
+    let out = f
+        .run(
+            agent(),
+            "query.run",
+            json!({ "connection": "local", "query": "reports/top" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["result_sets"][0]["rows"][0][0], "ada@example.com");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connection_add_never_takes_a_password_and_always_asks_agents() {
+    let f = fixture().await;
+    let input = json!({
+        "name": "app",
+        "engine": "postgres",
+        "host": "db.internal",
+        "database": "app",
+        "user": "agent_ro",
+        "tags": ["prod"]
+    });
+    let err = f
+        .run(agent(), "connection.add", input.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ApprovalRequired);
+    assert!(err.message.contains("host db.internal"), "{err}");
+    assert!(err.message.contains("tags [prod]"), "{err}");
+    // A session grant would not cover the next one.
+    let spec = f.registry.spec("connection.add").unwrap();
+    let policy = QuarryPolicy::new(Arc::new(WorkspaceHandle::new(f.dir.path())));
+    match windlass_core::action::ApprovalPolicy::check(&policy, &agent(), &spec, &input) {
+        windlass_core::action::Decision::AskWith(ask) => {
+            assert_eq!(ask.scope, windlass_core::action::GrantScope::Never);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let mut with_password = input.clone();
+    with_password["password"] = json!("hunter2");
+    let err = f
+        .run(user(), "connection.add", with_password)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput, "{err}");
+    assert!(!err.message.contains("hunter2"), "{err}");
+
+    let out = f
+        .run(user(), "connection.add", input.clone())
+        .await
+        .unwrap();
+    assert_eq!(out["path"], "connections/app.toml");
+    assert_eq!(out["needs_password"], true);
+    let text = std::fs::read_to_string(f.dir.path().join("connections/app.toml")).unwrap();
+    assert!(!text.contains("password ="), "{text}");
+    let list = f.run(agent(), "connection.list", json!({})).await.unwrap();
+    let app = &list["connections"][0];
+    assert_eq!(app["name"], "app");
+    assert_eq!(app["prod"], true);
+    assert_eq!(app["password_stored"], false);
+
+    let err = f.run(user(), "connection.add", input).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+    let err = f
+        .run(
+            user(),
+            "connection.add",
+            json!({ "name": "x", "engine": "sqlite" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    let err = f
+        .run(
+            user(),
+            "connection.add",
+            json!({ "name": "x", "engine": "postgres", "sslmode": "sometimes" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput);
+    let out = f
+        .run(
+            user(),
+            "connection.add",
+            json!({ "name": "scratch", "engine": "sqlite", "path": ":memory:" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["needs_password"], false);
+    let ran = f
+        .run(
+            agent(),
+            "query.run",
+            json!({ "connection": "scratch", "sql": "SELECT 1 AS one" }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ran["result_sets"][0]["rows"][0][0], 1);
+}

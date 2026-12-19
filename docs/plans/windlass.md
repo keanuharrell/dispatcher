@@ -221,6 +221,13 @@ C, then D, merging main into each branch in between.
 - **W2-C:** `windlass-ui`: the GPUI app shell (window, palette, approvals
   panel, settings, theme tokens from the brand). `gpui-component` stays
   confined to the `ui/` module of `windlass-ui` and `dispatcher-app`.
+  **Done (branch `windlass/ui`):** the `ui/` wrapper, the palette
+  (`Palette<C>`), the approval cards (`ApprovalStack` with an
+  `ApprovalPresenter` hook) and the status-bar pieces moved, behind an
+  `ActionClient` trait instead of protocol's `Backend`. Deferred until
+  Quarry's window shapes them: a Settings frame (Dispatcher's sections run
+  `dispatch`) and brand theme tokens (the app uses gpui-component's dark
+  theme today, so applying them is a visual change of its own).
 - **W2-D:** Quarry on the kernel: daemon, MCP (`quarry mcp`, core group),
   approvals with real targets, `quarry setup` for harness config.
 - **W2-E:** a `windlass` example app (`examples/notes`-sized) that proves a

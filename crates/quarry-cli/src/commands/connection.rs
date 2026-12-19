@@ -1,9 +1,12 @@
-//! `quarry connection list | test NAME | password NAME`.
+//! `quarry connection list | add NAME | test NAME | password NAME`.
 
 use std::io::{IsTerminal, Read};
 
 use clap::{Args, Subcommand};
-use quarry_core::actions::{ConnectionListOutput, ConnectionTestOutput, SecretOutput};
+use quarry_core::Engine;
+use quarry_core::actions::{
+    ConnectionAddOutput, ConnectionListOutput, ConnectionTestOutput, SecretOutput,
+};
 use serde_json::json;
 
 use super::{Ctx, invoke_and_print};
@@ -20,6 +23,41 @@ pub struct ConnectionArgs {
 pub enum ConnectionCommand {
     /// List connections (never passwords).
     List,
+    /// Create connections/NAME.toml. Never takes a password: set it with
+    /// `quarry connection password NAME` afterwards.
+    #[command(after_help = "Examples:
+  quarry connection add app --engine postgres --host db.internal --database app \\
+      --user agent_ro --tag prod
+  quarry connection add scratch --engine sqlite --path scratch.db
+
+For connections agents use, a read-only database role is the strongest guard.")]
+    Add {
+        /// The connection name.
+        name: String,
+        #[arg(long, value_enum)]
+        engine: EngineArg,
+        /// Postgres: server host.
+        #[arg(long)]
+        host: Option<String>,
+        /// Postgres: server port (default 5432).
+        #[arg(long)]
+        port: Option<u16>,
+        /// Postgres: database name.
+        #[arg(long)]
+        database: Option<String>,
+        /// Postgres: user (a read-only role for agents).
+        #[arg(long)]
+        user: Option<String>,
+        /// SQLite: the database file, relative to the workspace.
+        #[arg(long)]
+        path: Option<String>,
+        /// Postgres: disable, allow, prefer, require, verify-ca, verify-full.
+        #[arg(long)]
+        sslmode: Option<String>,
+        /// A tag (repeatable); `prod` makes every agent call ask.
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+    },
     /// Connect read-only and print the server version.
     Test {
         /// The connection name (connections/<NAME>.toml).
@@ -39,8 +77,65 @@ uppercased, other characters `_`; `app-db` reads QUARRY_SECRET_APP_DB)."
     },
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub enum EngineArg {
+    Sqlite,
+    Postgres,
+}
+
+impl From<EngineArg> for Engine {
+    fn from(e: EngineArg) -> Self {
+        match e {
+            EngineArg::Sqlite => Engine::Sqlite,
+            EngineArg::Postgres => Engine::Postgres,
+        }
+    }
+}
+
 pub async fn run(ctx: &Ctx, args: &ConnectionArgs) -> anyhow::Result<Code> {
     match &args.command {
+        ConnectionCommand::Add {
+            name,
+            engine,
+            host,
+            port,
+            database,
+            user,
+            path,
+            sslmode,
+            tags,
+        } => {
+            let mut input = json!({
+                "name": name,
+                "engine": Engine::from(*engine),
+                "tags": tags,
+            });
+            for (key, value) in [
+                ("host", host),
+                ("database", database),
+                ("user", user),
+                ("path", path),
+                ("sslmode", sslmode),
+            ] {
+                if let Some(value) = value {
+                    input[key] = json!(value);
+                }
+            }
+            if let Some(port) = port {
+                input["port"] = json!(port);
+            }
+            invoke_and_print(ctx, "connection.add", input, |out: &ConnectionAddOutput| {
+                let mut text = format!("Added {:?} ({}).", out.name, out.path);
+                if out.needs_password {
+                    text.push_str(&format!(
+                        "\nSet its password: quarry connection password {}",
+                        out.name
+                    ));
+                }
+                text
+            })
+            .await
+        }
         ConnectionCommand::List => {
             invoke_and_print(
                 ctx,

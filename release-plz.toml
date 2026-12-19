@@ -51,6 +51,7 @@ changelog_include = [
   "windlass-daemon",
   "windlass-mcp",
   "windlass-protocol",
+  "windlass-ui",
 ]
 
 [[package]]
@@ -105,6 +106,10 @@ version_group = "dispatcher"
 
 [[package]]
 name = "windlass-protocol"
+version_group = "dispatcher"
+
+[[package]]
+name = "windlass-ui"
 version_group = "dispatcher"
 
 # Quarry (codename, docs/plans/windlass.md): its own versions, never

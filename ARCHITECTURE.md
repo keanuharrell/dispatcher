@@ -46,6 +46,7 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 ```
 crates/
   windlass-core/        the Windlass kernel (§15): action registry, approvals broker, audit, jobs, event bus, secret stores, comment-preserving TOML writes. Product-neutral; depends on no workspace crate.
+  windlass-ui/          the Windlass app shell (§7, §15): the gpui-component wrapper (`ui/`), command palette, approval cards, status-bar pieces. Product-neutral; depends on windlass-core only.
   dispatcher-core/      model, workspace I/O, interpolation, Dispatcher's product on the kernel (re-exported at the old paths), policy rules, events, cURL/HAR/.http conversion. No UI, no HTTP client.
   dispatcher-http/      transports (Direct on reqwest; Impersonated on wreq behind the `impersonate` feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
@@ -58,7 +59,7 @@ crates/
   dispatcher-agent/     M2: LLM providers, tool loop over the registry (`agent.*`). Depends on core + protocol.
   dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport, core's BrowserSession service (per-domain consent, synced cookies; M4), CDP sessions for agent browsing (M4). Depends on core only.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
-  dispatcher-app/       GPUI desktop app. Thin client over Host.
+  dispatcher-app/       GPUI desktop app on windlass-ui. Thin client over Host.
   quarry-core/          spike (docs/plans/windlass.md): Quarry (codename), a database client (SQLite, Postgres via sqlx) as actions on the windlass-core registry, with its own `Product`, policy and audit. Depends only on windlass-core. Not released.
   quarry-cli/           spike (docs/plans/windlass.md): the `quarry` binary, embedded registry only. Not released.
   # later
@@ -83,6 +84,7 @@ cli ───> daemon ─> host, protocol, mcp, browser, windlass-daemon
 cli ───> mcp ─> protocol, core, windlass-mcp
 cli ───> browser ─> core
 cli, app ─> protocol ─> core, windlass-protocol
+app ─> windlass-ui ─> windlass-core
 core ─> windlass-core
 
 windlass-daemon ─> windlass-protocol, windlass-core
@@ -114,6 +116,10 @@ windlass-protocol ─> windlass-core
   `DISPATCHER_SECRET_*` env store and keychain naming, and extension traits
   (`ActionContextExt::events`, `ApprovalPolicyExt::policy_service`,
   `SecretKeyExt::service`, `CallerSecretEnvExt`, `TargetCheckExt::request`).
+- `windlass-ui` depends on `windlass-core`, gpui and gpui-component (the
+  app's exact pins), never on a `dispatcher-*` crate, and names no product.
+  It reaches the backend only through its `ActionClient` trait (the app's
+  `Api` implements it), so it needs neither `host` nor `protocol`.
 - `http` depends only on `core`.
 - `app` must not reach past `host` into module internals for behavior. It may
   use `core` model types for rendering.
@@ -1848,8 +1854,38 @@ unchanged; anything else is an environment's `[network]` table, and
     revision and move to crates.io 0.14 when it ships.
   - Only the `tree-sitter` feature is enabled; the full grammar set adds tens of
     MB.
-  - It ships breaking releases weekly, so all use of it stays inside
-    `dispatcher-app/src/ui/`, which keeps the blast radius small.
+  - It ships breaking releases weekly, so all use of it stays inside two
+    `ui/` modules, which keeps the blast radius small: `windlass-ui/src/ui/`
+    (the shared widgets, dialogs, notifications and the dark theme) and
+    `dispatcher-app/src/ui/`, which re-exports it and adds what only
+    Dispatcher draws (method badges, status colors, `{{variable}}`
+    highlighting, the response body viewer).
+- **The shell: `windlass-ui` (W2-C).** What any Windlass app's window needs,
+  without a product word in it, so the next app (Quarry) reuses it:
+  - `ui`: the gpui-component wrapper above.
+  - `palette`: `Palette<C>` over `PaletteEntry<C>` (`C` is the app's command
+    type; `PaletteEntry::action` makes a registry action's row), the fuzzy
+    filter, and `skeleton` for the input dialog. Dispatcher's
+    `palette.rs` keeps its UI commands, the entries list and the input
+    inference (`request_id`, the browser `domain`).
+  - `approvals`: `ApprovalStack`, the countdown, caller labels, the
+    session-scope button and the card keys (`AllowOnce`, `DenyApproval` in
+    the `ApprovalCard` key context; GPUI names `windlass::AllowOnce`). The
+    product hook is the `ApprovalPresenter` trait: caller labels (Dispatcher
+    adds "Chrome extension"), `confirmation` (Dispatcher's browser-consent
+    card: title, note, Confirm / Decline) and error wording
+    (`present::error_summary`). Dispatcher's `approvals.rs` is that
+    presenter and `approvals::stack(api)`.
+  - `status`: `BackendMode` (re-exported as `api::BackendMode`), the bar,
+    the lamp, the daemon/embedded indicator and the approvals badge.
+    The browser indicator stays in the app.
+  - `ActionClient`: how shell views invoke actions; `Api` implements it.
+  - Stayed in the app: requests, responses, environments, the sidebar, the
+    browser bridge, the agent panel, `Api` (daemon startup through the
+    bundled `dispatch`) and the Settings window, whose sections run
+    `dispatch` and edit Dispatcher's config; a generic Settings frame waits
+    for a second app to shape it. The theme is gpui-component's dark theme,
+    set in `windlass_ui::ui::init`; brand tokens are not applied yet.
 - **Backend.** `DispatcherApp` holds an `Api`: an `Arc<dyn Backend>` plus the
   window's `Caller::Ui`. The app **prefers the daemon** (M2, resolves #11,
   "live updates without a daemon"). `Api::connect` runs before the event
@@ -1953,7 +1989,8 @@ unchanged; anything else is an environment's `[network]` table, and
     command) sends the clipboard's text to `request.from_curl` in the open
     request's folder, then selects the new request and notifies the
     variables its credentials became.
-  - `ApprovalStack` (M2, `approvals.rs`): non-modal cards at the bottom
+  - `ApprovalStack` (M2, `windlass_ui::approvals`, Dispatcher's presenter in
+    `approvals.rs`): non-modal cards at the bottom
     right, one per pending approval from any caller. A card shows the caller
     (`Agent · <session title>`, `MCP client · <name>`), the action's spec
     title and id, the policy summary (for a request: method, URL,
@@ -4768,3 +4805,4 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
     approval hint is an `McpProduct` field. A shared action whose schema
     text names something product-specific registers with
     `RegistryBuilder::register_adjusted` (`mcp.servers`' config path).
+app ─> windlass-ui ─> windlass-core

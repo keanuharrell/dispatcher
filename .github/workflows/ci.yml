@@ -82,13 +82,20 @@ jobs:
 
   fmt:
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # No job-level `if`: the conflict-marker check covers every file, docs
+    # included, so the job always runs and only the cargo steps skip.
+    env:
+      RUST_CHANGED: ${{ needs.changes.outputs.rust }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: No merge-conflict markers
+        run: scripts/check-conflict-markers.sh
       - name: Install toolchain (from rust-toolchain.toml)
+        if: env.RUST_CHANGED == 'true'
         run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo fmt --all --check
+      - if: env.RUST_CHANGED == 'true'
+        run: cargo fmt --all --check
 
   check:
     name: clippy + test (${{ matrix.os }})
@@ -150,3 +157,38 @@ jobs:
       - run: >-
           cargo test -p dispatcher-http -p dispatcher-host -p dispatcher-cli
           --features dispatcher-cli/impersonate --locked
+
+  # Quarry against a real Postgres (crates/quarry-core/tests/postgres.rs and
+  # the CLI tests skip their Postgres parts without QUARRY_TEST_POSTGRES_URL).
+  # Not a required check.
+  quarry-postgres:
+    name: quarry (postgres)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      QUARRY_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      # The same packages as `check`, so this job builds like the others.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
+            libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1
+      - name: Install toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p quarry-core -p quarry-cli --locked

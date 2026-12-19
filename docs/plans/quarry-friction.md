@@ -389,16 +389,38 @@ Original finding:
 
 - Daemon, MCP (`quarry mcp`), interactive approvals (`quarry approvals`):
   wave 2. Until then an agent's `ask` exits 3.
-- `query.save`, `query.list`, `connection.add`; MySQL.
-- Postgres row limits are client-side: the server still sends every row
-  of a large result until the connection closes. A cursor or a wrapping
-  `LIMIT` would fix it.
-- Read-only transactions don't stop side-effecting functions that aren't
-  writes (`pg_terminate_backend`, `pg_cancel_backend`, `dblink`). The
-  classifier treats any `SELECT` as a read; a function allowlist or a
-  dedicated read-only role is the real fix.
-- SQLite interrupts long statements on `query.run` only (progress handler);
-  `schema.describe` and `query.explain` rely on the client-side timeout.
-- The Postgres tests are written but were not run in the spike's
-  environment (no server); they skip unless `QUARRY_TEST_POSTGRES_URL` is
-  set. A CI service container is wave 3.
+- MySQL.
+
+Closed after the spike (`quarry/hardening`):
+
+- **Postgres is tested in CI**: the `quarry (postgres)` job runs the
+  quarry tests against a `postgres:17` service container. Not a required
+  check.
+- **Row limits are server-side.** Postgres reads run each statement in the
+  read-only transaction through `DECLARE ... NO SCROLL CURSOR` and `FETCH
+  FORWARD <left + 1>`; SQLite stops stepping when the stream is dropped.
+  Writes (`INSERT ... RETURNING`) still read the stream and close the
+  connection at the limit.
+- **Side-effecting functions** (`pg_terminate_backend`, `set_config`,
+  `lo_export`, `dblink`, `nextval`, `setval`, advisory locks, ...) make a
+  statement `unknown` (`classify::DANGEROUS_FUNCTIONS`). Functions in user
+  schemas can't be listed: the read-only transaction, the policy and a
+  read-only database role (README) are the defense.
+- **SQLite's interrupt** covers `query.explain` and `schema.describe` too.
+- **The audit log rotates** at 10 MB, keeping three files.
+- **`query.save`, `query.list`, `connection.add`** exist.
+
+## Kernel notes from the hardening pass
+
+- **F7 again:** a `SELECT` that calls `setval` is a write the static
+  `SideEffect` can't express; Quarry's classifier returns `unknown` and
+  the policy asks. A per-call effect on the resolved target would let MCP
+  annotations say so.
+- **F4/F5 again:** `query.save` and `connection.add` build their approval
+  prompts in `QuarryPolicy` by reading raw JSON input, because the policy
+  is the only place a prompt is made. A per-action `resolve_target` hook
+  would keep each prompt with its action and typed input.
+- **F13 again:** rotation is now a second copy of `FileAudit`'s logic
+  (`quarry_core::audit::JsonlAudit`). A kernel `FileAudit` parameterized by
+  the product's state directory would remove both copies. SQL is still
+  audited verbatim.
