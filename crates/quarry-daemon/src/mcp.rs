@@ -7,12 +7,16 @@
 //! - Never offered: the kernel's `approval.*` and `secret.*`,
 //!   `workspace.add` (the user approves workspaces) and `policy.*` (the
 //!   rules are explained to the user).
-//! - The `workspace` argument is left out of every tool: `quarry mcp` fills
-//!   it in from its own current directory ([`CallDefaults`](crate::CallDefaults)).
+//! - Over stdio ([`product`]) the `workspace` argument is left out of every
+//!   tool: `quarry mcp` names the workspace around its current directory
+//!   once, as the client root of its daemon connection. Over HTTP
+//!   ([`http_product`]) there is no client root, so the tools take it: the
+//!   absolute path of the directory holding quarry.toml, which must be a
+//!   workspace the user approved.
 
 use std::sync::{Arc, LazyLock};
 
-use quarry_core::{WORKSPACE_ACTIONS, WORKSPACE_FIELD};
+use quarry_core::WORKSPACE_FIELD;
 use windlass_core::Product;
 use windlass_mcp::{GroupSet, HiddenActions, McpProduct, Text, ToolCatalog, ToolGroupDef};
 
@@ -41,7 +45,17 @@ wanted to run. Rows are capped (`limit`) and statements time out (`timeout_ms`).
 never visible to you. More tools (connection.test, connection.add, query.save): \
 `quarry mcp --tools core,extra` or `--tools all`.";
 
-static PRODUCT: LazyLock<Arc<McpProduct>> = LazyLock::new(|| {
+/// What the HTTP endpoint's instructions add: every workspace tool takes
+/// the workspace's path.
+pub const HTTP_INSTRUCTIONS: &str = " Over HTTP, pass `workspace` (the absolute path of the \
+directory holding quarry.toml) to every tool that has it; only workspaces the user approved \
+(`quarry workspace add`) work.";
+
+static PRODUCT: LazyLock<Arc<McpProduct>> = LazyLock::new(|| Arc::new(build(false)));
+
+static HTTP_PRODUCT: LazyLock<Arc<McpProduct>> = LazyLock::new(|| Arc::new(build(true)));
+
+fn build(http: bool) -> McpProduct {
     let groups = vec![
         ToolGroupDef::new("core").ids(CORE_TOOLS.iter().copied()),
         ToolGroupDef::new("extra"),
@@ -52,13 +66,20 @@ static PRODUCT: LazyLock<Arc<McpProduct>> = LazyLock::new(|| {
     // The approval rules are explained to the user (the policy denies them).
     hidden.ids.push("policy.rules".into());
     hidden.ids.push("policy.test".into());
-    let hidden_arguments = WORKSPACE_ACTIONS
-        .iter()
-        .map(|id| (Text::Borrowed(id), Text::Borrowed(WORKSPACE_FIELD)))
-        .collect();
-    Arc::new(McpProduct {
+    // Over stdio the client root names the workspace.
+    let hidden_arguments = if http {
+        Vec::new()
+    } else {
+        vec![(Text::Borrowed("*"), Text::Borrowed(WORKSPACE_FIELD))]
+    };
+    let instructions = if http {
+        Text::Owned(format!("{INSTRUCTIONS}{HTTP_INSTRUCTIONS}"))
+    } else {
+        Text::Borrowed(INSTRUCTIONS)
+    };
+    McpProduct {
         identity: QUARRY,
-        instructions: INSTRUCTIONS.into(),
+        instructions,
         tools: ToolCatalog {
             groups,
             fallback: 1,
@@ -69,12 +90,18 @@ static PRODUCT: LazyLock<Arc<McpProduct>> = LazyLock::new(|| {
             shape_by_reference: Vec::new(),
         },
         approval_hint: quarry_core::Quarry::APPROVAL_HINT.into(),
-    })
-});
+    }
+}
 
-/// Quarry's [`McpProduct`].
+/// Quarry's [`McpProduct`] over stdio (`quarry mcp`).
 pub fn product() -> Arc<McpProduct> {
     Arc::clone(&PRODUCT)
+}
+
+/// Quarry's [`McpProduct`] over HTTP (`quarry daemon run --mcp-http`):
+/// the tools take `workspace`.
+pub fn http_product() -> Arc<McpProduct> {
+    Arc::clone(&HTTP_PRODUCT)
 }
 
 /// Parses `--tools`: a comma-separated list of [`GROUPS`], or `all`.

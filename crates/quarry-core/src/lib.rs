@@ -60,11 +60,7 @@ pub fn register(
         .register(SecretDelete)?
         .register(WorkspaceInit)?
         .register(WorkspaceAdd)?;
-    builder
-        .register(approvals::ListApprovals)?
-        .register(approvals::RespondApproval)?
-        .register(approvals::ListGrants)?
-        .register(approvals::RevokeGrant)?;
+    approvals::register(builder)?;
     policy::actions::register(builder)?;
     Ok(())
 }

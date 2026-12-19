@@ -10,11 +10,9 @@ publish = false
 
 [dependencies]
 dirs.workspace = true
-futures.workspace = true
 quarry-core = { path = "../quarry-core" }
-serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
 tracing.workspace = true
 windlass-core = { path = "../windlass-core" }
 windlass-daemon = { path = "../windlass-daemon" }
