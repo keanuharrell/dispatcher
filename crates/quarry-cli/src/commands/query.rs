@@ -1,12 +1,14 @@
-//! `quarry query run CONNECTION [SQL|-] [--file F]` and
-//! `quarry query explain CONNECTION [SQL|-] [--file F]`.
+//! `quarry query run CONNECTION [SQL|-] [--file F]`,
+//! `quarry query explain CONNECTION [SQL|-] [--file F]`,
+//! `quarry query save NAME [SQL|-] [--file F] [--overwrite]` and
+//! `quarry query list [FOLDER]`.
 
 use std::io::Read;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use quarry_core::Workspace;
-use quarry_core::actions::{QueryExplainOutput, QueryRunOutput};
+use quarry_core::actions::{QueryExplainOutput, QueryListOutput, QueryRunOutput, QuerySaveOutput};
 use serde_json::json;
 
 use super::{Ctx, invoke_and_print};
@@ -53,6 +55,34 @@ pub enum QueryCommand {
         #[command(flatten)]
         sql: SqlArgs,
     },
+    /// Save SQL as queries/NAME.sql without running it.
+    #[command(after_help = "Examples:
+  quarry query save reports/top 'SELECT * FROM users ORDER BY score DESC'
+  quarry query save cleanup --file /tmp/cleanup.sql --overwrite
+  quarry query run local --file queries/reports/top.sql
+
+A leading `--` comment becomes the query's description in `quarry query list`.")]
+    Save {
+        /// The name: queries/NAME.sql (folders with `/`).
+        name: String,
+        /// The SQL, or `-` for stdin.
+        #[arg(conflicts_with = "file")]
+        sql: Option<String>,
+        /// Read the SQL from this file.
+        #[arg(long, short)]
+        file: Option<PathBuf>,
+        /// Replace an existing query of that name.
+        #[arg(long)]
+        overwrite: bool,
+    },
+    /// List saved queries (queries/**/*.sql).
+    #[command(after_help = "Examples:
+  quarry query list
+  quarry query list reports --json")]
+    List {
+        /// Only queries under queries/FOLDER/.
+        folder: Option<String>,
+    },
 }
 
 /// `sql` or `query` for the action input.
@@ -95,6 +125,50 @@ pub async fn run(ctx: &Ctx, args: &QueryArgs) -> anyhow::Result<Code> {
                 input["timeout_ms"] = json!(ms);
             }
             invoke_and_print(ctx, "query.run", input, render_run).await
+        }
+        QueryCommand::Save {
+            name,
+            sql,
+            file,
+            overwrite,
+        } => {
+            let text = match (file, sql.as_deref()) {
+                (Some(file), _) => std::fs::read_to_string(file)
+                    .map_err(|e| Exit::usage(format!("cannot read {}: {e}", file.display())))?,
+                (None, Some("-")) => {
+                    let mut text = String::new();
+                    std::io::stdin().read_to_string(&mut text)?;
+                    text
+                }
+                (None, Some(sql)) => sql.to_owned(),
+                (None, None) => {
+                    return Err(Exit::usage("give the SQL, `-` for stdin, or --file").into());
+                }
+            };
+            let input = json!({ "name": name, "sql": text, "overwrite": overwrite });
+            invoke_and_print(ctx, "query.save", input, |out: &QuerySaveOutput| {
+                format!("Saved {} ({}).", out.name, out.path)
+            })
+            .await
+        }
+        QueryCommand::List { folder } => {
+            let mut input = json!({});
+            if let Some(folder) = folder {
+                input["folder"] = json!(folder);
+            }
+            invoke_and_print(ctx, "query.list", input, |out: &QueryListOutput| {
+                if out.queries.is_empty() {
+                    return "No saved queries. Add queries/<name>.sql or run `quarry query save`."
+                        .to_owned();
+                }
+                let rows: Vec<Vec<String>> = out
+                    .queries
+                    .iter()
+                    .map(|q| vec![q.name.clone(), q.description.clone().unwrap_or_default()])
+                    .collect();
+                table(&["NAME", "DESCRIPTION"].map(String::from), &rows)
+            })
+            .await
         }
         QueryCommand::Explain { sql } => {
             let (key, value) = source(ctx, sql)?;

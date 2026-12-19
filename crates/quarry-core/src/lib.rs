@@ -47,6 +47,9 @@ pub fn register(
         .register(SchemaDescribe)?
         .register(QueryRun)?
         .register(QueryExplain)?
+        .register(QueryList)?
+        .register(QuerySave)?
+        .register(ConnectionAdd)?
         .register(SecretSet)?
         .register(SecretDelete)?
         .register(WorkspaceInit)?;

@@ -19,7 +19,9 @@ use crate::engine::{self, Db, EngineError, Limits, Plan, ResultSet, elapsed_ms};
 use crate::policy::{self, DbTarget};
 use crate::schema::{self, TableInfo};
 use crate::state::WorkspaceHandle;
-use crate::workspace::{Connection, Engine, MAX_ROW_LIMIT, Workspace, WorkspaceError};
+use crate::workspace::{
+    Connection, ConnectionFile, Engine, MAX_ROW_LIMIT, SavedQuery, Workspace, WorkspaceError,
+};
 
 fn workspace_error(e: WorkspaceError) -> ActionError {
     match e {
@@ -29,7 +31,9 @@ fn workspace_error(e: WorkspaceError) -> ActionError {
         WorkspaceError::InvalidName(_) | WorkspaceError::Parse { .. } => {
             ActionError::invalid_input(e.to_string())
         }
-        WorkspaceError::Exists(_) => ActionError::new(ErrorCode::Conflict, e.to_string()),
+        WorkspaceError::Exists(_)
+        | WorkspaceError::ConnectionExists(_)
+        | WorkspaceError::QueryExists(_) => ActionError::new(ErrorCode::Conflict, e.to_string()),
         WorkspaceError::Read { .. } | WorkspaceError::Write { .. } => {
             ActionError::failed(e.to_string())
         }
@@ -317,14 +321,7 @@ impl Action for SchemaDescribe {
                 schema: input.schema,
                 table: input.table,
             };
-            let tables = tokio::time::timeout(limits.timeout, schema::describe(&mut db, &filter))
-                .await
-                .map_err(|_| {
-                    engine_error(EngineError::Timeout(
-                        u64::try_from(limits.timeout.as_millis()).unwrap_or(u64::MAX),
-                    ))
-                })
-                .and_then(|r| r.map_err(engine_error));
+            let tables = db.describe(&filter, limits).await.map_err(engine_error);
             db.close().await;
             Ok(SchemaDescribeOutput {
                 connection: connection.name,
@@ -520,6 +517,247 @@ impl Action for QueryExplain {
                 connection: connection.name,
                 kind,
                 plan: plan.map_err(engine_error)?,
+            })
+        }
+        .boxed()
+    }
+}
+
+// ---------------------------------------------------------------- query.list
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueryListInput {
+    /// Only queries under `queries/<folder>/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct QueryListOutput {
+    pub queries: Vec<SavedQuery>,
+}
+
+/// `query.list`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QueryList;
+
+impl Action for QueryList {
+    const ID: &'static str = "query.list";
+    const TITLE: &'static str = "List Saved Queries";
+    const DESCRIPTION: &'static str = "Lists the saved queries in queries/ (names `query.run` \
+        takes as `query`), with the leading `--` comment of each as its description.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Read;
+    type Input = QueryListInput;
+    type Output = QueryListOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: QueryListInput,
+    ) -> BoxFuture<'static, Result<QueryListOutput, ActionError>> {
+        async move {
+            let workspace = open(&cx)?;
+            let queries = workspace
+                .saved_queries(input.folder.as_deref())
+                .map_err(workspace_error)?;
+            Ok(QueryListOutput { queries })
+        }
+        .boxed()
+    }
+}
+
+// ---------------------------------------------------------------- query.save
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QuerySaveInput {
+    /// The query's name: `queries/<name>.sql` (letters, digits, `-`, `_`,
+    /// and `/` for folders).
+    pub name: String,
+    /// The SQL to save. A leading `--` comment becomes its description.
+    pub sql: String,
+    /// Replace an existing query of that name (default: fail).
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct QuerySaveOutput {
+    pub name: String,
+    /// The file, relative to the workspace root.
+    pub path: String,
+}
+
+/// `query.save`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QuerySave;
+
+impl Action for QuerySave {
+    const ID: &'static str = "query.save";
+    const TITLE: &'static str = "Save Query";
+    const DESCRIPTION: &'static str = "Saves SQL as queries/<name>.sql without running it. Fails \
+        if the query exists unless `overwrite`. Agents need the user's approval.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    type Input = QuerySaveInput;
+    type Output = QuerySaveOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: QuerySaveInput,
+    ) -> BoxFuture<'static, Result<QuerySaveOutput, ActionError>> {
+        async move {
+            if input.sql.trim().is_empty() {
+                return Err(ActionError::invalid_input("the SQL is empty"));
+            }
+            let workspace = open(&cx)?;
+            let path = workspace
+                .save_query(&input.name, &input.sql, input.overwrite)
+                .map_err(workspace_error)?;
+            let name = input
+                .name
+                .strip_suffix(".sql")
+                .unwrap_or(&input.name)
+                .to_owned();
+            Ok(QuerySaveOutput {
+                path: relative(&workspace, &path),
+                name,
+            })
+        }
+        .boxed()
+    }
+}
+
+fn relative(workspace: &Workspace, path: &std::path::Path) -> String {
+    path.strip_prefix(workspace.root())
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+// ---------------------------------------------------------------- connection.add
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionAddInput {
+    /// The connection name: `connections/<name>.toml`.
+    pub name: String,
+    pub engine: Engine,
+    /// Postgres: server host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Postgres: server port (default 5432).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// Postgres: database name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<String>,
+    /// Postgres: user name (a read-only role is recommended for agents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// SQLite: the database file, relative to the workspace, or `:memory:`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Postgres: `disable`, `prefer`, `require`, `verify-ca`, `verify-full`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sslmode: Option<String>,
+    /// Labels; `prod` makes every agent call on the connection ask.
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ConnectionAddOutput {
+    pub name: String,
+    /// The file, relative to the workspace root.
+    pub path: String,
+    /// Whether the connection still needs a password (Postgres): set it
+    /// with `quarry connection password <name>`.
+    pub needs_password: bool,
+}
+
+const SSL_MODES: &[&str] = &[
+    "disable",
+    "allow",
+    "prefer",
+    "require",
+    "verify-ca",
+    "verify-full",
+];
+
+/// `connection.add`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConnectionAdd;
+
+impl Action for ConnectionAdd {
+    const ID: &'static str = "connection.add";
+    const TITLE: &'static str = "Add Connection";
+    const DESCRIPTION: &'static str = "Creates connections/<name>.toml. Never takes a password: \
+        the user sets it with `quarry connection password <name>`. Fails if the connection \
+        exists. Agents need the user's approval every time.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    type Input = ConnectionAddInput;
+    type Output = ConnectionAddOutput;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: ConnectionAddInput,
+    ) -> BoxFuture<'static, Result<ConnectionAddOutput, ActionError>> {
+        async move {
+            let file = ConnectionFile {
+                engine: input.engine,
+                host: input.host,
+                port: input.port,
+                database: input.database,
+                user: input.user,
+                path: input.path,
+                sslmode: input.sslmode,
+                tags: input.tags,
+            };
+            match file.engine {
+                Engine::Sqlite => {
+                    if file.path.as_deref().is_none_or(str::is_empty) {
+                        return Err(ActionError::invalid_input(
+                            "a SQLite connection needs `path`",
+                        ));
+                    }
+                    if file.host.is_some()
+                        || file.port.is_some()
+                        || file.database.is_some()
+                        || file.user.is_some()
+                        || file.sslmode.is_some()
+                    {
+                        return Err(ActionError::invalid_input(
+                            "a SQLite connection takes only `path` and `tags`",
+                        ));
+                    }
+                }
+                Engine::Postgres => {
+                    if file.path.is_some() {
+                        return Err(ActionError::invalid_input(
+                            "`path` is for SQLite; Postgres takes host, port, database and user",
+                        ));
+                    }
+                    if let Some(mode) = &file.sslmode
+                        && !SSL_MODES.contains(&mode.as_str())
+                    {
+                        return Err(ActionError::invalid_input(format!(
+                            "unknown sslmode {mode:?}: use one of {}",
+                            SSL_MODES.join(", ")
+                        )));
+                    }
+                }
+            }
+            let workspace = open(&cx)?;
+            let path = workspace
+                .add_connection(&input.name, &file)
+                .map_err(workspace_error)?;
+            Ok(ConnectionAddOutput {
+                name: input.name,
+                path: relative(&workspace, &path),
+                needs_password: file.engine == Engine::Postgres,
             })
         }
         .boxed()
