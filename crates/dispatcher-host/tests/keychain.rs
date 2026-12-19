@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use dispatcher_core::secrets::{EnvSecretStore, Secret, SecretError, SecretKey, SecretStore};
-use dispatcher_host::KeychainSecretStore;
+use dispatcher_host::keychain::keychain_with_store;
 use dispatcher_host::keychain::secret_chain;
 use keyring_core::{CredentialStore, Entry, Error as KeyringError, mock};
 
@@ -20,7 +20,7 @@ fn key() -> SecretKey {
 
 #[test]
 fn round_trip() {
-    let store = KeychainSecretStore::with_store(mock_store());
+    let store = keychain_with_store(mock_store());
     assert!(store.is_writable());
     assert_eq!(store.get(&key()).unwrap(), None, "missing maps to None");
 
@@ -38,7 +38,7 @@ fn round_trip() {
 #[test]
 fn uses_service_and_account_from_the_key() {
     let backing = mock_store();
-    let store = KeychainSecretStore::with_store(Arc::clone(&backing));
+    let store = keychain_with_store(Arc::clone(&backing));
     store.set(&key(), &Secret::new("s3cret")).unwrap();
 
     let entry = Entry::new_in_store(&backing, "dispatcher:ws-1", "dev/token").unwrap();
@@ -50,7 +50,7 @@ fn uses_service_and_account_from_the_key() {
 #[test]
 fn backend_errors_map_to_secret_errors() {
     let backing = mock_store();
-    let store = KeychainSecretStore::with_store(Arc::clone(&backing));
+    let store = keychain_with_store(Arc::clone(&backing));
     store.set(&key(), &Secret::new("s3cret")).unwrap();
 
     let entry = Entry::new_in_store(&backing, "dispatcher:ws-1", "dev/token").unwrap();
@@ -69,7 +69,7 @@ fn backend_errors_map_to_secret_errors() {
 
 #[test]
 fn debug_does_not_show_values() {
-    let store = KeychainSecretStore::with_store(mock_store());
+    let store = keychain_with_store(mock_store());
     store.set(&key(), &Secret::new("s3cret")).unwrap();
     let debug = format!("{store:?}");
     assert!(debug.contains("Mock store"), "{debug}");
@@ -82,7 +82,7 @@ fn chain_prefers_the_keychain_then_env() {
         ("DISPATCHER_SECRET_TOKEN", "from-env"),
         ("DISPATCHER_SECRET_OTHER", "env-only"),
     ]);
-    let keychain = KeychainSecretStore::with_store(mock_store());
+    let keychain = keychain_with_store(mock_store());
     keychain.set(&key(), &Secret::new("from-keychain")).unwrap();
 
     let chain = secret_chain(Ok(keychain), env);
@@ -122,24 +122,70 @@ fn falls_back_to_env_when_the_keychain_fails_to_open() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn works_inside_a_multi_thread_runtime() {
-    let store = KeychainSecretStore::with_store(mock_store());
+    let store = keychain_with_store(mock_store());
     store.set(&key(), &Secret::new("s3cret")).unwrap();
     assert_eq!(store.get(&key()).unwrap().unwrap().expose(), "s3cret");
 }
 
 #[tokio::test]
 async fn works_inside_a_current_thread_runtime() {
-    let store = KeychainSecretStore::with_store(mock_store());
+    let store = keychain_with_store(mock_store());
     store.set(&key(), &Secret::new("s3cret")).unwrap();
     assert_eq!(store.get(&key()).unwrap().unwrap().expose(), "s3cret");
 }
 
 #[test]
 fn contains_reports_presence() {
-    let store = KeychainSecretStore::with_store(mock_store());
+    let store = keychain_with_store(mock_store());
     assert!(!store.contains(&key()).unwrap());
     store.set(&key(), &Secret::new("s3cret")).unwrap();
     assert!(store.contains(&key()).unwrap());
     store.delete(&key()).unwrap();
     assert!(!store.contains(&key()).unwrap());
+}
+
+/// Pins Dispatcher's keychain item names and secret variable names: items
+/// saved by earlier releases must still be found (workspace secrets, MCP
+/// secrets, agent credentials, browser cookies).
+#[test]
+fn item_and_variable_names_are_pinned() {
+    let backing = mock_store();
+    let store = keychain_with_store(Arc::clone(&backing));
+    let cases = [
+        (
+            SecretKey::new("6f1c2b9e", "dev", "api-key"),
+            "dispatcher:6f1c2b9e",
+            "dev/api-key",
+        ),
+        (
+            windlass_mcp::client::secret_key("github_token"),
+            "dispatcher:mcp",
+            "secrets/github_token",
+        ),
+        (
+            SecretKey::new("providers", "api-key", "anthropic"),
+            "dispatcher:providers",
+            "api-key/anthropic",
+        ),
+        (
+            dispatcher_browser::cookie_key("example.com"),
+            "dispatcher:browser",
+            "cookies/example.com",
+        ),
+    ];
+    for (key, service, account) in cases {
+        store.set(&key, &Secret::new("v")).unwrap();
+        let entry = Entry::new_in_store(&backing, service, account).unwrap();
+        assert_eq!(entry.get_password().unwrap(), "v", "{service} {account}");
+    }
+
+    assert_eq!(
+        EnvSecretStore::var_name("api-key.v2"),
+        "DISPATCHER_SECRET_API_KEY_V2"
+    );
+    assert_eq!(EnvSecretStore::PREFIX, "DISPATCHER_SECRET_");
+    assert_eq!(
+        windlass_mcp::client::config::secret_var_name(&dispatcher_protocol::DISPATCHER, "gh-token"),
+        "DISPATCHER_SECRET_GH_TOKEN"
+    );
 }

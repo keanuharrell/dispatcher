@@ -2058,6 +2058,7 @@ dependencies = [
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "uuid",
+ "windlass-cli",
  "windlass-mcp",
  "windlass-protocol",
  "wiremock",
@@ -2118,7 +2119,6 @@ dependencies = [
 name = "dispatcher-host"
 version = "0.1.2"
 dependencies = [
- "apple-native-keyring-store",
  "dirs",
  "dispatcher-agent",
  "dispatcher-browser",
@@ -2137,11 +2137,11 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "windlass-core",
+ "windlass-keychain",
  "windlass-mcp",
  "windlass-protocol",
- "windows-native-keyring-store",
  "wiremock",
- "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
@@ -9727,6 +9727,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
+name = "windlass-cli"
+version = "0.1.2"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "windlass-core",
+ "windlass-protocol",
+]
+
+[[package]]
 name = "windlass-core"
 version = "0.1.2"
 dependencies = [
@@ -9735,10 +9745,12 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]
@@ -9752,6 +9764,19 @@ dependencies = [
  "tracing-subscriber",
  "windlass-core",
  "windlass-protocol",
+]
+
+[[package]]
+name = "windlass-keychain"
+version = "0.1.2"
+dependencies = [
+ "apple-native-keyring-store",
+ "keyring-core",
+ "tokio",
+ "tracing",
+ "windlass-core",
+ "windows-native-keyring-store",
+ "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
@@ -9783,6 +9808,7 @@ dependencies = [
 name = "windlass-protocol"
 version = "0.1.2"
 dependencies = [
+ "dirs",
  "futures",
  "serde",
  "serde_json",

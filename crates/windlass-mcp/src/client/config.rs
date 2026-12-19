@@ -39,7 +39,7 @@ use windlass_protocol::AppIdentity;
 /// The `SecretKey` workspace id for MCP secrets: keychain service
 /// `<keychain service>:mcp`.
 pub const SECRET_WORKSPACE: &str = "mcp";
-/// The `SecretKey` environment for MCP secrets: keychain account
+/// The `SecretKey` scope for MCP secrets: keychain account
 /// `secrets/<name>`.
 pub const SECRET_ENVIRONMENT: &str = "secrets";
 
@@ -54,17 +54,7 @@ pub fn secret_key(name: &str) -> SecretKey {
 /// secret `name`: `<PREFIX>_SECRET_<NAME>`, with `NAME` uppercased and
 /// every character other than a letter or digit replaced by `_`.
 pub fn secret_var_name(identity: &AppIdentity, name: &str) -> String {
-    let suffix: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_uppercase()
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    format!("{}{suffix}", identity.secret_env_prefix())
+    windlass_core::secrets::secret_var_name(&identity.secret_env_prefix(), name)
 }
 
 /// Errors reading `mcp.toml`.
