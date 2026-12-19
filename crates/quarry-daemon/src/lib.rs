@@ -4,13 +4,13 @@
 //! - [`QUARRY`]: the [`AppIdentity`] (socket `quarry.sock` in the `quarry`
 //!   directory, `QUARRY_*` variables, keychain service and MCP server name
 //!   `quarry`). Never Dispatcher's socket, lock or log.
-//! - [`run`] / [`run_blocking`]: the per-user daemon (`quarry daemon run`)
-//!   on `windlass-daemon`: lock, socket, idle exit, upgrades, and an
+//! - [`daemon_registry`]: what the per-user daemon (`quarry daemon run`,
+//!   the kernel's `windlass_cli::daemon::run_foreground`) serves, with an
 //!   interactive approval broker, so an agent's write waits for
 //!   `quarry approvals` instead of failing.
 //! - [`mcp`]: Quarry's [`McpProduct`](windlass_mcp::McpProduct), for
 //!   `quarry mcp` and, with `--mcp-http`, the daemon's MCP HTTP endpoint
-//!   ([`McpHttpConfig`], [`DEFAULT_MCP_HTTP_ADDR`]).
+//!   ([`DEFAULT_MCP_HTTP_ADDR`]).
 //!
 //! A daemon serves every workspace of the user: clients name theirs as the
 //! client root of their connection (`ClientInfo::root`), and forward their
@@ -23,19 +23,14 @@ pub mod mcp;
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::sync::Arc;
 
 use quarry_core::{
-    ApprovalBroker, KnownWorkspaces, Options, Quarry, QuarryEvent, Registry, WorkspaceHandle,
+    ApprovalBroker, KnownWorkspaces, Options, QuarryEvent, Registry, WorkspaceHandle,
 };
-use tokio::net::TcpListener;
-use tokio::task::JoinSet;
-use windlass_core::action::{AuditSink, CancellationToken, RegistryError};
+use windlass_core::action::{AuditSink, RegistryError};
 use windlass_core::secrets::SecretStore;
-use windlass_daemon::DaemonApp;
-use windlass_protocol::{AppIdentity, Backend, RegistryBackend};
+use windlass_protocol::{AppIdentity, Backend};
 
 pub use windlass_mcp::http_token::{McpHttpConfig, mcp_token_path, read_token};
 
@@ -47,10 +42,7 @@ pub const DEFAULT_MCP_HTTP_ADDR: SocketAddr =
 /// Where the known workspaces live: `$QUARRY_WORKSPACES_FILE`, else
 /// `<user config dir>/quarry/workspaces.json`.
 pub fn known_workspaces_path() -> Option<std::path::PathBuf> {
-    std::env::var_os(QUARRY.env_var("WORKSPACES_FILE"))
-        .filter(|p| !p.is_empty())
-        .map(Into::into)
-        .or_else(|| dirs::config_dir().map(|d| d.join(QUARRY.config_dir).join("workspaces.json")))
+    QUARRY.config_file("WORKSPACES_FILE", "workspaces.json")
 }
 
 /// The known workspaces this process uses ([`known_workspaces_path`]); in
@@ -60,16 +52,6 @@ pub fn known_workspaces() -> Arc<KnownWorkspaces> {
         Some(path) => KnownWorkspaces::file(path),
         None => KnownWorkspaces::memory(),
     })
-}
-
-/// The user's policy file: `$QUARRY_POLICY_FILE`, else
-/// `<user config dir>/quarry/policy.toml`. Its rules apply to agents
-/// before Quarry's built-in ones (`quarry policy rules`).
-pub fn policy_path() -> Option<std::path::PathBuf> {
-    std::env::var_os(QUARRY.env_var("POLICY_FILE"))
-        .filter(|p| !p.is_empty())
-        .map(Into::into)
-        .or_else(|| dirs::config_dir().map(|d| d.join(QUARRY.config_dir).join("policy.toml")))
 }
 
 pub use windlass_daemon::{
@@ -93,11 +75,9 @@ pub struct DaemonOptions {
     pub secrets: Arc<dyn SecretStore>,
     /// The workspaces the user approved for agents.
     pub known: Arc<KnownWorkspaces>,
-    /// The user's policy file ([`policy_path`]).
+    /// The user's policy file (`QUARRY.policy_path()`).
     pub policy_file: Option<std::path::PathBuf>,
     pub audit: Option<Arc<dyn AuditSink>>,
-    /// Also serve MCP over streamable HTTP (`--mcp-http`).
-    pub mcp_http: Option<McpHttpConfig>,
 }
 
 impl fmt::Debug for DaemonOptions {
@@ -107,28 +87,8 @@ impl fmt::Debug for DaemonOptions {
             .field("known", &self.known.path())
             .field("policy_file", &self.policy_file)
             .field("audit", &self.audit.is_some())
-            .field("mcp_http", &self.mcp_http)
             .finish()
     }
-}
-
-/// Why Quarry's part of the daemon failed.
-#[derive(Debug, thiserror::Error)]
-pub enum AppError {
-    /// The MCP HTTP endpoint couldn't start (address, token file).
-    #[error("MCP over HTTP: {0}")]
-    McpHttp(String),
-}
-
-/// Why the daemon couldn't start or stopped abnormally.
-#[derive(Debug, thiserror::Error)]
-pub enum DaemonError {
-    #[error(transparent)]
-    Daemon(#[from] windlass_daemon::DaemonError<AppError>),
-    #[error("cannot build Quarry's registry: {0}")]
-    Registry(#[from] RegistryError),
-    #[error("cannot start the tokio runtime: {0}")]
-    Runtime(#[source] std::io::Error),
 }
 
 /// The daemon's registry: Quarry's actions and policy, no default
@@ -143,100 +103,6 @@ pub fn daemon_registry(options: &DaemonOptions) -> Result<Arc<Registry>, Registr
         audit: options.audit.clone(),
         approvals: Some(ApprovalBroker::interactive()),
     })
-}
-
-/// What Quarry runs in the daemon: its registry, served as a
-/// [`RegistryBackend`], and the MCP HTTP endpoint when asked for.
-struct QuarryApp {
-    registry: Arc<Registry>,
-    backend: Arc<QuarryBackend>,
-    mcp_http: Option<McpHttpConfig>,
-    /// Bound in `start`, served by a task from `spawn_tasks`.
-    mcp_listener: Mutex<Option<(TcpListener, String)>>,
-}
-
-impl DaemonApp for QuarryApp {
-    type Product = Quarry;
-    type Error = AppError;
-
-    fn registry(&self) -> &Arc<Registry> {
-        &self.registry
-    }
-
-    fn backend(&self) -> Arc<QuarryBackend> {
-        Arc::clone(&self.backend)
-    }
-
-    /// Binds the MCP HTTP endpoint before the socket, so a bad address or
-    /// token file fails the start cleanly.
-    async fn start(&self, _socket: &Path) -> Result<(), AppError> {
-        if let Some(mcp) = &self.mcp_http {
-            let bound = windlass_mcp::http_token::bind(mcp)
-                .await
-                .map_err(AppError::McpHttp)?;
-            *self
-                .mcp_listener
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(bound);
-        }
-        Ok(())
-    }
-
-    fn spawn_tasks(&self, tasks: &mut JoinSet<()>, stop: &CancellationToken) {
-        let bound = self
-            .mcp_listener
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some((listener, token)) = bound {
-            let backend = Arc::clone(&self.backend);
-            let stop = stop.clone();
-            tasks.spawn(async move {
-                let shutdown = async move { stop.cancelled().await };
-                if let Err(e) = windlass_mcp::http::serve(
-                    mcp::http_product(),
-                    listener,
-                    backend,
-                    token,
-                    shutdown,
-                )
-                .await
-                {
-                    tracing::error!(error = %e, "the MCP HTTP server failed");
-                }
-            });
-        }
-    }
-
-    /// A replacement wouldn't serve MCP over HTTP.
-    fn pinned(&self) -> Option<String> {
-        self.mcp_http
-            .is_some()
-            .then(|| "serving MCP over HTTP".to_owned())
-    }
-}
-
-/// Runs the daemon until it is told to stop (signal, `daemon.shutdown`,
-/// idle timeout). Must run on a tokio runtime; jobs spawn on it.
-pub async fn run(config: DaemonConfig, options: DaemonOptions) -> Result<(), DaemonError> {
-    let registry = daemon_registry(&options)?;
-    let backend: Arc<QuarryBackend> = Arc::new(RegistryBackend::tokio(Arc::clone(&registry)));
-    let app = QuarryApp {
-        registry,
-        backend,
-        mcp_http: options.mcp_http,
-        mcp_listener: Mutex::new(None),
-    };
-    windlass_daemon::run(config, app).await?;
-    Ok(())
-}
-
-/// [`run`] on a new multi-threaded runtime. For `quarry daemon run`.
-pub fn run_blocking(config: DaemonConfig, options: DaemonOptions) -> Result<(), DaemonError> {
-    let runtime = windlass_daemon::runtime(&config.identity).map_err(DaemonError::Runtime)?;
-    let result = runtime.block_on(run(config, options));
-    runtime.shutdown_timeout(Duration::from_secs(1));
-    result
 }
 
 #[cfg(test)]
@@ -285,7 +151,6 @@ mod tests {
             known: Arc::new(KnownWorkspaces::memory()),
             policy_file: None,
             audit: None,
-            mcp_http: None,
         })
         .unwrap();
         let mut with: Vec<String> = registry

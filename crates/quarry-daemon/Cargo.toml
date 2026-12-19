@@ -9,7 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-dirs.workspace = true
 quarry-core = { path = "../quarry-core" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "time"] }
