@@ -56,6 +56,8 @@ crates/
   dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport, core's BrowserSession service (per-domain consent, synced cookies; M4), CDP sessions for agent browsing (M4). Depends on core only.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
+  quarry-core/          spike (docs/plans/windlass.md): Quarry (codename), a database client (SQLite, Postgres via sqlx) as actions on the windlass-core registry, with its own `Product`, policy and audit. Depends only on windlass-core. Not released.
+  quarry-cli/           spike (docs/plans/windlass.md): the `quarry` binary, embedded registry only. Not released.
   # later
   dispatcher-plugin-api M5: WIT + wasmtime host
 extension/              M3: Chrome MV3 extension (TypeScript; §8c)
@@ -4634,6 +4636,8 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
   its API settles. Then it moves to its own repository and is published to
   crates.io.
 - **Licensing:** MIT OR Apache-2.0, like the rest. §10 is unchanged.
+<<<<<<< HEAD
+=======
 - **`windlass-core` (W1-A, as built).** Seams cut:
   - *Approval target:* the kernel's `ApprovalTarget` carries the product's
     typed value (handlers get it back with `ActionContext::approved_target`)
@@ -4659,3 +4663,4 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
   - Left in `dispatcher-core`: `store.rs` (its layout is Dispatcher's
     workspace: `dispatcher.toml`, `requests/`), `mask.rs` (HTTP headers),
     `policy/` (wave 2, S5).
+>>>>>>> origin/main
