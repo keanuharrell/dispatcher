@@ -1,0 +1,69 @@
+//! Command-line definitions (clap derive). One module per subcommand under
+//! `commands/`.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+use crate::commands::actions::ActionsArgs;
+use crate::commands::call::CallArgs;
+use crate::commands::connection::ConnectionArgs;
+use crate::commands::init::InitArgs;
+use crate::commands::query::QueryArgs;
+use crate::commands::schema::SchemaArgs;
+
+const TOP_EXAMPLES: &str = "Examples:
+  quarry init my-db --sqlite app.db
+  quarry connection list
+  quarry schema describe local
+  quarry query run local 'SELECT * FROM users LIMIT 10'
+  quarry query run local --file queries/report.sql --json
+  quarry query explain local 'SELECT * FROM users WHERE email = $1'
+  quarry call query.run --input '{\"connection\": \"local\", \"sql\": \"SELECT 1\"}'
+
+Agents may read; writes, DDL and SQL Quarry can't classify need the user's
+approval, and so does anything on a connection tagged prod. Exit codes: 0 ok,
+1 failed, 2 usage/workspace/not found, 3 approval needed but nobody can answer.";
+
+/// Quarry (codename): a database client your coding agent can use safely.
+#[derive(Debug, Parser)]
+#[command(name = "quarry", version, propagate_version = true, after_help = TOP_EXAMPLES)]
+pub struct Cli {
+    #[command(flatten)]
+    pub global: GlobalArgs,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Args)]
+pub struct GlobalArgs {
+    /// The workspace directory. Default: found by walking up from the
+    /// current directory to a quarry.toml.
+    #[arg(
+        long,
+        short = 'w',
+        global = true,
+        env = "QUARRY_WORKSPACE",
+        value_name = "DIR"
+    )]
+    pub workspace: Option<PathBuf>,
+    /// Print the action's JSON output instead of text.
+    #[arg(long, global = true)]
+    pub json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Create a workspace: quarry.toml, connections/, queries/.
+    Init(InitArgs),
+    /// List and test connections; set their passwords.
+    Connection(ConnectionArgs),
+    /// Describe tables, columns, indexes and foreign keys.
+    Schema(SchemaArgs),
+    /// Run or explain SQL.
+    Query(QueryArgs),
+    /// List every action (`quarry call` invokes one).
+    Actions(ActionsArgs),
+    /// Invoke any action with JSON input and print its JSON output.
+    Call(CallArgs),
+}
