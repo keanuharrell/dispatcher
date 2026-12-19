@@ -64,22 +64,21 @@ agent gets five tools (`note.list`, `note.get`, `note.search`,
 | # | File | Lines (code) | What it is |
 |---|---|---|---|
 | 1 | `src/workspace.rs` | 232 | `notes.toml`, `notes/*.md`, TOML front matter. Plain Rust: no kernel. |
-| 2 | `src/lib.rs` | 97 | `NOTES: AppIdentity`, the `Notes` product, `registry()`: everything assembled. |
-| 3 | `src/actions.rs` | 350 | Eight actions: `workspace.init`, `note.list/get/create/update/delete/search/publish`. |
+| 2 | `src/lib.rs` | 79 | `NOTES: AppIdentity`, the `Notes` product, `registry()`: everything assembled. |
+| 3 | `src/actions.rs` | 351 | Eight actions: `workspace.init`, `note.list/get/create/update/delete/search/publish`. |
 | 4 | `src/policy/fixed.toml`, `builtin.toml` | 42 | The rules, as data. |
 | 5 | `src/policy/rule.rs` | 143 | `NoteRule`: the kernel's rule fields plus `tags` and `workspace` conditions. |
-| 6 | `src/policy/mod.rs` | 203 | The resolver (what a call touches), the `ApprovalPolicy`, the prompts, `visible()`. |
-| 7 | `src/daemon.rs` | 40 | What the daemon serves. |
-| 8 | `src/mcp.rs` | 39 | Tool groups, hidden actions, instructions. |
-| 9 | `src/backend.rs` | 60 | Fills each call's `workspace` in from the client's directory. |
-| 10 | `src/main.rs` | 433 | The clap CLI: commands, output, daemon/approvals/MCP wiring. |
-| | `Cargo.toml` | 38 | |
-| | **Total** | **1,677** | (2,086 with comments and blank lines; tests are another ~840) |
+| 6 | `src/policy/mod.rs` | 204 | The resolver (what a call touches), the `ApprovalPolicy`, the prompts, `visible()`. |
+| 7 | `src/mcp.rs` | 36 | Tool groups, hidden actions, instructions. |
+| 8 | `src/main.rs` | 192 | The note commands (clap), their output, and the `AppRuntime` the kernel's standard commands run on. |
+| | `Cargo.toml` | 39 | |
 
-Code lines exclude blank lines, comments and `#[cfg(test)]` modules.
-Roughly: 580 lines are the app itself (workspace + action bodies), 390
-policy, and 700 surface glue (CLI arguments, output, daemon, MCP, the
-workspace filler).
+Code lines exclude blank lines, comments and `#[cfg(test)]` modules. The
+surface glue was 700 lines in the first version
+(a `daemon.rs`, a `backend.rs` that filled in each call's workspace, and
+433 lines of `main.rs`); with the kernel's standard commands
+(`windlass-cli`'s `clap` feature) it is `main.rs`'s `AppRuntime` and
+`main`, about 80 lines.
 
 ### 1. The workspace (`workspace.rs`)
 
@@ -164,21 +163,26 @@ rule can hide one of them. Their handlers drop every note the rules would
 deny `note.get` on (`policy::visible`): the one `fixed:private` rule hides
 the diary everywhere.
 
-### 7–9. Daemon, MCP, workspace filler
+### 7. MCP (`mcp.rs`)
 
-`daemon.rs` hands `windlass-daemon` the registry (with an interactive
-approval broker) and its backend. `mcp.rs` is the `McpProduct`: two tool
-groups, `workspace.init` hidden, the `workspace` argument hidden from every
-`note.*` tool. One daemon serves every workspace of the user, so each call
-names its workspace; `backend.rs` fills it in from the directory the CLI
-or `notes mcp` runs in.
+The `McpProduct`: two tool groups, `workspace.init` hidden, the
+`workspace` argument hidden from every `note.*` tool over stdio. One
+daemon serves every workspace of the user: the CLI and `notes mcp` name
+theirs as their connection's client root, and the actions read
+`cx.client_root()` when the input names none. Over HTTP (`notes daemon
+run --mcp-http`), `?root=` on the URL does the same.
 
-### 10. The CLI (`main.rs`)
+### 8. The CLI (`main.rs`)
 
 clap commands (`init`, `list`, `get`, `new`, `edit`, `rm`, `search`,
-`publish`, `daemon ...`, `approvals ...`, `mcp`, `mcp config`), each a
-call to one action through `windlass_cli::backend::open_backend`, plus the
-human output.
+`publish`), each a call to one action through `windlass_cli::commands::open`,
+plus the human output. The rest is the kernel's (`windlass_cli::commands`,
+flattened into the parser): `daemon run|start|stop|restart|status`,
+`approvals ...`, `mcp`, `mcp config`, `actions list`, `call`, `setup`,
+`completions`. `NotesApp` (an `AppRuntime`) tells them how to build the
+registry in-process and in the daemon, what MCP serves and on which port;
+`windlass_cli::run_main` prints errors, picks the exit code and flushes the
+audit log.
 
 ## What the kernel gave for free
 
@@ -187,7 +191,7 @@ human output.
 | `windlass-core` | The registry: JSON Schemas from the types, input validation, the approval pipeline, per-call target resolution, session grants, audit records, jobs, events. The rule engine: rule files, fixed/user/built-in tiers, first match wins, explanations, the user's file reloaded on change. `approval.*` actions (and "agents never answer approvals"). `KnownRoots`. `FileAudit` (JSON Lines, rotation, redaction). |
 | `windlass-protocol` | The daemon protocol: JSON-RPC over a private Unix socket, the handshake that fixes each connection's caller, the client, build ids and upgrade checks. |
 | `windlass-daemon` | The daemon process: single-instance lock, socket lifecycle, idle exit, replacing an outdated daemon, job cleanup, logging. |
-| `windlass-cli` | Choosing the daemon or in-process (`--daemon`, `--no-daemon`, `$CI`), starting the daemon, `daemon start/stop/restart/status`, the approvals console (`list`, `watch`, `allow`, `deny`, `grants`, `revoke`), coding-agent detection, the "waiting for approval" notice, exit codes (3 when nobody can approve), MCP config snippets for six clients. |
+| `windlass-cli` | Every standard command and its clap types (`daemon run/start/stop/restart/status`, MCP over HTTP, `mcp`, `mcp config`, `actions`, `call`, `setup`, `completions`), sending the workspace as the client root, `main`'s error and exit-code handling, choosing the daemon or in-process (`--daemon`, `--no-daemon`, `$CI`), starting the daemon, the approvals console (`list`, `watch`, `allow`, `deny`, `grants`, `revoke`), coding-agent detection, the "waiting for approval" notice, exit codes (3 when nobody can approve), MCP config snippets for six clients. |
 | `windlass-mcp` | The MCP server: tools from action specs (compact schemas, annotations from side effects), tool groups, hidden actions and arguments, the stdio transport, one daemon connection per MCP client, reconnects, approval errors with a hint. |
 | `windlass-keychain` | Not used: Notes has no secrets. An app that needs one adds `windlass_keychain` as its `SecretStore` (service `NOTES.keychain_service`) and its actions read it with `cx.secret_store()`. |
 

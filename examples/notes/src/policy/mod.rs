@@ -100,7 +100,8 @@ fn resolve(cx: &ResolveContext<'_>, input: &Value) -> Result<TargetCheck, Action
         .ok_or_else(|| missing("KnownRoots"))?;
     let text = |key: &str| input.get(key).and_then(Value::as_str);
     // A workspace that can't be opened: the action reports why.
-    let Ok(ws) = home.open(text("workspace")) else {
+    let named = text("workspace").or_else(|| cx.client_root().and_then(|p| p.to_str()));
+    let Ok(ws) = home.open(named) else {
         return Ok(TargetCheck::Unresolved);
     };
     let how = format!("Ask the user to run `notes init {}`.", ws.root().display());

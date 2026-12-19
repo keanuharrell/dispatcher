@@ -40,7 +40,10 @@ fn error(e: WorkspaceError) -> ActionError {
     }
 }
 
+/// The workspace `named` in the input, else the client's root (the CLI's
+/// or `notes mcp`'s workspace), else the registry's default.
 fn open(cx: &ActionContext, named: Option<&str>) -> Result<Workspace, ActionError> {
+    let named = named.or_else(|| cx.client_root().and_then(|p| p.to_str()));
     cx.service::<NotesHome>()?.open(named).map_err(error)
 }
 
@@ -66,7 +69,7 @@ macro_rules! run {
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct At {
     /// The workspace (absolute path of the directory with notes.toml).
-    /// Default: the one around the client's current directory.
+    /// Default: the client's (the one around the CLI's current directory).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
 }
