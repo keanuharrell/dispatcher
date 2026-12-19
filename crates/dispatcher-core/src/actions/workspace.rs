@@ -1,5 +1,6 @@
 //! `workspace.open`, `workspace.create` and `workspace.list`.
 
+use crate::action::ActionContextExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 

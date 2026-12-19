@@ -2046,8 +2046,10 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",
+ "tracing",
  "url",
  "uuid",
+ "windlass-core",
 ]
 
 [[package]]
@@ -9292,6 +9294,21 @@ name = "winapi-x86_64-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
+
+[[package]]
+name = "windlass-core"
+version = "0.1.2"
+dependencies = [
+ "futures",
+ "jsonschema",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
+]
 
 [[package]]
 name = "windows"

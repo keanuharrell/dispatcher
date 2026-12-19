@@ -3,7 +3,6 @@
 pub mod action;
 pub mod actions;
 pub mod convert;
-pub mod entitlements;
 pub mod error;
 pub mod events;
 pub mod expect;
@@ -17,9 +16,10 @@ pub mod secrets;
 pub mod session;
 pub mod state;
 pub mod store;
-pub mod toml_merge;
 pub mod transport;
 pub mod workspace;
+
+pub use windlass_core::{entitlements, toml_merge};
 
 pub use error::{MethodError, RequestIdError, StoreError, WorkspaceError};
 pub use id::{FOLDER_FILE, RequestId};

@@ -1,5 +1,6 @@
 //! The `agent.*` actions.
 
+use dispatcher_core::action::ActionContextExt;
 use std::sync::Arc;
 
 use dispatcher_core::action::{Action, ActionContext, ActionError, SideEffect};

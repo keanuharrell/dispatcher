@@ -91,6 +91,10 @@ mod tests {
         assert_eq!(DISPATCHER.test_build_id_env(), TEST_BUILD_ID_ENV);
         assert_eq!(DISPATCHER.test_version_env(), TEST_VERSION_ENV);
         assert_eq!(DISPATCHER.daemon_thread_name(), "dispatcher-daemon");
+        assert_eq!(
+            DISPATCHER.secret_env_prefix(),
+            dispatcher_core::secrets::EnvSecretStore::PREFIX
+        );
         assert_eq!(DISPATCHER.config_dir, "dispatcher");
         assert_eq!(DISPATCHER.socket_file, "daemon.sock");
         assert_eq!(DISPATCHER.keychain_service, "dispatcher");

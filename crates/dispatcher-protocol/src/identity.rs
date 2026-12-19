@@ -108,6 +108,12 @@ impl AppIdentity {
         self.env_var("TEST_VERSION")
     }
 
+    /// The prefix of the secret variables a client may forward to the
+    /// daemon: `<PREFIX>_SECRET_`.
+    pub fn secret_env_prefix(&self) -> String {
+        self.env_var("SECRET_")
+    }
+
     /// The name of the daemon's runtime threads: `<name>-daemon`.
     pub fn daemon_thread_name(&self) -> String {
         format!("{}-daemon", self.name)
@@ -128,6 +134,7 @@ mod tests {
         assert_eq!(OTHER.test_build_id_env(), "OTHER_TEST_BUILD_ID");
         assert_eq!(OTHER.test_version_env(), "OTHER_TEST_VERSION");
         assert_eq!(OTHER.daemon_thread_name(), "other-daemon");
+        assert_eq!(OTHER.secret_env_prefix(), "OTHER_SECRET_");
         assert_eq!(OTHER.config_dir, "other-app");
         assert_eq!(OTHER.keychain_service, "other");
         assert_eq!(OTHER.mcp_server_name, "other");

@@ -1,5 +1,6 @@
 //! [`Host`] and [`HostBuilder`].
 
+use dispatcher_core::action::ApprovalPolicyExt;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;

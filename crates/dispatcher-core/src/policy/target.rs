@@ -119,26 +119,30 @@ impl RequestTarget {
     }
 }
 
-/// What an approval policy found out about the request an invocation
-/// sends, handed to the handler (`ActionContext::policy_check`).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum TargetCheck {
-    /// The policy doesn't resolve requests, or the action sends none.
-    #[default]
-    NotApplicable,
-    /// A `request.send` whose request couldn't be worked out (e.g. the
-    /// saved request didn't exist yet).
-    Unresolved,
-    /// The request the policy decided on.
-    Resolved(RequestTarget),
+/// What an approval policy found out about an invocation's target: the
+/// kernel's type, whose resolved target is a [`RequestTarget`] for
+/// `request.send` ([`TargetCheckExt::request`]).
+pub use windlass_core::action::TargetCheck;
+
+/// The key a [`RequestTarget`] is shown under in an approval's context
+/// (`"request": { "method": ..., ... }`).
+pub const REQUEST_TARGET_KEY: &str = "request";
+
+impl From<RequestTarget> for windlass_core::action::ApprovalTarget {
+    fn from(target: RequestTarget) -> Self {
+        Self::new(REQUEST_TARGET_KEY, target)
+    }
 }
 
-impl TargetCheck {
-    pub fn target(&self) -> Option<&RequestTarget> {
-        match self {
-            Self::Resolved(t) => Some(t),
-            Self::NotApplicable | Self::Unresolved => None,
-        }
+/// The request in a [`TargetCheck`].
+pub trait TargetCheckExt {
+    /// The resolved request, if the policy resolved one.
+    fn request(&self) -> Option<&RequestTarget>;
+}
+
+impl TargetCheckExt for TargetCheck {
+    fn request(&self) -> Option<&RequestTarget> {
+        self.target()?.get::<RequestTarget>()
     }
 }
 
@@ -513,41 +517,7 @@ fn analyze(rendered: &str, origins: &[Origin]) -> Parts {
     }
 }
 
-/// Escapes control and bidirectional-formatting characters (so a prompt
-/// can't be rewritten by what it shows) and cuts `text` to `max`
-/// characters.
-pub fn sanitize(text: &str, max: usize) -> String {
-    let mut out = String::new();
-    let mut count = 0;
-    for c in text.chars() {
-        let piece = if c.is_control() || is_bidi(c) || is_invisible(c) {
-            format!("\\u{{{:x}}}", c as u32)
-        } else {
-            c.to_string()
-        };
-        count += piece.chars().count();
-        if count > max {
-            out.push('…');
-            return out;
-        }
-        out.push_str(&piece);
-    }
-    out
-}
-
-/// Characters that render as nothing (or as a line break) and could hide
-/// or split text: line and paragraph separators, zero-width characters,
-/// word joiner, BOM, soft hyphen.
-fn is_invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00ad}' | '\u{2028}' | '\u{2029}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}'
-    )
-}
-
-fn is_bidi(c: char) -> bool {
-    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
+pub use windlass_core::text::sanitize;
 
 /// Masks credential-like query values.
 fn mask_query(path: &str) -> String {

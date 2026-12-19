@@ -48,10 +48,11 @@ pub use rule::{
     RuleSource, Subject, caller_label, caller_text, harness_name, is_read_method,
 };
 pub use target::{
-    RequestTarget, ResolvedSend, TargetCheck, resolve_request, resolve_send, sanitize, test_target,
+    REQUEST_TARGET_KEY, RequestTarget, ResolvedSend, TargetCheck, TargetCheckExt, resolve_request,
+    resolve_send, sanitize, test_target,
 };
 
-use crate::action::{ActionSpec, Caller, SideEffect};
+use crate::action::{ActionSpec, Caller};
 use crate::state::{CaptureStore, Workspaces};
 
 /// The workspace policy file, relative to the workspace root: committed and
@@ -611,11 +612,4 @@ pub fn suggest_rule(action: &str, request: Option<&RequestTarget>) -> String {
     cmd
 }
 
-/// The side effect's word, for prompts.
-pub fn effect_word(effect: SideEffect) -> &'static str {
-    match effect {
-        SideEffect::Read => "read",
-        SideEffect::Write => "write",
-        SideEffect::External => "external",
-    }
-}
+pub use windlass_core::text::effect_word;

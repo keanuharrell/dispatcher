@@ -1,19 +1,20 @@
 //! The event bus: a broadcast channel the app (and later the agent and MCP
 //! server) subscribe to so they can refresh whatever an action changed.
 //!
+//! The bus is the Windlass kernel's ([`windlass_core::events`]); [`Event`]
+//! is Dispatcher's item type: the kernel's events (actions, jobs,
+//! approvals) and Dispatcher's own (workspaces, requests, responses, the
+//! browser bridge, the agent) in one flat enum.
+//!
 //! Ids are plain strings here so this module doesn't depend on the workspace
 //! model types.
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
 
 use serde_json::Value;
+pub use windlass_core::events::{EVENT_BUS_CAPACITY, EventSink};
 
 use crate::action::{ApprovalOutcome, Caller, ErrorCode, JobId, JobStatus, LogLevel};
-
-/// Capacity of the broadcast channel. A subscriber that falls this far behind
-/// gets `RecvError::Lagged` and should resynchronize from the source of truth.
-pub const EVENT_BUS_CAPACITY: usize = 1024;
 
 /// Something that happened. Serialized as `{ "type": "action_completed", ... }`
 /// for the wire (daemon clients), and deserialized by them. Non-exhaustive:
@@ -190,41 +191,102 @@ pub enum Event {
     },
 }
 
-/// A cloneable handle to the broadcast channel. Clones share the channel.
-///
+/// Dispatcher's event bus: the kernel's broadcast bus carrying [`Event`].
 /// Works without a tokio runtime (it only uses `tokio::sync`).
-#[derive(Debug, Clone)]
-pub struct EventBus {
-    tx: broadcast::Sender<Event>,
-}
+pub type EventBus = windlass_core::events::EventBus<Event>;
 
-impl EventBus {
-    /// A bus with [`EVENT_BUS_CAPACITY`].
-    pub fn new() -> Self {
-        let (tx, _rx) = broadcast::channel(EVENT_BUS_CAPACITY);
-        Self { tx }
-    }
-
-    /// A new receiver that sees every event emitted after this call.
-    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
-        self.tx.subscribe()
-    }
-
-    /// Sends `event` to every current subscriber. Having no subscriber is not
-    /// an error: the event is dropped.
-    pub fn emit(&self, event: Event) {
-        let _ = self.tx.send(event);
-    }
-
-    /// Number of live subscribers.
-    pub fn receiver_count(&self) -> usize {
-        self.tx.receiver_count()
-    }
-}
-
-impl Default for EventBus {
-    fn default() -> Self {
-        Self::new()
+/// The kernel's events, as the same variants of [`Event`] (the wire format
+/// is the same: see `tests/event_json.rs`).
+impl From<windlass_core::events::Event> for Event {
+    fn from(event: windlass_core::events::Event) -> Self {
+        use windlass_core::events::Event as K;
+        match event {
+            K::ActionCompleted {
+                id,
+                caller,
+                duration_ms,
+            } => Self::ActionCompleted {
+                id,
+                caller,
+                duration_ms,
+            },
+            K::ActionFailed { id, caller, code } => Self::ActionFailed { id, caller, code },
+            K::ActionsChanged { added, removed } => Self::ActionsChanged { added, removed },
+            K::JobStarted {
+                job_id,
+                action,
+                caller,
+            } => Self::JobStarted {
+                job_id,
+                action,
+                caller,
+            },
+            K::JobProgress {
+                job_id,
+                message,
+                fraction,
+            } => Self::JobProgress {
+                job_id,
+                message,
+                fraction,
+            },
+            K::JobLog {
+                job_id,
+                level,
+                message,
+            } => Self::JobLog {
+                job_id,
+                level,
+                message,
+            },
+            K::JobFinished {
+                job_id,
+                status,
+                error_code,
+            } => Self::JobFinished {
+                job_id,
+                status,
+                error_code,
+            },
+            K::ApprovalRequested {
+                approval_id,
+                caller,
+                action,
+                summary,
+                input,
+                created_ms,
+                expires_ms,
+                grantable,
+                grant_scope,
+                context,
+            } => Self::ApprovalRequested {
+                approval_id,
+                caller,
+                action,
+                summary,
+                input,
+                created_ms,
+                expires_ms,
+                grantable,
+                grant_scope,
+                context,
+            },
+            K::ApprovalResolved {
+                approval_id,
+                caller,
+                action,
+                decision,
+                by,
+                reason,
+            } => Self::ApprovalResolved {
+                approval_id,
+                caller,
+                action,
+                decision,
+                by,
+                reason,
+            },
+        }
     }
 }
 

@@ -6,7 +6,7 @@
 //!   are missing from the new value are removed, existing keys are updated in
 //!   place (keeping their comments) and new keys are appended.
 //! - Keys the type doesn't know are kept untouched. They may come from a hand
-//!   edit or from a newer version of Dispatcher, and dropping them on save
+//!   edit or from a newer version of the app, and dropping them on save
 //!   would silently destroy data.
 //! - Scalars that changed are replaced; the old value's decor (whitespace and
 //!   trailing comment) is kept. Unchanged scalars keep their exact text.
@@ -558,7 +558,6 @@ fn multiline_literal(s: &str) -> Option<Formatted<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Environment, Manifest, Request};
 
     #[derive(Serialize, JsonSchema)]
     struct Body {
@@ -619,44 +618,33 @@ mod tests {
         );
     }
 
-    #[test]
-    fn known_keys_of_request() {
-        let known = KnownKeys::of::<Request>();
-        for key in ["name", "method", "url", "mode", "query", "headers", "body"] {
-            assert!(known.knows(key), "{key}");
-        }
-        assert!(!known.knows("tags"));
-        let headers = known.child("headers");
-        assert!(headers.knows("enabled"));
-        assert!(!headers.knows("note"));
-        // The body's keys are the union of every variant's.
-        let body = known.child("body");
-        for key in ["type", "content", "content_type", "fields"] {
-            assert!(body.knows(key), "{key}");
-        }
-        assert!(body.child("fields").knows("value"));
-        assert!(known.child("settings").knows("timeout_ms"));
-        assert!(!known.child("settings").knows("retries"));
+    #[derive(Serialize, JsonSchema)]
+    struct Item {
+        name: String,
+        #[serde(default)]
+        tags: Vec<Tag>,
+    }
+
+    #[derive(Serialize, JsonSchema)]
+    struct Tag {
+        label: String,
     }
 
     #[test]
-    fn known_keys_of_maps() {
-        let manifest = KnownKeys::of::<Manifest>();
-        assert!(manifest.child("vars").knows("anything"));
-        let env = KnownKeys::of::<Environment>();
-        let secret = env.child("secrets").child("token");
-        assert!(secret.knows("description"));
-        assert!(!secret.knows("rotate_every"));
+    fn known_keys_follow_the_schema() {
+        let known = KnownKeys::of::<Item>();
+        assert!(known.knows("name") && known.knows("tags"));
+        assert!(!known.knows("color"));
+        assert!(known.child("tags").knows("label"));
+        assert!(!known.child("tags").knows("note"));
     }
 
     #[test]
-    fn unknown_keys_are_listed_with_offsets() {
-        let src = "name = \"x\"\nmethod = \"GET\"\nurl = \"/\"\ntags = [1]\n\n\
-                   [[headers]]\nname = \"a\"\nvalue = \"b\"\nnote = \"n\"\n\n\
-                   [extra]\nk = 1\n";
-        let found = unknown_keys(src, &KnownKeys::of::<Request>());
+    fn unknown_keys_are_listed_in_order() {
+        let src = "name = \"x\"\ncolor = 1\n\n[[tags]]\nlabel = \"a\"\nnote = \"n\"\n";
+        let found = unknown_keys(src, &KnownKeys::of::<Item>());
         let paths: Vec<&str> = found.iter().map(|k| k.path.as_str()).collect();
-        assert_eq!(paths, ["tags", "headers[0].note", "extra"]);
-        assert_eq!(found[0].offset, src.find("tags"));
+        assert_eq!(paths, ["color", "tags[0].note"]);
+        assert_eq!(found[0].offset, src.find("color"));
     }
 }

@@ -13,8 +13,8 @@ use tokio::sync::watch;
 use super::error::ActionError;
 use super::id::ActionId;
 use super::jobs::{JobId, LogLevel, ProgressUpdate};
-use crate::events::{Event, EventBus};
-use crate::policy::{RequestTarget, TargetCheck};
+use super::target::TargetCheck;
+use crate::events::{Event, EventSink};
 use crate::secrets::{CallerSecretEnv, SecretStore};
 
 /// Who is invoking an action. Recorded in events and the audit log, and the
@@ -30,19 +30,18 @@ pub enum Caller {
     /// The desktop app (palette, keybinding, button); `client` identifies
     /// the window or app connection.
     Ui { client: String },
-    /// The `dispatch` CLI; `client` identifies the CLI process/connection.
+    /// The app's CLI; `client` identifies the CLI process/connection.
     Cli { client: String },
     /// The built-in agent, in a given chat session.
     Agent { session: String },
     /// An external MCP client, identified by its client name.
     Mcp { client: String },
-    /// A coding agent running `dispatch` through its shell tool, detected
-    /// by the CLI from the environment its harness sets (`CLAUDECODE`,
-    /// `CODEX_SANDBOX`, `CURSOR_AGENT`, `DISPATCHER_CALLER=agent`, ...;
-    /// ARCHITECTURE.md §8b, "Agent-driven CLI calls"). `harness` names it
-    /// (`claude-code`, `codex`, `cursor`, ...). Gets the same policy as an
-    /// MCP client; one harness's CLI calls share session grants. Detection
-    /// is best effort: this is a label, not authentication.
+    /// A coding agent running the app's CLI through its shell tool,
+    /// detected by the CLI from the environment its harness sets
+    /// (`CLAUDECODE`, `CODEX_SANDBOX`, `CURSOR_AGENT`, ...). `harness` names
+    /// it (`claude-code`, `codex`, `cursor`, ...). Gets the same policy as
+    /// an MCP client; one harness's CLI calls share session grants.
+    /// Detection is best effort: this is a label, not authentication.
     AgentCli { harness: String },
 }
 
@@ -62,8 +61,8 @@ impl Caller {
     }
 }
 
-/// A type map of shared services (workspace state, transports, secret store,
-/// ...), keyed by the concrete type `T`.
+/// A type map of shared services (app state, secret store, ...), keyed by
+/// the concrete type `T`.
 ///
 /// Services are inserted while the registry is built and are immutable
 /// afterwards; cloning is cheap (one `Arc`). To share a trait object, insert
@@ -72,7 +71,7 @@ impl Caller {
 ///
 /// ```
 /// # use std::sync::Arc;
-/// # use dispatcher_core::action::Services;
+/// # use windlass_core::action::Services;
 /// trait Clock: Send + Sync { fn now(&self) -> u64; }
 /// struct Fixed;
 /// impl Clock for Fixed { fn now(&self) -> u64 { 7 } }
@@ -123,6 +122,17 @@ impl Services {
 
     pub fn contains<T: Any + Send + Sync>(&self) -> bool {
         self.map.contains_key(&TypeId::of::<T>())
+    }
+
+    /// Adds every service of `other` whose type isn't here yet.
+    pub fn extend_missing(&mut self, other: &Services) {
+        if other.map.keys().all(|k| self.map.contains_key(k)) {
+            return;
+        }
+        let map = Arc::make_mut(&mut self.map);
+        for (key, entry) in other.map.iter() {
+            map.entry(*key).or_insert_with(|| entry.clone());
+        }
     }
 }
 
@@ -178,10 +188,10 @@ pub struct ActionContext {
     action: ActionId,
     caller: Caller,
     services: Services,
-    events: EventBus,
+    events: Arc<dyn EventSink>,
     cancel: CancellationToken,
     job: Option<JobId>,
-    /// The request the approval policy decided on (`request.send`).
+    /// The target the approval policy decided on.
     policy_check: Arc<TargetCheck>,
     secret_env: Option<CallerSecretEnv>,
 }
@@ -191,7 +201,7 @@ impl ActionContext {
         action: ActionId,
         caller: Caller,
         services: Services,
-        events: EventBus,
+        events: Arc<dyn EventSink>,
         cancel: CancellationToken,
         job: Option<JobId>,
     ) -> Self {
@@ -212,17 +222,16 @@ impl ActionContext {
         self
     }
 
-    /// What the approval policy found out about the request this
-    /// invocation sends.
+    /// What the approval policy found out about this invocation's target.
     pub fn policy_check(&self) -> &TargetCheck {
         &self.policy_check
     }
 
-    /// The resolved request the approval policy evaluated (and a human may
-    /// have approved) for this invocation, if it sends one. `request.send`
-    /// compares it with what it is about to send.
-    pub fn policy_target(&self) -> Option<&RequestTarget> {
-        self.policy_check.target()
+    /// The target the approval policy evaluated (and a human may have
+    /// approved) for this invocation, as the product's type `T`. A handler
+    /// compares it with what it is about to do.
+    pub fn approved_target<T: Any>(&self) -> Option<&T> {
+        self.policy_check.target()?.get::<T>()
     }
 
     pub(crate) fn with_secret_env(mut self, env: Option<CallerSecretEnv>) -> Self {
@@ -231,8 +240,8 @@ impl ActionContext {
     }
 
     /// The secret store as this call sees it: the `Arc<dyn SecretStore>`
-    /// service, with `DISPATCHER_SECRET_*` read from the caller's forwarded
-    /// variables instead of this process's when the client sent them
+    /// service, with secret variables read from the caller's forwarded ones
+    /// instead of this process's when the client sent them
     /// ([`SecretStore::scoped_to_caller`]). Actions that resolve secrets use
     /// this rather than the raw service.
     pub fn secret_store(&self) -> Result<Arc<dyn SecretStore>, ActionError> {
@@ -243,8 +252,16 @@ impl ActionContext {
         })
     }
 
+    /// The secret variables the client forwarded with this call, already
+    /// limited to the app's prefix
+    /// ([`Product::SECRET_ENV_PREFIX`](crate::Product::SECRET_ENV_PREFIX)).
+    /// Prefer [`secret_store`](Self::secret_store).
+    pub fn caller_secret_env(&self) -> Option<&CallerSecretEnv> {
+        self.secret_env.as_ref()
+    }
+
     /// The shared service of type `T`, or an `internal` error naming the type
-    /// if the host didn't install it.
+    /// if the app didn't install it.
     pub fn service<T: Any + Send + Sync>(&self) -> Result<Arc<T>, ActionError> {
         self.services.get::<T>().ok_or_else(|| {
             ActionError::internal(format!(
@@ -269,9 +286,17 @@ impl ActionContext {
         &self.caller
     }
 
-    /// The event bus, for domain events such as `RequestChanged`.
-    pub fn events(&self) -> &EventBus {
-        &self.events
+    /// Where kernel events go. The product gets its own bus back with
+    /// [`event_bus`](Self::event_bus).
+    pub fn event_sink(&self) -> &dyn EventSink {
+        &*self.events
+    }
+
+    /// The registry's event bus, if its item type is `E`: for the product's
+    /// own events.
+    pub fn event_bus<E: 'static>(&self) -> Option<&crate::events::EventBus<E>> {
+        let sink: &dyn Any = &*self.events;
+        sink.downcast_ref()
     }
 
     /// The job this invocation runs as, if it was started with
@@ -299,7 +324,7 @@ impl ActionContext {
     /// a no-op otherwise.
     pub fn progress(&self, update: ProgressUpdate) {
         if let Some(job_id) = &self.job {
-            self.events.emit(Event::JobProgress {
+            self.events.emit_event(Event::JobProgress {
                 job_id: job_id.clone(),
                 message: update.message,
                 fraction: update.fraction,
@@ -311,7 +336,7 @@ impl ActionContext {
     /// as a job; a no-op otherwise.
     pub fn log(&self, level: LogLevel, message: impl Into<String>) {
         if let Some(job_id) = &self.job {
-            self.events.emit(Event::JobLog {
+            self.events.emit_event(Event::JobLog {
                 job_id: job_id.clone(),
                 level,
                 message: message.into(),
@@ -366,14 +391,14 @@ mod tests {
 
     #[test]
     fn progress_and_log_only_emit_for_jobs() {
-        let bus = EventBus::new();
+        let bus = crate::events::EventBus::<Event>::new();
         let mut rx = bus.subscribe();
         let cx = |job: Option<JobId>| {
             ActionContext::new(
                 ActionId::new("test.x").unwrap(),
                 Caller::Cli { client: "c".into() },
                 Services::new(),
-                bus.clone(),
+                Arc::new(bus.clone()),
                 CancellationToken::new(),
                 job,
             )
@@ -401,5 +426,19 @@ mod tests {
                 ..
             }
         ));
+        assert!(job.event_bus::<Event>().is_some());
+        assert!(job.event_bus::<String>().is_none());
+    }
+
+    #[test]
+    fn extend_missing_keeps_what_is_there() {
+        let mut a = Services::new();
+        a.insert(1u32);
+        let mut b = Services::new();
+        b.insert(2u32);
+        b.insert(String::from("b"));
+        a.extend_missing(&b);
+        assert_eq!(*a.get::<u32>().unwrap(), 1);
+        assert_eq!(*a.get::<String>().unwrap(), "b");
     }
 }

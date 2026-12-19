@@ -3,6 +3,7 @@
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::marker::PhantomData;
 use std::pin::pin;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
@@ -18,10 +19,12 @@ use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
 use super::jobs::{JobId, JobManager, Spawner};
-use super::policy::{ApprovalPolicy, AskRequest, Decision, DefaultPolicy};
+use super::policy::{ApprovalPolicy, Ask, Decision, DefaultPolicy};
 use super::{Action, ActionSpec, ErasedHandler, TypedHandler, now_ms};
-use crate::events::{Event, EventBus};
+use crate::Product;
+use crate::events::{Event, EventBus, EventSink};
 use crate::secrets::CallerSecretEnv;
+use crate::text::sanitize;
 
 /// One call to an action.
 #[derive(Debug, Clone)]
@@ -35,9 +38,10 @@ pub struct Invocation {
     /// `cancelled`. A running handler's future is dropped at its next await
     /// point; handlers can also watch [`ActionContext::cancelled`].
     pub cancel: CancellationToken,
-    /// The client's own `DISPATCHER_SECRET_*` variables, forwarded to the
-    /// daemon; they replace the daemon's environment for this call
-    /// ([`ActionContext::secret_store`]). Never logged or audited.
+    /// The client's own secret variables, forwarded to the daemon; they
+    /// replace the daemon's environment for this call
+    /// ([`ActionContext::secret_store`], [`SecretStore::scoped_to_caller`](crate::secrets::SecretStore::scoped_to_caller)).
+    /// Never logged or audited.
     pub secret_env: Option<CallerSecretEnv>,
 }
 
@@ -52,7 +56,7 @@ impl Invocation {
         }
     }
 
-    /// Resolves `DISPATCHER_SECRET_*` from `env` instead of this process's
+    /// Resolves secret variables from `env` instead of this process's
     /// environment.
     #[must_use]
     pub fn with_secret_env(mut self, env: Option<CallerSecretEnv>) -> Self {
@@ -115,15 +119,15 @@ impl Entry {
 
 /// Collects actions, services, the policy, the audit sink and the event bus,
 /// then produces an immutable, shareable [`Registry`].
-pub struct RegistryBuilder {
+pub struct RegistryBuilder<P: Product> {
     entries: BTreeMap<String, Arc<Entry>>,
     services: Services,
     policy: Arc<dyn ApprovalPolicy>,
     audit: Arc<dyn AuditSink>,
-    events: EventBus,
+    events: EventBus<P::Event>,
 }
 
-impl RegistryBuilder {
+impl<P: Product> RegistryBuilder<P> {
     fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
@@ -150,34 +154,26 @@ impl RegistryBuilder {
     }
 
     /// [`insert_service`](Self::insert_service) for a value that is already
-    /// shared (the host keeps a handle to it).
+    /// shared (the app keeps a handle to it).
     pub fn insert_service_arc<T: Any + Send + Sync>(&mut self, value: Arc<T>) -> &mut Self {
         self.services.insert_arc(value);
         self
     }
 
     /// The service of type `T` inserted so far, if any. Module registration
-    /// functions use it to share a service another module or the host
-    /// already installed, e.g. to add a transport to
-    /// [`Transports`](crate::transport::Transports).
+    /// functions use it to share a service another module or the app
+    /// already installed, e.g. to add to a shared collection.
     pub fn get_service<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
         self.services.get::<T>()
     }
 
-    /// Replaces the approval policy (default: [`DefaultPolicy`]). A policy
-    /// with rules ([`ApprovalPolicy::policy_service`]) also installs them as
-    /// the [`PolicyService`](crate::policy::PolicyService) service, unless
-    /// one is installed already, so the `policy.*` actions see them.
+    /// Replaces the approval policy (default: [`DefaultPolicy`]). The
+    /// policy's [shared services](ApprovalPolicy::shared_services) (its
+    /// rules, say) are installed too, each unless one of its type is
+    /// installed already, so actions see them.
     #[must_use]
     pub fn policy(mut self, policy: impl ApprovalPolicy + 'static) -> Self {
-        if let Some(service) = policy.policy_service()
-            && self
-                .services
-                .get::<crate::policy::PolicyService>()
-                .is_none()
-        {
-            self.services.insert_arc(service);
-        }
+        self.services.extend_missing(&policy.shared_services());
         self.policy = Arc::new(policy);
         self
     }
@@ -193,14 +189,14 @@ impl RegistryBuilder {
     /// [`Decision::Ask`] waits for an answer instead of failing with
     /// `approval_required`.
     #[must_use]
-    pub fn approvals(mut self, broker: ApprovalBroker) -> Self {
+    pub fn approvals(mut self, broker: ApprovalBroker<P>) -> Self {
         self.services.insert(broker);
         self
     }
 
     /// Uses an existing event bus (default: a new one).
     #[must_use]
-    pub fn events(mut self, events: EventBus) -> Self {
+    pub fn events(mut self, events: EventBus<P::Event>) -> Self {
         self.events = events;
         self
     }
@@ -240,20 +236,22 @@ impl RegistryBuilder {
 
     /// Freezes the registry. `invoke` takes `&self`, so share the result
     /// across threads and tasks freely.
-    pub fn build(self) -> Arc<Registry> {
+    pub fn build(self) -> Arc<Registry<P>> {
+        let events = Arc::new(self.events);
         Arc::new(Registry {
             entries: self.entries,
             runtime: RwLock::default(),
             services: self.services,
             policy: self.policy,
             audit: self.audit,
-            jobs: JobManager::new(self.events.clone()),
-            events: self.events,
+            jobs: JobManager::new(events.clone()),
+            events,
+            product: PhantomData,
         })
     }
 }
 
-impl fmt::Debug for RegistryBuilder {
+impl<P: Product> fmt::Debug for RegistryBuilder<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegistryBuilder")
             .field("actions", &self.entries.keys().collect::<Vec<_>>())
@@ -273,7 +271,9 @@ impl fmt::Debug for RegistryBuilder {
 /// [`replace_runtime`](Self::replace_runtime). Lookups check the built table
 /// first, and a runtime action can't take a built action's id. Every change
 /// emits [`Event::ActionsChanged`].
-pub struct Registry {
+///
+/// `P` is the app it serves: its event type and the words it shows.
+pub struct Registry<P: Product> {
     entries: BTreeMap<String, Arc<Entry>>,
     /// Runtime actions. Lock held only for map operations, never across an
     /// await.
@@ -281,11 +281,12 @@ pub struct Registry {
     services: Services,
     policy: Arc<dyn ApprovalPolicy>,
     audit: Arc<dyn AuditSink>,
-    events: EventBus,
+    events: Arc<EventBus<P::Event>>,
     jobs: JobManager,
+    product: PhantomData<fn() -> P>,
 }
 
-impl fmt::Debug for Registry {
+impl<P: Product> fmt::Debug for Registry<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Registry")
             .field("actions", &self.entries.keys().collect::<Vec<_>>())
@@ -295,8 +296,8 @@ impl fmt::Debug for Registry {
     }
 }
 
-impl Registry {
-    pub fn builder() -> RegistryBuilder {
+impl<P: Product> Registry<P> {
+    pub fn builder() -> RegistryBuilder<P> {
         RegistryBuilder::new()
     }
 
@@ -438,14 +439,15 @@ impl Registry {
     }
 
     fn actions_changed(&self, added: Vec<String>, removed: Vec<String>) {
-        self.events.emit(Event::ActionsChanged { added, removed });
+        self.events
+            .emit_event(Event::ActionsChanged { added, removed });
     }
 
     pub fn services(&self) -> &Services {
         &self.services
     }
 
-    pub fn events(&self) -> &EventBus {
+    pub fn events(&self) -> &EventBus<P::Event> {
         &self.events
     }
 
@@ -535,7 +537,7 @@ impl Registry {
         } = invocation;
         let outcome = match &result {
             Ok(_) => {
-                self.events.emit(Event::ActionCompleted {
+                self.events.emit_event(Event::ActionCompleted {
                     id: action.clone(),
                     caller: caller.clone(),
                     duration_ms,
@@ -543,7 +545,7 @@ impl Registry {
                 AuditOutcome::Completed
             }
             Err(e) => {
-                self.events.emit(Event::ActionFailed {
+                self.events.emit_event(Event::ActionFailed {
                     id: action.clone(),
                     caller: caller.clone(),
                     code: e.code,
@@ -614,7 +616,7 @@ impl Registry {
                 || {
                     format!(
                         "{} wants to run {} ({})",
-                        crate::policy::caller_label(&inv.caller),
+                        P::caller_label(&inv.caller),
                         inv.action,
                         entry.spec.title
                     )
@@ -622,19 +624,19 @@ impl Registry {
                 str::to_owned,
             );
             decision = Decision::AskScoped {
-                prompt: crate::policy::sanitize(&format!("{base}: {what}"), 1200),
+                prompt: sanitize(&format!("{base}: {what}"), 1200),
                 scope: None,
             };
         }
         let ask = match decision {
             Decision::Allow => None,
             Decision::Deny(reason) => return Err(ActionError::denied(reason)),
-            Decision::Ask(prompt) => Some(AskRequest {
+            Decision::Ask(prompt) => Some(Ask {
                 prompt,
                 scope: GrantScope::Action,
                 context: None,
             }),
-            Decision::AskScoped { prompt, scope } => Some(AskRequest {
+            Decision::AskScoped { prompt, scope } => Some(Ask {
                 prompt,
                 scope: GrantScope::from_scope(scope),
                 context: None,
@@ -642,11 +644,11 @@ impl Registry {
             Decision::AskWith(ask) => Some(*ask),
         };
         if let Some(ask) = ask {
-            match self.services.get::<ApprovalBroker>() {
+            match self.services.get::<ApprovalBroker<P>>() {
                 Some(broker) => {
                     broker
-                        .request_with(
-                            &self.events,
+                        .ask_with(
+                            &*self.events,
                             &inv.caller,
                             &entry.spec,
                             &inv.input,
@@ -672,12 +674,17 @@ impl Registry {
             entry.spec.id.clone(),
             inv.caller.clone(),
             self.services.clone(),
-            self.events.clone(),
+            Arc::clone(&self.events) as Arc<dyn EventSink>,
             inv.cancel.clone(),
             job,
         )
         .with_policy_check(policy_check)
-        .with_secret_env(inv.secret_env.clone());
+        .with_secret_env(inv.secret_env.clone().map(|mut env| {
+            // Whatever the client sent, only the app's own secret variables
+            // reach the handler.
+            env.retain_prefix(P::SECRET_ENV_PREFIX);
+            env
+        }));
         let handler = entry.handler.call(cx, inv.input.clone());
         let output = match select(handler, pin!(inv.cancel.cancelled())).await {
             Either::Left((result, _)) => result?,

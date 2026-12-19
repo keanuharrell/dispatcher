@@ -1,6 +1,7 @@
 //! The server loop: accepts connections on a Unix socket and serves the
 //! protocol from a [`Backend`].
 
+use dispatcher_core::CallerSecretEnv;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
@@ -46,6 +47,9 @@ pub struct ServerConfig {
     pub write_queue: usize,
     /// Reported in `initialize` and `daemon.status`.
     pub server_name: String,
+    /// Only variables with this prefix are kept from a client's forwarded
+    /// secret variables (`<PREFIX>_SECRET_`, from the identity).
+    pub secret_env_prefix: String,
     pub server_version: String,
     /// Reported in `initialize` and `daemon.status`. Default: this process's
     /// [`BuildInfo`].
@@ -187,6 +191,7 @@ impl ServerConfig {
             max_message_bytes: wire::DEFAULT_MAX_MESSAGE_BYTES,
             write_queue: 256,
             server_name: identity.name.into(),
+            secret_env_prefix: identity.secret_env_prefix(),
             server_version: build.version,
             build_id: Some(build.build_id),
             exe: build.exe,
@@ -566,8 +571,8 @@ async fn dispatch(
             )),
             Ok(p) if p.detach => {
                 // A fresh token: the job outlives this connection.
-                let invocation =
-                    Invocation::new(p.action, p.input, caller).with_secret_env(p.secret_env);
+                let invocation = Invocation::new(p.action, p.input, caller)
+                    .with_secret_env(wire_env(&conn.shared.config, p.secret_env));
                 backend
                     .spawn_job(invocation)
                     .await
@@ -577,7 +582,7 @@ async fn dispatch(
             Ok(p) => {
                 let invocation = Invocation::new(p.action, p.input, caller)
                     .with_cancel(cancel)
-                    .with_secret_env(p.secret_env);
+                    .with_secret_env(wire_env(&conn.shared.config, p.secret_env));
                 backend.invoke(invocation).await.map_err(action)
             }
         },
@@ -717,4 +722,13 @@ fn to_value(value: impl Serialize) -> Result<Value, RpcError> {
 
 fn action(error: ActionError) -> RpcError {
     RpcError::action(&error)
+}
+
+/// A client's forwarded secret variables, as the daemon keeps them: only
+/// the identity's `<PREFIX>_SECRET_*`, whatever the client sent.
+fn wire_env(config: &ServerConfig, env: Option<CallerSecretEnv>) -> Option<CallerSecretEnv> {
+    env.map(|mut env| {
+        env.retain_prefix(&config.secret_env_prefix);
+        env
+    })
 }

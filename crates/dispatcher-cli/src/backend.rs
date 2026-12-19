@@ -2,6 +2,7 @@
 //! §2b, "Embedded mode"): the daemon over its socket, or a [`Host`] in this
 //! process. Behaviour is identical either way.
 
+use dispatcher_core::secrets::CallerSecretEnvExt;
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;

@@ -8,6 +8,7 @@
 //! headers and text body, [`SecretMasker`]), so `response.get` can't leak
 //! them either, even when the server echoes a secret back.
 
+use crate::action::ActionContextExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -601,7 +602,7 @@ fn recheck_policy(
     let checked = match cx.policy_check() {
         TargetCheck::NotApplicable => return Ok(None),
         TargetCheck::Unresolved => None,
-        TargetCheck::Resolved(t) => Some(t),
+        TargetCheck::Resolved(t) => t.get::<RequestTarget>(),
     };
     let Some(policy) = cx.services().get::<PolicyService>() else {
         return Ok(None);

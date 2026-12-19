@@ -3,6 +3,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use dispatcher_core::action::ActionContextExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
