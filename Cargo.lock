@@ -2107,7 +2107,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "tracing-subscriber",
+ "windlass-daemon",
+ "windlass-protocol",
 ]
 
 [[package]]
@@ -9722,6 +9723,19 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",
+]
+
+[[package]]
+name = "windlass-daemon"
+version = "0.1.2"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windlass-core",
+ "windlass-protocol",
 ]
 
 [[package]]
