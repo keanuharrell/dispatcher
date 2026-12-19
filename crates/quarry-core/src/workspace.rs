@@ -12,9 +12,9 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use dispatcher_core::secrets::SecretKey;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use windlass_core::secrets::SecretKey;
 
 /// The workspace manifest's file name.
 pub const MANIFEST_FILE: &str = "quarry.toml";

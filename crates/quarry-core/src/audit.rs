@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use dispatcher_core::action::{AuditRecord, AuditSink, redact_action_input};
+use windlass_core::action::{AuditRecord, AuditSink, redact_action_input};
 
 /// Writes one JSON object per invocation to a file.
 #[derive(Debug)]

@@ -56,7 +56,7 @@ crates/
   dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport, core's BrowserSession service (per-domain consent, synced cookies; M4), CDP sessions for agent browsing (M4). Depends on core only.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app. Thin client over Host.
-  quarry-core/          spike (docs/plans/windlass.md): Quarry (codename), a database client (SQLite, Postgres via sqlx) as actions on core's registry, with its own policy and audit. Depends only on core. Not released.
+  quarry-core/          spike (docs/plans/windlass.md): Quarry (codename), a database client (SQLite, Postgres via sqlx) as actions on the windlass-core registry, with its own `Product`, policy and audit. Depends only on windlass-core. Not released.
   quarry-cli/           spike (docs/plans/windlass.md): the `quarry` binary, embedded registry only. Not released.
   # later
   dispatcher-plugin-api M5: WIT + wasmtime host

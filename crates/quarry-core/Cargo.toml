@@ -10,7 +10,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-dispatcher-core = { path = "../dispatcher-core" }
+windlass-core = { path = "../windlass-core" }
 futures.workspace = true
 schemars.workspace = true
 serde.workspace = true

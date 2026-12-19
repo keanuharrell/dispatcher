@@ -3,7 +3,7 @@
 use std::fmt;
 use std::process::ExitCode;
 
-use dispatcher_core::action::ErrorCode;
+use windlass_core::action::ErrorCode;
 
 /// A process exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

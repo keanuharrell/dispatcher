@@ -3,8 +3,8 @@
 //! not the kernel, and reads `DISPATCHER_CALLER`. Quarry reads
 //! `QUARRY_CALLER=agent[:name]` instead, plus the harnesses' own variables.
 
-use dispatcher_core::action::Caller;
-use dispatcher_core::policy::harness_name;
+use windlass_core::action::Caller;
+use windlass_core::text::harness_name;
 
 /// Set to `agent` or `agent:<name>` to mark `quarry` as run by an agent.
 pub const CALLER_ENV: &str = "QUARRY_CALLER";

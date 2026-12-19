@@ -7,16 +7,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dispatcher_core::action::{
-    ApprovalBroker, ApprovalDecision, Caller, ErrorCode, Invocation, Registry,
-};
-use dispatcher_core::secrets::{MemorySecretStore, SecretStore};
 use quarry_core::audit::JsonlAudit;
 use quarry_core::engine::{self, Limits};
 use quarry_core::{
-    ConnectionFile, Engine, Options, QuarryPolicy, TargetLedger, Workspace, WorkspaceHandle,
+    ApprovalBroker, ConnectionFile, Engine, Options, QuarryPolicy, Registry, Workspace,
+    WorkspaceHandle,
 };
 use serde_json::{Value, json};
+use windlass_core::action::{ApprovalDecision, Caller, ErrorCode, Invocation};
+use windlass_core::secrets::{MemorySecretStore, SecretStore};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -119,7 +118,7 @@ impl Fixture {
         caller: Caller,
         action: &str,
         input: Value,
-    ) -> Result<Value, dispatcher_core::action::ActionError> {
+    ) -> Result<Value, windlass_core::action::ActionError> {
         self.registry
             .invoke(Invocation::new(action, input, caller))
             .await
@@ -369,21 +368,11 @@ async fn a_saved_query_edited_during_the_approval_does_not_run() {
     )
     .unwrap();
     let handle = WorkspaceHandle::new(dir.path());
-    let ledger = Arc::new(TargetLedger::default());
     let broker = ApprovalBroker::interactive();
     let mut builder = Registry::builder()
-        .policy(QuarryPolicy::new(
-            Arc::new(handle.clone()),
-            Arc::clone(&ledger),
-        ))
+        .policy(QuarryPolicy::new(Arc::new(handle.clone())))
         .approvals(broker.clone());
-    quarry_core::register(
-        &mut builder,
-        handle,
-        Arc::new(MemorySecretStore::new()),
-        ledger,
-    )
-    .unwrap();
+    quarry_core::register(&mut builder, handle, Arc::new(MemorySecretStore::new())).unwrap();
     let registry = builder.build();
 
     let call = {
@@ -409,7 +398,14 @@ async fn a_saved_query_edited_during_the_approval_does_not_run() {
         "{}",
         pending.summary
     );
-    assert_eq!(pending.context.as_ref().unwrap().rule, "builtin:ddl");
+    let context = pending.context.as_ref().unwrap();
+    assert_eq!(context.rule, "builtin:ddl");
+    // The structured target travels with the approval.
+    let target = context.target.as_ref().unwrap();
+    assert_eq!(target.key(), "database");
+    assert_eq!(target.to_json()["connection"], "local");
+    assert_eq!(target.to_json()["kind"], "ddl");
+    assert_eq!(target.to_json()["sql"], "CREATE TABLE t (a INTEGER)");
     // Swapped while the user looks at the prompt.
     std::fs::write(dir.path().join("queries/fix.sql"), "DROP TABLE everything").unwrap();
     broker
@@ -676,4 +672,35 @@ async fn statement_timeout_applies() {
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Failed);
     assert!(err.message.contains("200 ms"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn query_run_emits_query_finished() {
+    let f = fixture().await;
+    let mut events = f.registry.events().subscribe();
+    f.run(
+        agent(),
+        "query.run",
+        json!({ "connection": "local", "sql": "SELECT * FROM teams" }),
+    )
+    .await
+    .unwrap();
+    let mut found = None;
+    while let Ok(event) = events.try_recv() {
+        if let quarry_core::QuarryEvent::Quarry(e) = event {
+            found = Some(e);
+        }
+    }
+    assert_eq!(
+        found,
+        Some(quarry_core::DomainEvent::QueryFinished {
+            connection: "local".into(),
+            kind: quarry_core::StatementKind::Read,
+            row_count: 2,
+            rows_affected: 0,
+            truncated: false,
+        })
+    );
+    let json = serde_json::to_value(quarry_core::QuarryEvent::Quarry(found.unwrap())).unwrap();
+    assert_eq!(json["type"], "query_finished");
 }

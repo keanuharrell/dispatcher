@@ -27,6 +27,10 @@ pub enum ConnectionCommand {
     },
     /// Store a connection's password in the OS keychain (you only, never an
     /// agent). Reads it from a prompt, or from stdin when piped.
+    #[command(
+        after_help = "In CI, set QUARRY_SECRET_<CONNECTION> instead (the connection name \
+uppercased, other characters `_`; `app-db` reads QUARRY_SECRET_APP_DB)."
+    )]
     Password {
         name: String,
         /// Remove the stored password instead.

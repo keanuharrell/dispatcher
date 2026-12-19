@@ -7,10 +7,11 @@
 
 use std::sync::Arc;
 
-use dispatcher_core::action::{Caller, ErrorCode, Invocation, Registry};
-use dispatcher_core::secrets::{MemorySecretStore, SecretStore};
+use quarry_core::Registry;
 use quarry_core::{ConnectionFile, Engine, Options, Workspace, WorkspaceHandle};
 use serde_json::{Value, json};
+use windlass_core::action::{Caller, ErrorCode, Invocation};
+use windlass_core::secrets::{MemorySecretStore, SecretStore};
 
 const URL_ENV: &str = "QUARRY_TEST_POSTGRES_URL";
 
@@ -38,7 +39,7 @@ impl Pg {
         caller: Caller,
         action: &str,
         input: Value,
-    ) -> Result<Value, dispatcher_core::action::ActionError> {
+    ) -> Result<Value, windlass_core::action::ActionError> {
         self.registry
             .invoke(Invocation::new(action, input, caller))
             .await

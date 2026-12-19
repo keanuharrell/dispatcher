@@ -51,7 +51,7 @@ pub async fn run(ctx: &Ctx, args: &CallArgs) -> anyhow::Result<Code> {
         Err(error) => {
             let mut error = error;
             if ctx.detection.is_some()
-                && error.code == dispatcher_core::action::ErrorCode::ApprovalRequired
+                && error.code == windlass_core::action::ErrorCode::ApprovalRequired
             {
                 error.message.push_str(
                     "\nThe user must approve this, but Quarry can't ask them yet (no daemon or \

@@ -11,11 +11,12 @@ pub mod schema;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dispatcher_core::action::{ActionError, Caller, ErrorCode, Invocation, Registry};
+use quarry_core::Registry;
 use quarry_core::audit::JsonlAudit;
 use quarry_core::workspace::find_root;
 use quarry_core::{Options, WorkspaceHandle};
 use serde_json::Value;
+use windlass_core::action::{ActionError, Caller, ErrorCode, Invocation};
 
 use crate::agent_caller::{self, Detection};
 use crate::cli::{Cli, Command, GlobalArgs};

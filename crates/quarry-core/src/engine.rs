@@ -14,7 +14,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use dispatcher_core::secrets::Secret;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use schemars::JsonSchema;
@@ -26,6 +25,7 @@ use sqlx::{
     AssertSqlSafe, Column, ConnectOptions, Connection as _, Either, Executor, Row, SqlSafeStr,
     TypeInfo, ValueRef,
 };
+use windlass_core::secrets::Secret;
 
 use crate::workspace::{Connection, Engine, Workspace};
 

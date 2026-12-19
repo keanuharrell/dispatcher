@@ -2,15 +2,19 @@
 //! action, usable by people, the CLI and coding agents through the same
 //! registry, approval policy and audit log.
 //!
-//! A spike of the Windlass plan (`docs/plans/windlass.md`): built only on
-//! the public API of `dispatcher-core` (the kernel-to-be), to find where
-//! that API is HTTP- or Dispatcher-shaped (`docs/plans/quarry-friction.md`).
+//! A spike of the Windlass plan (`docs/plans/windlass.md`): the kernel's
+//! second product, built only on `windlass-core` (its own [`Product`],
+//! [`Quarry`]), to find where the kernel is still HTTP- or
+//! Dispatcher-shaped (`docs/plans/quarry-friction.md`).
+//!
+//! [`Product`]: windlass_core::Product
 
 pub mod actions;
 pub mod audit;
 pub mod classify;
 pub mod engine;
 pub mod policy;
+pub mod product;
 pub mod schema;
 pub mod secrets;
 pub mod state;
@@ -18,11 +22,12 @@ pub mod workspace;
 
 use std::sync::Arc;
 
-use dispatcher_core::action::{AuditRecord, AuditSink, Registry, RegistryBuilder, RegistryError};
-use dispatcher_core::secrets::SecretStore;
+use windlass_core::action::{AuditRecord, AuditSink, RegistryError};
+use windlass_core::secrets::SecretStore;
 
 pub use classify::{Classification, StatementKind, classify};
-pub use policy::{QuarryPolicy, TargetLedger};
+pub use policy::{DbTarget, QuarryPolicy};
+pub use product::{ApprovalBroker, DomainEvent, Quarry, QuarryEvent, Registry, RegistryBuilder};
 pub use state::WorkspaceHandle;
 pub use workspace::{Connection, ConnectionFile, Engine, Workspace, WorkspaceError};
 
@@ -32,11 +37,9 @@ pub fn register(
     builder: &mut RegistryBuilder,
     workspace: WorkspaceHandle,
     secrets: Arc<dyn SecretStore>,
-    ledger: Arc<TargetLedger>,
 ) -> Result<(), RegistryError> {
     builder.insert_service(workspace);
     builder.insert_service::<Arc<dyn SecretStore>>(secrets);
-    builder.insert_service(ledger);
     use actions::*;
     builder
         .register(ConnectionList)?
@@ -62,13 +65,12 @@ pub struct Options {
 /// sink. No approval broker: an `ask` fails with `approval_required` (the
 /// spike has no daemon to wait in).
 pub fn build(options: Options) -> Result<Arc<Registry>, RegistryError> {
-    let ledger = Arc::new(TargetLedger::default());
     let handle = Arc::new(options.workspace.clone());
-    let mut builder = Registry::builder().policy(QuarryPolicy::new(handle, Arc::clone(&ledger)));
+    let mut builder = Registry::builder().policy(QuarryPolicy::new(handle));
     if let Some(audit) = options.audit {
         builder = builder.audit(SharedAudit(audit));
     }
-    register(&mut builder, options.workspace, options.secrets, ledger)?;
+    register(&mut builder, options.workspace, options.secrets)?;
     Ok(builder.build())
 }
 

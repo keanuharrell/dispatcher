@@ -6,15 +6,19 @@
 the kernel's registry, so people, the `quarry` CLI and coding agents use the
 same path, with the same approval policy and audit log.
 
-It depends only on the public API of `dispatcher-core` (the kernel-to-be,
-moving to `windlass-core`). Every place that API felt HTTP- or
+It depends only on `windlass-core`, the kernel, with its own `Product`
+(`Quarry`: event type, approval texts, `QUARRY_SECRET_` prefix) and no
+`dispatcher-*` crate. Every place the kernel felt HTTP- or
 Dispatcher-shaped is listed in
 [`docs/plans/quarry-friction.md`](../../docs/plans/quarry-friction.md).
 
 Not released: `publish = false`, and release-plz skips it.
 
 - Workspace: `quarry.toml`, `connections/<name>.toml`, `queries/**/*.sql`.
-  Passwords only in the secret store (`secret.set`).
+  Passwords only in the secret store (`secret.set`, `quarry connection
+  password <name>`: the OS keychain), or for CI in the read-only
+  `QUARRY_SECRET_<CONNECTION>` environment variable (the connection name
+  uppercased, other characters `_`).
 - Actions: `connection.list`, `connection.test`, `schema.describe`,
   `query.run`, `query.explain`, `secret.set`, `secret.delete`,
   `workspace.init`.

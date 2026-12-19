@@ -1,13 +1,13 @@
 //! Quarry's own environment-variable secret store.
 //!
 //! The kernel's `EnvSecretStore` reads `DISPATCHER_SECRET_<NAME>`, a fixed
-//! prefix, so Quarry has its own: `QUARRY_PASSWORD_<CONNECTION>` (the
+//! prefix, so Quarry has its own: `QUARRY_SECRET_<CONNECTION>` (the
 //! connection name uppercased, every other character `_`). Read-only, for
 //! CI and tests.
 
 use std::collections::HashMap;
 
-use dispatcher_core::secrets::{Secret, SecretError, SecretKey, SecretStore};
+use windlass_core::secrets::{Secret, SecretError, SecretKey, SecretStore};
 
 #[derive(Debug, Default)]
 pub struct EnvPasswords {
@@ -16,7 +16,7 @@ pub struct EnvPasswords {
 }
 
 impl EnvPasswords {
-    pub const PREFIX: &'static str = "QUARRY_PASSWORD_";
+    pub const PREFIX: &'static str = "QUARRY_SECRET_";
 
     /// Reads the process environment.
     pub fn new() -> Self {

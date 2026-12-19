@@ -1,23 +1,23 @@
 //! The OS keychain as a `SecretStore`, and the store `quarry` uses.
 //!
 //! A copy of dispatcher-host's `KeychainSecretStore`, which Quarry can't use
-//! (it may depend only on the kernel), with one change: entries are named
-//! `quarry:<workspace id>` / `connections/<name>`, where the kernel's
-//! `SecretKey::service()` would say `dispatcher:<workspace id>`.
+//! (the kernel has no keychain store yet), naming entries
+//! `quarry:<workspace id>` / `connections/<name>` through
+//! `SecretKey::service_in("quarry")`.
 //!
 //! `QUARRY_SECRETS` picks the store: `keychain` (default; then
-//! `QUARRY_PASSWORD_*` variables), `env` (variables only) or `memory`
+//! `QUARRY_SECRET_*` variables), `env` (variables only) or `memory`
 //! (nothing persists; tests).
 
 use std::fmt;
 use std::sync::Arc;
 
-use dispatcher_core::secrets::{
-    ChainSecretStore, MemorySecretStore, Secret, SecretError, SecretKey, SecretStore,
-};
 use keyring_core::{CredentialStore, Entry, Error as KeyringError};
 use quarry_core::secrets::EnvPasswords;
 use tokio::runtime::{Handle, RuntimeFlavor};
+use windlass_core::secrets::{
+    ChainSecretStore, MemorySecretStore, Secret, SecretError, SecretKey, SecretStore,
+};
 
 /// Picks the store: see the module docs.
 pub const SECRETS_ENV: &str = "QUARRY_SECRETS";
@@ -33,7 +33,7 @@ pub fn secret_store() -> Arc<dyn SecretStore> {
             Err(e) => {
                 eprintln!(
                     "quarry: the OS keychain is unavailable ({e}); passwords come only from \
-                     QUARRY_PASSWORD_* variables"
+                     QUARRY_SECRET_* variables"
                 );
                 env
             }
@@ -54,7 +54,7 @@ impl KeychainStore {
     }
 
     fn entry(&self, key: &SecretKey) -> Result<Entry, SecretError> {
-        let service = format!("quarry:{}", key.workspace_id);
+        let service = key.service_in("quarry");
         Entry::new_in_store(&self.store, &service, &key.account())
             .map_err(|e| backend("invalid keychain entry", &e))
     }

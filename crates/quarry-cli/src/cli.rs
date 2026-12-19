@@ -22,7 +22,9 @@ const TOP_EXAMPLES: &str = "Examples:
   quarry call query.run --input '{\"connection\": \"local\", \"sql\": \"SELECT 1\"}'
 
 Agents may read; writes, DDL and SQL Quarry can't classify need the user's
-approval, and so does anything on a connection tagged prod. Exit codes: 0 ok,
+approval, and so does anything on a connection tagged prod. Passwords come
+from the OS keychain (`quarry connection password NAME`) or, in CI, from
+QUARRY_SECRET_<CONNECTION>. Exit codes: 0 ok,
 1 failed, 2 usage/workspace/not found, 3 approval needed but nobody can answer.";
 
 /// Quarry (codename): a database client your coding agent can use safely.

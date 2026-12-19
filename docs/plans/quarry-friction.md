@@ -1,14 +1,42 @@
 # Quarry spike: where the kernel felt HTTP- or Dispatcher-shaped
 
-Status: **findings from workstream W1-D, December 2026.** Input for seams
-S1 (approval target) and S5 (policy engine) in
-[`windlass.md`](windlass.md), and for the identity work.
+Status: **findings from workstream W1-D, December 2026, updated after
+W1-A (#91) extracted `windlass-core`.** Input for seams S1 (approval
+target) and S5 (policy engine) in [`windlass.md`](windlass.md), and for
+the identity work.
 
-Quarry (`crates/quarry-core`, `crates/quarry-cli`) is a database client
-built only on the public API of `dispatcher-core`, without changing any
-`dispatcher-*` crate. This file lists every place that API got in the way:
-the file and type, what Quarry did instead, and what the kernel should
-offer. Items are ordered by how much they decide the kernel's shape.
+Quarry (`crates/quarry-core`, `crates/quarry-cli`) is a database client.
+It was first built on the public API of `dispatcher-core`; since #91 it
+depends only on `windlass-core`, with its own `Product`
+(`quarry_core::Quarry`: event type `QuarryEvent`, approval texts,
+`SECRET_ENV_PREFIX = "QUARRY_SECRET_"`). No `dispatcher-*` or
+`windlass-core` code changed for it. This file lists every place the
+kernel got in the way: the file and type, what Quarry did instead, and
+what the kernel should offer. Items are ordered by how much they decide
+the kernel's shape.
+
+## Status after #91
+
+| Item | Status |
+|---|---|
+| F1 approval target | **Resolved**: `ApprovalContext::target: Option<ApprovalTarget>` |
+| F2 policy-to-handler target | **Resolved**: `TargetCheck::Resolved(ApprovalTarget)`, `cx.approved_target::<T>()`; Quarry's `TargetLedger` is gone |
+| F3 invocation id | Open (wave 2) |
+| F4 async resolution with services | Open (wave 2, S5) |
+| F5 reusable rule engine | Open (wave 2, S5) |
+| F6 fixed rules in the kernel | Open (wave 2, S5) |
+| F7 per-call side effect | Open |
+| F8 text helpers | **Resolved**: `windlass_core::text` |
+| F9 `policy_service` hook | **Resolved**: `ApprovalPolicy::shared_services` |
+| F10 four ways to ask | Open (`AskRequest` is now `Ask`; variants unchanged) |
+| F11 approval messages | **Resolved**: `Product` constants (`CONSENT_RULE` stays in the kernel, generic enough) |
+| F12 secrets naming and stores | Partly: `SecretKey::service_in(app)`, `Product::SECRET_ENV_PREFIX`; no env or keychain store in the kernel, `SecretKey.environment` remains |
+| F13 audit sink and redaction | Partly: `Product::redact_input` for approvals; file sink still in host, no per-action hook |
+| F14 agent detection, CLI helpers | Open |
+| F15 product events | **Resolved**: `Product::Event`, `cx.event_bus::<E>()`; Quarry emits `QueryFinished` |
+| F16 builder takes trait objects by value | Open |
+| F17 error code docs | Partly: `Internal` is generic; `Conflict` still documents `current_revision` |
+| F18 `Caller::Cli` docs | **Resolved**: "the app's CLI" |
 
 What fit well, for the record: the `Action` trait, `ActionSpec` schemas,
 `RegistryBuilder::register`, the `Services` type map, `ActionError` codes,
@@ -19,7 +47,16 @@ waits on a real `ask`.
 
 ## Approval target (S1)
 
-### F1. `ApprovalContext::request` is an HTTP request
+### F1. `ApprovalContext::request` is an HTTP request (resolved in #91)
+
+- **Resolution:** `ApprovalContext { rule, reason, target: Option<ApprovalTarget> }`;
+  an `ApprovalTarget` is a key plus the product's typed value and its JSON.
+  Quarry shows its `DbTarget` (connection, tags, prod, kind, statements,
+  SQL) under `database`; the approval test checks it arrives intact. The
+  proposal below (`kind`, `resource`, `labels`) is not needed for display;
+  a rule engine (F5) may still want a common `resource`/`labels` view.
+
+Original finding:
 
 - **Where:** `action/approval.rs`, `ApprovalContext { rule, reason, request: Option<RequestTarget> }`;
   `RequestTarget` is in `policy/target.rs` (method, URL, host, environment, headers).
@@ -44,7 +81,17 @@ waits on a real `ask`.
   `RequestTarget` into it (`kind = "http.request"`, `details` = today's
   serialized `RequestTarget`) so its prompts and audit lines stay the same.
 
-### F2. The policy can't hand its target to the handler
+### F2. The policy can't hand its target to the handler (resolved in #91)
+
+- **Resolution:** `ApprovalPolicy::check_with_target` returns the kernel's
+  `TargetCheck` (`NotApplicable`, `Unresolved`, `Resolved(ApprovalTarget)`),
+  and handlers read `cx.approved_target::<DbTarget>()`. Quarry's handlers
+  resolve again and fail with `conflict` when the target changed, or when
+  an `Unresolved` target now resolves. `TargetLedger`, its canonical-JSON
+  key and its leaks are gone. The edited-during-approval test still
+  passes.
+
+Original finding:
 
 - **Where:** `ApprovalPolicy::check_with_target` returns `TargetCheck`
   (`policy/target.rs`, HTTP only); `ActionContext::with_policy_check` is
@@ -68,7 +115,10 @@ waits on a real `ask`.
   (`Arc<dyn Any + Send + Sync>`), and `ActionContext::approved_target::<T>()`
   downcasts it. Dispatcher's `TargetCheck` becomes that payload.
 
-### F3. No invocation id
+### F3. No invocation id (open)
+
+Less pressing now that F2 doesn't need a key, but still wanted to link
+audit records, approvals and job events.
 
 - **Where:** `Invocation`, `ActionContext`, `ApprovalPolicy::check`.
 - **Workaround:** the ledger key above, built from caller and input.
@@ -76,7 +126,7 @@ waits on a real `ask`.
   passed to the policy and available as `cx.invocation_id()`; it would also
   link audit records to approvals and job events.
 
-### F4. Target resolution is synchronous and gets no services
+### F4. Target resolution is synchronous and gets no services (open)
 
 - **Where:** `ApprovalPolicy::check(&self, caller, spec, input)`.
 - **Workaround:** `QuarryPolicy` holds its own `Arc<WorkspaceHandle>` (the
@@ -92,7 +142,7 @@ waits on a real `ask`.
 
 ## Policy engine (S5)
 
-### F5. The rule engine can't be reused
+### F5. The rule engine can't be reused (open, wave 2 S5)
 
 - **Where:** `policy/` (`PolicyService`, `PolicyRule`, `CompiledRule`,
   `RuleSource`), `action/policy.rs` (`InteractivePolicy`).
@@ -149,7 +199,7 @@ waits on a real `ask`.
   The grant key (F1's `resource` plus a product-chosen suffix) should be
   part of the target, not hand-built in each policy.
 
-### F6. Fixed rules live in product code
+### F6. Fixed rules live in product code (open)
 
 - **Where:** `policy/mod.rs` fixed rules (`approval.*`, `secret.set`,
   `secret.delete`, `policy.add`, `policy.remove` denied to agents).
@@ -158,7 +208,7 @@ waits on a real `ask`.
   action ids they cover registered by the modules that own them (an
   `ActionSpec` flag such as `user_only: bool`).
 
-### F7. `SideEffect` is per action, not per call
+### F7. `SideEffect` is per action, not per call (open)
 
 - **Where:** `action/mod.rs`, `Action::SIDE_EFFECT`, `ActionSpec::side_effect`.
 - **Why it matters:** `query.run` reads or writes depending on its SQL.
@@ -173,7 +223,13 @@ waits on a real `ask`.
   an effect field on the resolved target) that rules match on. Consider
   splitting reach (`local`/`network`) from mutation (`read`/`write`).
 
-### F8. Policy helpers sit in the HTTP module
+### F8. Policy helpers sit in the HTTP module (resolved in #91)
+
+`caller_label`, `harness_name`, `sanitize` and `effect_word` are in
+`windlass_core::text`; Quarry imports them from there. `caller_text` stayed
+in Dispatcher (Quarry no longer needs it).
+
+Original finding:
 
 - **Where:** `dispatcher_core::policy::{caller_label, caller_text, sanitize, harness_name}`.
 - **Workaround:** none needed (they are public and generic), but Quarry
@@ -182,7 +238,11 @@ waits on a real `ask`.
 - **Kernel should offer:** them in `windlass_core::action` (S2 already
   plans this).
 
-### F9. `ApprovalPolicy::policy_service` names a Dispatcher type
+### F9. `ApprovalPolicy::policy_service` names a Dispatcher type (resolved in #91)
+
+Replaced by `ApprovalPolicy::shared_services() -> Services`.
+
+Original finding:
 
 - **Where:** `action/policy.rs`, `fn policy_service(&self) -> Option<Arc<PolicyService>>`;
   `RegistryBuilder::policy` installs it as a service.
@@ -190,7 +250,7 @@ waits on a real `ask`.
 - **Kernel should offer:** the hook typed on the kernel rule engine (F5), or
   removed from the trait.
 
-### F10. Four ways to ask
+### F10. Four ways to ask (open)
 
 - **Where:** `Decision::{Ask, AskScoped, AskWith}`.
 - **Workaround:** Quarry uses `AskWith` only.
@@ -199,7 +259,15 @@ waits on a real `ask`.
 
 ## Identity and product words
 
-### F11. Approval messages name Dispatcher
+### F11. Approval messages name Dispatcher (resolved in #91)
+
+`NO_RESPONDER_MESSAGE`, `APPROVAL_HINT`, `NO_RESPONDER_REASON` and
+`NO_RESPONDER_ADVICE` are `Product` constants; Quarry's say to run the
+command in the user's own terminal. Quarry still installs no broker in
+embedded mode (an `ask` is `approval_required`, exit 3), which keeps the
+CLI's behavior; with the constants it could now use `BrokerMode::NoResponder`.
+
+Original finding:
 
 - **Where:** `action/approval.rs`: `NO_RESPONDER_MESSAGE` ("approve it in
   the Dispatcher app or with `dispatch approvals`"), `APPROVAL_HINT`,
@@ -213,7 +281,20 @@ waits on a real `ask`.
   CLI name); the browser-extension and consent constants stay in
   Dispatcher.
 
-### F12. Secret keys and stores carry Dispatcher's names
+### F12. Secret keys and stores carry Dispatcher's names (partly resolved in #91)
+
+- **Resolved:** `SecretKey::service_in(app)` replaces the hard-coded
+  `dispatcher:` prefix (Quarry's keychain copy uses `service_in("quarry")`);
+  `Product::SECRET_ENV_PREFIX` scopes forwarded caller variables (Quarry:
+  `QUARRY_SECRET_`).
+- **Still open:** `SecretKey.environment` is still Dispatcher's concept
+  (Quarry uses `"connections"`); the env-variable store (`EnvSecretStore`)
+  and the keychain store stayed in Dispatcher's crates, so Quarry keeps
+  `EnvPasswords` (now reading `QUARRY_SECRET_<CONNECTION>`) and its keychain
+  copy. The kernel should own both, parameterized by the product's
+  prefixes.
+
+Original finding:
 
 - **Where:** `secrets.rs`:
   - `SecretKey { workspace_id, environment, name }`: `environment` is a
@@ -226,7 +307,7 @@ waits on a real `ask`.
     that forwarding.
   - `KeychainSecretStore` is in `dispatcher-host`, which Quarry may not use.
 - **Workaround:** `quarry_core::secrets::EnvPasswords`
-  (`QUARRY_PASSWORD_<CONNECTION>`), and `quarry-cli/src/keychain.rs`: a copy
+  (`QUARRY_SECRET_<CONNECTION>`), and `quarry-cli/src/keychain.rs`: a copy
   of the host's keychain store (about 150 lines) that builds the service
   name `quarry:<workspace id>` itself. Actions read the raw
   `Arc<dyn SecretStore>` service, not `cx.secret_store()`.
@@ -236,7 +317,16 @@ waits on a real `ask`.
   keyed by the identity's prefix. Dispatcher's keys must map to the same
   keychain entries as today.
 
-### F13. Audit: the file sink is in the host, redaction knows Dispatcher's actions
+### F13. Audit: the file sink is in the host, redaction knows Dispatcher's actions (partly resolved in #91)
+
+- **Resolved:** the kernel's `redact_action_input` no longer knows
+  Dispatcher's import actions; a product masks free text through
+  `Product::redact_input` (used for approvals).
+- **Still open:** `FileAudit` is still in `dispatcher-host` (Quarry keeps
+  `JsonlAudit`); the hook is per product, not per action, and audit sinks
+  must call it themselves. Quarry's SQL literals are still audited verbatim.
+
+Original finding:
 
 - **Where:** `dispatcher-host/src/audit.rs` (`FileAudit`, rotation,
   `state_dir()` = `<state>/dispatcher`); `action/redact.rs`
@@ -251,7 +341,7 @@ waits on a real `ask`.
   Value`, default: the key rules) so Dispatcher's cURL masking and Quarry's
   SQL literal masking live with their actions.
 
-### F14. Agent-caller detection and CLI conventions live in `dispatcher-cli`
+### F14. Agent-caller detection and CLI conventions live in `dispatcher-cli` (open)
 
 - **Where:** `dispatcher-cli/src/agent_caller.rs` (`detect`,
   `DETECTION_VARS`, `DISPATCHER_CALLER`), `exit.rs` (exit codes),
@@ -262,7 +352,15 @@ waits on a real `ask`.
   identity's env prefix (`<PREFIX>_CALLER`); a small `windlass-cli` helper
   crate for exit codes, `call`, `actions list` and JSON error output.
 
-### F15. Events have no product extension point (S4)
+### F15. Events have no product extension point (S4) (resolved in #91)
+
+`Product::Event` is the bus's item type (`From<windlass_core::events::Event>`),
+and handlers reach it with `cx.event_bus::<E>()`. Quarry's `QuarryEvent`
+is `untagged` over the kernel's events and its own `DomainEvent`
+(`{"type": "query_finished", ...}`), so kernel events keep their wire
+format; `query.run` emits `QueryFinished` (tested).
+
+Original finding:
 
 - **Where:** `events.rs`, `Event` mixes kernel and Dispatcher variants.
 - **Workaround:** Quarry emits no domain events. A results grid or schema
@@ -274,16 +372,16 @@ waits on a real `ask`.
 
 ## Smaller things
 
-- **F16. Builder takes trait objects by value.** `RegistryBuilder::policy`
+- **F16 (open). Builder takes trait objects by value.** `RegistryBuilder::policy`
   and `::audit` take `impl Trait`; sharing one sink between the registry and
   the host needs a newtype (`SharedAudit` in Quarry, `SharedAudit` and
   `SharedPolicy` in dispatcher-host). Accept `Arc<dyn …>` too.
-- **F17. Error code docs speak HTTP/Dispatcher.** `ErrorCode::Internal`
-  says "inside Dispatcher"; `Conflict` documents
+- **F17 (partly resolved). Error code docs speak HTTP/Dispatcher.**
+  `ErrorCode::Internal` now says "inside the app"; `Conflict` still documents
   `details.current_revision` (workspace revisions). Quarry uses `Conflict`
   for "changed since approval" without that field. Make the docs generic,
   or add a code for it.
-- **F18. `Caller::Cli` documents "the `dispatch` CLI"** and
+- **F18 (resolved in #91). `Caller::Cli` documented "the `dispatch` CLI"** and
   `caller_label` says "(via the CLI)". Fine for Quarry, but the docs should
   say "the product's CLI".
 

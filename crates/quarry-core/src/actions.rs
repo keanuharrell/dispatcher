@@ -4,17 +4,19 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dispatcher_core::action::{Action, ActionContext, ActionError, SideEffect};
-use dispatcher_core::secrets::{Secret, SecretStore};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use windlass_core::action::{
+    Action, ActionContext, ActionError, ErrorCode, SideEffect, TargetCheck,
+};
+use windlass_core::secrets::{Secret, SecretStore};
 
 use crate::classify::{self, StatementKind, classify, statement_kind};
 use crate::engine::{self, Db, EngineError, Limits, Plan, ResultSet, elapsed_ms};
-use crate::policy::{self, TargetLedger};
+use crate::policy::{self, DbTarget};
 use crate::schema::{self, TableInfo};
 use crate::state::WorkspaceHandle;
 use crate::workspace::{Connection, Engine, MAX_ROW_LIMIT, Workspace, WorkspaceError};
@@ -27,9 +29,7 @@ fn workspace_error(e: WorkspaceError) -> ActionError {
         WorkspaceError::InvalidName(_) | WorkspaceError::Parse { .. } => {
             ActionError::invalid_input(e.to_string())
         }
-        WorkspaceError::Exists(_) => {
-            ActionError::new(dispatcher_core::action::ErrorCode::Conflict, e.to_string())
-        }
+        WorkspaceError::Exists(_) => ActionError::new(ErrorCode::Conflict, e.to_string()),
         WorkspaceError::Read { .. } | WorkspaceError::Write { .. } => {
             ActionError::failed(e.to_string())
         }
@@ -71,27 +71,27 @@ fn password(
         .map_err(|e| ActionError::failed(e.to_string()))
 }
 
-/// For agent callers: refuses to run anything other than what the policy
-/// decided on (see [`TargetLedger`]).
+/// Refuses to run anything other than what the policy decided on (and a
+/// person may have approved): a saved query or connection file edited
+/// while the approval was pending is a conflict.
 fn check_target(
     cx: &ActionContext,
     workspace: &Workspace,
     input: &Value,
 ) -> Result<(), ActionError> {
-    if !cx.caller().is_agent() {
-        return Ok(());
-    }
-    let Some(ledger) = cx.services().get::<Arc<TargetLedger>>() else {
-        return Ok(());
+    let approved = match cx.policy_check() {
+        TargetCheck::NotApplicable => return Ok(()),
+        TargetCheck::Unresolved => None,
+        TargetCheck::Resolved(_) => Some(cx.approved_target::<DbTarget>().ok_or_else(|| {
+            ActionError::internal("the approved target is not a Quarry database target")
+        })?),
     };
-    let action = cx.action().as_str();
-    let Some(approved) = ledger.take(cx.caller(), action, input) else {
-        return Ok(());
-    };
-    let now = policy::resolve(workspace, action, input).ok().flatten();
-    if now.is_some() && now != approved {
+    let now = policy::resolve(workspace, cx.action().as_str(), input)
+        .ok()
+        .flatten();
+    if now.is_some() && now.as_ref() != approved {
         return Err(ActionError::new(
-            dispatcher_core::action::ErrorCode::Conflict,
+            ErrorCode::Conflict,
             "the connection or saved query changed after the call was approved; retry",
         ));
     }
@@ -415,6 +415,16 @@ impl Action for QueryRun {
             let result = db.run(&sql, read_only, limits).await;
             db.close().await;
             let out = result.map_err(engine_error)?;
+            crate::product::emit(
+                &cx,
+                crate::product::DomainEvent::QueryFinished {
+                    connection: connection.name.clone(),
+                    kind: classification.kind,
+                    row_count: out.row_count,
+                    rows_affected: out.rows_affected,
+                    truncated: out.truncated,
+                },
+            );
             Ok(QueryRunOutput {
                 connection: connection.name,
                 kind: classification.kind,
