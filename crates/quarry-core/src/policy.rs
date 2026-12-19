@@ -5,7 +5,8 @@
 //!
 //! | what | decision |
 //! |---|---|
-//! | `secret.*`, `approval.*` | deny, always |
+//! | `secret.*`, `approval.*`, `workspace.add` | deny, always |
+//! | anything in a workspace that isn't [known](crate::known) (id and location) | deny |
 //! | any call on a connection tagged `prod` | ask, every time (no session grant) |
 //! | a read (`connection.test`, `schema.describe`, `query.explain`, a `query.run` that only reads) | allow |
 //! | a `query.run` that writes or changes the schema | ask; a session grant covers that connection and kind |
@@ -31,7 +32,8 @@ use windlass_core::action::{
 use windlass_core::text::{caller_label, effect_word, sanitize};
 
 use crate::classify::{StatementKind, classify};
-use crate::state::WorkspaceHandle;
+use crate::known::KnownWorkspaces;
+use crate::state::{WORKSPACE_ACTIONS, WorkspaceHandle};
 use crate::workspace::Workspace;
 
 /// What a call would touch, resolved before it runs: the connection, its
@@ -144,15 +146,17 @@ pub fn sql_of(workspace: &Workspace, input: &Value) -> Result<String, String> {
 /// The key approvals show a [`DbTarget`] under.
 pub const TARGET_KEY: &str = "database";
 
-/// The policy. Shares the workspace handle with the actions.
+/// The policy. Shares the workspace handle and the known workspaces with
+/// the actions.
 #[derive(Debug, Clone)]
 pub struct QuarryPolicy {
     workspace: Arc<WorkspaceHandle>,
+    known: Arc<KnownWorkspaces>,
 }
 
 impl QuarryPolicy {
-    pub fn new(workspace: Arc<WorkspaceHandle>) -> Self {
-        Self { workspace }
+    pub fn new(workspace: Arc<WorkspaceHandle>, known: Arc<KnownWorkspaces>) -> Self {
+        Self { workspace, known }
     }
 
     fn ask(
@@ -195,6 +199,26 @@ impl ApprovalPolicy for QuarryPolicy {
                 Decision::Deny(format!(
                     "{who} cannot run {id}: passwords are set by the user only"
                 )),
+                TargetCheck::NotApplicable,
+            );
+        }
+        // Approving a workspace for agents is the user's call.
+        if id == "workspace.add" {
+            return (
+                Decision::Deny(format!(
+                    "{who} cannot run {id}: only the user approves workspaces for agents"
+                )),
+                TargetCheck::NotApplicable,
+            );
+        }
+        // Only workspaces the user approved, at the place they approved
+        // them: never one an agent wrote, nor a copy of a real one.
+        if WORKSPACE_ACTIONS.contains(&id)
+            && let Ok(workspace) = self.workspace.open_for(input)
+            && let Err(why) = self.known.check(&workspace)
+        {
+            return (
+                Decision::Deny(format!("{who} cannot run {id}: {why}")),
                 TargetCheck::NotApplicable,
             );
         }

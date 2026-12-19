@@ -44,6 +44,12 @@ Not released: `publish = false`, and release-plz skips it.
    fails.
 3. **The approval policy** (`policy.rs`). Agents may read; writes, DDL and
    unknown statements ask; anything on a connection tagged `prod` asks.
+   Agents may only use **known workspaces** (`known.rs`): ones the user
+   created (`quarry init`) or approved (`quarry workspace add`), recorded
+   as id plus canonical path in `<config dir>/quarry/workspaces.json`,
+   outside every workspace. A workspace an agent wrote, or a copy of an
+   approved `quarry.toml` elsewhere (same id, so the same keychain
+   passwords), is refused before any connection or password is touched.
 4. **Limits.** Rows are capped on the server: Postgres reads go through a
    cursor that fetches at most the limit plus one row (`truncated: true`
    when it was hit); SQLite stops stepping when the limit is reached.

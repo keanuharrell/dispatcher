@@ -91,6 +91,7 @@ pub fn embedded_registry(root: Option<&Path>) -> anyhow::Result<Arc<Registry>> {
     quarry_core::build(Options {
         workspace: root.map_or_else(WorkspaceHandle::none, WorkspaceHandle::new),
         secrets: keychain::secret_store(),
+        known: quarry_daemon::known_workspaces(),
         audit: audit_sink(),
         approvals: None,
     })

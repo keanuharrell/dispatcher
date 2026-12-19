@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+dirs.workspace = true
 futures.workspace = true
 quarry-core = { path = "../quarry-core" }
 serde_json.workspace = true

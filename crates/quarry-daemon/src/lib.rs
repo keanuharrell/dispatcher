@@ -25,8 +25,8 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use quarry_core::{
-    ApprovalBroker, Options, Quarry, QuarryEvent, Registry, WORKSPACE_ACTIONS, WORKSPACE_FIELD,
-    WorkspaceHandle,
+    ApprovalBroker, KnownWorkspaces, Options, Quarry, QuarryEvent, Registry, WORKSPACE_ACTIONS,
+    WORKSPACE_FIELD, WorkspaceHandle,
 };
 use serde_json::Value;
 use windlass_core::action::{
@@ -35,6 +35,24 @@ use windlass_core::action::{
 use windlass_core::secrets::{CallerSecretEnv, SecretStore};
 use windlass_daemon::DaemonApp;
 use windlass_protocol::{AppIdentity, Backend, EventStream, RegistryBackend};
+
+/// Where the known workspaces live: `$QUARRY_WORKSPACES_FILE`, else
+/// `<user config dir>/quarry/workspaces.json`.
+pub fn known_workspaces_path() -> Option<std::path::PathBuf> {
+    std::env::var_os(QUARRY.env_var("WORKSPACES_FILE"))
+        .filter(|p| !p.is_empty())
+        .map(Into::into)
+        .or_else(|| dirs::config_dir().map(|d| d.join(QUARRY.config_dir).join("workspaces.json")))
+}
+
+/// The known workspaces this process uses ([`known_workspaces_path`]); in
+/// memory (nothing approved) without a config dir.
+pub fn known_workspaces() -> Arc<KnownWorkspaces> {
+    Arc::new(match known_workspaces_path() {
+        Some(path) => KnownWorkspaces::file(path),
+        None => KnownWorkspaces::memory(),
+    })
+}
 
 pub use windlass_daemon::{
     DEFAULT_IDLE_TIMEOUT, DaemonConfig, LogTarget, init_logging, lock_holder, lock_path, log_path,
@@ -55,6 +73,8 @@ pub type QuarryBackend = dyn Backend<Event = QuarryEvent>;
 /// approval broker (always interactive).
 pub struct DaemonOptions {
     pub secrets: Arc<dyn SecretStore>,
+    /// The workspaces the user approved for agents.
+    pub known: Arc<KnownWorkspaces>,
     pub audit: Option<Arc<dyn AuditSink>>,
 }
 
@@ -62,6 +82,7 @@ impl fmt::Debug for DaemonOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DaemonOptions")
             .field("secrets", &self.secrets)
+            .field("known", &self.known.path())
             .field("audit", &self.audit.is_some())
             .finish()
     }
@@ -84,6 +105,7 @@ pub fn daemon_registry(options: DaemonOptions) -> Result<Arc<Registry>, Registry
     quarry_core::build(Options {
         workspace: WorkspaceHandle::named_only(),
         secrets: options.secrets,
+        known: options.known,
         audit: options.audit,
         approvals: Some(ApprovalBroker::interactive()),
     })
@@ -267,6 +289,7 @@ mod tests {
     fn workspace_actions_match_the_schemas() {
         let registry = daemon_registry(DaemonOptions {
             secrets: Arc::new(windlass_core::secrets::MemorySecretStore::new()),
+            known: Arc::new(KnownWorkspaces::memory()),
             audit: None,
         })
         .unwrap();

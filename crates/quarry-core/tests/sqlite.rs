@@ -17,6 +17,13 @@ use serde_json::{Value, json};
 use windlass_core::action::{ApprovalDecision, Caller, ErrorCode, Invocation};
 use windlass_core::secrets::{MemorySecretStore, SecretStore};
 
+/// The workspace, approved for agents.
+fn known(workspace: &quarry_core::Workspace) -> Arc<quarry_core::KnownWorkspaces> {
+    let known = Arc::new(quarry_core::KnownWorkspaces::memory());
+    known.add(workspace).unwrap();
+    known
+}
+
 struct Fixture {
     dir: tempfile::TempDir,
     workspace: Workspace,
@@ -79,6 +86,7 @@ async fn fixture() -> Fixture {
     let registry = quarry_core::build(Options {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: Arc::new(MemorySecretStore::new()),
+        known: known(&workspace),
         audit: Some(Arc::new(JsonlAudit::new(&audit))),
         approvals: None,
     })
@@ -369,11 +377,21 @@ async fn a_saved_query_edited_during_the_approval_does_not_run() {
     )
     .unwrap();
     let handle = WorkspaceHandle::new(dir.path());
+    let approved = known(&handle.open().unwrap());
     let broker = ApprovalBroker::interactive();
     let mut builder = Registry::builder()
-        .policy(QuarryPolicy::new(Arc::new(handle.clone())))
+        .policy(QuarryPolicy::new(
+            Arc::new(handle.clone()),
+            Arc::clone(&approved),
+        ))
         .approvals(broker.clone());
-    quarry_core::register(&mut builder, handle, Arc::new(MemorySecretStore::new())).unwrap();
+    quarry_core::register(
+        &mut builder,
+        handle,
+        Arc::new(MemorySecretStore::new()),
+        approved,
+    )
+    .unwrap();
     let registry = builder.build();
 
     let call = {
@@ -571,6 +589,7 @@ async fn passwords_are_user_only_and_never_leak() {
     let registry = quarry_core::build(Options {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: store.clone(),
+        known: known(&workspace),
         audit: Some(Arc::new(JsonlAudit::new(&audit))),
         approvals: None,
     })
@@ -878,7 +897,10 @@ async fn connection_add_never_takes_a_password_and_always_asks_agents() {
     assert!(err.message.contains("tags [prod]"), "{err}");
     // A session grant would not cover the next one.
     let spec = f.registry.spec("connection.add").unwrap();
-    let policy = QuarryPolicy::new(Arc::new(WorkspaceHandle::new(f.dir.path())));
+    let policy = QuarryPolicy::new(
+        Arc::new(WorkspaceHandle::new(f.dir.path())),
+        known(&f.workspace),
+    );
     match windlass_core::action::ApprovalPolicy::check(&policy, &agent(), &spec, &input) {
         windlass_core::action::Decision::AskWith(ask) => {
             assert_eq!(ask.scope, windlass_core::action::GrantScope::Never);
@@ -957,6 +979,7 @@ async fn calls_name_their_workspace() {
     let registry = quarry_core::build(Options {
         workspace: WorkspaceHandle::named_only(),
         secrets: Arc::new(MemorySecretStore::new()),
+        known: known(&f.workspace),
         audit: None,
         approvals: None,
     })
@@ -1018,4 +1041,129 @@ async fn agents_never_answer_approvals() {
     let err = f.run(user(), "approval.list", json!({})).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Unsupported, "{err}");
     assert!(err.message.contains("quarry daemon start"), "{err}");
+}
+
+/// F26: agents use only the workspaces the user approved, at the place
+/// they approved them. A copy of an approved quarry.toml (same id, so the
+/// same keychain entries) with an untagged connection to the same database
+/// gets neither passwords nor a way around `prod`.
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_only_use_approved_workspaces() {
+    let f = fixture().await;
+    let store = Arc::new(MemorySecretStore::new());
+    store
+        .set(&f.workspace.password_key("pg"), &"hunter2".into())
+        .unwrap();
+    store
+        .set(&f.workspace.password_key("live"), &"hunter2".into())
+        .unwrap();
+    let approved = known(&f.workspace);
+    let registry = quarry_core::build(Options {
+        workspace: WorkspaceHandle::named_only(),
+        secrets: store,
+        known: Arc::clone(&approved),
+        audit: None,
+        approvals: None,
+    })
+    .unwrap();
+    let invoke = |caller: Caller, action: &str, input: Value| {
+        registry.invoke(Invocation::new(action, input, caller))
+    };
+
+    // The copy: same id, `live` without the prod tag, on the same file.
+    let copy = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        f.dir.path().join("quarry.toml"),
+        copy.path().join("quarry.toml"),
+    )
+    .unwrap();
+    let copied = Workspace::open(copy.path()).unwrap();
+    assert_eq!(copied.manifest().id, f.workspace.manifest().id);
+    let db = f.dir.path().join("app.db").display().to_string();
+    copied
+        .write_connection("live", &sqlite_connection(&db, &[]))
+        .unwrap();
+    copied
+        .write_connection("pg", &postgres_connection())
+        .unwrap();
+    let root = copy.path().display().to_string();
+
+    for (action, input) in [
+        (
+            "query.run",
+            json!({ "workspace": root, "connection": "live", "sql": "DELETE FROM users" }),
+        ),
+        (
+            "query.run",
+            json!({ "workspace": root, "connection": "live", "sql": "SELECT * FROM users" }),
+        ),
+        ("connection.list", json!({ "workspace": root })),
+        (
+            "connection.test",
+            json!({ "workspace": root, "connection": "pg" }),
+        ),
+    ] {
+        let err = invoke(agent(), action, input).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Denied, "{action}: {err}");
+        assert!(err.message.contains("quarry workspace add"), "{err}");
+        assert!(!err.message.contains("hunter2"));
+    }
+    // Agents can't approve it themselves.
+    let err = invoke(agent(), "workspace.add", json!({ "path": root }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied, "{err}");
+    let users = invoke(
+        user(),
+        "query.run",
+        json!({ "workspace": f.dir.path().display().to_string(), "connection": "local", "sql": "SELECT count(*) FROM users" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(users["result_sets"][0]["rows"][0][0], 3, "nothing deleted");
+
+    // The user's own client may use it, and approve it.
+    invoke(user(), "connection.list", json!({ "workspace": root }))
+        .await
+        .unwrap();
+    invoke(user(), "workspace.add", json!({ "path": root }))
+        .await
+        .unwrap();
+    invoke(agent(), "connection.list", json!({ "workspace": root }))
+        .await
+        .unwrap();
+}
+
+/// A workspace the user creates is approved; one an agent creates isn't.
+#[tokio::test(flavor = "multi_thread")]
+async fn init_approves_only_the_users_workspaces() {
+    let tmp = tempfile::tempdir().unwrap();
+    let approved = Arc::new(quarry_core::KnownWorkspaces::memory());
+    let registry = quarry_core::build(Options {
+        workspace: WorkspaceHandle::named_only(),
+        secrets: Arc::new(MemorySecretStore::new()),
+        known: Arc::clone(&approved),
+        audit: None,
+        approvals: None,
+    })
+    .unwrap();
+    let path = tmp.path().join("mine").display().to_string();
+    let out = registry
+        .invoke(Invocation::new(
+            "workspace.init",
+            json!({ "path": path }),
+            user(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(out["known"], true);
+    assert_eq!(approved.list().len(), 1);
+    registry
+        .invoke(Invocation::new(
+            "connection.list",
+            json!({ "workspace": path }),
+            agent(),
+        ))
+        .await
+        .unwrap();
 }

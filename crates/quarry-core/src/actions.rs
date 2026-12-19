@@ -16,6 +16,7 @@ use windlass_core::secrets::{Secret, SecretStore};
 
 use crate::classify::{self, StatementKind, classify, statement_kind};
 use crate::engine::{self, Db, EngineError, Limits, Plan, ResultSet, elapsed_ms};
+use crate::known::{KnownWorkspace, KnownWorkspaces};
 use crate::policy::{self, DbTarget};
 use crate::schema::{self, TableInfo};
 use crate::state::WorkspaceHandle;
@@ -53,11 +54,20 @@ fn engine_error(e: EngineError) -> ActionError {
 }
 
 /// The call's workspace: the one its input names, else the registry's
-/// default ([`WorkspaceHandle`]).
+/// default ([`WorkspaceHandle`]). For agents and MCP clients it must be
+/// [known](crate::known) (id and location), whatever the policy saw: the
+/// workspace may have appeared or changed since.
 fn open(cx: &ActionContext, named: Option<&str>) -> Result<Workspace, ActionError> {
-    cx.service::<WorkspaceHandle>()?
+    let workspace = cx
+        .service::<WorkspaceHandle>()?
         .open_named(named)
-        .map_err(workspace_error)
+        .map_err(workspace_error)?;
+    if !cx.caller().acts_for_user() {
+        cx.service::<KnownWorkspaces>()?
+            .check(&workspace)
+            .map_err(ActionError::denied)?;
+    }
+    Ok(workspace)
 }
 
 /// The secret store as this call sees it: `QUARRY_SECRET_*` variables the
@@ -912,6 +922,8 @@ pub struct WorkspaceInitInput {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct WorkspaceInitOutput {
+    /// Whether agents may use it (created by the user's own client).
+    pub known: bool,
     pub root: String,
     pub id: String,
     pub name: String,
@@ -924,15 +936,15 @@ pub struct WorkspaceInit;
 impl Action for WorkspaceInit {
     const ID: &'static str = "workspace.init";
     const TITLE: &'static str = "New Workspace";
-    const DESCRIPTION: &'static str =
-        "Creates a Quarry workspace: quarry.toml, connections/ and queries/.";
+    const DESCRIPTION: &'static str = "Creates a Quarry workspace: quarry.toml, connections/ and queries/. Created by the \
+        user, it is approved for agents; created by an agent, it waits for `quarry workspace add`.";
     const SIDE_EFFECT: SideEffect = SideEffect::Write;
     type Input = WorkspaceInitInput;
     type Output = WorkspaceInitOutput;
 
     fn run(
         &self,
-        _cx: ActionContext,
+        cx: ActionContext,
         input: WorkspaceInitInput,
     ) -> BoxFuture<'static, Result<WorkspaceInitOutput, ActionError>> {
         async move {
@@ -956,11 +968,70 @@ impl Action for WorkspaceInit {
                     )
                     .map_err(workspace_error)?;
             }
+            // The user's own workspace is approved for agents; one an agent
+            // created waits for `quarry workspace add`.
+            let known = if cx.caller().acts_for_user() {
+                cx.service::<KnownWorkspaces>()?
+                    .add(&workspace)
+                    .map_err(|e| {
+                        ActionError::failed(format!("cannot record the workspace: {e}"))
+                    })?;
+                true
+            } else {
+                false
+            };
             Ok(WorkspaceInitOutput {
+                known,
                 root: workspace.root().display().to_string(),
                 id: workspace.manifest().id.clone(),
                 name: workspace.manifest().name.clone(),
             })
+        }
+        .boxed()
+    }
+}
+
+// ---------------------------------------------------------------- workspace.add
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceAddInput {
+    /// The workspace directory (absolute; holds quarry.toml).
+    pub path: String,
+}
+
+/// `workspace.add`: approves a workspace for agents. The user only.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WorkspaceAdd;
+
+impl Action for WorkspaceAdd {
+    const ID: &'static str = "workspace.add";
+    const TITLE: &'static str = "Approve Workspace for Agents";
+    const DESCRIPTION: &'static str = "Lets agents and MCP clients use the workspace at `path`, \
+        as long as its quarry.toml keeps its id and place. The user only.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    type Input = WorkspaceAddInput;
+    type Output = KnownWorkspace;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        input: WorkspaceAddInput,
+    ) -> BoxFuture<'static, Result<KnownWorkspace, ActionError>> {
+        async move {
+            // The policy denies it to agents; this holds under any policy.
+            if !cx.caller().acts_for_user() {
+                return Err(ActionError::denied(
+                    "only the user approves workspaces for agents",
+                ));
+            }
+            let workspace = cx
+                .service::<WorkspaceHandle>()?
+                .open_named(Some(&input.path))
+                .map_err(workspace_error)?;
+            cx.service::<KnownWorkspaces>()?
+                .add(&workspace)
+                .map_err(|e| ActionError::failed(format!("cannot record the workspace: {e}")))
         }
         .boxed()
     }

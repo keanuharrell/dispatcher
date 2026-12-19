@@ -149,6 +149,7 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     // too: test and CI daemons never touch the keychain.
     let options = DaemonOptions {
         secrets: keychain::secret_store(),
+        known: quarry_daemon::known_workspaces(),
         audit: audit_sink(),
     };
     quarry_daemon::run_blocking(config, options)?;

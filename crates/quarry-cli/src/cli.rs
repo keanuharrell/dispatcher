@@ -14,6 +14,7 @@ use crate::commands::init::InitArgs;
 use crate::commands::mcp::McpArgs;
 use crate::commands::query::QueryArgs;
 use crate::commands::schema::SchemaArgs;
+use crate::commands::workspace::WorkspaceArgs;
 
 const TOP_EXAMPLES: &str = "Examples:
   quarry init my-db --sqlite app.db
@@ -30,7 +31,9 @@ const TOP_EXAMPLES: &str = "Examples:
   quarry mcp config --client claude-code
 
 Agents may read; writes, DDL and SQL Quarry can't classify need the user's
-approval, and so does anything on a connection tagged prod. With the daemon
+approval, and so does anything on a connection tagged prod. Agents may only
+use workspaces you created (`quarry init`) or approved (`quarry workspace
+add`), at the place you approved them. With the daemon
 running (`quarry daemon start`), an agent's call waits for the answer in
 `quarry approvals watch`; without it, it exits 3. Passwords come from the OS
 keychain (`quarry connection password NAME`) or, in CI, from
@@ -97,6 +100,8 @@ impl GlobalArgs {
 pub enum Command {
     /// Create a workspace: quarry.toml, connections/, queries/.
     Init(InitArgs),
+    /// Approve a workspace for agents (`workspace add`).
+    Workspace(WorkspaceArgs),
     /// List, add and test connections; set their passwords.
     Connection(ConnectionArgs),
     /// Describe tables, columns, indexes and foreign keys.

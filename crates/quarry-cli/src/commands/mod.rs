@@ -11,6 +11,7 @@ pub mod init;
 pub mod mcp;
 pub mod query;
 pub mod schema;
+pub mod workspace;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,6 +51,7 @@ pub fn run(cli: &Cli) -> anyhow::Result<Code> {
             Command::Query(args) => query::run(&ctx, args).await,
             Command::Actions(args) => actions::run(&ctx, args).await,
             Command::Call(args) => call::run(&ctx, args).await,
+            Command::Workspace(args) => workspace::run(&ctx, args).await,
             Command::Daemon(_) | Command::Mcp(_) | Command::Approvals(_) => {
                 unreachable!("handled above")
             }

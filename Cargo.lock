@@ -6442,6 +6442,7 @@ dependencies = [
 name = "quarry-daemon"
 version = "0.0.1"
 dependencies = [
+ "dirs",
  "futures",
  "quarry-core",
  "serde_json",

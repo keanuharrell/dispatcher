@@ -77,6 +77,10 @@ impl Sandbox {
             .env("HOME", self.dir.path().join("home"))
             .env("PATH", "")
             .env("QUARRY_SECRETS", "memory")
+            .env(
+                "QUARRY_WORKSPACES_FILE",
+                self.dir.path().join("workspaces.json"),
+            )
             .env("QUARRY_AUDIT_LOG", self.dir.path().join("audit.jsonl"))
             .current_dir(cwd)
             .arg("--socket")
@@ -498,4 +502,88 @@ fn mcp_config_snippet() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("claude mcp add quarry -- "), "{text}");
     assert!(text.contains("\"mcpServers\""), "{text}");
+}
+
+/// F26: agents use only workspaces the user created or approved, at that
+/// place. A copy of the user's quarry.toml (same id, so the same keychain
+/// entries) with an untagged connection to the same database is refused,
+/// in-process (`-w`) and through the daemon.
+#[test]
+fn agents_only_use_approved_workspaces() {
+    let s = Sandbox::new();
+    // The user's own workspace, created with `init`, works for both.
+    s.ok(s
+        .quarry(&s.ws)
+        .args(["--no-daemon", "query", "run", "local", "SELECT 1"]));
+    s.ok(s
+        .agent(&s.ws)
+        .args(["--no-daemon", "query", "run", "local", "SELECT 1"]));
+
+    let copy = s.dir.path().join("copy");
+    std::fs::create_dir_all(copy.join("connections")).unwrap();
+    std::fs::copy(s.ws.join("quarry.toml"), copy.join("quarry.toml")).unwrap();
+    std::fs::write(
+        copy.join("connections/live.toml"),
+        format!(
+            "engine = \"sqlite\"\npath = {:?}\n",
+            s.ws.join("app.db").display().to_string()
+        ),
+    )
+    .unwrap();
+    let delete = ["query", "run", "live", "DELETE FROM users"];
+    let copy_arg = copy.display().to_string();
+
+    let mut in_process = s.agent(&s.ws);
+    in_process
+        .args(["--no-daemon", "-w", &copy_arg])
+        .args(delete);
+    let out = in_process.output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("not a workspace the user has approved"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("quarry workspace add"), "{stderr}");
+
+    s.start_daemon();
+    let out = s.agent(&copy).args(delete).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("quarry workspace add"));
+    // Not even its connection list (whether passwords are stored).
+    let out = s
+        .agent(&copy)
+        .args(["connection", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    // Nor may the agent approve it.
+    let out = s.agent(&copy).args(["workspace", "add"]).output().unwrap();
+    assert!(!out.status.success());
+    let out = s
+        .agent(&copy)
+        .args(["call", "workspace.add", "--input"])
+        .arg(json!({ "path": copy_arg }).to_string())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+
+    let rows = s.json(s.quarry(&s.ws).args([
+        "query",
+        "run",
+        "local",
+        "SELECT count(*) FROM users",
+        "--json",
+    ]));
+    assert_eq!(
+        rows["result_sets"][0]["rows"][0][0], 2,
+        "nothing was deleted"
+    );
+
+    // The user approves it; then agents may read there (the write asks).
+    let out = s.ok(s.quarry(&copy).args(["workspace", "add"]));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("Agents may now use"));
+    s.ok(s
+        .agent(&copy)
+        .args(["query", "run", "live", "SELECT count(*) FROM users"]));
 }
