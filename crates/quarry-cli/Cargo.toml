@@ -1,6 +1,6 @@
 [package]
 name = "quarry-cli"
-description = "`quarry`: the command line of Quarry (codename), a database client on the action kernel. Spike, see docs/plans/windlass.md"
+description = "`quarry`: the command line of Quarry (codename), a database client on the Windlass kernel (CLI, daemon, MCP, approvals). Spike, see docs/plans/windlass.md"
 version = "0.0.1"
 edition.workspace = true
 rust-version.workspace = true
@@ -16,13 +16,18 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
-windlass-core = { path = "../windlass-core" }
+futures.workspace = true
 keyring-core.workspace = true
 quarry-core = { path = "../quarry-core" }
+quarry-daemon = { path = "../quarry-daemon" }
 rpassword.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing.workspace = true
+windlass-core = { path = "../windlass-core" }
+windlass-mcp = { path = "../windlass-mcp" }
+windlass-protocol = { path = "../windlass-protocol" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { workspace = true, features = ["keychain"] }

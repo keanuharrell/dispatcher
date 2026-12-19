@@ -132,6 +132,10 @@ release = false
 name = "quarry-cli"
 release = false
 
+[[package]]
+name = "quarry-daemon"
+release = false
+
 [changelog]
 # release.yml takes the release notes from the section whose heading starts
 # with `## [<version>]`. The leading blank line separates it from

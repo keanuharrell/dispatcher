@@ -61,6 +61,13 @@ pub enum WorkspaceError {
     QueryExists(String),
     #[error("invalid name {0:?}: use letters, digits, `-`, `_` and `/` (queries only)")]
     InvalidName(String),
+    #[error("the workspace {0:?} is not an absolute path")]
+    NotAbsolute(PathBuf),
+    #[error(
+        "no workspace given: pass `workspace`, the absolute path of the directory holding \
+         {MANIFEST_FILE} (the CLI and `quarry mcp` send the one around their current directory)"
+    )]
+    NoneGiven,
 }
 
 /// `quarry.toml`.

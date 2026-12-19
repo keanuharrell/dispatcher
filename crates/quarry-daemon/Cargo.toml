@@ -1,0 +1,25 @@
+[package]
+name = "quarry-daemon"
+description = "Quarry (codename) on the Windlass kernel: its AppIdentity, the per-user daemon, and its MCP preset. Spike, see docs/plans/windlass.md"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+dirs.workspace = true
+futures.workspace = true
+quarry-core = { path = "../quarry-core" }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time"] }
+tracing.workspace = true
+windlass-core = { path = "../windlass-core" }
+windlass-daemon = { path = "../windlass-daemon" }
+windlass-mcp = { path = "../windlass-mcp" }
+windlass-protocol = { path = "../windlass-protocol" }
+
+[lints]
+workspace = true

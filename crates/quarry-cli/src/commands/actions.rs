@@ -18,9 +18,12 @@ pub enum ActionsCommand {
     List,
 }
 
-pub fn run(ctx: &Ctx, args: &ActionsArgs) -> anyhow::Result<Code> {
+pub async fn run(ctx: &Ctx, args: &ActionsArgs) -> anyhow::Result<Code> {
     let ActionsCommand::List = args.command;
-    let specs = ctx.registry.specs();
+    let specs = match ctx.backend.specs().await {
+        Ok(specs) => specs,
+        Err(error) => return ctx.fail(error),
+    };
     if ctx.json {
         println!("{}", output::json(&specs)?);
         return Ok(Code::OK);

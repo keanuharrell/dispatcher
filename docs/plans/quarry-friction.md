@@ -1,7 +1,8 @@
 # Quarry spike: where the kernel felt HTTP- or Dispatcher-shaped
 
 Status: **findings from workstream W1-D, December 2026, updated after
-W1-A (#91) extracted `windlass-core` and W2-B moved the policy engine.** Input for seams S1 (approval
+W1-A (#91) extracted `windlass-core`, after W2-B moved the policy engine, and after W2-D put Quarry on
+`windlass-protocol`, `windlass-daemon` and `windlass-mcp` (F19–F26).** Input for seams S1 (approval
 target) and S5 (policy engine) in [`windlass.md`](windlass.md), and for
 the identity work.
 
@@ -37,6 +38,14 @@ the kernel's shape.
 | F16 builder takes trait objects by value | **Resolved** (W2-F): `RegistryBuilder::shared_policy` / `shared_audit` |
 | F17 error code docs | Partly: `Internal` is generic; `Conflict` still documents `current_revision` |
 | F18 `Caller::Cli` docs | **Resolved**: "the app's CLI" |
+| F19 `approval.*` actions | Open (W2-D): copied into `quarry_core::approvals` |
+| F20 CLI daemon plumbing | Open (W2-D): about 900 lines copied into `quarry-cli` |
+| F21 `mcp config --apply` | Open (W2-D): Quarry prints snippets only |
+| F22 workspace per call | Open (W2-D): a `workspace` input field, filled in by the client |
+| F23 hidden arguments per tool | Open (W2-D), small |
+| F24 no-responder timeout | Open (W2-D), small |
+| F25 MCP over HTTP | Open (W2-D): token helpers still in `dispatcher-daemon` |
+| F26 named workspaces are unchecked | **Fixed in Quarry** (known workspaces); the kernel should offer the mechanism |
 
 What fit well, for the record: the `Action` trait, `ActionSpec` schemas,
 `RegistryBuilder::register`, the `Services` type map, `ActionError` codes,
@@ -437,6 +446,138 @@ Original finding:
   `caller_label` says "(via the CLI)". Fine for Quarry, but the docs should
   say "the product's CLI".
 
+## On the kernel's daemon and MCP crates (W2-D)
+
+`quarry-daemon` holds Quarry's `AppIdentity` (`QUARRY`: socket
+`quarry.sock` in the `quarry` directory, so `quarry.lock` and
+`quarry.log`; `QUARRY_*` variables; keychain service and MCP server name
+`quarry`), a `DaemonApp` and an `McpProduct`. What fit well: `AppIdentity`
+needed only `with_socket_file`; `DaemonApp` is three methods for a product
+with no background work (`registry`, `backend`, and nothing else), and
+`RegistryBackend` was enough as the served backend; `windlass_daemon::run`
+gave lock, socket, idle exit, job GC and the responder probe for free;
+`replace_if_outdated`, `connect_or_spawn_with` and `BuildInfo::current_for`
+made upgrades a few lines; `McpServer`, `PerClientBackend`, `ToolCatalog`
+and `serve_stdio` made `quarry mcp` (proxy and embedded) about 60 lines.
+No `windlass-*` code changed.
+
+### F19. The `approval.*` actions live in `dispatcher-core` (open)
+
+- **Where:** `dispatcher-core/src/actions/approval.rs` (`approval.list`,
+  `.respond`, `.grants`, `.revoke`); the broker they drive is the kernel's.
+- **Workaround:** `quarry_core::approvals`, a copy (about 200 lines), and a
+  `QuarryPolicy` rule denying `approval.*` to agents (F6 again).
+- **Kernel should offer:** the four actions in `windlass-core`, registered
+  by a `register_approvals(builder)` helper (Dispatcher keeps its schema
+  texts through `register_adjusted`), plus "agents never call `approval.*`"
+  as a fixed kernel rule.
+
+### F20. The CLI's daemon plumbing lives in `dispatcher-cli` (open)
+
+- **Where:** `dispatcher-cli/src/backend.rs` (`open_backend`: Auto /
+  `--daemon` / `--no-daemon` / `$CI`, the outdated-but-busy fallback,
+  `ForwardSecretEnv`), `daemon_spawn.rs` (`spawn_daemon`, `connect`,
+  `connect_or_start`, `check_build`, `local_build`), `commands/daemon.rs`
+  (`run|start|stop|status`, `--idle-timeout`), `commands/approvals.rs`
+  (`list|watch|allow|deny|grants|revoke`, the watch console),
+  `commands/mcp.rs` (the stdio proxy's `Connect` closure), and
+  `agent_caller.rs` (`AgentCliBackend`: the "waiting for approval" notice
+  and the unanswerable-approval exit 3).
+- **Workaround:** simplified copies in `quarry-cli` (`backend.rs`,
+  `commands/{daemon,approvals,mcp}.rs`, `Ctx::invoke`'s waiting notice,
+  `exit::code_for_error`), about 900 lines. Everything product-specific in
+  them is the identity, the binary name in messages, and the event type.
+- **Kernel should offer:** a `windlass-cli` crate (with F14's agent
+  detection and exit codes), generic over the product's event type and
+  taking its `AppIdentity` and CLI name: `open_backend`, the spawn and
+  connect helpers, and clap `Args`/`run` for `daemon`, `approvals` and `mcp`
+  that a product flattens into its own CLI.
+
+### F21. `mcp config --apply` can't be reused (open)
+
+- **Where:** `dispatcher-cli/src/commands/{mcp_config,harness,edit}.rs`:
+  per-client config paths and formats, the JSON/TOML merge with a diff,
+  `claude mcp add`, `--project`. They take the server name
+  (`SERVER_NAME = "dispatcher"`), Dispatcher's `ToolGroups` and
+  `dispatch`'s binary path as constants.
+- **Workaround:** `quarry mcp config --client claude-code|codex|cursor|vscode`
+  prints a snippet; nothing is written, there is no `--apply`, and no
+  `quarry setup`.
+- **Kernel should offer:** the harness table and the merge in
+  `windlass-cli` (F20), parameterized by the server name (the identity's
+  `mcp_server_name`), the command line and the tool-group parser.
+
+### F22. A workspace per call is not a kernel concept (open)
+
+- **Why it matters:** one daemon serves every workspace of the user.
+  Dispatcher keeps open workspaces in daemon state (`workspace.open`, ids);
+  Quarry's actions read the workspace from disk on every call and had
+  nothing to say which one.
+- **Workaround:** every workspace-scoped action takes an optional
+  `workspace` (an absolute path); `quarry_daemon::CallDefaults`, a
+  `Backend` wrapper, fills it in from the CLI's (or `quarry mcp`'s)
+  directory; the daemon's handle has no default (`named_only`), so a call
+  without one fails with "no workspace given"; the MCP tool schemas hide
+  the argument (F23). The policy resolves its target in the same named
+  workspace.
+- **Kernel should offer:** a per-connection or per-invocation context the
+  client sets once (for example `ClientInfo::root` in the handshake, read
+  as `cx.client_root()`), so a product doesn't add the same field to every
+  schema and every proxy doesn't rewrite inputs.
+
+### F23. Hidden MCP arguments are listed per tool (open, small)
+
+`ToolCatalog::hidden_arguments` is `(tool, argument)` pairs; hiding
+`workspace` took ten pairs. A wildcard tool (`("*", "workspace")`) would
+do.
+
+### F24. The no-responder timeout can't be set from outside (open, small)
+
+`ApprovalBroker::with_no_responder_timeout` must be called before the
+broker is shared, and nothing reads it from the environment, so Quarry's
+tests of "nobody is watching" wait the default 5 seconds. A
+`<PREFIX>_TEST_NO_RESPONDER_MS` in debug builds (like the test build id)
+would keep them fast.
+
+### F25. MCP over HTTP isn't offered (open)
+
+The token-file helpers (`load_or_create_token`, `mcp_token_path`) are
+still in `dispatcher-daemon`, as the plan notes for W2-A; Quarry serves MCP
+over stdio only. Once they move, a `DaemonApp::spawn_tasks` running
+`windlass_mcp::http::serve` is all Quarry needs.
+
+### F26. Named workspaces were unchecked (fixed in Quarry; kernel later)
+
+- **The hole:** a call could name any directory with a `quarry.toml`. An
+  agent that wrote its own workspace (a copy of the user's `quarry.toml`:
+  same id, so the same keychain passwords, with an untagged connection to
+  the production database) got around the `prod` rule. In-process `-w`
+  had the same hole; the daemon made it easier.
+- **Fix (`quarry_core::known`):** a user-owned list of approved
+  workspaces, `(id, canonical root)` pairs in
+  `<config dir>/quarry/workspaces.json` (`$QUARRY_WORKSPACES_FILE`),
+  outside every workspace. Agents and MCP clients may only touch a
+  workspace whose id *and* location match an entry: the policy denies
+  anything else with "ask the user to run `quarry workspace add <path>`",
+  and every action checks again when it opens the workspace (it may have
+  appeared or changed since the policy looked). Passwords are only read
+  after that check, so a copy elsewhere (same id, other place) unlocks
+  nothing, and a different `quarry.toml` in an approved place (other id)
+  is refused. Entries are added only by the user's own clients:
+  `workspace.init` (`quarry init`) and the user-only `workspace.add`
+  (`quarry workspace add`), which the policy denies to agents and MCP
+  hides. Keychain entries are unchanged (still keyed by id).
+- **Still out of reach:** an agent with write access to the user's files
+  can edit an approved workspace's connection files (drop a `prod` tag) or
+  the list itself. That is a file-permission boundary, not Quarry's; a
+  read-only database role (README) is the defense.
+- **Kernel should offer:** Dispatcher has the same mechanism
+  (`KnownWorkspaces`, `workspace_open_check`) in its own crates. A kernel
+  "known roots" service (a file under the identity's config dir, user-only
+  add, `(id, canonical path)` matching, and a hook the registry runs for
+  non-user callers before a handler opens a root) would serve both, and
+  could bind `SecretKey` to the approved root instead of the id alone.
+
 ## Migration: Quarry's copies and the kernel pieces that replace them
 
 W2-F (branch `windlass/batteries`) moved the batteries into the kernel
@@ -456,8 +597,7 @@ without touching `crates/quarry-*`. To migrate Quarry (one PR, in
 
 ## Deferred in the spike (not kernel friction)
 
-- Daemon, MCP (`quarry mcp`), interactive approvals (`quarry approvals`):
-  wave 2. Until then an agent's `ask` exits 3.
+- `quarry setup` (harness detection and config writing): blocked on F21.
 - MySQL.
 
 Closed after the spike (`quarry/hardening`):
