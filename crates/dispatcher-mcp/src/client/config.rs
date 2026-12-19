@@ -1,4 +1,5 @@
-//! `mcp.toml`: the external MCP servers Dispatcher connects to.
+//! `mcp.toml`: the external MCP servers the product connects to (where it
+//! lives: [`ClientConfigLocation`](crate::ClientConfigLocation)).
 //!
 //! ```toml
 //! [servers.github]
@@ -34,25 +35,12 @@ use dispatcher_core::action::SideEffect;
 use dispatcher_core::secrets::{EnvSecretStore, SecretKey, SecretStore};
 use serde::Deserialize;
 
-/// Overrides the config file location (tests, scripts).
-pub const CONFIG_PATH_ENV: &str = "DISPATCHER_MCP_CONFIG";
-
 /// The `SecretKey` workspace id for MCP secrets: keychain service
 /// `dispatcher:mcp`.
 pub const SECRET_WORKSPACE: &str = "mcp";
 /// The `SecretKey` environment for MCP secrets: keychain account
 /// `secrets/<name>`.
 pub const SECRET_ENVIRONMENT: &str = "secrets";
-
-/// `$DISPATCHER_MCP_CONFIG`, else `<config dir>/dispatcher/mcp.toml`
-/// (`~/Library/Application Support/dispatcher/mcp.toml` on macOS,
-/// `~/.config/dispatcher/mcp.toml` on Linux). `None` without a config dir.
-pub fn default_config_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(CONFIG_PATH_ENV).filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(path));
-    }
-    dirs::config_dir().map(|d| d.join("dispatcher").join("mcp.toml"))
-}
 
 /// The secret store key for `{{secret:<name>}}`: keychain service
 /// `dispatcher:mcp`, account `secrets/<name>`; with the host's env fallback,

@@ -15,11 +15,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dispatcher_host::Host;
+use dispatcher_mcp::McpServer;
 use dispatcher_mcp::client::McpClientOptions;
-use dispatcher_mcp::{DispatcherMcpServer, ToolGroups};
+use dispatcher_mcp::dispatcher::{ToolGroups, product};
 use rmcp::model::{ClientCapabilities, ClientConfig, Implementation, Tool};
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
+use serde_json::Value;
 
 /// A host with every default module, MCP clients on (with an empty
 /// `mcp.toml`, so only the management actions), and no user config read.
@@ -28,12 +30,15 @@ fn host(dir: &Path) -> Host {
         .memory_secrets()
         .browser_config(dir.join("browser.toml"))
         .agent_browsing(false)
-        .mcp_client_options(McpClientOptions::with_config(dir.join("mcp.toml")))
+        .mcp_client_options(McpClientOptions::with_config(
+            &product(),
+            dir.join("mcp.toml"),
+        ))
         .build()
         .unwrap()
 }
 
-async fn connect(server: DispatcherMcpServer) -> RunningService<RoleClient, ClientConfig> {
+async fn connect(server: McpServer) -> RunningService<RoleClient, ClientConfig> {
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();
@@ -51,7 +56,7 @@ async fn connect(server: DispatcherMcpServer) -> RunningService<RoleClient, Clie
 async fn tools(groups: ToolGroups) -> Vec<Tool> {
     let dir = tempfile::tempdir().unwrap();
     let host = host(dir.path());
-    let client = connect(DispatcherMcpServer::in_process(Arc::new(host)).tools(groups)).await;
+    let client = connect(McpServer::in_process(product(), Arc::new(host)).tools(groups)).await;
     let tools = client.peer().list_tools(None).await.unwrap().tools;
     client.cancel().await.unwrap();
     tools
@@ -136,8 +141,10 @@ const MCP_SERVERS: &[&str] = &["mcp.reload", "mcp.server_tools", "mcp.servers"];
 
 #[tokio::test(flavor = "multi_thread")]
 async fn full_tool_list_with_every_group() {
-    let tools = tools(ToolGroups::ALL).await;
-    let mut actual = serde_json::to_string_pretty(&tools).unwrap();
+    let tools = serde_json::to_value(tools(ToolGroups::ALL).await).unwrap();
+    // Keys sorted: `serde_json/preserve_order`, which some workspace crate
+    // turns on in `cargo test --workspace`, would otherwise reorder them.
+    let mut actual = serde_json::to_string_pretty(&sorted(tools)).unwrap();
     actual.push('\n');
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snapshots/tools-all.json");
     if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
@@ -151,11 +158,24 @@ async fn full_tool_list_with_every_group() {
     );
 }
 
+/// `value` with every object's keys in sorted order.
+fn sorted(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
+        other => other,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn server_info_and_instructions() {
     let dir = tempfile::tempdir().unwrap();
     let host = host(dir.path());
-    let client = connect(DispatcherMcpServer::in_process(Arc::new(host))).await;
+    let client = connect(McpServer::in_process(product(), Arc::new(host))).await;
     let info = client.peer().peer_info().unwrap().clone();
     let server = info.server_info.clone().unwrap();
     client.cancel().await.unwrap();
@@ -214,9 +234,9 @@ fn client_config_path() {
         Some(path) => Some(PathBuf::from(path)),
         None => dirs::config_dir().map(|d| d.join("dispatcher").join("mcp.toml")),
     };
-    assert_eq!(dispatcher_mcp::client::default_config_path(), expected);
+    assert_eq!(dispatcher_mcp::dispatcher::default_config_path(), expected);
     assert_eq!(
-        dispatcher_mcp::client::CONFIG_PATH_ENV,
+        dispatcher_mcp::dispatcher::CONFIG_PATH_ENV,
         "DISPATCHER_MCP_CONFIG"
     );
 }

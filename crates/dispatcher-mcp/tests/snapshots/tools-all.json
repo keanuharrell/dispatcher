@@ -1,6 +1,10 @@
 [
   {
-    "name": "browser.agents.revoke",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Make agents and MCP clients ask again before using the browser session on this domain (the default). Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -15,26 +19,25 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "browser.agents.revoke"
   },
   {
-    "name": "browser.capture.clear",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Forget every captured browser request. Needs the user's approval.",
     "inputSchema": {
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "browser.capture.clear"
   },
   {
-    "name": "browser.capture.groups",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "The captured browser requests grouped by method and path template (ids collapsed into {id}), with counts and statuses, noise (preflights, beacons, static assets, analytics) left out.",
     "inputSchema": {
       "properties": {
@@ -50,13 +53,14 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "browser.capture.groups"
   },
   {
-    "name": "browser.capture.import",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Save captured browser requests as workspace requests, one per group (method + path template, see browser.capture.groups): `groups` by key, `match` by glob, or every group. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -110,14 +114,14 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "browser.capture.import"
   },
   {
-    "name": "browser.capture.save",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Create a workspace request from one captured browser request: method, URL, useful headers and the body (decoded when the page compressed it), credential-safe like browser.capture.import: {{base_url}} for the origin, masked credentials as {{variables}} (`secrets`), never cookies (cookies = \"browser\" instead). Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -158,14 +162,13 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "browser.capture.save"
   },
   {
-    "name": "browser.capture.start",
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
     "description": "Record the XHR/fetch requests the browser makes (for the given domains, or every site) so they can be listed with browser.captures and saved as workspace requests with browser.capture.save. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -185,36 +188,37 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "openWorldHint": true
-    }
+    "name": "browser.capture.start"
   },
   {
-    "name": "browser.capture.stop",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Stop recording browser requests. Needs the user's approval.",
     "inputSchema": {
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "browser.capture.stop"
   },
   {
-    "name": "browser.cookies.list",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Domains whose cookies are synced into the keychain, with the last sync's count and time.",
     "inputSchema": {
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "browser.cookies.list"
   },
   {
-    "name": "browser.cookies.revoke",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Stop syncing this domain's cookies and delete the ones stored in the keychain. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -229,14 +233,13 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "browser.cookies.revoke"
   },
   {
-    "name": "browser.cookies.sync",
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
     "description": "Read the current cookies of an allowed domain (or every allowed domain) from the browser and store them in the OS keychain. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -247,35 +250,36 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "openWorldHint": true
-    }
+    "name": "browser.cookies.sync"
   },
   {
-    "name": "browser.domains",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "The per-domain browser settings from browser.toml: cookie sync, in-page requests, impersonated requests and whether agents need approval.",
     "inputSchema": {
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "browser.domains"
   },
   {
-    "name": "browser.host.status",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Whether the native-messaging host the Dispatcher extension needs is installed, per browser (Chrome, Chromium, Brave, Edge), and whether an installed one needs repair.",
     "inputSchema": {
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "browser.host.status"
   },
   {
-    "name": "browser.impersonate.revoke",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Stop allowing impersonated requests to this domain. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -290,14 +294,14 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "browser.impersonate.revoke"
   },
   {
-    "name": "browser.in_page.revoke",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Stop allowing in-page requests to this domain. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -312,14 +316,14 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "browser.in_page.revoke"
   },
   {
-    "name": "browser.page_auth.revoke",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Stop letting in-page requests borrow the page's Authorization header on this domain, and forget any borrowed value. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -334,25 +338,24 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "browser.page_auth.revoke"
   },
   {
-    "name": "browser.status",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Whether the Dispatcher browser extension is connected, the capture state and the per-domain browser settings.",
     "inputSchema": {
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "browser.status"
   },
   {
-    "name": "capture.clear",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Forget every value request.send's [capture] kept for a `run` (dispatch run clears its own run when it ends; the app clears its run when the environment changes).",
     "inputSchema": {
       "properties": {
@@ -368,13 +371,13 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "capture.clear"
   },
   {
-    "name": "capture.list",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "List the values request.send's [capture] kept for a `run`: their names, and the values of those that aren't secrets (credentials are never returned).",
     "inputSchema": {
       "properties": {
@@ -390,13 +393,13 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "capture.list"
   },
   {
-    "name": "environment.get",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read an environment (environments/<env>.toml): its name, its vars with their values, and the names of the secrets it declares.",
     "inputSchema": {
       "properties": {
@@ -415,13 +418,14 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "environment.get"
   },
   {
-    "name": "environment.update",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Edit an environment file (environments/<env>.toml), keeping its comments: set or remove (null) `vars`, declare or undeclare (null) `secrets` by name, change its `name`. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -469,14 +473,13 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "environment.update"
   },
   {
-    "name": "export.http",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Render saved requests as one .http file (JetBrains HTTP Client, VS Code REST Client): `ids` in that order, every request under `folder`, or the whole workspace.",
     "inputSchema": {
       "properties": {
@@ -498,13 +501,13 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "export.http"
   },
   {
-    "name": "import.curl",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Parse a cURL command (bash syntax, e.g. a browser's \"Copy as cURL\") into a request without saving it; use request.from_curl to save one.",
     "inputSchema": {
       "properties": {
@@ -533,13 +536,14 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "import.curl"
   },
   {
-    "name": "import.har",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Create one request per entry of a HAR file (browser devtools \"Save all as HAR\") under `folder` (default \"imported\"). Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -617,14 +621,14 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "import.har"
   },
   {
-    "name": "import.http",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Create one request per request in an .http file (JetBrains HTTP Client, VS Code REST Client) under `folder` (default: the top level). Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -666,14 +670,14 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "import.http"
   },
   {
-    "name": "mcp.reload",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Re-reads mcp.toml, disconnects every external MCP server (stopping stdio servers) and connects again. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -685,14 +689,13 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "mcp.reload"
   },
   {
-    "name": "mcp.server_tools",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Lists the tools an external MCP server registered: each tool's name on the server, its action id (mcp.<server>.<tool>) and side effect.",
     "inputSchema": {
       "properties": {
@@ -706,13 +709,13 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "mcp.server_tools"
   },
   {
-    "name": "mcp.servers",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Lists the external MCP servers from mcp.toml with their kind (stdio or http), status (disabled, connecting, ready, failed, with the error), tool count and action prefix.",
     "inputSchema": {
       "properties": {
@@ -724,13 +727,13 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "mcp.servers"
   },
   {
-    "name": "network.diagnose",
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
     "description": "Check why a URL can't be reached from Dispatcher, step by step: which proxy applies (HTTPS_PROXY/HTTP_PROXY/NO_PROXY, OS proxy settings, the environment's [network] proxy), DNS, TCP connect (or the proxy's CONNECT), the TLS handshake with the server's certificate chain, then a HEAD request. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -760,13 +763,13 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "openWorldHint": true
-    }
+    "name": "network.diagnose"
   },
   {
-    "name": "policy.rules",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "List the approval rules in the order they are checked: fixed rules, the user's policy.toml, the built-in defaults, then the workspace's committed dispatcher.policy.toml (which can only make a decision stricter).",
     "inputSchema": {
       "properties": {
@@ -777,13 +780,13 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "policy.rules"
   },
   {
-    "name": "policy.test",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Explain what the approval policy would decide for an action (default request.send) by a caller, for a URL, method and environment: the decision, the deciding rule, why, and every rule checked on the way.",
     "inputSchema": {
       "properties": {
@@ -829,13 +832,14 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "policy.test"
   },
   {
-    "name": "request.create",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Create a new saved request file. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -866,14 +870,14 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "request.create"
   },
   {
-    "name": "request.delete",
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Delete a saved request's file. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -895,14 +899,14 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "openWorldHint": false
-    }
+    "name": "request.delete"
   },
   {
-    "name": "request.from_curl",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Save a cURL command (bash syntax, e.g. a browser's \"Copy as cURL\") as a new request. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -943,14 +947,14 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "request.from_curl"
   },
   {
-    "name": "request.from_inline",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Save an inline request (request.send's `request` shape) as a new request file, with known credentials (Authorization, Cookie, API-key headers and parameters, URL userinfo, credential-like keys in JSON and form bodies) turned into {{variables}} as in request.from_curl, and a URL starting with the environment's `base_url` becomes {{base_url}}/... Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -1290,14 +1294,13 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "request.from_inline"
   },
   {
-    "name": "request.get",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read a saved request: name, method, URL, query params, headers, body and settings, exactly as stored ({{variables}} are not resolved), plus its `revision`.",
     "inputSchema": {
       "properties": {
@@ -1315,13 +1318,13 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "request.get"
   },
   {
-    "name": "request.send",
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
     "description": "Send a saved (`id`) or inline (`request`) HTTP request and return the response: status, headers and body. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -1656,13 +1659,13 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "openWorldHint": true
-    }
+    "name": "request.send"
   },
   {
-    "name": "request.to_curl",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Render a saved request as a cURL command (bash quoting).",
     "inputSchema": {
       "properties": {
@@ -1701,13 +1704,14 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "request.to_curl"
   },
   {
-    "name": "request.update",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Change some fields of a saved request and save it, keeping the file's comments and formatting. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -2145,14 +2149,13 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "request.update"
   },
   {
-    "name": "response.get",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Read a received HTTP response: status, headers, timing, redirects and body.",
     "inputSchema": {
       "properties": {
@@ -2190,24 +2193,25 @@
       },
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "response.get"
   },
   {
-    "name": "transport.list",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "List the send modes available for request.send's `mode` (direct, impersonated, in_page; impersonated only in builds with the `impersonate` feature) and, for impersonated, the browser profiles a request's `profile` may name: family aliases such as \"chrome\" or \"firefox\" (with the version they stand for), then every versioned profile.",
     "inputSchema": {
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "transport.list"
   },
   {
-    "name": "workspace.create",
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
     "description": "Create a new Dispatcher workspace in a directory (created if missing) and open it: dispatcher.toml with a new id, one file per environment under environments/, an empty requests/ and a .gitignore for .dispatcher/. Needs the user's approval.",
     "inputSchema": {
       "properties": {
@@ -2300,25 +2304,24 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "openWorldHint": false
-    }
+    "name": "workspace.create"
   },
   {
-    "name": "workspace.list",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "List the workspaces currently open in Dispatcher (by any client), with their id, name, root and request count.",
     "inputSchema": {
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "workspace.list"
   },
   {
-    "name": "workspace.open",
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Open a Dispatcher workspace (a directory with a dispatcher.toml) and return its summary and request tree.",
     "inputSchema": {
       "properties": {
@@ -2333,9 +2336,6 @@
       ],
       "type": "object"
     },
-    "annotations": {
-      "readOnlyHint": true,
-      "openWorldHint": false
-    }
+    "name": "workspace.open"
   }
 ]
