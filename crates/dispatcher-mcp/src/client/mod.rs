@@ -808,3 +808,22 @@ async fn forward_stderr(name: String, stderr: tokio::process::ChildStderr, live:
         live.stderr.push_back(line);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// The `clientInfo` external servers see in `initialize`.
+    #[test]
+    fn introduces_itself_as_dispatcher() {
+        let events = ClientEvents {
+            tools_changed: Arc::new(Notify::new()),
+        };
+        let info = events.get_info().client_info;
+        assert_eq!(info.name, "dispatcher");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(info.title.as_deref(), Some("Dispatcher"));
+    }
+}
