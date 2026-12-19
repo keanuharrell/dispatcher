@@ -12,6 +12,11 @@ readme.workspace = true
 keywords = ["daemon", "json-rpc", "ipc", "local-first"]
 categories = ["development-tools"]
 
+[features]
+# `RegistryApp::with_mcp_http`: the daemon also serves MCP over streamable
+# HTTP (windlass-mcp's endpoint, token and origin guard).
+mcp-http = ["dep:windlass-mcp"]
+
 [dependencies]
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
@@ -19,6 +24,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 windlass-core = { path = "../windlass-core" }
 windlass-protocol = { path = "../windlass-protocol" }
+windlass-mcp = { path = "../windlass-mcp", optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,10 +1,20 @@
-//! `<program> daemon start|stop|restart|status`: the client side. Running
-//! the daemon itself (`daemon run`) is the product's: it builds its host.
+//! `<program> daemon start|stop|restart|status`: the client side; and
+//! [`run_foreground`], a standard `daemon run` for an app whose daemon
+//! serves its registry (a product with a host of its own runs
+//! `windlass_daemon::run` itself).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
+
+use anyhow::Context;
+use tracing::level_filters::LevelFilter;
+use windlass_core::Product;
+use windlass_core::action::Registry;
+use windlass_daemon::{DaemonConfig, LogTarget, RegistryApp, init_logging};
+use windlass_protocol::prepare_socket_dir;
 
 use windlass_protocol::build_info::freshness;
 use windlass_protocol::{BuildInfo, DaemonStatus, Freshness, Outcome, WireEvent};
@@ -52,6 +62,150 @@ pub fn test_exit_gate(app: &CliApp) -> Option<PathBuf> {
     std::env::var_os(app.identity.env_var("TEST_EXIT_GATE"))
         .filter(|path| !path.is_empty())
         .map(Into::into)
+}
+
+/// The log level for `-v` counts: `base`, then debug, then trace.
+pub fn log_level(verbose: u8, base: LevelFilter) -> LevelFilter {
+    match verbose {
+        0 => base,
+        1 => LevelFilter::DEBUG,
+        _ => LevelFilter::TRACE,
+    }
+}
+
+/// How [`run_foreground`] runs the daemon: `daemon run`'s flags.
+#[derive(Default)]
+#[non_exhaustive]
+pub struct RunOptions {
+    /// `--idle-timeout`; `None` keeps the default (30 minutes, or never
+    /// with MCP over HTTP).
+    pub idle_timeout: Option<IdleTimeout>,
+    /// `--detached` (set by `daemon start`): log to the file next to the
+    /// socket instead of stderr, and let a client of another build replace
+    /// this daemon when it is idle (unless other options are set).
+    pub detached: bool,
+    /// `-v` count: info, debug, trace.
+    pub verbose: u8,
+    /// Also serve MCP over HTTP (`--mcp-http`): the product's tools on this
+    /// loopback address, the token in `mcp-token` next to the socket.
+    #[cfg(feature = "mcp")]
+    pub mcp_http: Option<(Arc<windlass_mcp::McpProduct>, std::net::SocketAddr)>,
+}
+
+impl fmt::Debug for RunOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("RunOptions");
+        s.field("idle_timeout", &self.idle_timeout)
+            .field("detached", &self.detached)
+            .field("verbose", &self.verbose);
+        #[cfg(feature = "mcp")]
+        s.field("mcp_http", &self.mcp_http.as_ref().map(|(_, addr)| addr));
+        s.finish()
+    }
+}
+
+impl RunOptions {
+    /// `daemon run`'s flags.
+    pub fn new(idle_timeout: Option<IdleTimeout>, detached: bool, verbose: u8) -> Self {
+        Self {
+            idle_timeout,
+            detached,
+            verbose,
+            #[cfg(feature = "mcp")]
+            mcp_http: None,
+        }
+    }
+
+    /// Also serve `product` over MCP HTTP on `addr`.
+    #[cfg(feature = "mcp")]
+    #[must_use]
+    pub fn mcp_http(
+        mut self,
+        product: Arc<windlass_mcp::McpProduct>,
+        addr: std::net::SocketAddr,
+    ) -> Self {
+        self.mcp_http = Some((product, addr));
+        self
+    }
+
+    fn serves_http(&self) -> bool {
+        #[cfg(feature = "mcp")]
+        return self.mcp_http.is_some();
+        #[cfg(not(feature = "mcp"))]
+        false
+    }
+}
+
+/// `daemon run`: the app's daemon on `socket`, serving the registry
+/// `registry` builds (called on the daemon's runtime, so its jobs spawn
+/// there), until a signal, `daemon stop` or the idle timeout. The kernel's
+/// lifecycle (`windlass_daemon::run` over a [`RegistryApp`]) with the
+/// standard settings:
+///
+/// - only a daemon started on demand (`--detached`) with no other options
+///   may be replaced by a client of another build;
+/// - MCP over HTTP turns the idle timeout off (HTTP clients hold no
+///   connection) unless `--idle-timeout` is given;
+/// - logs go to stderr, or to the log file next to the socket when
+///   detached;
+/// - `<PREFIX>_TEST_EXIT_GATE` ([`test_exit_gate`]) in debug builds.
+///
+/// A failure is logged before it is returned, so a detached daemon's log
+/// says why it stopped (and `connect_or_start` shows it).
+pub fn run_foreground<P>(
+    app: &CliApp,
+    socket: &Path,
+    options: RunOptions,
+    registry: impl FnOnce() -> anyhow::Result<Arc<Registry<P>>>,
+) -> anyhow::Result<Code>
+where
+    P: Product,
+    P::Event: windlass_protocol::WireEvent,
+{
+    let mut config = DaemonConfig::new(app.identity, socket);
+    if options.serves_http() {
+        // HTTP clients don't hold a connection, so the idle timer can't see
+        // them: keep serving.
+        config.idle_timeout = None;
+    }
+    if let Some(idle) = options.idle_timeout {
+        config.idle_timeout = idle.0;
+    }
+    // Only a daemon started on demand with default settings may be replaced
+    // by a client of another build: its replacement has the same settings.
+    config.replaceable =
+        options.detached && !options.serves_http() && options.idle_timeout.is_none();
+    config.exit_gate = test_exit_gate(app);
+    let level = log_level(options.verbose, LevelFilter::INFO);
+    if options.detached {
+        prepare_socket_dir(socket)
+            .with_context(|| format!("cannot create the directory for {}", socket.display()))?;
+        init_logging(level, LogTarget::File(&config.log_path()))
+            .with_context(|| format!("cannot open {}", config.log_path().display()))?;
+    } else {
+        init_logging(level, LogTarget::Stderr)?;
+    }
+    let runtime =
+        windlass_daemon::runtime(&app.identity).context("cannot start the tokio runtime")?;
+    let result = runtime.block_on(async {
+        let registry = registry()?;
+        let daemon = RegistryApp::new(registry)?;
+        #[cfg(feature = "mcp")]
+        let daemon = match options.mcp_http {
+            Some((product, addr)) => daemon.with_mcp_http(
+                product,
+                windlass_mcp::http_token::McpHttpConfig::new(addr, socket),
+            ),
+            None => daemon,
+        };
+        windlass_daemon::run(config, daemon).await?;
+        anyhow::Ok(())
+    });
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    if let Err(error) = &result {
+        tracing::error!("the daemon failed: {error:#}");
+    }
+    result.map(|()| Code::OK)
 }
 
 /// `daemon start`: connects to the daemon on `socket`, starting it (or
