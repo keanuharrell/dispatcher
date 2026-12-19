@@ -23,6 +23,7 @@ use tokio::task::{AbortHandle, JoinSet};
 use crate::backend::{Backend, EventStream, is_live, is_running};
 use crate::build_info::BuildInfo;
 use crate::frame::{Frame, read_frame};
+use crate::identity::AppIdentity;
 use crate::wire::{
     self, CancelJobResult, CancelRequestParams, Capabilities, DaemonStatus, DetachedResult, Empty,
     IdleShutdown, InitializeParams, InitializeResult, InvokeParams, JobParams, PROTOCOL_VERSION,
@@ -99,8 +100,8 @@ impl ServerStats {
     }
 
     /// Connections that can answer approvals: UI and CLI clients subscribed
-    /// to `approval_requested` events (an app window, `dispatch approvals
-    /// watch`, `dispatch agent`). The daemon's approval broker asks this
+    /// to `approval_requested` events (an app window, a CLI watching
+    /// approvals). The daemon's approval broker asks this
     /// before waiting for an answer nobody can give.
     pub fn approval_responders(&self) -> usize {
         self.lock()
@@ -177,13 +178,15 @@ impl fmt::Debug for BusyProbe {
     }
 }
 
-impl Default for ServerConfig {
-    fn default() -> Self {
-        let build = BuildInfo::current();
+impl ServerConfig {
+    /// Defaults for `identity`'s server: its name, and this process's
+    /// [`BuildInfo::current_for`] it.
+    pub fn new(identity: &AppIdentity) -> Self {
+        let build = BuildInfo::current_for(identity);
         Self {
             max_message_bytes: wire::DEFAULT_MAX_MESSAGE_BYTES,
             write_queue: 256,
-            server_name: "dispatcher".into(),
+            server_name: identity.name.into(),
             server_version: build.version,
             build_id: Some(build.build_id),
             exe: build.exe,
@@ -205,15 +208,6 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// task, so responses can come back out of order (matched by id). When a
 /// connection closes, its in-flight `actions.invoke` calls are cancelled;
 /// detached jobs keep running.
-pub async fn serve(
-    listener: UnixListener,
-    backend: Arc<dyn Backend>,
-    shutdown: CancellationToken,
-) -> io::Result<()> {
-    serve_with_config(listener, backend, shutdown, ServerConfig::default()).await
-}
-
-/// [`serve`] with explicit settings.
 pub async fn serve_with_config(
     listener: UnixListener,
     backend: Arc<dyn Backend>,

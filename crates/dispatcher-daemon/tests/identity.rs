@@ -8,9 +8,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use dispatcher_daemon::DaemonConfig;
 use dispatcher_protocol::build_info::{TEST_BUILD_ID_ENV, TEST_VERSION_ENV};
 use dispatcher_protocol::{
-    BuildInfo, SOCKET_FILE, SOCKET_PATH_ENV, ServerConfig, default_socket_path,
+    BuildInfo, DISPATCHER, SOCKET_FILE, SOCKET_PATH_ENV, ServerConfig, default_socket_path,
 };
 
 /// Set in the child: which case to run.
@@ -66,6 +67,13 @@ fn env_var_names() {
     assert_eq!(TEST_BUILD_ID_ENV, "DISPATCHER_TEST_BUILD_ID");
     assert_eq!(TEST_VERSION_ENV, "DISPATCHER_TEST_VERSION");
     assert_eq!(SOCKET_FILE, "daemon.sock");
+    // Dispatcher's identity derives exactly these.
+    assert_eq!(DISPATCHER.socket_env(), "DISPATCHER_SOCKET");
+    assert_eq!(DISPATCHER.test_build_id_env(), "DISPATCHER_TEST_BUILD_ID");
+    assert_eq!(DISPATCHER.test_version_env(), "DISPATCHER_TEST_VERSION");
+    assert_eq!(DISPATCHER.socket_file, "daemon.sock");
+    assert_eq!(DISPATCHER.daemon_thread_name(), "dispatcher-daemon");
+    assert_eq!(DaemonConfig::new("/x/daemon.sock").identity, DISPATCHER);
 }
 
 #[test]
@@ -79,6 +87,11 @@ fn default_socket_and_siblings() {
         };
         assert_eq!(socket, expected);
         assert_siblings(&socket);
+        assert_eq!(DISPATCHER.default_socket_path().unwrap(), expected);
+        let config = DaemonConfig::from_env_for(DISPATCHER).unwrap();
+        assert_eq!(config.socket, expected);
+        assert_eq!(config.lock_path(), expected.with_file_name("daemon.lock"));
+        assert_eq!(config.log_path(), expected.with_file_name("daemon.log"));
         return;
     }
     // Short enough that the preferred path fits a socket address.
@@ -97,6 +110,10 @@ fn explicit_socket() {
             default_socket_path().unwrap(),
             PathBuf::from("/x/custom/d.sock")
         );
+        assert_eq!(
+            DISPATCHER.default_socket_path().unwrap(),
+            PathBuf::from("/x/custom/d.sock")
+        );
         return;
     }
     run_child("explicit_socket", "explicit", |c| {
@@ -113,6 +130,7 @@ fn temp_fallback() {
             env_path("TMPDIR").join("dispatcher-tester/daemon.sock")
         );
         assert_siblings(&socket);
+        assert_eq!(DISPATCHER.default_socket_path().unwrap(), socket);
         return;
     }
     let long = format!("/nonexistent/{}", "a".repeat(120));
@@ -135,6 +153,11 @@ fn test_build_overrides_and_server_name() {
         }
         let config = ServerConfig::default();
         assert_eq!(config.server_name, "dispatcher");
+        let explicit = ServerConfig::new(&DISPATCHER);
+        assert_eq!(explicit.server_name, "dispatcher");
+        assert_eq!(explicit.build_id, config.build_id);
+        assert_eq!(explicit.server_version, config.server_version);
+        assert_eq!(BuildInfo::current_for(&DISPATCHER), build);
         assert_eq!(config.build_id.as_deref(), Some(build.build_id.as_str()));
         assert_eq!(config.server_version, build.version);
         return;

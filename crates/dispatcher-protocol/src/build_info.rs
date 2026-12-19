@@ -1,11 +1,11 @@
-//! Build identity: which build of Dispatcher a process is, so a client can
+//! Build identity: which build of a product a process is, so a client can
 //! tell that the daemon it reached was started by another build (an older
-//! `dispatch` before an upgrade) and replace it (ARCHITECTURE.md §2b,
+//! CLI before an upgrade) and replace it (ARCHITECTURE.md §2b,
 //! "Upgrades").
 //!
 //! A build id is, in order of preference:
-//! - `<commit>`: a release build (the release workflow sets
-//!   `DISPATCHER_RELEASE_BUILD=1`) from a clean checkout (12 hex digits);
+//! - `<commit>`: a release build (see `build.rs` for how the release
+//!   workflow marks one) from a clean checkout (12 hex digits);
 //! - `<commit>-dirty-<fp>` or `<commit>-dev-<fp>`: any other build from a
 //!   checkout. The commit alone can't tell two local builds apart (the dirty
 //!   flag can be stale), so the executable's fingerprint is appended;
@@ -15,31 +15,28 @@
 //! computed at run time, so two processes started from the same file agree
 //! and a replaced file gets a new one.
 //!
-//! In debug builds only, [`TEST_BUILD_ID_ENV`] and [`TEST_VERSION_ENV`]
-//! override the id and the version, so tests can run "two builds" from one
-//! binary. Release builds ignore them.
+//! The version is the [`AppIdentity::version`]. In debug builds only, the
+//! identity's [`test_build_id_env`](AppIdentity::test_build_id_env) and
+//! [`test_version_env`](AppIdentity::test_version_env) override the id and
+//! the version, so tests can run "two builds" from one binary. Release
+//! builds ignore them.
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+pub use crate::dispatcher_identity::{TEST_BUILD_ID_ENV, TEST_VERSION_ENV};
+use crate::identity::AppIdentity;
 use crate::wire::ServerInfo;
 
-/// Debug builds only: overrides the build id (tests, never honoured in
-/// release builds).
-pub const TEST_BUILD_ID_ENV: &str = "DISPATCHER_TEST_BUILD_ID";
-/// Debug builds only: overrides the reported version (tests, never honoured
-/// in release builds).
-pub const TEST_VERSION_ENV: &str = "DISPATCHER_TEST_VERSION";
-
 /// The commit this crate was built from (`build.rs`); empty without git.
-const GIT_COMMIT: &str = env!("DISPATCHER_GIT_COMMIT");
+const GIT_COMMIT: &str = env!("BUILD_GIT_COMMIT");
 /// `1` if the tree had uncommitted changes when `build.rs` last ran.
-const GIT_DIRTY: &str = env!("DISPATCHER_GIT_DIRTY");
+const GIT_DIRTY: &str = env!("BUILD_GIT_DIRTY");
 /// `1` for builds made by the release workflow.
-const RELEASE: &str = env!("DISPATCHER_RELEASE");
+const RELEASE: &str = env!("BUILD_RELEASE");
 
-/// One build of Dispatcher: its version, its build id and the executable it
+/// One build of a product: its version, its build id and the executable it
 /// runs from (or would start the daemon from).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildInfo {
@@ -55,23 +52,32 @@ pub struct BuildInfo {
 }
 
 impl BuildInfo {
-    /// This process's build, for the running executable. Computed once, on
-    /// the first call, so a long-running process (a `dispatch mcp` proxy)
-    /// keeps the identity it started with even after an upgrade replaces
-    /// its binary. Call it early.
-    pub fn current() -> Self {
-        static CURRENT: std::sync::OnceLock<BuildInfo> = std::sync::OnceLock::new();
-        CURRENT
-            .get_or_init(|| Self::for_exe(std::env::current_exe().ok()))
-            .clone()
+    /// This process's build of `identity`, for the running executable.
+    /// Computed once, on the first call, so a long-running process (an MCP
+    /// proxy) keeps the build it started with even after an upgrade
+    /// replaces its binary. Call it early. A process has one identity: a
+    /// call for another one than the first is computed afresh each time.
+    pub fn current_for(identity: &AppIdentity) -> Self {
+        static CURRENT: std::sync::OnceLock<(AppIdentity, BuildInfo)> = std::sync::OnceLock::new();
+        let (first, build) = CURRENT.get_or_init(|| {
+            (
+                *identity,
+                Self::for_exe_with(identity, std::env::current_exe().ok()),
+            )
+        });
+        if first == identity {
+            build.clone()
+        } else {
+            Self::for_exe_with(identity, std::env::current_exe().ok())
+        }
     }
 
-    /// The build of this source tree as installed at `exe` (whose
-    /// fingerprint goes into a non-release id).
-    pub fn for_exe(exe: Option<PathBuf>) -> Self {
+    /// The build of `identity` from this source tree as installed at `exe`
+    /// (whose fingerprint goes into a non-release id).
+    pub fn for_exe_with(identity: &AppIdentity, exe: Option<PathBuf>) -> Self {
         Self {
-            version: version(),
-            build_id: build_id(exe.as_deref()),
+            version: version(identity),
+            build_id: build_id(identity, exe.as_deref()),
             exe_fingerprint: exe.as_deref().and_then(fingerprint),
             exe,
         }
@@ -91,16 +97,17 @@ impl BuildInfo {
     }
 }
 
-/// This build's version: the crate version, or [`TEST_VERSION_ENV`] in a
-/// debug build.
-pub fn version() -> String {
-    test_override(TEST_VERSION_ENV).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned())
+/// This build's version: the identity's, or its
+/// [`test_version_env`](AppIdentity::test_version_env) in a debug build.
+pub fn version(identity: &AppIdentity) -> String {
+    test_override(&identity.test_version_env()).unwrap_or_else(|| identity.version.to_owned())
 }
 
 /// The build id of this source tree as installed at `exe` (see the module
-/// docs).
-pub fn build_id(exe: Option<&Path>) -> String {
-    if let Some(id) = test_override(TEST_BUILD_ID_ENV) {
+/// docs), or the identity's
+/// [`test_build_id_env`](AppIdentity::test_build_id_env) in a debug build.
+pub fn build_id(identity: &AppIdentity, exe: Option<&Path>) -> String {
+    if let Some(id) = test_override(&identity.test_build_id_env()) {
         return id;
     }
     let fp = || {
@@ -159,7 +166,7 @@ pub enum Freshness {
     Current,
     /// Older than the client: replace it when it is idle.
     Outdated,
-    /// A newer version than the client (an old `dispatch` still on `PATH`).
+    /// A newer version than the client (an old CLI still on `PATH`).
     /// Never replaced.
     Newer,
     /// Another build of the same version that isn't provably older (for
@@ -442,7 +449,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn same_file_through_a_link_is_the_same_executable() {
-        // Homebrew's `bin/dispatch` link, retargeted by `brew upgrade`.
+        // A Homebrew `bin/` link, retargeted by `brew upgrade`.
         let dir = tempfile::tempdir().unwrap();
         let ours = dir.path().join("ours");
         file_with_mtime(&ours, 100);

@@ -20,7 +20,7 @@ use crate::wire::Lagged;
 /// behind and events were dropped; the stream continues after it.
 pub type EventStream = BoxStream<'static, Result<Event, Lagged>>;
 
-/// Everything a client can ask of Dispatcher: list and invoke actions, run
+/// Everything a client can ask of the daemon: list and invoke actions, run
 /// and manage jobs, watch events.
 ///
 /// Two kinds of implementation exist:
