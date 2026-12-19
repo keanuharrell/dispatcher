@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use windlass_core::action::{Action, ActionContext, ActionError, RegistryError, SideEffect};
 use windlass_core::known_roots::KnownRoots;
 
-use crate::policy::{NoteTarget, NotesEngine, visible};
+use crate::policy::{NoteTarget, NotesEngine};
 use crate::workspace::{Note, Workspace, WorkspaceError};
 use crate::{Notes, NotesHome};
 
@@ -140,14 +140,17 @@ pub struct ListOutput {
     pub notes: Vec<NoteSummary>,
 }
 
-/// The notes `cx`'s caller may see.
+/// The notes `cx`'s caller may see: those the rules wouldn't deny it
+/// `note.get` on.
 fn visible_notes(cx: &ActionContext, ws: &Workspace) -> Result<Vec<Note>, ActionError> {
-    let engine = cx.service::<NotesEngine>()?;
     let notes = ws.list().map_err(error)?;
-    Ok(notes
-        .into_iter()
-        .filter(|n| visible(&engine, cx.caller(), ws, n))
-        .collect())
+    Ok(cx.service::<NotesEngine>()?.visible(
+        cx.caller(),
+        NoteGet::ID,
+        NoteGet::SIDE_EFFECT,
+        notes,
+        |n| NoteTarget::of(ws, n),
+    ))
 }
 
 #[derive(Debug)]

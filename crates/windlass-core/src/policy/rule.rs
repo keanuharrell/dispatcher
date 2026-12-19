@@ -79,6 +79,34 @@ impl From<EffectMatch> for SideEffect {
     }
 }
 
+/// A condition key's value: a string or a list of strings (`tags =
+/// "prod"` or `tags = ["prod", "eu"]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    /// The entries.
+    pub fn list(&self) -> Vec<&str> {
+        match self {
+            Self::One(s) => vec![s.as_str()],
+            Self::Many(v) => v.iter().map(String::as_str).collect(),
+        }
+    }
+
+    /// One entry as a string, several as a list, none as `None`.
+    pub fn from_vec(mut items: Vec<String>) -> Option<Self> {
+        match items.len() {
+            0 => None,
+            1 => items.pop().map(Self::One),
+            _ => Some(Self::Many(items)),
+        }
+    }
+}
+
 /// Where a rule comes from, in evaluation order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -169,23 +197,113 @@ impl<T: ?Sized> Copy for Subject<'_, T> {}
 
 /// One of a product's rule conditions, compiled: `tags = ["prod"]` or
 /// `folder = "drafts/*"`, matched against the resolved target.
+///
+/// A condition is declared once: its key is a field of the rule type
+/// (serde reads and writes it), and this type matches it
+/// ([`check`](Self::check)), says it in words ([`describe`](Self::describe))
+/// and, when its match carries facts the rule's note can't know, explains
+/// it ([`explain`](Self::explain)).
 pub trait Condition<T: ?Sized>: Send + Sync + fmt::Debug {
     /// `Ok(())` when `subject` matches, else why not, in words (shown in
     /// `policy.test`-style traces). `rule` is the rule it belongs to (some
     /// conditions apply only to some decisions).
     fn check(&self, subject: &Subject<'_, T>, rule: &RuleHead<'_>) -> Result<(), String>;
+
+    /// The condition in words, as rule listings show it (`tagged prod`).
+    fn describe(&self) -> String;
+
+    /// Why this call matched, when the deciding rule's reason should be
+    /// about the call rather than the rule's note: which workspace isn't
+    /// approved and how to approve it, say. Asked only of the rule that
+    /// decides, after it matched; the first condition that explains wins
+    /// over the note. `None` (the default) keeps the note.
+    fn explain(&self, _subject: &Subject<'_, T>, _rule: &RuleHead<'_>) -> Option<String> {
+        None
+    }
 }
 
-/// A product's `[[rule]]`: the kernel's fields ([`head`](Self::head)) plus
-/// the product's own conditions. The product owns the type, and with it
-/// the file format and its schema; the kernel parses files of it, matches
-/// it, explains it and edits files of it.
+/// The kernel's fields of a rule type: what [`policy_rule!`](crate::policy_rule)
+/// generates, or what a product writes by hand when its fields need their
+/// own documentation.
+pub trait RuleFields {
+    /// A rule matching everything with `decision`.
+    fn new(decision: RuleDecision) -> Self;
+
+    /// The kernel's fields.
+    fn head(&self) -> RuleHead<'_>;
+
+    fn set_id(&mut self, id: Option<String>);
+
+    fn set_note(&mut self, note: Option<String>);
+}
+
+/// A product's `[[rule]]`: the kernel's fields ([`RuleFields`]) plus the
+/// product's own conditions. The product owns the type, and with it the
+/// file format and its schema; the kernel parses files of it, matches it,
+/// explains it and edits files of it.
 ///
 /// Conditions plug in through [`conditions`](Self::conditions): each key a
-/// product supports (an environment, a connection, a tag) becomes
-/// a [`Condition`] over [`Target`](Self::Target).
+/// product supports (an environment, a connection, a tag) becomes a
+/// [`Condition`] over [`Target`](Self::Target), which also describes it.
+/// The keys are written back to files from the type's `Serialize`
+/// ([`write_conditions`](Self::write_conditions)).
+///
+/// [`policy_rule!`](crate::policy_rule) declares the type with the kernel's
+/// fields, so a product writes only its conditions:
+///
+/// ```
+/// use std::sync::Arc;
+/// use windlass_core::policy::{Condition, Rule, RuleError, RuleHead, Subject};
+///
+/// pub struct Note { pub tags: Vec<String> }
+///
+/// windlass_core::policy_rule! {
+///     /// One `[[rule]]` of the notes policy.
+///     pub struct NoteRule {
+///         /// Any of these tags on the note.
+///         #[serde(default, skip_serializing_if = "Option::is_none")]
+///         pub tags: Option<Vec<String>>,
+///     }
+/// }
+///
+/// #[derive(Debug)]
+/// struct Tags(Vec<String>);
+///
+/// impl Condition<Note> for Tags {
+///     fn check(&self, s: &Subject<'_, Note>, _: &RuleHead<'_>) -> Result<(), String> {
+///         let note = s.target.ok_or("the call names no note")?;
+///         if note.tags.iter().any(|t| self.0.contains(t)) {
+///             Ok(())
+///         } else {
+///             Err(format!("the note is not tagged {}", self.0.join(", ")))
+///         }
+///     }
+///     fn describe(&self) -> String {
+///         format!("tagged {}", self.0.join(", "))
+///     }
+/// }
+///
+/// impl Rule for NoteRule {
+///     type Target = Note;
+///     const USER_CLIENTS_REASON: &'static str = "your own commands act for you";
+///     const LIST_HINT: &'static str = "";
+///
+///     fn conditions(&self) -> Result<Vec<Arc<dyn Condition<Note>>>, RuleError> {
+///         Ok(self.tags.iter().map(|t| Arc::new(Tags(t.clone())) as _).collect())
+///     }
+/// }
+/// ```
 pub trait Rule:
-    Clone + fmt::Debug + PartialEq + Eq + Serialize + DeserializeOwned + Send + Sync + 'static
+    RuleFields
+    + Clone
+    + fmt::Debug
+    + PartialEq
+    + Eq
+    + Serialize
+    + DeserializeOwned
+    + Send
+    + Sync
+    + 'static
 {
     /// What the product's conditions match: its resolved target.
     type Target: ?Sized + 'static;
@@ -198,27 +316,26 @@ pub trait Rule:
     /// ids, e.g. ` (`notes rules list` shows the ids)`.
     const LIST_HINT: &'static str;
 
-    /// A rule matching everything with `decision`.
-    fn new(decision: RuleDecision) -> Self;
-
-    /// The kernel's fields.
-    fn head(&self) -> RuleHead<'_>;
-
-    fn set_id(&mut self, id: Option<String>);
-
-    fn set_note(&mut self, note: Option<String>);
-
     /// The product's conditions, validated, in the order they are checked.
     /// An invalid one is a [`RuleError::Condition`].
     fn conditions(&self) -> Result<Vec<Arc<dyn Condition<Self::Target>>>, RuleError>;
 
     /// The product's conditions in words, appended after the caller, the
-    /// action and the effect (`tagged prod`).
-    fn describe_conditions(&self, parts: &mut Vec<String>);
+    /// action and the effect (`tagged prod`). By default each condition's
+    /// [`describe`](Condition::describe), in order (nothing for a rule whose
+    /// conditions are invalid).
+    fn describe_conditions(&self, parts: &mut Vec<String>) {
+        if let Ok(conditions) = self.conditions() {
+            parts.extend(conditions.iter().map(|c| c.describe()));
+        }
+    }
 
     /// Writes the product's keys into a new `[[rule]]` table, between
-    /// `effect` and `decision`.
-    fn write_conditions(&self, table: &mut toml_edit::Table);
+    /// `effect` and `decision`. By default every key the rule serializes
+    /// to that isn't one of the kernel's, in field order.
+    fn write_conditions(&self, table: &mut toml_edit::Table) {
+        super::file::write_product_keys(self, table);
+    }
 
     /// What a made-up id names before the action and the caller (`allow-<subject>`):
     /// the first value of the product's most telling condition, if any.
@@ -230,7 +347,12 @@ pub trait Rule:
 /// The conditions of `rule` in words, e.g. `note.delete, tagged prod`.
 /// `any call` when there are none.
 pub fn describe<R: Rule>(rule: &R) -> String {
-    let head = rule.head();
+    let mut parts = head_parts(&rule.head());
+    rule.describe_conditions(&mut parts);
+    join_parts(parts)
+}
+
+fn head_parts(head: &RuleHead<'_>) -> Vec<String> {
     let mut parts = Vec::new();
     if head.caller != "*" {
         parts.push(format!("caller {}", head.caller));
@@ -241,7 +363,10 @@ pub fn describe<R: Rule>(rule: &R) -> String {
     if let Some(effect) = head.effect {
         parts.push(format!("{} actions", effect.as_str()));
     }
-    rule.describe_conditions(&mut parts);
+    parts
+}
+
+fn join_parts(parts: Vec<String>) -> String {
     if parts.is_empty() {
         "any call".to_owned()
     } else {
@@ -366,6 +491,19 @@ impl<R: Rule> CompiledRule<R> {
             condition.check(s, &head)?;
         }
         Ok(())
+    }
+
+    /// Why `s` matched, if one of the conditions explains it
+    /// ([`Condition::explain`]). Call it after [`check`](Self::check)
+    /// matched.
+    pub fn explain(&self, s: &Subject<'_, R::Target>) -> Option<String> {
+        let head = self.rule.head();
+        self.conditions.iter().find_map(|c| c.explain(s, &head))
+    }
+
+    /// The rule's conditions in words ([`describe`]).
+    pub fn describe(&self) -> String {
+        describe(&self.rule)
     }
 }
 

@@ -63,7 +63,7 @@ pub use policy::{AllowAll, ApprovalPolicy, Ask, Decision, DefaultPolicy, glob_ma
 pub use redact::{
     REDACTED, SENSITIVE_ACTION_PREFIXES, is_sensitive_key, redact, redact_action_input,
 };
-pub use registry::{Invocation, Registry, RegistryBuilder};
+pub use registry::{ActionCatalog, Invocation, Registry, RegistryBuilder};
 pub use resolve::{ResolveContext, ResolveFn, Resolvers, TargetResolver};
 pub use target::{ApprovalTarget, TargetCheck};
 

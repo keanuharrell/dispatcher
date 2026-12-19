@@ -24,6 +24,7 @@ use std::sync::Arc;
 use windlass_core::Product;
 use windlass_core::action::{ApprovalBroker, AuditSink, RegistryError, register_approval_actions};
 use windlass_core::known_roots::KnownRoots;
+use windlass_core::policy::register_policy_actions;
 use windlass_protocol::AppIdentity;
 
 use crate::workspace::{Workspace, WorkspaceError};
@@ -100,14 +101,11 @@ impl std::fmt::Debug for Options {
     }
 }
 
-/// The app: its actions, policy, audit and approvals.
+/// The app: its actions, policy (and `policy.rules`, `policy.test`),
+/// audit and approvals.
 pub fn registry(options: Options) -> Result<Arc<Registry>, RegistryError> {
-    let policy = match options.policy_file {
-        Some(path) => policy::NotesPolicy::with_file(path),
-        None => policy::NotesPolicy::new(),
-    };
     let mut builder = Registry::builder()
-        .policy(policy)
+        .policy(policy::policy(options.policy_file))
         .approvals(options.broker)
         .service(options.home);
     builder.insert_service_arc(options.known);
@@ -116,6 +114,7 @@ pub fn registry(options: Options) -> Result<Arc<Registry>, RegistryError> {
     }
     actions::register(&mut builder)?;
     register_approval_actions(&mut builder)?;
+    register_policy_actions::<_, policy::NoteRule>(&mut builder)?;
     Ok(builder.build())
 }
 

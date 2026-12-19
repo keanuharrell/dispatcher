@@ -6,30 +6,11 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use windlass_core::policy::{
-    Condition, EffectMatch, Rule, RuleDecision, RuleError, RuleHead, Subject, wildcard_matches,
+    Condition, OneOrMany, Rule, RuleError, RuleHead, Subject, wildcard_matches,
 };
 
 use super::CallTarget;
 use crate::classify::StatementKind;
-
-/// A string or a list of strings (`kind = "write"` or `kind = ["write",
-/// "ddl"]`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum OneOrMany {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl OneOrMany {
-    /// The entries.
-    pub fn list(&self) -> Vec<&str> {
-        match self {
-            Self::One(s) => vec![s.as_str()],
-            Self::Many(v) => v.iter().map(String::as_str).collect(),
-        }
-    }
-}
 
 /// A rule's `workspace` condition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -52,100 +33,32 @@ impl WorkspaceMatch {
     }
 }
 
-fn star() -> String {
-    "*".to_owned()
-}
-
-fn is_star(s: &str) -> bool {
-    s == "*"
-}
-
-fn yes() -> bool {
-    true
-}
-
-fn is_true(b: &bool) -> bool {
-    *b
-}
-
-/// One `[[rule]]`. Every condition is optional; a rule matches when all of
-/// its conditions do, and the first matching rule decides. See the
-/// [module docs](super) for the order rules are checked in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct QuarryRule {
-    /// A name for the rule, shown in prompts: lowercase letters, digits,
-    /// `-` and `_`. Default: `rule-<position>` (1-based).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// Why the rule exists; shown in approval prompts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// `any-agent` (or `*`, the default), `agent`, `agent:<session>`,
-    /// `mcp`, `mcp:<client>`, `agent-cli` or `agent-cli:<harness>`. Names
-    /// are what the client declares, not authentication.
-    #[serde(default = "star", skip_serializing_if = "is_star")]
-    pub caller: String,
-    /// An action id, or a prefix ending in `*` such as `query.*`; `*` (the
-    /// default) matches every action.
-    #[serde(default = "star", skip_serializing_if = "is_star")]
-    pub action: String,
-    /// The call's side effect: `read`, `write` or `external`. A `query.run`
-    /// whose SQL writes counts as at least a write.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect: Option<EffectMatch>,
-    /// Connection names, with `*` wildcards (`prod-*`). Only actions that
-    /// touch a connection have one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub connection: Option<OneOrMany>,
-    /// Statement kinds: `read`, `write`, `ddl`, `unknown`. A script is as
-    /// dangerous as its worst statement; `connection.test` and
-    /// `schema.describe` read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<OneOrMany>,
-    /// Connection tags, case-insensitive: matches when any of them is on the
-    /// connection.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tags: Option<OneOrMany>,
-    /// `approved` or `unapproved`: whether the call's workspace is one the
-    /// user approved for agents (`quarry workspace add`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<WorkspaceMatch>,
-    /// `false`: what the call names (its workspace, connection or saved
-    /// query) can't be found, so there is nothing to decide on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolved: Option<bool>,
-    /// `allow`, `ask` or `deny`.
-    pub decision: RuleDecision,
-    /// For `ask`: whether "Allow for session" is offered (default `true`;
-    /// a grant covers the same connection and statement kind). `false`
-    /// asks every time.
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
-    pub allow_session: bool,
-}
-
-impl QuarryRule {
-    /// A rule matching everything with `decision`.
-    pub fn new(decision: RuleDecision) -> Self {
-        Self {
-            id: None,
-            note: None,
-            caller: star(),
-            action: star(),
-            effect: None,
-            connection: None,
-            kind: None,
-            tags: None,
-            workspace: None,
-            resolved: None,
-            decision,
-            allow_session: true,
-        }
-    }
-
-    /// The conditions in words, e.g. `query.run, kind write, ddl`.
-    pub fn conditions_text(&self) -> String {
-        windlass_core::policy::describe(self)
+windlass_core::policy_rule! {
+    /// One `[[rule]]`. Every condition is optional; a rule matches when all of
+    /// its conditions do, and the first matching rule decides. See the
+    /// [module docs](super) for the order rules are checked in.
+    pub struct QuarryRule {
+        /// `approved` or `unapproved`: whether the call's workspace is one the
+        /// user approved for agents (`quarry workspace add`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub workspace: Option<WorkspaceMatch>,
+        /// `false`: what the call names (its workspace, connection or saved
+        /// query) can't be found, so there is nothing to decide on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub resolved: Option<bool>,
+        /// Connection names, with `*` wildcards (`prod-*`). Only actions that
+        /// touch a connection have one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub connection: Option<OneOrMany>,
+        /// Statement kinds: `read`, `write`, `ddl`, `unknown`. A script is as
+        /// dangerous as its worst statement; `connection.test` and
+        /// `schema.describe` read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub kind: Option<OneOrMany>,
+        /// Connection tags, case-insensitive: matches when any of them is on the
+        /// connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub tags: Option<OneOrMany>,
     }
 }
 
@@ -184,6 +97,11 @@ fn entries(list: &OneOrMany, key: &'static str) -> Result<Vec<String>, Condition
         .collect()
 }
 
+/// The list as written, for rule listings.
+fn shown(list: &OneOrMany) -> String {
+    list.list().join(", ")
+}
+
 fn parse_kind(s: &str) -> Result<StatementKind, ConditionError> {
     match s.to_ascii_lowercase().as_str() {
         "read" => Ok(StatementKind::Read),
@@ -200,30 +118,6 @@ impl Rule for QuarryRule {
     const USER_CLIENTS_REASON: &'static str = "your own `quarry` commands act for you";
     const LIST_HINT: &'static str = " (`quarry policy rules` shows the ids)";
 
-    fn new(decision: RuleDecision) -> Self {
-        Self::new(decision)
-    }
-
-    fn head(&self) -> RuleHead<'_> {
-        RuleHead {
-            id: self.id.as_deref(),
-            note: self.note.as_deref(),
-            caller: &self.caller,
-            action: &self.action,
-            effect: self.effect,
-            decision: self.decision,
-            allow_session: self.allow_session,
-        }
-    }
-
-    fn set_id(&mut self, id: Option<String>) {
-        self.id = id;
-    }
-
-    fn set_note(&mut self, note: Option<String>) {
-        self.note = note;
-    }
-
     /// Checked in this order: workspace, resolved, connection, tags, kind.
     fn conditions(&self) -> Result<Vec<Arc<dyn Condition<CallTarget>>>, RuleError> {
         let mut out: Vec<Arc<dyn Condition<CallTarget>>> = Vec::new();
@@ -234,66 +128,22 @@ impl Rule for QuarryRule {
             out.push(Arc::new(Resolved(resolved)));
         }
         if let Some(list) = &self.connection {
-            out.push(Arc::new(Connections(entries(list, "connection")?)));
+            out.push(Arc::new(Connections(
+                entries(list, "connection")?,
+                shown(list),
+            )));
         }
         if let Some(list) = &self.tags {
-            let tags = entries(list, "tags")?;
-            out.push(Arc::new(Tags(tags)));
+            out.push(Arc::new(Tags(entries(list, "tags")?, shown(list))));
         }
         if let Some(list) = &self.kind {
             let kinds = entries(list, "kind")?
                 .iter()
                 .map(|k| parse_kind(k))
                 .collect::<Result<Vec<_>, _>>()?;
-            out.push(Arc::new(Kinds(kinds)));
+            out.push(Arc::new(Kinds(kinds, shown(list))));
         }
         Ok(out)
-    }
-
-    fn describe_conditions(&self, parts: &mut Vec<String>) {
-        if let Some(workspace) = self.workspace {
-            parts.push(format!("{} workspace", workspace.as_str()));
-        }
-        match self.resolved {
-            Some(true) => parts.push("resolved".to_owned()),
-            Some(false) => parts.push("unresolved".to_owned()),
-            None => {}
-        }
-        if let Some(list) = &self.connection {
-            parts.push(format!("connection {}", list.list().join(", ")));
-        }
-        if let Some(list) = &self.tags {
-            parts.push(format!("tagged {}", list.list().join(", ")));
-        }
-        if let Some(list) = &self.kind {
-            parts.push(format!("kind {}", list.list().join(", ")));
-        }
-    }
-
-    fn write_conditions(&self, t: &mut toml_edit::Table) {
-        if let Some(workspace) = self.workspace {
-            t["workspace"] = toml_edit::value(workspace.as_str());
-        }
-        if let Some(resolved) = self.resolved {
-            t["resolved"] = toml_edit::value(resolved);
-        }
-        for (key, list) in [
-            ("connection", &self.connection),
-            ("kind", &self.kind),
-            ("tags", &self.tags),
-        ] {
-            match list {
-                None => {}
-                Some(OneOrMany::One(s)) => t[key] = toml_edit::value(s.as_str()),
-                Some(OneOrMany::Many(v)) => {
-                    let mut a = toml_edit::Array::new();
-                    for s in v {
-                        a.push(s.as_str());
-                    }
-                    t[key] = toml_edit::value(a);
-                }
-            }
-        }
     }
 
     /// The first connection, else the first tag.
@@ -336,6 +186,15 @@ impl Condition<CallTarget> for Workspace {
             }
         }
     }
+
+    fn describe(&self) -> String {
+        format!("{} workspace", self.0.as_str())
+    }
+
+    /// Which workspace isn't approved, and how to approve it.
+    fn explain(&self, s: &QuarrySubject<'_>, _rule: &RuleHead<'_>) -> Option<String> {
+        s.target?.unapproved.clone()
+    }
 }
 
 /// `resolved = ...`.
@@ -350,11 +209,15 @@ impl Condition<CallTarget> for Resolved {
             (false, true) => Err("what the call names exists".to_owned()),
         }
     }
+
+    fn describe(&self) -> String {
+        if self.0 { "resolved" } else { "unresolved" }.to_owned()
+    }
 }
 
 /// `connection = ...`.
 #[derive(Debug)]
-struct Connections(Vec<String>);
+struct Connections(Vec<String>, String);
 
 impl Condition<CallTarget> for Connections {
     fn check(&self, s: &QuarrySubject<'_>, _rule: &RuleHead<'_>) -> Result<(), String> {
@@ -369,11 +232,15 @@ impl Condition<CallTarget> for Connections {
             ))
         }
     }
+
+    fn describe(&self) -> String {
+        format!("connection {}", self.1)
+    }
 }
 
 /// `tags = ...`.
 #[derive(Debug)]
-struct Tags(Vec<String>);
+struct Tags(Vec<String>, String);
 
 impl Condition<CallTarget> for Tags {
     fn check(&self, s: &QuarrySubject<'_>, _rule: &RuleHead<'_>) -> Result<(), String> {
@@ -392,11 +259,15 @@ impl Condition<CallTarget> for Tags {
             ))
         }
     }
+
+    fn describe(&self) -> String {
+        format!("tagged {}", self.1)
+    }
 }
 
 /// `kind = ...`.
 #[derive(Debug)]
-struct Kinds(Vec<StatementKind>);
+struct Kinds(Vec<StatementKind>, String);
 
 impl Condition<CallTarget> for Kinds {
     fn check(&self, s: &QuarrySubject<'_>, _rule: &RuleHead<'_>) -> Result<(), String> {
@@ -411,5 +282,9 @@ impl Condition<CallTarget> for Kinds {
                 kinds.join(", ")
             ))
         }
+    }
+
+    fn describe(&self) -> String {
+        format!("kind {}", self.1)
     }
 }
