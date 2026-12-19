@@ -45,7 +45,7 @@ the kernel's shape.
 | F23 hidden arguments per tool | Open (W2-D), small |
 | F24 no-responder timeout | Open (W2-D), small |
 | F25 MCP over HTTP | Open (W2-D): token helpers still in `dispatcher-daemon` |
-| F26 named workspaces are unchecked | Open (W2-D): a Quarry gap the kernel could close |
+| F26 named workspaces are unchecked | **Fixed in Quarry** (known workspaces); the kernel should offer the mechanism |
 
 What fit well, for the record: the `Action` trait, `ActionSpec` schemas,
 `RegistryBuilder::register`, the `Services` type map, `ActionError` codes,
@@ -494,17 +494,37 @@ still in `dispatcher-daemon`, as the plan notes for W2-A; Quarry serves MCP
 over stdio only. Once they move, a `DaemonApp::spawn_tasks` running
 `windlass_mcp::http::serve` is all Quarry needs.
 
-### F26. Named workspaces are unchecked (open; Quarry's gap)
+### F26. Named workspaces were unchecked (fixed in Quarry; kernel later)
 
-A call may name any directory with a `quarry.toml`. An agent that writes
-its own workspace (a copy of `quarry.toml`, so the same id and keychain
-passwords, with a connection not tagged `prod`) gets around the `prod`
-rule. This was already true in-process (`quarry -w DIR`); the daemon makes
-it easier. Dispatcher asks before an agent opens an unknown workspace
-(`KnownWorkspaces`, `workspace_open_check`). The kernel could offer that
-as a generic "known roots" consent; until then Quarry should key
-passwords by workspace path as well as id, or ask the first time an agent
-names a workspace.
+- **The hole:** a call could name any directory with a `quarry.toml`. An
+  agent that wrote its own workspace (a copy of the user's `quarry.toml`:
+  same id, so the same keychain passwords, with an untagged connection to
+  the production database) got around the `prod` rule. In-process `-w`
+  had the same hole; the daemon made it easier.
+- **Fix (`quarry_core::known`):** a user-owned list of approved
+  workspaces, `(id, canonical root)` pairs in
+  `<config dir>/quarry/workspaces.json` (`$QUARRY_WORKSPACES_FILE`),
+  outside every workspace. Agents and MCP clients may only touch a
+  workspace whose id *and* location match an entry: the policy denies
+  anything else with "ask the user to run `quarry workspace add <path>`",
+  and every action checks again when it opens the workspace (it may have
+  appeared or changed since the policy looked). Passwords are only read
+  after that check, so a copy elsewhere (same id, other place) unlocks
+  nothing, and a different `quarry.toml` in an approved place (other id)
+  is refused. Entries are added only by the user's own clients:
+  `workspace.init` (`quarry init`) and the user-only `workspace.add`
+  (`quarry workspace add`), which the policy denies to agents and MCP
+  hides. Keychain entries are unchanged (still keyed by id).
+- **Still out of reach:** an agent with write access to the user's files
+  can edit an approved workspace's connection files (drop a `prod` tag) or
+  the list itself. That is a file-permission boundary, not Quarry's; a
+  read-only database role (README) is the defense.
+- **Kernel should offer:** Dispatcher has the same mechanism
+  (`KnownWorkspaces`, `workspace_open_check`) in its own crates. A kernel
+  "known roots" service (a file under the identity's config dir, user-only
+  add, `(id, canonical path)` matching, and a hook the registry runs for
+  non-user callers before a handler opens a root) would serve both, and
+  could bind `SecretKey` to the approved root instead of the id alone.
 
 ## Deferred in the spike (not kernel friction)
 
