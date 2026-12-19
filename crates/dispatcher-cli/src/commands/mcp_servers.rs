@@ -14,7 +14,8 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::Args;
 use dispatcher_core::action::ErrorCode;
-use dispatcher_mcp::client::{McpConfig, ServerConfig, add_server, default_config_path};
+use dispatcher_mcp::client::{McpConfig, ServerConfig, add_server};
+use dispatcher_mcp::dispatcher::default_config_path;
 use serde_json::{Value, json};
 
 use crate::cli::GlobalArgs;

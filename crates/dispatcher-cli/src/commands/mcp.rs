@@ -13,7 +13,7 @@
 //!   because the daemon fixes a connection's caller at its own handshake.
 //!   One connection is kept per client name (normally one).
 //! - `--tools GROUPS`: the tool groups offered (default `core`; see
-//!   `dispatcher_mcp::ToolGroups`).
+//!   `dispatcher_mcp::dispatcher::ToolGroups`).
 //! - `--no-daemon`: an embedded host. Writes and sends need an approval
 //!   nobody can give there, so they are refused with a tool error.
 
@@ -21,7 +21,8 @@ use std::sync::Arc;
 
 use clap::{Args, Subcommand};
 use dispatcher_core::action::ActionError;
-use dispatcher_mcp::{Connect, DispatcherMcpServer, PerClientBackend, ToolGroups};
+use dispatcher_mcp::dispatcher::{ToolGroups, product};
+use dispatcher_mcp::{Connect, McpServer, PerClientBackend};
 use dispatcher_protocol::{Backend, ClientInfo, ClientKind};
 use futures::FutureExt;
 
@@ -73,7 +74,7 @@ async fn serve(global: &GlobalArgs, tools: ToolGroups) -> anyhow::Result<Code> {
     let _ = crate::daemon_spawn::local_build();
     let server = if global.no_daemon {
         tracing::info!("MCP over stdio, actions in this process (--no-daemon)");
-        DispatcherMcpServer::in_process(Arc::new(embedded_host()?))
+        McpServer::in_process(product(), Arc::new(embedded_host()?))
     } else {
         let socket = global.socket_path()?;
         let spawn = SpawnOptions {
@@ -111,7 +112,7 @@ async fn serve(global: &GlobalArgs, tools: ToolGroups) -> anyhow::Result<Code> {
             }
             .boxed()
         });
-        DispatcherMcpServer::new(PerClientBackend::new(connect))
+        McpServer::new(product(), PerClientBackend::new(connect))
     };
     dispatcher_mcp::serve_stdio(server.tools(tools))
         .await
