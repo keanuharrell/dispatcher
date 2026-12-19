@@ -15,10 +15,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::approval::{ApprovalBroker, GrantScope};
+use super::approval::{ApprovalBroker, AskFor, GrantScope};
 use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
+use super::invocation::InvocationId;
 use super::jobs::{JobId, JobManager, Spawner};
 use super::policy::{ApprovalPolicy, Ask, Decision, DefaultPolicy};
 use super::resolve::{ResolveContext, TargetResolver};
@@ -32,6 +33,9 @@ use crate::text::sanitize;
 /// One call to an action.
 #[derive(Debug, Clone)]
 pub struct Invocation {
+    /// This call's id ([`InvocationId::generate`] by [`new`](Self::new)):
+    /// its context, approval, events and audit record carry it.
+    pub id: InvocationId,
     /// The action id (an [`ActionId`](super::ActionId) converts into it).
     /// Unknown or malformed ids yield `not_found`.
     pub action: String,
@@ -51,6 +55,7 @@ pub struct Invocation {
 impl Invocation {
     pub fn new(action: impl Into<String>, input: Value, caller: Caller) -> Self {
         Self {
+            id: InvocationId::generate(),
             action: action.into(),
             input,
             caller,
@@ -64,6 +69,14 @@ impl Invocation {
     #[must_use]
     pub fn with_secret_env(mut self, env: Option<CallerSecretEnv>) -> Self {
         self.secret_env = env;
+        self
+    }
+
+    /// Uses `id` instead of a fresh one, so the caller can link what the
+    /// call produces to its own records.
+    #[must_use]
+    pub fn with_id(mut self, id: InvocationId) -> Self {
+        self.id = id;
         self
     }
 
@@ -576,6 +589,7 @@ impl<P: Product> Registry<P> {
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         let Invocation {
+            id: invocation_id,
             action,
             input,
             caller,
@@ -587,6 +601,7 @@ impl<P: Product> Registry<P> {
                     id: action.clone(),
                     caller: caller.clone(),
                     duration_ms,
+                    invocation_id: Some(invocation_id),
                 });
                 AuditOutcome::Completed
             }
@@ -595,6 +610,7 @@ impl<P: Product> Registry<P> {
                     id: action.clone(),
                     caller: caller.clone(),
                     code: e.code,
+                    invocation_id: Some(invocation_id),
                 });
                 AuditOutcome::Failed {
                     code: e.code,
@@ -610,6 +626,7 @@ impl<P: Product> Registry<P> {
             outcome,
             duration_ms,
             effect: meta.effect,
+            invocation_id: Some(invocation_id),
         });
         result
     }
@@ -655,7 +672,7 @@ impl<P: Product> Registry<P> {
         // asked every time. A deny always wins.
         let target = match self.resolvers.get(entry.spec.id.as_str()) {
             Some(resolver) => {
-                let rcx = ResolveContext::new(&inv.caller, &entry.spec, &self.services);
+                let rcx = ResolveContext::new(&inv.caller, &entry.spec, &self.services, &inv.id);
                 let resolve = resolver.resolve(&rcx, &inv.input);
                 match select(resolve, pin!(inv.cancel.cancelled())).await {
                     Either::Left((result, _)) => result?,
@@ -721,15 +738,14 @@ impl<P: Product> Registry<P> {
         if let Some(ask) = ask {
             match self.services.get::<ApprovalBroker<P>>() {
                 Some(broker) => {
+                    let call = AskFor {
+                        caller: &inv.caller,
+                        action: spec.id.as_str(),
+                        input: &inv.input,
+                        invocation: Some(&inv.id),
+                    };
                     broker
-                        .ask_with(
-                            &*self.events,
-                            &inv.caller,
-                            &spec,
-                            &inv.input,
-                            ask,
-                            &inv.cancel,
-                        )
+                        .ask_for(&*self.events, call, ask, &inv.cancel)
                         .await?;
                 }
                 None => {
@@ -753,6 +769,7 @@ impl<P: Product> Registry<P> {
             inv.cancel.clone(),
             job,
         )
+        .with_invocation(inv.id)
         .with_policy_check(policy_check)
         .with_secret_env(inv.secret_env.clone().map(|mut env| {
             // Whatever the client sent, only the app's own secret variables

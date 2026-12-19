@@ -92,6 +92,10 @@ pub struct PendingApprovalSchema {
     /// The deciding rule and the resolved request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Box<ApprovalContextSchema>>,
+    /// The invocation waiting for the answer: its events and audit record
+    /// carry the same id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation_id: Option<windlass_core::action::InvocationId>,
 }
 
 /// A remembered `allow_session` answer.

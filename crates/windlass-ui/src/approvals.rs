@@ -652,6 +652,7 @@ mod tests {
             grantable: true,
             grant_scope: None,
             context: None,
+            invocation_id: None,
         }
     }
 

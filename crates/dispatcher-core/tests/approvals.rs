@@ -182,11 +182,13 @@ fn allow_once_completes_the_waiting_invocation() {
         input,
         created_ms,
         expires_ms,
+        invocation_id,
         ..
     } = event
     else {
         unreachable!()
     };
+    assert!(invocation_id.is_some());
     assert_eq!(caller, agent("s1"));
     assert_eq!(action, "test.note");
     assert!(summary.contains("test.note"), "{summary}");
@@ -214,6 +216,7 @@ fn allow_once_completes_the_waiting_invocation() {
             decision: ApprovalOutcome::AllowOnce,
             by: Some(ui()),
             reason: None,
+            invocation_id,
         }
     );
     assert!(pending(&reg).approvals.is_empty());

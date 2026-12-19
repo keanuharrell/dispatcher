@@ -19,6 +19,7 @@ use serde_json::Value;
 use super::ActionSpec;
 use super::context::{Caller, Services};
 use super::error::ActionError;
+use super::invocation::InvocationId;
 use super::target::TargetCheck;
 use crate::secrets::{CallerSecretEnv, SecretStore};
 
@@ -29,6 +30,7 @@ pub struct ResolveContext<'a> {
     caller: &'a Caller,
     spec: &'a ActionSpec,
     services: &'a Services,
+    invocation: &'a InvocationId,
 }
 
 impl fmt::Debug for ResolveContext<'_> {
@@ -41,12 +43,23 @@ impl fmt::Debug for ResolveContext<'_> {
 }
 
 impl<'a> ResolveContext<'a> {
-    pub(crate) fn new(caller: &'a Caller, spec: &'a ActionSpec, services: &'a Services) -> Self {
+    pub(crate) fn new(
+        caller: &'a Caller,
+        spec: &'a ActionSpec,
+        services: &'a Services,
+        invocation: &'a InvocationId,
+    ) -> Self {
         Self {
             caller,
             spec,
             services,
+            invocation,
         }
+    }
+
+    /// The call being resolved.
+    pub fn invocation_id(&self) -> InvocationId {
+        *self.invocation
     }
 
     pub fn caller(&self) -> &Caller {

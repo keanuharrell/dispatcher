@@ -512,12 +512,17 @@ async fn cancel_job_and_cancel_request() {
         |e| matches!(e, Event::ActionFailed { id, .. } if id == "test.wait"),
     )
     .await;
+    let Event::ActionFailed { invocation_id, .. } = &failed else {
+        unreachable!()
+    };
+    assert!(invocation_id.is_some());
     assert_eq!(
         failed,
         Event::ActionFailed {
             id: "test.wait".into(),
             caller: Caller::Cli { client: "t".into() },
             code: ErrorCode::Cancelled,
+            invocation_id: *invocation_id,
         }
     );
 }

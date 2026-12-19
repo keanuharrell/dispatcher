@@ -439,3 +439,80 @@ fn a_targets_effect_strengthens_the_declared_one_for_the_policy_and_the_audit() 
     let line = serde_json::to_value(&records.0.lock().unwrap()[1]).unwrap();
     assert_eq!(line["effect"], "write");
 }
+
+/// Returns its invocation id.
+struct WhoAmI;
+
+impl Action for WhoAmI {
+    const ID: &'static str = "note.whoami";
+    const TITLE: &'static str = "Who Am I";
+    const DESCRIPTION: &'static str = "Returns the invocation id.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Write;
+    type Input = Empty;
+    type Output = String;
+
+    fn run(&self, cx: ActionContext, _: Empty) -> BoxFuture<'static, Result<String, ActionError>> {
+        let id = cx.invocation_id().to_string();
+        async move { Ok(id) }.boxed()
+    }
+}
+
+#[test]
+fn one_invocation_id_links_context_approval_events_and_audit() {
+    let records = Arc::new(Records::default());
+    let broker = ApprovalBroker::<TestApp>::interactive();
+    let mut builder = Registry::<TestApp>::builder()
+        .policy(AskAgents)
+        .approvals(broker.clone())
+        .audit(Arc::clone(&records));
+    builder.register(WhoAmI).unwrap();
+    let reg = builder.build();
+    let mut rx = reg.events().subscribe();
+    let id = InvocationId::generate();
+    let call = reg.invoke(Invocation::new("note.whoami", json!({}), agent()).with_id(id));
+    let answer = async {
+        let Event::ApprovalRequested {
+            approval_id,
+            invocation_id,
+            ..
+        } = rx.recv().await.unwrap()
+        else {
+            panic!("expected an approval");
+        };
+        assert_eq!(invocation_id, Some(id));
+        assert_eq!(broker.pending()[0].invocation_id, Some(id));
+        broker
+            .respond(
+                reg.events(),
+                &approval_id,
+                ApprovalDecision::AllowOnce,
+                None,
+                &Caller::Ui { client: "w".into() },
+            )
+            .unwrap();
+    };
+    let (out, ()) = futures::executor::block_on(futures::future::join(call, answer));
+    assert_eq!(out.unwrap(), json!(id.to_string()));
+    let mut seen = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            Event::ApprovalResolved { invocation_id, .. }
+            | Event::ActionCompleted { invocation_id, .. } => seen.push(invocation_id),
+            _ => {}
+        }
+    }
+    assert_eq!(seen, [Some(id), Some(id)]);
+    let record = records.0.lock().unwrap()[0].clone();
+    assert_eq!(record.invocation_id, Some(id));
+    assert_eq!(
+        serde_json::to_value(&record).unwrap()["invocation_id"],
+        id.to_string()
+    );
+}
+
+#[test]
+fn every_invocation_gets_its_own_id() {
+    let a = Invocation::new("note.whoami", json!({}), agent());
+    let b = Invocation::new("note.whoami", json!({}), agent());
+    assert_ne!(a.id, b.id);
+}

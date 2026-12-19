@@ -23,6 +23,7 @@ mod audit;
 mod context;
 mod error;
 mod id;
+mod invocation;
 mod jobs;
 mod policy;
 mod redact;
@@ -41,14 +42,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use approval::{
-    ApprovalBroker, ApprovalContext, ApprovalDecision, ApprovalOutcome, BrokerMode, CONSENT_RULE,
-    DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, GrantScope, PendingApproval,
-    ResponderProbe, SessionGrant, ThreadTimer, Timer,
+    ApprovalBroker, ApprovalContext, ApprovalDecision, ApprovalOutcome, AskFor, BrokerMode,
+    CONSENT_RULE, DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, GrantScope,
+    PendingApproval, ResponderProbe, SessionGrant, ThreadTimer, Timer,
 };
 pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};
 pub use error::{ActionError, ErrorCode, RegistryError};
 pub use id::{ActionId, InvalidActionId};
+pub use invocation::{InvalidInvocationId, InvocationId};
 pub use jobs::{
     Job, JobId, JobManager, JobState, JobStatus, LogLevel, ProgressUpdate, Spawner, time_ordered_id,
 };

@@ -204,6 +204,7 @@ mod tests {
             outcome: AuditOutcome::Completed,
             duration_ms: 2,
             effect: None,
+            invocation_id: None,
         }
     }
 

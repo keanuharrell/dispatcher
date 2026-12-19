@@ -19,7 +19,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::action::{
-    ApprovalContext, ApprovalOutcome, Caller, ErrorCode, JobId, JobStatus, LogLevel,
+    ApprovalContext, ApprovalOutcome, Caller, ErrorCode, InvocationId, JobId, JobStatus, LogLevel,
 };
 
 /// Capacity of the broadcast channel. A subscriber that falls this far behind
@@ -39,12 +39,18 @@ pub enum Event {
         id: String,
         caller: Caller,
         duration_ms: u64,
+        /// The invocation it belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<InvocationId>,
     },
     /// An invocation failed at any stage (lookup, validation, policy, handler).
     ActionFailed {
         id: String,
         caller: Caller,
         code: ErrorCode,
+        /// The invocation it belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<InvocationId>,
     },
     /// Runtime actions were added, removed or changed
     /// ([`Registry::register_runtime`](crate::action::Registry::register_runtime)
@@ -104,6 +110,9 @@ pub enum Event {
         /// The deciding rule and the resolved target.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<Box<ApprovalContext>>,
+        /// The invocation it belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<InvocationId>,
     },
     /// A pending approval ended: answered, expired or cancelled.
     ApprovalResolved {
@@ -116,6 +125,9 @@ pub enum Event {
         by: Option<Caller>,
         /// The responder's reason, or why it ended without an answer.
         reason: Option<String>,
+        /// The invocation it belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<InvocationId>,
     },
 }
 
@@ -262,6 +274,7 @@ mod tests {
                 session: "s1".into(),
             },
             code: ErrorCode::Denied,
+            invocation_id: None,
         };
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
@@ -291,6 +304,7 @@ mod tests {
             grantable: true,
             grant_scope: None,
             context: None,
+            invocation_id: None,
         };
         let value = serde_json::to_value(&requested).unwrap();
         assert_eq!(value["type"], "approval_requested");
@@ -307,6 +321,7 @@ mod tests {
             decision: ApprovalOutcome::AllowSession,
             by: Some(Caller::Ui { client: "w".into() }),
             reason: None,
+            invocation_id: None,
         };
         let value = serde_json::to_value(&resolved).unwrap();
         assert_eq!(value["type"], "approval_resolved");

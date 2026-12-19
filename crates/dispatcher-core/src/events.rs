@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use windlass_core::events::{EVENT_BUS_CAPACITY, EventSink};
 
-use crate::action::{ApprovalOutcome, Caller, ErrorCode, JobId, JobStatus, LogLevel};
+use crate::action::{ApprovalOutcome, Caller, ErrorCode, InvocationId, JobId, JobStatus, LogLevel};
 
 /// Something that happened. Serialized as `{ "type": "action_completed", ... }`
 /// for the wire (daemon clients), and deserialized by them. Non-exhaustive:
@@ -29,12 +29,18 @@ pub enum Event {
         id: String,
         caller: Caller,
         duration_ms: u64,
+        /// The invocation it belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<InvocationId>,
     },
     /// An invocation failed at any stage (lookup, validation, policy, handler).
     ActionFailed {
         id: String,
         caller: Caller,
         code: ErrorCode,
+        /// The invocation it belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<InvocationId>,
     },
     /// Runtime actions were added, removed or changed (MCP client tools;
     /// `Registry::register_runtime` and friends). Re-fetch the action list.
@@ -135,6 +141,9 @@ pub enum Event {
         /// The deciding rule and the resolved request.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<Box<crate::action::ApprovalContext>>,
+        /// The invocation it belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<InvocationId>,
     },
     /// A pending approval ended: answered, expired or cancelled.
     ApprovalResolved {
@@ -147,6 +156,9 @@ pub enum Event {
         by: Option<Caller>,
         /// The responder's reason, or why it ended without an answer.
         reason: Option<String>,
+        /// The invocation it belongs to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invocation_id: Option<InvocationId>,
     },
     /// The browser bridge changed (ARCHITECTURE.md §8c): an extension
     /// connected or left, capture started or stopped, or captures arrived
@@ -205,12 +217,24 @@ impl From<windlass_core::events::Event> for Event {
                 id,
                 caller,
                 duration_ms,
+                invocation_id,
             } => Self::ActionCompleted {
                 id,
                 caller,
                 duration_ms,
+                invocation_id,
             },
-            K::ActionFailed { id, caller, code } => Self::ActionFailed { id, caller, code },
+            K::ActionFailed {
+                id,
+                caller,
+                code,
+                invocation_id,
+            } => Self::ActionFailed {
+                id,
+                caller,
+                code,
+                invocation_id,
+            },
             K::ActionsChanged { added, removed } => Self::ActionsChanged { added, removed },
             K::JobStarted {
                 job_id,
@@ -259,6 +283,7 @@ impl From<windlass_core::events::Event> for Event {
                 grantable,
                 grant_scope,
                 context,
+                invocation_id,
             } => Self::ApprovalRequested {
                 approval_id,
                 caller,
@@ -270,6 +295,7 @@ impl From<windlass_core::events::Event> for Event {
                 grantable,
                 grant_scope,
                 context,
+                invocation_id,
             },
             K::ApprovalResolved {
                 approval_id,
@@ -278,6 +304,7 @@ impl From<windlass_core::events::Event> for Event {
                 decision,
                 by,
                 reason,
+                invocation_id,
             } => Self::ApprovalResolved {
                 approval_id,
                 caller,
@@ -285,6 +312,7 @@ impl From<windlass_core::events::Event> for Event {
                 decision,
                 by,
                 reason,
+                invocation_id,
             },
         }
     }
@@ -332,6 +360,7 @@ mod tests {
                 session: "s1".into(),
             },
             code: ErrorCode::Denied,
+            invocation_id: None,
         };
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
@@ -361,6 +390,7 @@ mod tests {
             grantable: true,
             grant_scope: None,
             context: None,
+            invocation_id: None,
         };
         let value = serde_json::to_value(&requested).unwrap();
         assert_eq!(value["type"], "approval_requested");
@@ -377,6 +407,7 @@ mod tests {
             decision: ApprovalOutcome::AllowSession,
             by: Some(Caller::Ui { client: "w".into() }),
             reason: None,
+            invocation_id: None,
         };
         let value = serde_json::to_value(&resolved).unwrap();
         assert_eq!(value["type"], "approval_resolved");
@@ -394,6 +425,7 @@ mod tests {
             decision: ApprovalOutcome::Expired,
             by: None,
             reason: Some("expired".into()),
+            invocation_id: None,
         };
         let back: Event = serde_json::from_value(serde_json::to_value(&expired).unwrap()).unwrap();
         assert_eq!(back, expired);
