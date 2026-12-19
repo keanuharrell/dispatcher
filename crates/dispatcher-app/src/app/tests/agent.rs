@@ -426,7 +426,7 @@ fn missing_credentials_show_setup_steps_and_a_key_can_be_stored(cx: &mut TestApp
     // Stored, trimmed, where the agent reads it.
     let key = SecretKey {
         workspace_id: "providers".into(),
-        environment: "api-key".into(),
+        scope: "api-key".into(),
         name: "anthropic".into(),
     };
     let stored = h.host.secrets().get(&key).unwrap().unwrap();

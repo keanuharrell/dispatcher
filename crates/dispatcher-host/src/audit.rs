@@ -1,33 +1,31 @@
-//! [`FileAudit`]: the JSONL audit sink (ARCHITECTURE.md §8b, "Audit").
+//! [`FileAudit`]: the JSONL audit sink (ARCHITECTURE.md §8b, "Audit"): the
+//! kernel's [`windlass_core::file_audit::FileAudit`] with what Dispatcher
+//! keeps, how it masks inputs and where the file lives.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::thread;
 
 use dispatcher_core::action::{AuditRecord, AuditSink, redact_action_input};
+use dispatcher_protocol::DISPATCHER;
+use windlass_core::file_audit::FileAudit as KernelAudit;
 
 /// Rotate the audit file once it would grow past this many bytes.
 pub const DEFAULT_AUDIT_MAX_BYTES: u64 = 20 * 1024 * 1024;
 
+/// How many rotated files Dispatcher keeps: one, `audit.jsonl.1`.
+const KEEP: usize = 1;
+
 /// The per-user state directory: `dirs::state_dir()`, else
-/// `dirs::data_local_dir()`, plus `dispatcher`.
+/// `dirs::data_local_dir()`, plus `dispatcher` ([`DISPATCHER`]'s
+/// `state_dir`).
 pub fn state_dir() -> Option<PathBuf> {
-    dirs::state_dir()
-        .or_else(dirs::data_local_dir)
-        .map(|d| d.join("dispatcher"))
+    DISPATCHER.state_dir()
 }
 
 /// `<state dir>/dispatcher/audit.jsonl`.
 pub fn default_audit_path() -> Option<PathBuf> {
-    state_dir().map(|d| d.join("audit.jsonl"))
-}
-
-enum Msg {
-    Line(String),
-    Flush(mpsc::Sender<()>),
+    DISPATCHER.audit_path()
 }
 
 /// Appends one JSON line per audited invocation to a file:
@@ -43,16 +41,11 @@ enum Msg {
 /// file would pass its size limit (default [`DEFAULT_AUDIT_MAX_BYTES`]) it is
 /// renamed to `<name>.1`, replacing an older one, and a new file is started.
 /// On Unix the file is created with mode 0600.
-pub struct FileAudit {
-    path: PathBuf,
-    tx: mpsc::Sender<Msg>,
-}
+pub struct FileAudit(KernelAudit);
 
 impl fmt::Debug for FileAudit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FileAudit")
-            .field("path", &self.path)
-            .finish_non_exhaustive()
+        self.0.fmt(f)
     }
 }
 
@@ -75,51 +68,23 @@ impl FileAudit {
 
     /// Like [`open`](Self::open), rotating at `max_bytes`.
     pub fn with_max_bytes(path: impl Into<PathBuf>, max_bytes: u64) -> io::Result<Self> {
-        let path = path.into();
-        if let Some(dir) = path.parent()
-            && !dir.as_os_str().is_empty()
-        {
-            fs::create_dir_all(dir)?;
-        }
-        let (tx, rx) = mpsc::channel();
-        let mut writer = Writer {
-            path: path.clone(),
-            max_bytes,
-            file: None,
-        };
-        thread::Builder::new()
-            .name("dispatcher-audit".into())
-            .spawn(move || {
-                for msg in rx {
-                    match msg {
-                        Msg::Line(line) => {
-                            if let Err(e) = writer.append(&line) {
-                                tracing::warn!(path = %writer.path.display(), error = %e, "cannot write the audit log");
-                                writer.file = None;
-                            }
-                        }
-                        Msg::Flush(ack) => {
-                            if let Some(file) = &mut writer.file {
-                                let _ = file.flush();
-                            }
-                            let _ = ack.send(());
-                        }
-                    }
-                }
-            })?;
-        Ok(Self { path, tx })
+        KernelAudit::builder(path)
+            .max_bytes(max_bytes)
+            .keep(KEEP)
+            .filter(Self::wants)
+            .redact(redact_action_input)
+            .thread_name("dispatcher-audit")
+            .open()
+            .map(Self)
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.0.path()
     }
 
     /// Waits until every record sent so far is written.
     pub fn flush(&self) {
-        let (ack, done) = mpsc::channel();
-        if self.tx.send(Msg::Flush(ack)).is_ok() {
-            let _ = done.recv();
-        }
+        self.0.flush();
     }
 
     /// Whether `record` belongs in the audit log.
@@ -132,63 +97,15 @@ impl FileAudit {
 
 impl AuditSink for FileAudit {
     fn record(&self, record: &AuditRecord) {
-        if !Self::wants(record) {
-            return;
-        }
-        let mut record = record.clone();
-        record.input = redact_action_input(&record.action, &record.input);
-        match serde_json::to_string(&record) {
-            Ok(line) => {
-                // The writer thread only stops when we are dropped.
-                let _ = self.tx.send(Msg::Line(line));
-            }
-            Err(e) => tracing::warn!(error = %e, "cannot serialize an audit record"),
-        }
+        self.0.record(record);
     }
-}
-
-struct Writer {
-    path: PathBuf,
-    max_bytes: u64,
-    file: Option<File>,
-}
-
-impl Writer {
-    fn append(&mut self, line: &str) -> io::Result<()> {
-        let len = u64::try_from(line.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(1);
-        let size = fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-        if size > 0 && size.saturating_add(len) > self.max_bytes {
-            self.file = None;
-            let mut rotated = self.path.clone().into_os_string();
-            rotated.push(".1");
-            fs::rename(&self.path, rotated)?;
-        }
-        if self.file.is_none() {
-            self.file = Some(open_append(&self.path)?);
-        }
-        match &mut self.file {
-            Some(file) => writeln!(file, "{line}"),
-            None => Ok(()),
-        }
-    }
-}
-
-fn open_append(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use std::fs;
 
     use dispatcher_core::action::{AuditOutcome, Caller, REDACTED};
     use serde_json::{Value, json};
@@ -310,5 +227,47 @@ mod tests {
         assert!(fs::metadata(&path).unwrap().len() <= 300);
         assert!(fs::metadata(&rotated).unwrap().len() <= 300);
         assert!(!lines(&path).is_empty());
+    }
+
+    /// The exact bytes of a line: what earlier releases wrote.
+    #[test]
+    fn lines_are_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let audit = FileAudit::open(&path).unwrap();
+        let mut rec = record(
+            Caller::AgentCli {
+                harness: "claude-code".into(),
+            },
+            "request.send",
+        );
+        rec.outcome = AuditOutcome::Failed {
+            code: dispatcher_core::action::ErrorCode::Denied,
+            message: "no".into(),
+        };
+        audit.record(&rec);
+        audit.flush();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\"ts\":1,\"caller\":{\"kind\":\"agent_cli\",\"harness\":\"claude-code\"},\
+             \"action\":\"request.send\",\"input\":{\"id\":\"x\",\"password\":\"••••\"},\
+             \"outcome\":{\"status\":\"failed\",\"code\":\"denied\",\"message\":\"no\"},\
+             \"duration_ms\":2}\n"
+        );
+    }
+
+    #[test]
+    fn the_path_is_dispatchers() {
+        if let Some(path) = default_audit_path() {
+            assert!(
+                path.ends_with("dispatcher/audit.jsonl"),
+                "{}",
+                path.display()
+            );
+            let expected = dirs::state_dir()
+                .or_else(dirs::data_local_dir)
+                .map(|d| d.join("dispatcher").join("audit.jsonl"));
+            assert_eq!(Some(path), expected);
+        }
     }
 }

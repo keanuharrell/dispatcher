@@ -1,0 +1,36 @@
+[package]
+name = "windlass-keychain"
+description = "Windlass kernel: the OS keychain as a secret store (macOS Keychain, Secret Service, Windows Credential Manager)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+readme.workspace = true
+keywords = ["keychain", "secrets", "local-first"]
+categories = ["development-tools"]
+
+[dependencies]
+keyring-core.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
+tracing.workspace = true
+windlass-core = { path = "../windlass-core" }
+
+# OS keychains through keyring-core 1.x. Each platform store is only built on
+# its own OS.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { workspace = true, features = ["keychain"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = { workspace = true, features = ["rt-tokio-crypto-rust"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+
+[lints]
+workspace = true

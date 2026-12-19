@@ -13,6 +13,7 @@ keywords = ["json-rpc", "daemon", "ipc", "protocol", "local-first"]
 categories = ["network-programming", "development-tools"]
 
 [dependencies]
+dirs.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

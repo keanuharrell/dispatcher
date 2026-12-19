@@ -199,12 +199,19 @@ impl<P: Product> RegistryBuilder<P> {
     /// [resolvers](ApprovalPolicy::resolvers), each unless its action has
     /// one already.
     #[must_use]
-    pub fn policy(mut self, policy: impl ApprovalPolicy + 'static) -> Self {
+    pub fn policy(self, policy: impl ApprovalPolicy + 'static) -> Self {
+        self.shared_policy(Arc::new(policy))
+    }
+
+    /// [`policy`](Self::policy) for a policy the caller keeps a handle to
+    /// (to share it with another registry or wrap it later).
+    #[must_use]
+    pub fn shared_policy(mut self, policy: Arc<dyn ApprovalPolicy>) -> Self {
         self.services.extend_missing(&policy.shared_services());
         for (action, resolver) in policy.resolvers() {
             self.resolvers.entry(action).or_insert(resolver);
         }
-        self.policy = Arc::new(policy);
+        self.policy = policy;
         self
     }
 
@@ -221,8 +228,15 @@ impl<P: Product> RegistryBuilder<P> {
 
     /// Replaces the audit sink (default: [`NoopAudit`]).
     #[must_use]
-    pub fn audit(mut self, audit: impl AuditSink + 'static) -> Self {
-        self.audit = Arc::new(audit);
+    pub fn audit(self, audit: impl AuditSink + 'static) -> Self {
+        self.shared_audit(Arc::new(audit))
+    }
+
+    /// [`audit`](Self::audit) for a sink the caller keeps a handle to (to
+    /// flush it, or to record into it from elsewhere too).
+    #[must_use]
+    pub fn shared_audit(mut self, audit: Arc<dyn AuditSink>) -> Self {
+        self.audit = audit;
         self
     }
 

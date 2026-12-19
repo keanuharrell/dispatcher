@@ -47,8 +47,10 @@ changelog_include = [
   "dispatcher-http",
   "dispatcher-mcp",
   "dispatcher-protocol",
+  "windlass-cli",
   "windlass-core",
   "windlass-daemon",
+  "windlass-keychain",
   "windlass-mcp",
   "windlass-protocol",
   "windlass-ui",
@@ -93,11 +95,19 @@ version_group = "dispatcher"
 # The Windlass kernel ships inside Dispatcher until it has its own repo and
 # release flow (docs/plans/windlass.md, wave 4).
 [[package]]
+name = "windlass-cli"
+version_group = "dispatcher"
+
+[[package]]
 name = "windlass-core"
 version_group = "dispatcher"
 
 [[package]]
 name = "windlass-daemon"
+version_group = "dispatcher"
+
+[[package]]
+name = "windlass-keychain"
 version_group = "dispatcher"
 
 [[package]]
