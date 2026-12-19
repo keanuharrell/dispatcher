@@ -12,6 +12,7 @@
 //! Entries use service `dispatcher:<workspace_id>` and account
 //! `<environment>/<name>` ([`SecretKey::service`], [`SecretKey::account`]).
 
+use dispatcher_core::secrets::SecretKeyExt;
 use std::fmt;
 use std::sync::Arc;
 
