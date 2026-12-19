@@ -1,6 +1,6 @@
 # quarry-core
 
-**Quarry** is a codename. This crate is a spike from the Windlass plan
+This crate is a spike of **Quarry** from the Windlass plan
 ([`docs/plans/windlass.md`](../../docs/plans/windlass.md)): a database client
 (SQLite and Postgres through `sqlx`) whose every capability is an action on
 the kernel's registry, so people, the `quarry` CLI and coding agents use the

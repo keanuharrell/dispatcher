@@ -1,6 +1,6 @@
 [package]
 name = "quarry-core"
-description = "Quarry (codename): a database client built on the action kernel. Spike, see docs/plans/windlass.md"
+description = "Quarry: a database client built on the action kernel. Spike, see docs/plans/windlass.md"
 # Its own version: Quarry never moves with Dispatcher's releases.
 version = "0.0.1"
 edition.workspace = true

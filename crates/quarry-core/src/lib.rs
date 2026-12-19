@@ -1,4 +1,4 @@
-//! Quarry (codename): a database client whose every capability is an
+//! Quarry: a database client whose every capability is an
 //! action, usable by people, the CLI and coding agents through the same
 //! registry, approval policy and audit log.
 //!

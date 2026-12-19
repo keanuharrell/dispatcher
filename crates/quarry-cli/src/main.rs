@@ -1,4 +1,4 @@
-//! `quarry`: the command line of Quarry (codename), a database client built
+//! `quarry`: the command line of Quarry, a database client built
 //! on the action kernel. A spike (docs/plans/windlass.md): actions run in
 //! the daemon when one runs, else in this process.
 

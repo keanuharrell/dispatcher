@@ -45,7 +45,7 @@ keychain (`quarry connection password NAME`) or, in CI, from
 QUARRY_SECRET_<CONNECTION>. Exit codes: 0 ok, 1 failed, 2 usage/workspace/not
 found, 3 approval needed but nobody can answer, or the daemon is not running.";
 
-/// Quarry (codename): a database client your coding agent can use safely.
+/// Quarry: a database client your coding agent can use safely.
 #[derive(Debug, Parser)]
 #[command(name = "quarry", version, propagate_version = true, after_help = TOP_EXAMPLES)]
 pub struct Cli {
