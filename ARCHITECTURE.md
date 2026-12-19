@@ -61,7 +61,8 @@ crates/
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app on windlass-ui. Thin client over Host.
   quarry-core/          spike (docs/plans/windlass.md): Quarry (codename), a database client (SQLite, Postgres via sqlx) as actions on the windlass-core registry, with its own `Product`, policy and audit. Depends only on windlass-core. Not released.
-  quarry-cli/           spike (docs/plans/windlass.md): the `quarry` binary, embedded registry only. Not released.
+  quarry-daemon/        spike: Quarry's AppIdentity (`QUARRY`, socket quarry.sock), its daemon on windlass-daemon (interactive approvals), its McpProduct, and `CallDefaults` (a call's workspace). Not released.
+  quarry-cli/           spike (docs/plans/windlass.md): the `quarry` binary: the daemon when one runs, else embedded; `daemon`, `approvals`, `mcp`. Not released.
   # later
   dispatcher-plugin-api M5: WIT + wasmtime host
 extension/              M3: Chrome MV3 extension (TypeScript; §8c)

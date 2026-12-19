@@ -230,6 +230,12 @@ C, then D, merging main into each branch in between.
   theme today, so applying them is a visual change of its own).
 - **W2-D:** Quarry on the kernel: daemon, MCP (`quarry mcp`, core group),
   approvals with real targets, `quarry setup` for harness config.
+  **Done (branch `quarry/daemon-mcp`)** except `quarry setup`: the
+  `quarry-daemon` crate (`QUARRY` identity, daemon app, MCP preset),
+  `quarry daemon|approvals|mcp`, and `mcp config` as snippets only. Calls
+  name their workspace (one daemon serves all). Friction F19–F26 in
+  `quarry-friction.md`: mostly `dispatcher-cli` code a `windlass-cli` crate
+  should own.
 - **W2-E:** a `windlass` example app (`examples/notes`-sized) that proves a
   new product takes about a day: identity, two actions, CLI, MCP.
 
