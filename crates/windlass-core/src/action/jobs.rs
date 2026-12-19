@@ -3,8 +3,8 @@
 //!
 //! Any action can run as a job via [`Registry::spawn_job`](super::Registry::spawn_job);
 //! [`ActionSpec::long_running`](super::ActionSpec::long_running) is a hint to
-//! clients that they should. The core stays runtime-agnostic: the caller
-//! passes a [`Spawner`], which the host implements with its tokio runtime.
+//! clients that they should. The kernel stays runtime-agnostic: the caller
+//! passes a [`Spawner`], which the app implements with its runtime.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -18,9 +18,9 @@ use serde_json::Value;
 
 use super::context::{Caller, CancellationToken};
 use super::error::{ActionError, ErrorCode};
-use crate::events::{Event, EventBus};
+use crate::events::{Event, EventSink};
 
-/// Runs a detached future. The host implements this with
+/// Runs a detached future. The app implements this with
 /// `tokio::runtime::Handle::spawn`; tests can use a thread per future.
 /// Closures `Fn(BoxFuture<'static, ()>)` implement it too.
 pub trait Spawner: Send + Sync {
@@ -40,8 +40,8 @@ where
 /// digits of Unix milliseconds, 8 of a process-wide counter, then 64 random
 /// bits (so ids from different daemon runs don't collide). Ids sort by
 /// creation time: within a process strictly, across restarts by millisecond.
-/// Shared by job ids and response ids.
-pub(crate) fn time_ordered_id() -> String {
+/// Job ids and approval ids use it; so can the app's own records.
+pub fn time_ordered_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let random = RandomState::new().hash_one(n);
@@ -182,7 +182,7 @@ struct Slot {
 #[derive(Clone)]
 pub struct JobManager {
     slots: Arc<Mutex<BTreeMap<JobId, Slot>>>,
-    events: EventBus,
+    events: Arc<dyn EventSink>,
 }
 
 impl fmt::Debug for JobManager {
@@ -194,7 +194,7 @@ impl fmt::Debug for JobManager {
 }
 
 impl JobManager {
-    pub(crate) fn new(events: EventBus) -> Self {
+    pub(crate) fn new(events: Arc<dyn EventSink>) -> Self {
         Self {
             slots: Arc::default(),
             events,
@@ -217,7 +217,7 @@ impl JobManager {
         self.lock().values().map(|s| s.job.clone()).collect()
     }
 
-    /// Requests cancellation. A queued job is cancelled at once; a running
+    /// Asks for cancellation. A queued job is cancelled at once; a running
     /// job's handler future is dropped at its next await point. Returns
     /// `false` if the job is unknown or already finished.
     pub fn cancel(&self, id: &JobId) -> bool {
@@ -241,7 +241,7 @@ impl JobManager {
             }
         };
         if finished {
-            self.events.emit(Event::JobFinished {
+            self.events.emit_event(Event::JobFinished {
                 job_id: id.clone(),
                 status: JobStatus::Cancelled,
                 error_code: Some(ErrorCode::Cancelled),
@@ -301,7 +301,7 @@ impl JobManager {
             slot.job.started_ms = Some(super::now_ms());
             (slot.job.action.clone(), slot.job.caller.clone())
         };
-        self.events.emit(Event::JobStarted {
+        self.events.emit_event(Event::JobStarted {
             job_id: id.clone(),
             action,
             caller,
@@ -328,7 +328,7 @@ impl JobManager {
                 slot.job.finished_ms = Some(super::now_ms());
             }
         }
-        self.events.emit(Event::JobFinished {
+        self.events.emit_event(Event::JobFinished {
             job_id: id.clone(),
             status,
             error_code,
@@ -379,9 +379,9 @@ mod tests {
 
     #[test]
     fn cancel_queued_job() {
-        let bus = EventBus::new();
+        let bus = crate::events::EventBus::<Event>::new();
         let mut rx = bus.subscribe();
-        let jobs = JobManager::new(bus);
+        let jobs = JobManager::new(Arc::new(bus));
         let id = jobs.create(
             "test.x",
             &Caller::Cli { client: "c".into() },
@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn remove_finished_before_keeps_recent_and_running_jobs() {
-        let jobs = JobManager::new(EventBus::new());
+        let jobs = JobManager::new(Arc::new(crate::events::EventBus::<Event>::new()));
         let caller = Caller::Cli { client: "c".into() };
         let old = jobs.create("test.x", &caller, CancellationToken::new());
         let recent = jobs.create("test.x", &caller, CancellationToken::new());

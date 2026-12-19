@@ -160,7 +160,7 @@ impl ConsentRequest {
                 reason: "a consent change from the browser extension: Dispatcher applies it \
                          only once you confirm it here"
                     .to_owned(),
-                request: None,
+                target: None,
             }),
         }
     }

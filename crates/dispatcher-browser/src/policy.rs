@@ -6,7 +6,9 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 
 use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision};
-use dispatcher_core::policy::{RequestTarget, TargetCheck, caller_label, resolve_send, sanitize};
+use dispatcher_core::policy::{
+    RequestTarget, TargetCheck, TargetCheckExt, caller_label, resolve_send, sanitize,
+};
 use dispatcher_core::state::{CaptureStore, Workspaces};
 use dispatcher_core::{CookieSource, RequestId, SendMode};
 use serde_json::Value;
@@ -322,15 +324,15 @@ impl ApprovalPolicy for BrowserPolicy {
         // out the target here, from plain variables only, and hand it to
         // request.send as the one decided on (its re-check compares).
         if spec.id.as_str() == "request.send"
-            && target.target().is_none_or(|t| t.host.is_none())
+            && target.request().is_none_or(|t| t.host.is_none())
             && let Some(resolved) = self.workspaces.get().and_then(|ws| {
                 resolve_send(Some(ws), self.captures.get().map(|c| &**c), input).target
             })
         {
-            target = TargetCheck::Resolved(resolved);
+            target = TargetCheck::Resolved(resolved.into());
         }
         (
-            self.decide(caller, spec, input, inner, target.target()),
+            self.decide(caller, spec, input, inner, target.request()),
             target,
         )
     }

@@ -14,7 +14,7 @@ pub struct AuditRecord {
     /// When the invocation started, in milliseconds since the Unix epoch.
     pub ts: u64,
     pub caller: Caller,
-    /// The requested action id, as given (it may not exist).
+    /// The action id, as given (it may not exist).
     pub action: String,
     /// The input exactly as the caller sent it. The registry does not redact
     /// it; a sink that persists records is responsible for dropping or masking

@@ -3,6 +3,7 @@
 //! `[vars]` and the names of its `[secrets]`. Secret values never pass
 //! through here; they are written with `secret.set` (ARCHITECTURE.md §5).
 
+use crate::action::ActionContextExt;
 use std::path::Path;
 
 use futures::future::{BoxFuture, FutureExt};

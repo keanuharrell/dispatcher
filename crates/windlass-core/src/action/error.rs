@@ -28,12 +28,12 @@ pub enum ErrorCode {
     Failed,
     /// The invocation was cancelled.
     Cancelled,
-    /// A transport (network, browser, ...) failed.
+    /// A transport (network, another process, ...) failed.
     Transport,
-    /// A bug or misconfiguration inside Dispatcher (missing service, output
+    /// A bug or misconfiguration inside the app (missing service, output
     /// that doesn't match its schema, ...).
     Internal,
-    /// The action exists but doesn't support this request.
+    /// The action exists but doesn't support this call.
     Unsupported,
     /// The target changed since the caller read it (optimistic concurrency).
     /// `details.current_revision` is the revision now on disk (`null` if the

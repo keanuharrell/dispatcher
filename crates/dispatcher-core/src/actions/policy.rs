@@ -372,8 +372,12 @@ checked on the way. Changes nothing.";
                 .action
                 .clone()
                 .unwrap_or_else(|| "request.send".into());
-            crate::action::ActionId::new(&action)
-                .map_err(|e| ActionError::invalid_input(e.to_string()))?;
+            crate::action::ActionId::new(&action).map_err(|_| {
+                ActionError::invalid_input(format!(
+                    "invalid action id {action:?}: expected dotted lowercase segments like \
+                     \"request.send\" ([a-z][a-z0-9_]* separated by '.', at least two segments)"
+                ))
+            })?;
             let effect = match input.effect {
                 Some(EffectMatch::Read) => SideEffect::Read,
                 Some(EffectMatch::Write) => SideEffect::Write,

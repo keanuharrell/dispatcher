@@ -1,6 +1,8 @@
 //! The server loop: accepts connections on a Unix socket and serves the
 //! protocol from a [`Backend`].
 
+use dispatcher_core::CallerSecretEnv;
+use dispatcher_core::secrets::CallerSecretEnvExt;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
@@ -572,8 +574,8 @@ async fn dispatch(
             )),
             Ok(p) if p.detach => {
                 // A fresh token: the job outlives this connection.
-                let invocation =
-                    Invocation::new(p.action, p.input, caller).with_secret_env(p.secret_env);
+                let invocation = Invocation::new(p.action, p.input, caller)
+                    .with_secret_env(wire_env(p.secret_env));
                 backend
                     .spawn_job(invocation)
                     .await
@@ -583,7 +585,7 @@ async fn dispatch(
             Ok(p) => {
                 let invocation = Invocation::new(p.action, p.input, caller)
                     .with_cancel(cancel)
-                    .with_secret_env(p.secret_env);
+                    .with_secret_env(wire_env(p.secret_env));
                 backend.invoke(invocation).await.map_err(action)
             }
         },
@@ -723,4 +725,10 @@ fn to_value(value: impl Serialize) -> Result<Value, RpcError> {
 
 fn action(error: ActionError) -> RpcError {
     RpcError::action(&error)
+}
+
+/// A client's forwarded secret variables, as the daemon keeps them: only
+/// `DISPATCHER_SECRET_*`, whatever the client sent.
+fn wire_env(env: Option<CallerSecretEnv>) -> Option<CallerSecretEnv> {
+    env.map(CallerSecretEnvExt::dispatcher_only)
 }
