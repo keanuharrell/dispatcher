@@ -1,26 +1,96 @@
-//! Dispatcher as an MCP client: an embedded host connects to the test
-//! server (`dispatcher-mcp-test-server`, over stdio, or in-process over
-//! streamable HTTP) and serves its tools as `mcp.test.*` actions.
+//! The MCP client on a bare kernel registry: it connects to the test
+//! server (`windlass-mcp-test-server`, over stdio, or in-process over
+//! streamable HTTP) and serves its tools as `mcp.test.*` actions. A
+//! product's own composition is tested on its side.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dispatcher_core::action::{
-    ActionError, Caller, CancellationToken, ErrorCode, InteractivePolicy, Invocation, SideEffect,
-};
-use dispatcher_core::events::Event;
-use dispatcher_core::secrets::MemorySecretStore;
-use dispatcher_host::{ApprovalMode, Host};
-use dispatcher_mcp::McpServer;
-use dispatcher_mcp::client::{McpClientOptions, secret_key};
-use dispatcher_mcp::dispatcher::{ToolGroup, ToolGroups, product};
+use futures::FutureExt;
 use futures::executor::block_on;
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
+use windlass_core::Product;
+use windlass_core::action::{
+    ActionError, ActionSpec, ApprovalBroker, ApprovalPolicy, BrokerMode, Caller, CancellationToken,
+    Decision, ErrorCode, Invocation, Registry, SideEffect,
+};
+use windlass_core::events::Event;
+use windlass_core::secrets::{MemorySecretStore, SecretStore};
+use windlass_mcp::client::{McpClientOptions, secret_key};
+use windlass_mcp::{GroupSet, HiddenActions, McpProduct, McpServer, ToolCatalog, ToolGroupDef};
+use windlass_protocol::{AppIdentity, Backend, RegistryBackend};
 
-const TEST_SERVER: &str = env!("CARGO_BIN_EXE_dispatcher-mcp-test-server");
+const TEST_SERVER: &str = env!("CARGO_BIN_EXE_windlass-mcp-test-server");
+
+/// The product these tests run as.
+#[derive(Debug)]
+enum TestApp {}
+
+impl Product for TestApp {
+    type Event = Event;
+    const NO_RESPONDER_MESSAGE: &'static str = "nobody can answer approvals here";
+    const APPROVAL_HINT: &'static str = "answer approvals in the test app";
+    const NO_RESPONDER_REASON: &'static str = "no test window is open";
+    const NO_RESPONDER_ADVICE: &'static str = "Ask the user to open the test app, then retry.";
+    const SECRET_ENV_PREFIX: &'static str = "TESTAPP_SECRET_";
+}
+
+const IDENTITY: AppIdentity = AppIdentity::new("test-app", "Test App", "TESTAPP", "0.0.0");
+
+/// Tool groups: `core` (nothing here), `extra` (the fallback) and
+/// `mcp-servers` (`mcp.*`).
+const CORE: usize = 0;
+const EXTRA: usize = 1;
+const MCP_SERVERS: usize = 2;
+
+fn product() -> Arc<McpProduct> {
+    Arc::new(McpProduct {
+        identity: IDENTITY,
+        instructions: "Test instructions.".into(),
+        tools: ToolCatalog {
+            groups: vec![
+                ToolGroupDef::new("core").ids(["test.nothing"]),
+                ToolGroupDef::new("extra"),
+                ToolGroupDef::new("mcp-servers").prefixes(["mcp."]),
+            ],
+            fallback: EXTRA,
+            default: GroupSet::of(CORE),
+            example: "core,extra".into(),
+            hidden: HiddenActions::default(),
+            hidden_arguments: Vec::new(),
+            shape_by_reference: Vec::new(),
+        },
+        approval_hint: TestApp::APPROVAL_HINT.into(),
+    })
+}
+
+/// The user's clients may run anything; agents may read, anything else
+/// asks.
+struct AskAgents;
+
+impl ApprovalPolicy for AskAgents {
+    fn check(&self, caller: &Caller, spec: &ActionSpec, _input: &Value) -> Decision {
+        if caller.acts_for_user() || spec.side_effect == SideEffect::Read {
+            Decision::Allow
+        } else {
+            Decision::Ask(format!("run {}?", spec.id))
+        }
+    }
+}
+
+/// How `Ask` decisions are answered.
+#[derive(Debug, Clone, Copy)]
+enum ApprovalMode {
+    /// A broker with nobody to answer: denied.
+    NoResponder,
+    /// No broker: `approval_required`.
+    Disabled,
+}
 
 fn cli() -> Caller {
     Caller::Cli {
@@ -45,6 +115,66 @@ env = {{ TEST_TOKEN = "{{{{secret:test_token}}}}" }}
 side_effect_override = {{ echo = "read" }}
 "#
     )
+}
+
+/// A registry with the MCP client and its own tokio runtime: the smallest
+/// host a product could build.
+#[derive(Clone)]
+struct Host(Arc<HostInner>);
+
+struct HostInner {
+    registry: Option<Arc<Registry<TestApp>>>,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Drop for HostInner {
+    fn drop(&mut self) {
+        // The registry (and with it the MCP client service) first, then the
+        // runtime and every task on it; never blocking, since a test may
+        // drop the host inside another runtime.
+        self.registry.take();
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+impl Host {
+    fn registry(&self) -> &Arc<Registry<TestApp>> {
+        self.0.registry.as_ref().expect("live host")
+    }
+
+    fn handle(&self) -> tokio::runtime::Handle {
+        self.0.runtime.as_ref().expect("live host").handle().clone()
+    }
+
+    /// Runs `invocation` on the host's runtime.
+    fn invoke(
+        &self,
+        invocation: Invocation,
+    ) -> impl Future<Output = Result<Value, ActionError>> + use<> {
+        let registry = Arc::clone(self.registry());
+        let task = self
+            .handle()
+            .spawn(async move { registry.invoke(invocation).await });
+        task.map(|joined| joined.unwrap_or_else(|e| Err(ActionError::internal(e.to_string()))))
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.registry().events().subscribe()
+    }
+
+    /// The registry as a protocol backend, spawning jobs on the runtime.
+    fn backend(&self) -> Arc<dyn Backend<Event = Event>> {
+        let handle = self.handle();
+        let spawner = move |job: futures::future::BoxFuture<'static, ()>| {
+            handle.spawn(job);
+        };
+        Arc::new(RegistryBackend::new(
+            Arc::clone(self.registry()),
+            Arc::new(spawner),
+        ))
+    }
 }
 
 struct Fixture {
@@ -72,17 +202,25 @@ fn host_with(config: &str, approvals: ApprovalMode) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("mcp.toml");
     std::fs::write(&path, config).unwrap();
-    let secrets = MemorySecretStore::new().with(secret_key("test_token"), "s3cret");
-    let host = Host::builder()
-        .secret_store(Arc::new(secrets))
-        .policy(InteractivePolicy::new())
-        .approvals(approvals)
-        .agent(false)
-        .http(false)
+    let secrets: Arc<dyn SecretStore> =
+        Arc::new(MemorySecretStore::new().with(secret_key("test_token"), "s3cret"));
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
-        .mcp_client_options(options(&path))
+        .enable_all()
         .build()
         .unwrap();
+    let mut builder = Registry::<TestApp>::builder().policy(AskAgents);
+    if let ApprovalMode::NoResponder = approvals {
+        builder = builder.approvals(ApprovalBroker::new(BrokerMode::NoResponder));
+    }
+    builder.insert_service(secrets);
+    windlass_mcp::client::register(&mut builder, options(&path)).unwrap();
+    let registry = builder.build();
+    windlass_mcp::client::bind(&registry, runtime.handle().clone());
+    let host = Host(Arc::new(HostInner {
+        registry: Some(registry),
+        runtime: Some(runtime),
+    }));
     Fixture { host, dir }
 }
 
@@ -146,7 +284,7 @@ fn registers_tools_with_their_schemas() {
     let status = wait_status(&f.host, "test", "ready");
     assert_eq!(status["kind"], "stdio");
     assert_eq!(status["action_prefix"], "mcp.test.");
-    assert_eq!(status["server_info"], "dispatcher-test-server 0.0.1");
+    assert_eq!(status["server_info"], "windlass-test-server 0.0.1");
     assert!(status["pid"].as_u64().is_some());
 
     let echo = f
@@ -356,7 +494,7 @@ fn broken_and_disabled_servers_do_not_block_the_host() {
     let config = format!(
         r#"{}
 [servers.broken]
-command = "/nonexistent/dispatcher-test-server"
+command = "/nonexistent/windlass-test-server"
 
 [servers.nosecret]
 command = "{TEST_SERVER}"
@@ -379,7 +517,7 @@ command = "x"
         "build doesn't wait"
     );
     // Local actions work while servers connect.
-    invoke(&f.host, "workspace.list", json!({}), cli()).unwrap();
+    invoke(&f.host, "mcp.server_tools", json!({"server": "off"}), cli()).unwrap();
 
     let broken = wait_status(&f.host, "broken", "failed");
     assert!(
@@ -389,7 +527,8 @@ command = "x"
     let nosecret = wait_status(&f.host, "nosecret", "failed");
     let error = nosecret["error"].as_str().unwrap();
     assert!(error.contains("secrets/missing"), "{error}");
-    assert!(error.contains("DISPATCHER_SECRET_MISSING"), "{error}");
+    assert!(error.contains("test-app:mcp"), "{error}");
+    assert!(error.contains("TESTAPP_SECRET_MISSING"), "{error}");
     assert_eq!(server(&f.host, "off")["status"], "disabled");
     let bad = server(&f.host, "bad");
     assert_eq!(bad["status"], "failed");
@@ -417,7 +556,7 @@ fn shutdown_closes_servers_and_stops_reloads() {
     let started = Instant::now();
     f.host
         .handle()
-        .block_on(dispatcher_mcp::client::shutdown(f.host.registry()));
+        .block_on(windlass_mcp::client::shutdown(f.host.registry()));
     // The test server exits when its stdin closes, well before the
     // SIGTERM/SIGKILL fallbacks.
     assert!(started.elapsed() < Duration::from_secs(3));
@@ -453,17 +592,6 @@ fn reload_rereads_the_config() {
     assert_eq!(err.code, ErrorCode::Denied, "no responder in this host");
 }
 
-#[test]
-fn embedded_hosts_have_no_mcp_clients_by_default() {
-    let host = Host::builder()
-        .memory_secrets()
-        .policy(InteractivePolicy::new())
-        .agent(false)
-        .build()
-        .unwrap();
-    assert!(host.registry().spec("mcp.servers").is_none());
-}
-
 // ---- streamable HTTP ----
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -472,11 +600,11 @@ async fn http_server_with_secret_header() {
     use axum::http::StatusCode;
     use axum::middleware::{self, Next};
     use axum::response::{IntoResponse, Response};
-    use dispatcher_mcp::test_server::TestServer;
     use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
     use rmcp::transport::streamable_http_server::{
         StreamableHttpServerConfig, StreamableHttpService,
     };
+    use windlass_mcp::test_server::TestServer;
 
     async fn require_token(request: Request, next: Next) -> Response {
         let ok = request
@@ -533,7 +661,7 @@ url = "http://{addr}/mcp"
     result.unwrap();
 }
 
-// ---- Dispatcher's own MCP server ----
+// ---- the product's own MCP server ----
 
 mod own_server {
     use rmcp::model::{ClientCapabilities, ClientConfig, Implementation};
@@ -562,7 +690,7 @@ mod own_server {
     }
 
     async fn tool_names(
-        server: McpServer,
+        server: McpServer<Event>,
     ) -> (
         Vec<String>,
         rmcp::service::RunningService<RoleClient, Client>,
@@ -599,7 +727,7 @@ mod own_server {
         })
         .await
         .unwrap();
-        let backend: Arc<dyn dispatcher_protocol::Backend> = Arc::new(f.host.clone());
+        let backend = f.host.backend();
 
         // Not in the default tool groups.
         let (core, core_client, _) =
@@ -609,9 +737,7 @@ mod own_server {
 
         // With mcp-servers (and extra, for plugin.hello below): no proxy of
         // the client tools, but the management actions.
-        let groups = ToolGroups::CORE
-            .with(ToolGroup::McpServers)
-            .with(ToolGroup::Extra);
+        let groups = GroupSet::of(CORE).with(MCP_SERVERS).with(EXTRA);
         let (names, client, changed) =
             tool_names(McpServer::in_process(product(), Arc::clone(&backend)).tools(groups)).await;
         assert!(names.iter().any(|n| n == "mcp.servers"), "{names:?}");
@@ -660,8 +786,8 @@ mod own_server {
         f.host
             .registry()
             .register_runtime(
-                dispatcher_core::action::ActionSpec {
-                    id: dispatcher_core::action::ActionId::new("plugin.hello").unwrap(),
+                ActionSpec {
+                    id: windlass_core::action::ActionId::new("plugin.hello").unwrap(),
                     title: "Hello".into(),
                     description: String::new(),
                     side_effect: SideEffect::Read,

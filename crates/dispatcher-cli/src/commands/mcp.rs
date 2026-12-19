@@ -23,7 +23,7 @@ use clap::{Args, Subcommand};
 use dispatcher_core::action::ActionError;
 use dispatcher_mcp::dispatcher::{ToolGroups, product};
 use dispatcher_mcp::{Connect, McpServer, PerClientBackend};
-use dispatcher_protocol::{Backend, ClientInfo, ClientKind};
+use dispatcher_protocol::{ClientInfo, ClientKind};
 use futures::FutureExt;
 
 use crate::backend::embedded_host;
@@ -108,7 +108,7 @@ async fn serve(global: &GlobalArgs, tools: ToolGroups) -> anyhow::Result<Code> {
                     caller = ?connected.init.caller,
                     "connected to the daemon"
                 );
-                Ok(Arc::new(connected.client) as Arc<dyn Backend>)
+                Ok(Arc::new(connected.client) as Arc<dispatcher_mcp::DynBackend>)
             }
             .boxed()
         });

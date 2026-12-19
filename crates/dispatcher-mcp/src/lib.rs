@@ -1,46 +1,36 @@
-//! A product's actions over MCP (ARCHITECTURE.md §8b), on rmcp 3.x: an MCP
-//! server and an MCP client, configured per product by an [`McpProduct`].
+//! Dispatcher over MCP (ARCHITECTURE.md §8b): the Windlass MCP layer
+//! ([`windlass_mcp`]) with Dispatcher's preset.
 //!
-//! The actions a [`Backend`](dispatcher_protocol::Backend) offers become MCP
-//! tools: the product's default groups, more with `--tools`, never the ones
-//! an MCP client can't use (`approval.*`, `secret.*`, and what the product
-//! hides; Dispatcher adds `agent.*`, `*.allow`). Calls run as
-//! `Caller::Mcp { client: <clientInfo.name> }`, so the approval policy and the
-//! audit log treat each MCP client separately.
+//! The server, tool catalog, HTTP endpoint and MCP client live in
+//! `windlass-mcp`, configured per product by an [`McpProduct`]. This crate
+//! holds what makes them Dispatcher's ([`dispatcher`]: the product value,
+//! the tool groups as types, `mcp.toml`'s location, the HTTP address) and
+//! re-exports the rest at the paths Dispatcher's crates have always used,
+//! with the server types fixed to Dispatcher's event type.
 //!
-//! - [`product`]: [`McpProduct`], what a product passes in.
-//! - [`dispatcher`]: Dispatcher's preset (moves out with wave 2).
-//! - [`server`]: [`McpServer`], the rmcp `ServerHandler`, and the
-//!   [`BackendProvider`]s that feed it.
-//! - [`tools`]: tool groups ([`ToolCatalog`]), spec → tool and result → tool
-//!   result conversions.
-//! - [`http`]: the streamable HTTP endpoint (token + origin guard) the daemon
-//!   serves.
-//! - [`serve_stdio`]: the stdio transport, for `dispatch mcp`.
+//! Dispatcher's MCP tests live here too (`tests/`): the tool list snapshot,
+//! the server and the reconnecting proxy, all against Dispatcher's host.
 
-pub mod client;
 pub mod dispatcher;
-pub mod http;
-pub mod product;
-pub mod server;
-#[cfg(feature = "test-server")]
-pub mod test_server;
-pub mod tools;
 
-pub use product::{ClientConfigLocation, McpIdentity, McpProduct};
-pub use server::{
-    BackendProvider, Connect, McpServer, PerClientBackend, SharedBackend, UNKNOWN_CLIENT,
+use dispatcher_core::events::Event;
+
+pub use windlass_mcp::{
+    BackendProvider, CONFIG_FILE, GroupSet, HiddenActions, McpProduct, Text, ToolCatalog,
+    ToolGroupDef, UNKNOWN_CLIENT, client, http, product, serve_stdio, server, tools,
 };
-pub use tools::{GroupSet, HiddenActions, ToolCatalog, ToolGroupDef};
 
-use rmcp::ServiceExt;
+/// A Dispatcher backend as the MCP server holds it.
+pub type DynBackend = windlass_mcp::DynBackend<Event>;
 
-/// Serves `server` on this process's stdin and stdout until the client
-/// disconnects. Nothing else may write to stdout meanwhile.
-pub async fn serve_stdio(
-    server: McpServer,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let running = server.serve(rmcp::transport::stdio()).await?;
-    running.waiting().await?;
-    Ok(())
-}
+/// The MCP server over Dispatcher's backends ([`windlass_mcp::McpServer`]).
+pub type McpServer = windlass_mcp::McpServer<Event>;
+
+/// One in-process Dispatcher backend for every MCP client.
+pub type SharedBackend = windlass_mcp::SharedBackend<Event>;
+
+/// One daemon connection per MCP client name.
+pub type PerClientBackend = windlass_mcp::PerClientBackend<Event>;
+
+/// Opens a Dispatcher backend for an MCP client name.
+pub type Connect = windlass_mcp::Connect<Event>;

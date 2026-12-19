@@ -15,12 +15,12 @@
 //!   opened lazily on the first request that needs it. The daemon fixes a
 //!   connection's caller from the protocol `initialize`, so the connection
 //!   must be opened *after* the MCP `initialize` told us the client's name;
-//!   that is why it is lazy. `dispatch mcp` uses this.
+//!   that is why it is lazy. A product's stdio proxy uses this.
 //!
 //! # Reconnecting
 //!
 //! A call that fails because its daemon connection is gone or the daemon is
-//! restarting ([`dispatcher_protocol::is_retryable`]: the call never ran) is
+//! restarting ([`windlass_protocol::is_retryable`]: the call never ran) is
 //! retried once on a new connection, after [`BackendProvider::lost`]. The
 //! list-changed watcher's subscription ends with the connection; it isn't
 //! reopened eagerly (that would restart a daemon that exited while idle),
@@ -39,7 +39,7 @@
 //!
 //! Only the tool groups the server was built with are offered (default: the
 //! product's [`ToolCatalog::default`]; see [`crate::tools`]). Over HTTP, a `tools` query parameter on
-//! the endpoint URL (`/mcp?tools=core,browser`) chooses them per client.
+//! the endpoint URL (`/mcp?tools=core,schema`) chooses them per client.
 //!
 //! # MCP client tools
 //!
@@ -50,9 +50,16 @@
 //!
 //! # Product
 //!
-//! Server name, version, title, instructions, tool groups and hidden
-//! actions come from the [`McpProduct`] the server is built with
-//! (Dispatcher's: [`crate::dispatcher::product`]).
+//! Server name, version, title, instructions, tool groups, hidden actions
+//! and the approval hint come from the [`McpProduct`] the server is built
+//! with.
+//!
+//! # Events
+//!
+//! The server is generic over the backend's event type (the product's,
+//! [`Backend::Event`]); it only looks at the kernel's events among them
+//! (`actions_changed`, `job_progress`, `job_finished`), read through
+//! [`kernel_event`].
 
 use std::collections::HashMap;
 use std::fmt;
@@ -60,12 +67,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use dispatcher_core::action::{
-    ActionError, ActionSpec, Caller, CancellationToken, ErrorCode, Invocation, JobState,
-};
-use dispatcher_core::events::Event;
-use dispatcher_protocol::wire::DAEMON_RESTARTING;
-use dispatcher_protocol::{Backend, is_retryable};
 use futures::StreamExt;
 use futures::future::{BoxFuture, FutureExt};
 use rmcp::model::{
@@ -75,6 +76,12 @@ use rmcp::model::{
 use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ErrorData, Peer, RoleServer, ServerHandler};
 use serde_json::Value;
+use windlass_core::action::{
+    ActionError, ActionSpec, Caller, CancellationToken, ErrorCode, Invocation, JobId, JobState,
+};
+use windlass_core::events::Event;
+use windlass_protocol::wire::DAEMON_RESTARTING;
+use windlass_protocol::{Backend, WireEvent, is_retryable, kernel_event};
 
 use crate::client::is_client_tool;
 use crate::product::McpProduct;
@@ -93,10 +100,13 @@ const JOB_POLL: Duration = Duration::from_millis(200);
 /// restarting.
 const RESTART_PAUSE: Duration = Duration::from_millis(300);
 
+/// A backend whose events are `E`, as the server holds it.
+pub type DynBackend<E> = dyn Backend<Event = E>;
+
 /// Hands out the backend that serves an MCP client.
-pub trait BackendProvider: Send + Sync + 'static {
+pub trait BackendProvider<E: WireEvent>: Send + Sync + 'static {
     /// The backend for requests from the MCP client named `client`.
-    fn backend(&self, client: &str) -> BoxFuture<'static, Result<Arc<dyn Backend>, ActionError>>;
+    fn backend(&self, client: &str) -> BoxFuture<'static, Result<Arc<DynBackend<E>>, ActionError>>;
 
     /// Called when a call through `client`'s backend failed with `error`,
     /// so a provider can drop a broken connection. Default: nothing.
@@ -108,7 +118,7 @@ pub trait BackendProvider: Send + Sync + 'static {
     /// `backend`, handed out for `client`, lost its connection: forget it
     /// (only if it is still the one handed out), so the next
     /// [`backend`](Self::backend) call opens a new one. Default: nothing.
-    fn lost(&self, client: &str, backend: &Arc<dyn Backend>) -> BoxFuture<'static, ()> {
+    fn lost(&self, client: &str, backend: &Arc<DynBackend<E>>) -> BoxFuture<'static, ()> {
         let _ = (client, backend);
         futures::future::ready(()).boxed()
     }
@@ -116,24 +126,33 @@ pub trait BackendProvider: Send + Sync + 'static {
 
 /// One backend for every client; in-process, so the server's
 /// [`Invocation::caller`] is what the policy sees.
-#[derive(Clone)]
-pub struct SharedBackend(pub Arc<dyn Backend>);
+pub struct SharedBackend<E>(pub Arc<DynBackend<E>>);
 
-impl fmt::Debug for SharedBackend {
+impl<E> Clone for SharedBackend<E> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<E> fmt::Debug for SharedBackend<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SharedBackend").finish_non_exhaustive()
     }
 }
 
-impl BackendProvider for SharedBackend {
-    fn backend(&self, _client: &str) -> BoxFuture<'static, Result<Arc<dyn Backend>, ActionError>> {
+impl<E: WireEvent> BackendProvider<E> for SharedBackend<E> {
+    fn backend(
+        &self,
+        _client: &str,
+    ) -> BoxFuture<'static, Result<Arc<DynBackend<E>>, ActionError>> {
         futures::future::ready(Ok(Arc::clone(&self.0))).boxed()
     }
 }
 
 /// Opens a backend for a client name.
-pub type Connect =
-    Arc<dyn Fn(String) -> BoxFuture<'static, Result<Arc<dyn Backend>, ActionError>> + Send + Sync>;
+pub type Connect<E> = Arc<
+    dyn Fn(String) -> BoxFuture<'static, Result<Arc<DynBackend<E>>, ActionError>> + Send + Sync,
+>;
 
 /// One backend per client name, opened by `connect` on first use and kept.
 ///
@@ -142,19 +161,19 @@ pub type Connect =
 /// fails with a `transport` error whose message starts with `daemon:`,
 /// which is how the protocol client reports a lost connection
 /// (`ClientError::into_action_error`).
-pub struct PerClientBackend {
-    connect: Connect,
-    open: tokio::sync::Mutex<HashMap<String, Arc<dyn Backend>>>,
+pub struct PerClientBackend<E> {
+    connect: Connect<E>,
+    open: tokio::sync::Mutex<HashMap<String, Arc<DynBackend<E>>>>,
 }
 
-impl fmt::Debug for PerClientBackend {
+impl<E> fmt::Debug for PerClientBackend<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PerClientBackend").finish_non_exhaustive()
     }
 }
 
-impl PerClientBackend {
-    pub fn new(connect: Connect) -> Arc<Self> {
+impl<E> PerClientBackend<E> {
+    pub fn new(connect: Connect<E>) -> Arc<Self> {
         Arc::new(Self {
             connect,
             open: tokio::sync::Mutex::default(),
@@ -162,8 +181,8 @@ impl PerClientBackend {
     }
 }
 
-impl BackendProvider for Arc<PerClientBackend> {
-    fn backend(&self, client: &str) -> BoxFuture<'static, Result<Arc<dyn Backend>, ActionError>> {
+impl<E: WireEvent> BackendProvider<E> for Arc<PerClientBackend<E>> {
+    fn backend(&self, client: &str) -> BoxFuture<'static, Result<Arc<DynBackend<E>>, ActionError>> {
         let this = Arc::clone(self);
         let client = client.to_owned();
         async move {
@@ -193,7 +212,7 @@ impl BackendProvider for Arc<PerClientBackend> {
         .boxed()
     }
 
-    fn lost(&self, client: &str, backend: &Arc<dyn Backend>) -> BoxFuture<'static, ()> {
+    fn lost(&self, client: &str, backend: &Arc<DynBackend<E>>) -> BoxFuture<'static, ()> {
         let this = Arc::clone(self);
         let client = client.to_owned();
         let backend = Arc::clone(backend);
@@ -208,11 +227,11 @@ impl BackendProvider for Arc<PerClientBackend> {
     }
 }
 
-/// The MCP server over a [`BackendProvider`]. Cheap to clone.
-#[derive(Clone)]
-pub struct McpServer {
+/// The MCP server over a [`BackendProvider`] of backends whose events are
+/// `E`. Cheap to clone.
+pub struct McpServer<E> {
     product: Arc<McpProduct>,
-    backends: Arc<dyn BackendProvider>,
+    backends: Arc<dyn BackendProvider<E>>,
     /// The connection's peer, once initialized; for list-changed pushes.
     peer: Arc<Mutex<Option<Peer<RoleServer>>>>,
     /// A list-changed watcher is running (see "Reconnecting").
@@ -221,12 +240,25 @@ pub struct McpServer {
     /// clients) as tools. Off by default; see
     /// [`expose_mcp_client_tools`](Self::expose_mcp_client_tools).
     expose_mcp_client_tools: bool,
-    /// The tool groups offered: the configured ones, or the last ones an
-    /// HTTP request named in its `tools` query parameter.
+    /// The tool groups offered: the configured ones, or the last ones a
+    /// call over streamable HTTP named in its `tools` query parameter.
     groups: Arc<Mutex<GroupSet>>,
 }
 
-impl fmt::Debug for McpServer {
+impl<E> Clone for McpServer<E> {
+    fn clone(&self) -> Self {
+        Self {
+            product: Arc::clone(&self.product),
+            backends: Arc::clone(&self.backends),
+            peer: Arc::clone(&self.peer),
+            watching: Arc::clone(&self.watching),
+            expose_mcp_client_tools: self.expose_mcp_client_tools,
+            groups: Arc::clone(&self.groups),
+        }
+    }
+}
+
+impl<E> fmt::Debug for McpServer<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("McpServer")
             .field("product", &self.product.identity.name)
@@ -240,9 +272,15 @@ impl fmt::Debug for McpServer {
 /// connected.
 const PEER_CHECK: Duration = Duration::from_secs(2);
 
-impl McpServer {
+impl<E> McpServer<E> {
+    fn groups(&self) -> GroupSet {
+        *self.groups.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<E: WireEvent> McpServer<E> {
     /// A server for `product` over `backends`.
-    pub fn new(product: Arc<McpProduct>, backends: impl BackendProvider) -> Self {
+    pub fn new(product: Arc<McpProduct>, backends: impl BackendProvider<E>) -> Self {
         let groups = product.tools.default;
         Self {
             product,
@@ -267,12 +305,8 @@ impl McpServer {
         self
     }
 
-    fn groups(&self) -> GroupSet {
-        *self.groups.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Takes the tool groups from the HTTP request's `tools` query
-    /// parameter, if this request came over HTTP and has one.
+    /// Takes the tool groups from the endpoint URL's `tools` query
+    /// parameter, if this call came over streamable HTTP and has one.
     fn read_groups(&self, context: &RequestContext<RoleServer>) -> Result<(), ErrorData> {
         let Some(query) = context
             .extensions
@@ -294,7 +328,7 @@ impl McpServer {
     }
 
     /// A server over one in-process backend ([`SharedBackend`]).
-    pub fn in_process(product: Arc<McpProduct>, backend: Arc<dyn Backend>) -> Self {
+    pub fn in_process(product: Arc<McpProduct>, backend: Arc<DynBackend<E>>) -> Self {
         Self::new(product, SharedBackend(backend))
     }
 
@@ -332,14 +366,14 @@ impl McpServer {
         }
     }
 
-    async fn backend(&self, client: &str) -> Result<Arc<dyn Backend>, ErrorData> {
+    async fn backend(&self, client: &str) -> Result<Arc<DynBackend<E>>, ErrorData> {
         self.backends.backend(client).await.map_err(|e| {
-            let title = &self.product.identity.title;
+            let title = self.product.identity.display_name;
             ErrorData::internal_error(format!("{title} is unavailable: {e}"), None)
         })
     }
 
-    async fn exposed_specs(&self, backend: &dyn Backend) -> Result<Vec<ActionSpec>, ActionError> {
+    async fn exposed_specs(&self, backend: &DynBackend<E>) -> Result<Vec<ActionSpec>, ActionError> {
         let specs = backend.specs().await?;
         Ok(specs
             .into_iter()
@@ -352,7 +386,7 @@ impl McpServer {
     async fn backend_and_specs(
         &self,
         client: &str,
-    ) -> Result<(Arc<dyn Backend>, Vec<ActionSpec>), ErrorData> {
+    ) -> Result<(Arc<DynBackend<E>>, Vec<ActionSpec>), ErrorData> {
         let backend = self.backend(client).await?;
         let backend = match self.exposed_specs(&*backend).await {
             Ok(specs) => {
@@ -374,9 +408,9 @@ impl McpServer {
     async fn reconnect(
         &self,
         client: &str,
-        broken: &Arc<dyn Backend>,
+        broken: &Arc<DynBackend<E>>,
         error: &ActionError,
-    ) -> Result<Arc<dyn Backend>, ErrorData> {
+    ) -> Result<Arc<DynBackend<E>>, ErrorData> {
         self.backends.lost(client, broken).await;
         if error.details.as_ref().and_then(|d| d.get("daemon"))
             == Some(&Value::from(DAEMON_RESTARTING))
@@ -434,12 +468,14 @@ impl McpServer {
         loop {
             let changed = tokio::select! {
                 item = events.next() => match item {
-                    Some(Ok(Event::ActionsChanged { added, removed })) => {
-                        added.iter().chain(&removed).any(|id| self.offers(id))
-                    }
+                    Some(Ok(event)) => match kernel_event(&event) {
+                        Some(Event::ActionsChanged { added, removed }) => {
+                            added.iter().chain(&removed).any(|id| self.offers(id))
+                        }
+                        _ => false,
+                    },
                     // Missed events: maybe a change among them.
                     Some(Err(_lagged)) => true,
-                    Some(Ok(_)) => false,
                     // The connection is gone (a daemon restart): the next
                     // request reconnects and restarts this watcher.
                     None => {
@@ -462,7 +498,7 @@ impl McpServer {
     }
 }
 
-/// The value of `name` in a URL query string (`a=1&tools=core,browser`),
+/// The value of `name` in a URL query string (`a=1&tools=core,schema`),
 /// percent-decoded for `,` (`%2C`).
 fn query_param(query: &str, name: &str) -> Option<String> {
     query.split('&').find_map(|pair| {
@@ -480,7 +516,7 @@ fn client_name(context: &RequestContext<RoleServer>) -> String {
         .unwrap_or_else(|| UNKNOWN_CLIENT.to_owned())
 }
 
-impl ServerHandler for McpServer {
+impl<E: WireEvent> ServerHandler for McpServer<E> {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
             ServerCapabilities::builder()
@@ -488,7 +524,7 @@ impl ServerHandler for McpServer {
                 .enable_tool_list_changed()
                 .build(),
         )
-        .with_server_info(self.product.identity.implementation())
+        .with_server_info(self.product.implementation())
         .with_instructions(self.product.instructions.as_ref())
     }
 
@@ -546,7 +582,7 @@ impl ServerHandler for McpServer {
 
         let progress = context.meta.get_progress_token();
         let long_running = spec.long_running;
-        let run = |backend: Arc<dyn Backend>, invocation: Invocation| {
+        let run = |backend: Arc<DynBackend<E>>, invocation: Invocation| {
             let progress = progress.clone();
             let context = &context;
             async move {
@@ -572,7 +608,7 @@ impl ServerHandler for McpServer {
             Ok(output) => success_result(output),
             Err(error) => {
                 self.backends.call_failed(&client, &error).await;
-                error_result(&error)
+                error_result(&error, &self.product.approval_hint)
             }
         }
         .into())
@@ -586,8 +622,8 @@ fn list_error(error: &ActionError) -> ErrorData {
 /// Invokes and waits. An MCP cancellation (`notifications/cancelled`, which
 /// rmcp turns into `context.ct`) cancels the invocation's token, and the
 /// call then ends with the action's `cancelled` error.
-async fn run_inline(
-    backend: &dyn Backend,
+async fn run_inline<E: WireEvent>(
+    backend: &DynBackend<E>,
     invocation: Invocation,
     context: &RequestContext<RoleServer>,
 ) -> Result<Value, ActionError> {
@@ -606,8 +642,8 @@ async fn run_inline(
 /// Runs a long-running action as a job so its progress can be forwarded as
 /// `notifications/progress` with the client's token. Cancellation cancels
 /// the job.
-async fn run_as_job(
-    backend: &dyn Backend,
+async fn run_as_job<E: WireEvent>(
+    backend: &DynBackend<E>,
     invocation: Invocation,
     token: ProgressToken,
     context: &RequestContext<RoleServer>,
@@ -624,8 +660,8 @@ async fn run_as_job(
                 cancelled = true;
                 backend.cancel_job(job_id.clone()).await?;
             }
-            item = events.next(), if stream_open => match item {
-                Some(Ok(Event::JobProgress { job_id: id, message, fraction })) if id == job_id => {
+            item = events.next(), if stream_open => match item.map(|i| i.map(|e| kernel_event(&e))) {
+                Some(Ok(Some(Event::JobProgress { job_id: id, message, fraction }))) if id == job_id => {
                     updates += 1.0;
                     let mut param = match fraction {
                         Some(f) => {
@@ -640,7 +676,7 @@ async fn run_as_job(
                         tracing::debug!(%error, "cannot send progress");
                     }
                 }
-                Some(Ok(Event::JobFinished { job_id: id, .. })) if id == job_id => break,
+                Some(Ok(Some(Event::JobFinished { job_id: id, .. }))) if id == job_id => break,
                 // Lagged: we may have missed the end; check.
                 Some(Err(_)) => {
                     if job_finished(backend, &job_id).await? {
@@ -674,9 +710,9 @@ async fn run_as_job(
     }
 }
 
-async fn job_finished(
-    backend: &dyn Backend,
-    job_id: &dispatcher_core::action::JobId,
+async fn job_finished<E: WireEvent>(
+    backend: &DynBackend<E>,
+    job_id: &JobId,
 ) -> Result<bool, ActionError> {
     Ok(backend
         .job(job_id.clone())

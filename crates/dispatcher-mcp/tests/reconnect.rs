@@ -107,7 +107,7 @@ async fn proxy_with(socket: &Path, before_connect: BeforeConnect) -> Proxy {
                 .await
                 .map_err(|e| e.into_action_error())?;
             count.fetch_add(1, Ordering::SeqCst);
-            Ok::<_, ActionError>(Arc::new(client) as Arc<dyn Backend>)
+            Ok::<_, ActionError>(Arc::new(client) as Arc<dispatcher_mcp::DynBackend>)
         }
         .boxed()
     });

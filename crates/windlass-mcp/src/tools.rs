@@ -29,9 +29,9 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use dispatcher_core::action::{APPROVAL_HINT, ActionError, ActionSpec, ErrorCode, SideEffect};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
 use serde_json::Value;
+use windlass_core::action::{ActionError, ActionSpec, ErrorCode, SideEffect};
 
 /// Text a product passes in: usually a `&'static str`, owned when built at
 /// run time.
@@ -85,7 +85,7 @@ pub struct ToolGroupDef {
     pub name: Text,
     /// Actions in this group by id. Ids win over every group's prefixes.
     pub ids: Vec<Text>,
-    /// Actions in this group by id prefix, e.g. `browser.`.
+    /// Actions in this group by id prefix, e.g. `schema.`.
     pub prefixes: Vec<Text>,
 }
 
@@ -161,7 +161,7 @@ pub struct ToolCatalog {
     /// The groups offered when none are chosen.
     pub default: GroupSet,
     /// An example list for the error when `--tools` names no group, e.g.
-    /// `core,browser`.
+    /// `core,schema`.
     pub example: Text,
     /// Actions never offered, in any group.
     pub hidden: HiddenActions,
@@ -464,8 +464,10 @@ pub fn success_result(output: Value) -> CallToolResult {
 
 /// An [`ActionError`] as a tool result with `isError: true`, so the model
 /// can read the code, message and details (a protocol error would hide
-/// them from it).
-pub fn error_result(error: &ActionError) -> CallToolResult {
+/// them from it). An `approval_required` error gets `approval_hint` (the
+/// product's [`McpProduct::approval_hint`](crate::McpProduct::approval_hint))
+/// as a `hint:` line.
+pub fn error_result(error: &ActionError, approval_hint: &str) -> CallToolResult {
     let mut text = format!("{}: {}", error.code.as_str(), error.message);
     if let Some(details) = &error.details {
         let details = serde_json::to_string_pretty(details).unwrap_or_else(|_| details.to_string());
@@ -474,7 +476,7 @@ pub fn error_result(error: &ActionError) -> CallToolResult {
     }
     if error.code == ErrorCode::ApprovalRequired {
         text.push_str("\nhint: ");
-        text.push_str(APPROVAL_HINT);
+        text.push_str(approval_hint);
     }
     CallToolResult::error(vec![ContentBlock::text(text)])
 }
@@ -483,15 +485,10 @@ pub fn error_result(error: &ActionError) -> CallToolResult {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use dispatcher_core::action::ActionId;
     use serde_json::json;
+    use windlass_core::action::ActionId;
 
     use super::*;
-
-    /// Dispatcher's catalog: the one these tests were written against.
-    fn tool_for(spec: &ActionSpec) -> Tool {
-        crate::dispatcher::catalog().tool_for(spec)
-    }
 
     fn spec(id: &str, side_effect: SideEffect) -> ActionSpec {
         ActionSpec {
@@ -507,12 +504,7 @@ mod tests {
 
     #[test]
     fn names_round_trip_and_are_valid_mcp_tool_names() {
-        for id in [
-            "request.send",
-            "workspace.open",
-            "response.get",
-            "a_b.c_d.e",
-        ] {
+        for id in ["query.run", "workspace.open", "schema.get", "a_b.c_d.e"] {
             let name = tool_name(id);
             assert_eq!(action_id(name), id);
             assert!(name.len() <= 128);
@@ -556,7 +548,7 @@ mod tests {
         assert!(!catalog.offers(catalog.all(), "db.drop_everything"));
         assert!(
             catalog.offers(catalog.all(), "agent.run"),
-            "Dispatcher's rule only"
+            "another product's rule only"
         );
 
         let set = catalog.parse("schema, core").unwrap();
@@ -578,46 +570,6 @@ mod tests {
         let tool = catalog.tool_for(&s);
         assert!(tool.input_schema["properties"].get("unsafe").is_none());
         assert!(tool.input_schema["properties"].get("sql").is_some());
-    }
-
-    #[test]
-    fn annotates_by_side_effect() {
-        let read = tool_for(&spec("request.get", SideEffect::Read));
-        let a = read.annotations.unwrap();
-        assert_eq!(a.read_only_hint, Some(true));
-        assert_eq!(read.description.as_deref(), Some("Does it."));
-        assert!(read.output_schema.is_none());
-
-        let write = tool_for(&spec("request.update", SideEffect::Write));
-        let a = write.annotations.unwrap();
-        assert_eq!(a.read_only_hint, Some(false));
-        assert_eq!(a.destructive_hint, Some(false));
-        assert_eq!(
-            write.description.as_deref(),
-            Some("Does it. Needs the user's approval.")
-        );
-
-        let delete = tool_for(&spec("request.delete", SideEffect::Write));
-        assert_eq!(delete.annotations.unwrap().destructive_hint, Some(true));
-
-        let send = tool_for(&spec("request.send", SideEffect::External));
-        assert_eq!(send.annotations.unwrap().open_world_hint, Some(true));
-    }
-
-    #[test]
-    fn hides_ui_only_arguments() {
-        let mut s = spec("response.get", SideEffect::Read);
-        s.input_schema = json!({ "type": "object", "properties": {
-            "response_id": { "type": "string" },
-            "reveal_secrets": { "type": "boolean" }
-        } });
-        let tool = tool_for(&s);
-        assert!(
-            tool.input_schema["properties"]
-                .get("reveal_secrets")
-                .is_none()
-        );
-        assert!(tool.input_schema["properties"].get("response_id").is_some());
     }
 
     #[test]
@@ -681,7 +633,7 @@ mod tests {
     fn errors_carry_code_message_and_details() {
         let error = ActionError::invalid_input("missing variables")
             .with_details(json!({ "missing": ["token"] }));
-        let result = error_result(&error);
+        let result = error_result(&error, "answer in the app");
         assert_eq!(result.is_error, Some(true));
         let text = serde_json::to_value(&result.content[0]).unwrap();
         let text = text["text"].as_str().unwrap();
@@ -693,11 +645,17 @@ mod tests {
     }
 
     #[test]
-    fn approval_errors_say_how_to_approve() {
-        let result = error_result(&ActionError::approval_required("send it?"));
+    fn approval_errors_carry_the_hint() {
+        let result = error_result(
+            &ActionError::approval_required("run it?"),
+            "answer in the app",
+        );
         let text = serde_json::to_value(&result.content[0]).unwrap();
         let text = text["text"].as_str().unwrap();
-        assert!(text.contains("dispatch approvals watch"), "{text}");
+        assert!(text.ends_with("\nhint: answer in the app"), "{text}");
+        let other = error_result(&ActionError::failed("no"), "answer in the app");
+        let text = serde_json::to_value(&other.content[0]).unwrap();
+        assert!(!text["text"].as_str().unwrap().contains("hint:"));
     }
 
     #[test]

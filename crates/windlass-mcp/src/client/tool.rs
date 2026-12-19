@@ -1,15 +1,15 @@
-//! An external MCP tool as a Dispatcher action: its spec and its handler.
+//! An external MCP tool as an action: its spec and its handler.
 
 use std::sync::Arc;
 
-use dispatcher_core::action::{
-    ActionContext, ActionError, ActionId, ActionSpec, ErasedHandler, SideEffect,
-};
 use futures::future::{BoxFuture, FutureExt};
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, Tool};
 use rmcp::service::ServiceError;
 use rmcp::{Peer, RoleClient};
 use serde_json::{Map, Value, json};
+use windlass_core::action::{
+    ActionContext, ActionError, ActionId, ActionSpec, ErasedHandler, SideEffect,
+};
 
 /// The spec for `tool` of server `server` (its name in `mcp.toml`), with
 /// action id `mcp.<server_segment>.<tool_segment>`.
@@ -73,6 +73,8 @@ pub struct ToolHandler {
     /// The tool's original name.
     pub tool: String,
     pub peer: Peer<RoleClient>,
+    /// The product's display name, for errors about what it can't do.
+    pub app: &'static str,
 }
 
 impl std::fmt::Debug for ToolHandler {
@@ -93,6 +95,7 @@ impl ErasedHandler for ToolHandler {
         let peer = self.peer.clone();
         let server = self.server.clone();
         let tool = self.tool.clone();
+        let app = self.app;
         async move {
             let arguments = match input {
                 Value::Object(map) => map,
@@ -110,14 +113,14 @@ impl ErasedHandler for ToolHandler {
                 CallToolResponse::Complete(result) => result_to_output(&server, &tool, result),
                 CallToolResponse::InputRequired(_) => Err(ActionError::unsupported(format!(
                     "MCP server `{server}` asked for more input to run `{tool}` \
-                     (multi-round-trip requests), which Dispatcher doesn't support yet"
+                     (multi-round-trip requests), which {app} doesn't support yet"
                 ))),
                 CallToolResponse::Task(_) => Err(ActionError::unsupported(format!(
-                    "MCP server `{server}` ran `{tool}` as a task, which Dispatcher doesn't \
+                    "MCP server `{server}` ran `{tool}` as a task, which {app} doesn't \
                      support yet"
                 ))),
                 _ => Err(ActionError::unsupported(format!(
-                    "MCP server `{server}` answered `{tool}` with a result kind Dispatcher \
+                    "MCP server `{server}` answered `{tool}` with a result kind {app} \
                      doesn't support yet"
                 ))),
             }
@@ -181,11 +184,17 @@ pub fn result_to_output(
 }
 
 /// A boxed [`ToolHandler`].
-pub fn handler(server: &str, tool: &str, peer: &Peer<RoleClient>) -> Arc<dyn ErasedHandler> {
+pub fn handler(
+    server: &str,
+    tool: &str,
+    peer: &Peer<RoleClient>,
+    app: &'static str,
+) -> Arc<dyn ErasedHandler> {
     Arc::new(ToolHandler {
         server: server.to_owned(),
         tool: tool.to_owned(),
         peer: peer.clone(),
+        app,
     })
 }
 
@@ -193,8 +202,8 @@ pub fn handler(server: &str, tool: &str, peer: &Peer<RoleClient>) -> Arc<dyn Era
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use dispatcher_core::action::ErrorCode;
     use rmcp::model::ContentBlock;
+    use windlass_core::action::ErrorCode;
 
     use super::*;
 

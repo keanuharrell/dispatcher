@@ -4,7 +4,7 @@
 //! can call them like any other action.
 //!
 //! - [`config`]: the `mcp.toml` format, `{{secret:NAME}}` references and
-//!   `add_server` (for `dispatch mcp add`).
+//!   `add_server` (for a CLI's `mcp add`).
 //! - [`names`]: tool and server names → action id segments, and back.
 //! - [`tool`]: a tool's spec and the handler that calls it.
 //! - [`McpClients`]: the registry service that connects to the servers and
@@ -43,11 +43,6 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use dispatcher_core::action::{
-    ActionSpec, CancellationToken, ErasedHandler, Registry, RegistryBuilder, RegistryError,
-    SideEffect,
-};
-use dispatcher_core::secrets::SecretStore;
 use rmcp::model::{ClientCapabilities, ClientConfig, Implementation};
 use rmcp::service::{NotificationContext, RunningService};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -58,8 +53,15 @@ use serde::Serialize;
 use tokio::io::AsyncBufReadExt;
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
+use windlass_core::Product;
+use windlass_core::action::{
+    ActionSpec, CancellationToken, ErasedHandler, Registry, RegistryBuilder, RegistryError,
+    SideEffect,
+};
+use windlass_core::secrets::SecretStore;
+use windlass_protocol::AppIdentity;
 
-use crate::product::{McpIdentity, McpProduct};
+use crate::product::{self, McpProduct};
 
 pub use actions::{
     McpReloadAction, McpReloadInput, McpServerToolsAction, McpServerToolsInput,
@@ -81,8 +83,9 @@ const STABLE_AFTER: Duration = Duration::from_secs(30);
 pub struct McpClientOptions {
     /// The config file; `None` (no config dir) means no servers.
     pub config_path: Option<std::path::PathBuf>,
-    /// The `clientInfo` sent to every server.
-    pub client_info: McpIdentity,
+    /// The product: the `clientInfo` sent to every server
+    /// ([`product::implementation`]), and where secrets and errors point.
+    pub client_info: AppIdentity,
     /// Limit for spawning or connecting plus `initialize`, and for each
     /// `tools/list`.
     pub connect_timeout: Duration,
@@ -97,11 +100,11 @@ pub struct McpClientOptions {
 
 impl McpClientOptions {
     /// The defaults for `product`: its identity, and its config file
-    /// ([`ClientConfigLocation::resolve`](crate::ClientConfigLocation::resolve)).
+    /// ([`product::config_path`]).
     pub fn new(product: &McpProduct) -> Self {
         Self {
-            config_path: product.client_config.resolve(),
-            client_info: product.identity.clone(),
+            config_path: product.config_path(),
+            client_info: product.identity,
             connect_timeout: Duration::from_secs(30),
             backoff_initial: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
@@ -223,8 +226,27 @@ impl Slot {
     }
 }
 
+/// What the MCP client needs of the registry, whatever its product.
+trait RuntimeActions: Send + Sync {
+    fn replace_runtime(
+        &self,
+        prefix: &str,
+        actions: Vec<(ActionSpec, Arc<dyn ErasedHandler>)>,
+    ) -> Result<(), RegistryError>;
+}
+
+impl<P: Product> RuntimeActions for Registry<P> {
+    fn replace_runtime(
+        &self,
+        prefix: &str,
+        actions: Vec<(ActionSpec, Arc<dyn ErasedHandler>)>,
+    ) -> Result<(), RegistryError> {
+        Registry::replace_runtime(self, prefix, actions)
+    }
+}
+
 struct Bound {
-    registry: Weak<Registry>,
+    registry: Weak<dyn RuntimeActions>,
     handle: Handle,
     secrets: Option<Arc<dyn SecretStore>>,
 }
@@ -253,20 +275,34 @@ impl fmt::Debug for McpClients {
 /// Registers the `mcp.servers`, `mcp.reload` and `mcp.server_tools`
 /// actions and installs the [`McpClients`] service. Call [`bind`] after
 /// building the registry.
-pub fn register(
-    builder: &mut RegistryBuilder,
+pub fn register<P: Product>(
+    builder: &mut RegistryBuilder<P>,
     options: McpClientOptions,
 ) -> Result<(), RegistryError> {
+    // The output's `config_path` names the product's config directory.
+    let config_doc = format!(
+        "The config file, `<config dir>/{}/{}` by default.",
+        options.client_info.config_dir,
+        product::CONFIG_FILE
+    );
+    let name_config_dir = |spec: &mut ActionSpec| {
+        if let Some(doc) = spec
+            .output_schema
+            .pointer_mut("/properties/config_path/description")
+        {
+            *doc = config_doc.as_str().into();
+        }
+    };
     builder.insert_service(McpClients::new(options));
-    builder.register(McpServersAction)?;
-    builder.register(McpReloadAction)?;
+    builder.register_adjusted(McpServersAction, name_config_dir)?;
+    builder.register_adjusted(McpReloadAction, name_config_dir)?;
     builder.register(McpServerToolsAction)?;
     Ok(())
 }
 
 /// Starts connecting to the configured servers in the background, on
 /// `handle`. Returns at once; does nothing if [`register`] wasn't called.
-pub fn bind(registry: &Arc<Registry>, handle: Handle) {
+pub fn bind<P: Product>(registry: &Arc<Registry<P>>, handle: Handle) {
     if let Some(clients) = registry.services().get::<McpClients>() {
         clients.bind(registry, handle);
     }
@@ -274,7 +310,7 @@ pub fn bind(registry: &Arc<Registry>, handle: Handle) {
 
 /// [`McpClients::shutdown`] on the registry's service, if any. Must be awaited
 /// on a tokio runtime (it uses tokio timers).
-pub async fn shutdown(registry: &Registry) {
+pub async fn shutdown<P: Product>(registry: &Registry<P>) {
     if let Some(clients) = registry.services().get::<McpClients>() {
         clients.shutdown().await;
     }
@@ -297,9 +333,10 @@ impl McpClients {
 
     /// Binds to the registry and starts the servers. Only the first call
     /// counts.
-    pub fn bind(&self, registry: &Arc<Registry>, handle: Handle) {
+    pub fn bind<P: Product>(&self, registry: &Arc<Registry<P>>, handle: Handle) {
+        let runtime: Arc<dyn RuntimeActions> = Arc::clone(registry) as Arc<dyn RuntimeActions>;
         let bound = Bound {
-            registry: Arc::downgrade(registry),
+            registry: Arc::downgrade(&runtime),
             handle,
             secrets: registry
                 .services()
@@ -533,7 +570,7 @@ struct ServerTask {
     config: ServerConfig,
     live: Arc<Mutex<Live>>,
     stop: CancellationToken,
-    registry: Weak<Registry>,
+    registry: Weak<dyn RuntimeActions>,
     secrets: Option<Arc<dyn SecretStore>>,
     options: McpClientOptions,
 }
@@ -583,12 +620,15 @@ impl ServerTask {
     /// One connection, from connect to close.
     async fn session(&self) -> Ended {
         lock(&self.live).stderr.clear();
-        let resolved = match self.config.resolve(self.secrets.as_deref()) {
+        let resolved = match self
+            .config
+            .resolve(self.secrets.as_deref(), &self.options.client_info)
+        {
             Ok(resolved) => resolved,
             Err(error) => return Ended::Failed(error),
         };
         let events = ClientEvents {
-            info: self.options.client_info.implementation(),
+            info: product::implementation(&self.options.client_info),
             tools_changed: Arc::new(Notify::new()),
         };
         let connect = self.connect(&resolved, events.clone());
@@ -736,7 +776,15 @@ impl ServerTask {
                         description: spec.description.clone(),
                         side_effect: side_effect_name(effect).to_owned(),
                     });
-                    actions.push((spec, tool::handler(&self.name, &t.name, peer)));
+                    actions.push((
+                        spec,
+                        tool::handler(
+                            &self.name,
+                            &t.name,
+                            peer,
+                            self.options.client_info.display_name,
+                        ),
+                    ));
                 }
                 Err(reason) => {
                     tracing::warn!(server = %self.name, tool = %t.name, %reason, "skipping MCP tool");
@@ -820,15 +868,31 @@ mod tests {
 
     /// The `clientInfo` external servers see in `initialize`.
     #[test]
-    fn introduces_itself_as_dispatcher() {
-        let options = McpClientOptions::new(&crate::dispatcher::product());
+    fn introduces_itself_as_the_product() {
+        let identity = AppIdentity::new("notes", "Notes", "NOTES", "1.2.3");
+        let product = McpProduct {
+            identity,
+            instructions: "".into(),
+            tools: crate::ToolCatalog {
+                groups: vec![crate::ToolGroupDef::new("core")],
+                fallback: 0,
+                default: crate::GroupSet::of(0),
+                example: "core".into(),
+                hidden: crate::HiddenActions::default(),
+                hidden_arguments: Vec::new(),
+                shape_by_reference: Vec::new(),
+            },
+            approval_hint: "".into(),
+        };
+        let options = McpClientOptions::new(&product);
+        assert_eq!(options.client_info, identity);
         let events = ClientEvents {
-            info: options.client_info.implementation(),
+            info: product::implementation(&options.client_info),
             tools_changed: Arc::new(Notify::new()),
         };
         let info = events.get_info().client_info;
-        assert_eq!(info.name, "dispatcher");
-        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
-        assert_eq!(info.title.as_deref(), Some("Dispatcher"));
+        assert_eq!(info.name, "notes");
+        assert_eq!(info.version, "1.2.3");
+        assert_eq!(info.title.as_deref(), Some("Notes"));
     }
 }

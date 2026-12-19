@@ -48,6 +48,7 @@ changelog_include = [
   "dispatcher-mcp",
   "dispatcher-protocol",
   "windlass-core",
+  "windlass-mcp",
   "windlass-protocol",
 ]
 
@@ -91,6 +92,10 @@ version_group = "dispatcher"
 # release flow (docs/plans/windlass.md, wave 4).
 [[package]]
 name = "windlass-core"
+version_group = "dispatcher"
+
+[[package]]
+name = "windlass-mcp"
 version_group = "dispatcher"
 
 [[package]]
