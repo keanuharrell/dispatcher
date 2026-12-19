@@ -1,5 +1,6 @@
 //! Who may run what without asking: rules as data ([`FIXED_RULES`],
-//! [`BUILTIN_RULES`], the user's `policy.toml`) on the kernel's rule engine.
+//! [`BUILTIN_RULES`], the user's `policy.toml`) on the kernel's rule engine
+//! and its approval policy ([`EnginePolicy`]).
 //!
 //! The user's own clients (the `notes` CLI run by a person) may do
 //! anything. For agents (MCP clients, coding agents running `notes`), the
@@ -8,6 +9,7 @@
 //! | rule | what | decision |
 //! |---|---|---|
 //! | `fixed:workspace-init` | `workspace.init` | deny |
+//! | `fixed:policy` | `policy.rules`, `policy.test` | deny |
 //! | `fixed:known-roots` | a workspace the user didn't approve | deny |
 //! | `fixed:private` | any `note.*` on a note tagged `private` | deny |
 //! | `builtin:delete` | `note.delete` | ask, every time |
@@ -16,28 +18,21 @@
 //! | `builtin:reads` | `note.list`, `note.get`, `note.search` | allow |
 //! | `builtin:ask` | anything else | ask |
 //!
-//! A [`TargetResolver`] reads what each call touches before the rules run
+//! A resolver reads what each call touches before the rules run
 //! ([`NoteTarget`]: the workspace, whether it is approved, the note and its
 //! tags). `note.list` and `note.search` touch many notes; they drop every
-//! note the rules would deny `note.get` on ([`visible`]), so a private note
-//! never shows up for an agent there either.
+//! note the rules would deny `note.get` on ([`PolicyEngine::visible`]), so a
+//! private note never shows up for an agent there either.
 
 mod rule;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use windlass_core::action::{
-    ActionError, ActionSpec, ApprovalContext, ApprovalPolicy, ApprovalTarget, Ask, Caller,
-    Decision, GrantScope, ResolveContext, ResolveFn, Resolvers, Services, SideEffect, TargetCheck,
-    TargetResolver,
-};
+use windlass_core::action::{ActionError, ApprovalTarget, ResolveContext, ResolveFn, TargetCheck};
 use windlass_core::known_roots::KnownRoots;
-use windlass_core::policy::{
-    CompiledRule, Evaluation, PolicyEngine, PolicyFile, RuleDecision, RuleSource, Subject,
-};
+use windlass_core::policy::{Call, EnginePolicy, PolicyEngine, PolicyHooks};
 use windlass_core::text::caller_label;
 
 pub use rule::{NoteRule, WorkspaceMatch};
@@ -60,7 +55,7 @@ pub struct NoteTarget {
     pub note: Option<String>,
     pub tags: Vec<String>,
     /// Why the workspace isn't approved for agents, if it isn't.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unapproved: Option<String>,
 }
 
@@ -88,16 +83,8 @@ const RESOLVED: &[&str] = &[
 ];
 
 fn resolve(cx: &ResolveContext<'_>, input: &Value) -> Result<TargetCheck, ActionError> {
-    if cx.caller().acts_for_user() {
-        return Ok(TargetCheck::NotApplicable);
-    }
-    let missing = |what| ActionError::internal(format!("the {what} service is not installed"));
-    let home = cx
-        .service::<NotesHome>()
-        .ok_or_else(|| missing("NotesHome"))?;
-    let known = cx
-        .service::<KnownRoots>()
-        .ok_or_else(|| missing("KnownRoots"))?;
+    let home = cx.service::<NotesHome>()?;
+    let known = cx.service::<KnownRoots>()?;
     let text = |key: &str| input.get(key).and_then(Value::as_str);
     // A workspace that can't be opened: the action reports why.
     let Ok(ws) = home.open(text("workspace")) else {
@@ -123,156 +110,56 @@ fn resolve(cx: &ResolveContext<'_>, input: &Value) -> Result<TargetCheck, Action
     )))
 }
 
-fn rules(text: &str, source: RuleSource) -> Vec<CompiledRule<NoteRule>> {
-    // Both files ship with the crate and are tested to parse.
-    PolicyFile::<NoteRule>::parse(text, source)
-        .map(|f| f.rules)
-        .unwrap_or_default()
-}
-
 pub type NotesEngine = PolicyEngine<NoteRule>;
+pub type NotesPolicy = EnginePolicy<NoteRule>;
 
 /// The engine with the app's fixed and built-in rules.
 pub fn engine() -> NotesEngine {
-    PolicyEngine::new(
-        rules(FIXED_RULES, RuleSource::Fixed),
-        rules(BUILTIN_RULES, RuleSource::Builtin),
-    )
+    PolicyEngine::from_rule_files(FIXED_RULES, BUILTIN_RULES)
 }
 
-/// The app's [`ApprovalPolicy`]: the engine plus the words of its prompts.
-#[derive(Debug, Clone)]
-pub struct NotesPolicy {
-    engine: Arc<NotesEngine>,
-}
-
-impl Default for NotesPolicy {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl NotesPolicy {
-    pub fn new() -> Self {
-        Self {
-            engine: Arc::new(engine()),
-        }
-    }
-
-    /// Also the user's rules in `path` (re-read when it changes).
-    pub fn with_file(path: impl Into<PathBuf>) -> Self {
-        Self {
-            engine: Arc::new(engine().with_file(path)),
-        }
-    }
-}
-
-impl ApprovalPolicy for NotesPolicy {
-    fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision {
-        self.decide(caller, spec, input, TargetCheck::NotApplicable)
-            .0
-    }
-
-    fn decide(
-        &self,
-        caller: &Caller,
-        spec: &ActionSpec,
-        _input: &Value,
-        target: TargetCheck,
-    ) -> (Decision, TargetCheck) {
-        let note = target.target().and_then(|t| t.get::<NoteTarget>());
-        let subject = Subject {
-            caller,
-            action: spec.id.as_str(),
-            effect: spec.side_effect,
-            target: note,
-        };
-        let evaluation = self.engine.evaluate(&subject, None);
-        (decision(&evaluation, caller, spec, note), target)
-    }
-
-    fn resolvers(&self) -> Resolvers {
-        let resolver: Arc<dyn TargetResolver> = Arc::new(ResolveFn(resolve));
-        RESOLVED
-            .iter()
-            .map(|id| ((*id).to_owned(), Arc::clone(&resolver)))
-            .collect()
-    }
-
-    fn shared_services(&self) -> Services {
-        let mut services = Services::new();
-        services.insert_arc(Arc::clone(&self.engine));
-        services
-    }
-}
-
-/// What `evaluation` means for this call, in the app's words.
-fn decision(
-    evaluation: &Evaluation,
-    caller: &Caller,
-    spec: &ActionSpec,
-    note: Option<&NoteTarget>,
-) -> Decision {
-    let who = caller_label(caller);
-    let id = spec.id.as_str();
-    let reason = match (evaluation.rule.as_str(), note) {
-        (
-            "fixed:known-roots",
-            Some(NoteTarget {
-                unapproved: Some(why),
-                ..
-            }),
-        ) => why.clone(),
-        _ => evaluation.reason.clone(),
+/// The app's approval policy: the engine (plus the user's rules in
+/// `user_file`, re-read when it changes), the resolver and the prompt.
+pub fn policy(user_file: Option<PathBuf>) -> NotesPolicy {
+    let engine = match user_file {
+        Some(path) => engine().with_file(path),
+        None => engine(),
     };
-    match evaluation.decision {
-        RuleDecision::Allow => Decision::Allow,
-        RuleDecision::Deny => Decision::Deny(format!("{who} cannot run {id}: {reason}")),
-        RuleDecision::Ask => {
-            let on = note
-                .and_then(|n| n.note.as_deref())
-                .map(|n| format!(" on {n:?}"))
-                .unwrap_or_default();
-            let scope = if evaluation.allow_session {
-                GrantScope::Action
-            } else {
-                GrantScope::Never
-            };
-            Ask::new(format!("{who} wants to run {id}{on}"))
-                .with_scope(scope)
-                .with_context(ApprovalContext {
-                    rule: evaluation.rule.clone(),
-                    reason,
-                    target: note.map(|n| ApprovalTarget::new(TARGET_KEY, n.clone())),
-                })
-                .into()
-        }
-    }
+    EnginePolicy::new(engine)
+        .hooks(Words)
+        .resolve(RESOLVED, ResolveFn(resolve))
 }
 
-/// Whether `caller` may see `note` in a listing: the rules wouldn't deny it
-/// `note.get`. The user's clients see everything.
-pub fn visible(engine: &NotesEngine, caller: &Caller, workspace: &Workspace, note: &Note) -> bool {
-    let target = NoteTarget::of(workspace, note);
-    let subject = Subject {
-        caller,
-        action: "note.get",
-        effect: SideEffect::Read,
-        target: Some(&target),
-    };
-    engine.evaluate(&subject, None).decision != RuleDecision::Deny
+/// The prompt names the note.
+struct Words;
+
+impl PolicyHooks<NoteRule> for Words {
+    fn prompt(&self, call: &Call<'_, NoteTarget>) -> String {
+        let on = call
+            .target
+            .and_then(|n| n.note.as_deref())
+            .map(|n| format!(" on {n:?}"))
+            .unwrap_or_default();
+        format!(
+            "{} wants to run {}{on}",
+            caller_label(call.caller),
+            call.spec.id
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use windlass_core::policy::{PolicyFile, RuleSource};
+
     use super::*;
 
     #[test]
     fn the_rule_files_parse() {
         for (text, source, n) in [
-            (FIXED_RULES, RuleSource::Fixed, 3),
+            (FIXED_RULES, RuleSource::Fixed, 4),
             (BUILTIN_RULES, RuleSource::Builtin, 5),
         ] {
             assert_eq!(

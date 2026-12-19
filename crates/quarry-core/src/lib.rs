@@ -84,11 +84,7 @@ pub struct Options {
 /// The assembled registry: Quarry's actions, [`QuarryPolicy`], the audit
 /// sink and, in the daemon, the approval broker.
 pub fn build(options: Options) -> Result<Arc<Registry>, RegistryError> {
-    let policy = match options.policy_file {
-        Some(path) => QuarryPolicy::with_file(path),
-        None => QuarryPolicy::new(),
-    };
-    let mut builder = Registry::builder().policy(policy);
+    let mut builder = Registry::builder().policy(policy::policy(options.policy_file));
     if let Some(audit) = options.audit {
         builder = builder.shared_audit(audit);
     }

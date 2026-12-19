@@ -304,6 +304,60 @@ fn rule_table<R: Rule>(rule: &R) -> Table {
     t
 }
 
+/// The keys of a `[[rule]]` the kernel reads itself ([`RuleHead`](super::RuleHead)).
+pub const KERNEL_KEYS: [&str; 7] = [
+    "id",
+    "note",
+    "caller",
+    "action",
+    "effect",
+    "decision",
+    "allow_session",
+];
+
+/// [`Rule::write_conditions`]'s default: every key `rule` serializes to
+/// that isn't one of [`KERNEL_KEYS`], in the order serde writes them.
+pub(super) fn write_product_keys<R: Rule>(rule: &R, table: &mut Table) {
+    // A rule type serializes to a table (it is a struct); anything else
+    // has no keys to write.
+    let Ok(toml::Value::Table(keys)) = toml::Value::try_from(rule) else {
+        return;
+    };
+    for (key, v) in keys {
+        if !KERNEL_KEYS.contains(&key.as_str()) {
+            table[key.as_str()] = Item::Value(edit_value(v));
+        }
+    }
+}
+
+/// `v` as `toml_edit` writes a new value: `"a"`, `["a", "b"]`, `{ k = 1 }`.
+fn edit_value(v: toml::Value) -> toml_edit::Value {
+    match v {
+        toml::Value::String(s) => s.into(),
+        toml::Value::Integer(i) => i.into(),
+        toml::Value::Float(f) => f.into(),
+        toml::Value::Boolean(b) => b.into(),
+        toml::Value::Datetime(d) => match d.to_string().parse::<toml_edit::Datetime>() {
+            Ok(d) => d.into(),
+            Err(_) => d.to_string().into(),
+        },
+        toml::Value::Array(items) => {
+            let mut array = toml_edit::Array::new();
+            for item in items {
+                array.push(edit_value(item));
+            }
+            array.into()
+        }
+        toml::Value::Table(entries) => {
+            let mut inline = toml_edit::InlineTable::new();
+            for (k, item) in entries {
+                inline.insert(&k, edit_value(item));
+            }
+            inline.into()
+        }
+    }
+}
+
 /// `allow-prod`, `ask-staging`, `deny-note-delete`.
 fn suggest_id<R: Rule>(rule: &R) -> String {
     let head = rule.head();

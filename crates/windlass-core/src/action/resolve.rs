@@ -9,7 +9,7 @@
 //! ([`ApprovalPolicy::decide`](super::ApprovalPolicy::decide)), and the
 //! handler gets the target back ([`ActionContext::policy_check`](super::ActionContext::policy_check)).
 
-use std::any::{Any, TypeId};
+use std::any::{Any, TypeId, type_name};
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,7 +45,10 @@ impl fmt::Debug for ResolveContext<'_> {
 }
 
 impl<'a> ResolveContext<'a> {
-    pub(crate) fn new(
+    /// A context for resolving `caller`'s call of `spec`'s action: the
+    /// registry builds one per call; an action that explains other calls
+    /// (`policy.test`) builds its own, with its own services.
+    pub fn new(
         caller: &'a Caller,
         spec: &'a ActionSpec,
         services: &'a Services,
@@ -60,7 +63,9 @@ impl<'a> ResolveContext<'a> {
         }
     }
 
-    pub(crate) fn with_client_root(mut self, root: Option<&'a Path>) -> Self {
+    /// The directory the client works in ([`client_root`](Self::client_root)).
+    #[must_use]
+    pub fn with_client_root(mut self, root: Option<&'a Path>) -> Self {
         self.client_root = root;
         self
     }
@@ -85,14 +90,27 @@ impl<'a> ResolveContext<'a> {
         self.spec
     }
 
-    /// The registry's service of type `T`, if one was installed. Never the
-    /// secret store (`Arc<dyn SecretStore>`) or forwarded secret variables.
-    pub fn service<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+    /// The registry's service of type `T`, or an `internal` error naming
+    /// the type if the app didn't install it, as
+    /// [`ActionContext::service`](super::ActionContext::service). Never the
+    /// secret store (`Arc<dyn SecretStore>`) or forwarded secret variables:
+    /// resolution happens before anyone approved anything.
+    pub fn service<T: Any + Send + Sync>(&self) -> Result<Arc<T>, ActionError> {
         let id = TypeId::of::<T>();
         if id == TypeId::of::<Arc<dyn SecretStore>>() || id == TypeId::of::<CallerSecretEnv>() {
-            return None;
+            return Err(ActionError::internal(format!(
+                "service {} is not available while resolving the target of {}",
+                type_name::<T>(),
+                self.spec.id
+            )));
         }
-        self.services.get::<T>()
+        self.services.get::<T>().ok_or_else(|| {
+            ActionError::internal(format!(
+                "service {} is not available to the target resolver of {}",
+                type_name::<T>(),
+                self.spec.id
+            ))
+        })
     }
 }
 

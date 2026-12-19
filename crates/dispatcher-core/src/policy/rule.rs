@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use windlass_core::policy::{Condition, Rule, RuleHead};
+use windlass_core::policy::{Condition, Rule, RuleFields, RuleHead};
 
 use super::host::{HostPattern, HostPatternError};
 use super::target::RequestTarget;
@@ -188,12 +188,9 @@ pub fn is_read_method(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "OPTIONS")
 }
 
-impl Rule for PolicyRule {
-    type Target = RequestTarget;
-
-    const USER_CLIENTS_REASON: &'static str = "the Dispatcher app and the CLI act for you";
-    const LIST_HINT: &'static str = " (`dispatch approvals rules list` shows the ids)";
-
+/// By hand rather than with `policy_rule!`: the kernel's fields carry
+/// Dispatcher's own documentation, which its published schemas show.
+impl RuleFields for PolicyRule {
     fn new(decision: RuleDecision) -> Self {
         Self::new(decision)
     }
@@ -217,6 +214,13 @@ impl Rule for PolicyRule {
     fn set_note(&mut self, note: Option<String>) {
         self.note = note;
     }
+}
+
+impl Rule for PolicyRule {
+    type Target = RequestTarget;
+
+    const USER_CLIENTS_REASON: &'static str = "the Dispatcher app and the CLI act for you";
+    const LIST_HINT: &'static str = " (`dispatch approvals rules list` shows the ids)";
 
     /// Validated host, env, method; checked method, host, env.
     fn conditions(&self) -> Result<Vec<Arc<dyn Condition<RequestTarget>>>, RuleError> {
@@ -271,38 +275,6 @@ impl Rule for PolicyRule {
         Ok(out)
     }
 
-    fn describe_conditions(&self, parts: &mut Vec<String>) {
-        if let Some(method) = &self.method {
-            parts.push(format!("method {}", method.list().join(", ")));
-        }
-        if let Some(host) = &self.host {
-            parts.push(format!("host {}", host.list().join(", ")));
-        }
-        if let Some(env) = &self.env {
-            parts.push(format!("env {}", env.list().join(", ")));
-        }
-    }
-
-    fn write_conditions(&self, t: &mut toml_edit::Table) {
-        for (key, list) in [
-            ("host", &self.host),
-            ("env", &self.env),
-            ("method", &self.method),
-        ] {
-            match list {
-                None => {}
-                Some(OneOrMany::One(s)) => t[key] = toml_edit::value(s.as_str()),
-                Some(OneOrMany::Many(v)) => {
-                    let mut a = toml_edit::Array::new();
-                    for s in v {
-                        a.push(s.as_str());
-                    }
-                    t[key] = toml_edit::value(a);
-                }
-            }
-        }
-    }
-
     /// The first host, else the first environment.
     fn id_subject(&self) -> Option<String> {
         [&self.host, &self.env]
@@ -335,6 +307,10 @@ impl Condition<RequestTarget> for Methods {
             Err(format!("method {} is not {}", request.method, self.shown))
         }
     }
+
+    fn describe(&self) -> String {
+        format!("method {}", self.shown)
+    }
 }
 
 /// `host = ...`.
@@ -357,6 +333,10 @@ impl Condition<RequestTarget> for Hosts {
             }
             Some(_) => Ok(()),
         }
+    }
+
+    fn describe(&self) -> String {
+        format!("host {}", self.shown)
     }
 }
 
@@ -396,6 +376,10 @@ impl Condition<RequestTarget> for Envs {
             ));
         }
         Ok(())
+    }
+
+    fn describe(&self) -> String {
+        format!("env {}", self.shown)
     }
 }
 

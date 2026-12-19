@@ -29,32 +29,30 @@
 //! | `builtin:ask` | anything else | ask |
 //!
 //! What a call touches is worked out before the policy decides, by a
-//! [`TargetResolver`] per action ([`resolve_call`]): the workspace (and
+//! resolver ([`resolve_call`]): the workspace (and
 //! whether the user approved it), the connection, its tags and, for
 //! `query.run`, the statement kind. A `query.run` whose SQL writes reports
 //! that effect ([`ApprovalTarget::with_effect`]). The policy hands the
 //! [`DbTarget`] it decided on to the handler (`cx.approved_target()`),
 //! which refuses to run anything else, and shows it in approvals under
-//! `database`.
+//! `database`. The kernel's [`EnginePolicy`] does the rest; [`Words`] are
+//! Quarry's prompts, reasons and grant keys.
 
 pub mod actions;
 mod rule;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use windlass_core::action::{
-    ActionError, ActionSpec, ApprovalContext, ApprovalPolicy, ApprovalTarget, Ask, Caller,
-    Decision, GrantScope, ResolveContext, ResolveFn, Resolvers, Services, SideEffect, TargetCheck,
+    ActionError, ApprovalTarget, ResolveContext, ResolveFn, SideEffect, TargetCheck,
 };
-use windlass_core::policy::{
-    Evaluation, Explanation, PolicyEngine, PolicyFile, RuleDecision, RuleSource, Subject,
-};
+use windlass_core::policy::{Call, EnginePolicy, PolicyEngine, PolicyHooks};
 use windlass_core::text::{caller_label, effect_word, sanitize};
 
-pub use rule::{OneOrMany, QuarryRule, WorkspaceMatch};
+pub use rule::{QuarryRule, WorkspaceMatch};
+pub use windlass_core::policy::OneOrMany;
 
 use crate::classify::{StatementKind, classify};
 use crate::known::KnownWorkspaces;
@@ -181,9 +179,9 @@ pub fn sql_of(workspace: &Workspace, input: &Value) -> Result<String, String> {
 pub const TARGET_KEY: &str = "database";
 
 /// What the rules match an agent's call against: its workspace, whether
-/// what it names exists, and the database target. The resolvers build it;
-/// approvals show only [`db`](Self::db).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// what it names exists, and the database target. The resolver builds it;
+/// handlers and approvals get only [`db`](Self::db) ([`Words::hand_off`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CallTarget {
     /// Why the call's workspace isn't one the user approved for agents;
     /// `None` when it is, or when the action names none.
@@ -196,13 +194,6 @@ pub struct CallTarget {
     /// What the call would do, for prompts (`save queries/top.sql: ...`),
     /// when the action says more than its title.
     pub summary: Option<String>,
-}
-
-/// As its database target.
-impl Serialize for CallTarget {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.db.serialize(serializer)
-    }
 }
 
 /// The actions [`resolve_call`] works out a target for: every action that
@@ -298,20 +289,11 @@ fn summary_of(action: &str, input: &Value) -> Option<String> {
     }
 }
 
-/// The resolver of every action in [`RESOLVED_ACTIONS`]: nothing for the
-/// user's own clients, else [`resolve_call`] on the registry's workspace
-/// handle and known workspaces.
+/// The resolver of every action in [`RESOLVED_ACTIONS`]: [`resolve_call`]
+/// on the registry's workspace handle and known workspaces.
 fn resolve_target(cx: &ResolveContext<'_>, input: &Value) -> Result<TargetCheck, ActionError> {
-    if cx.caller().acts_for_user() {
-        return Ok(TargetCheck::NotApplicable);
-    }
-    let missing = |what: &str| ActionError::internal(format!("Quarry's {what} is not installed"));
-    let handle = cx
-        .service::<WorkspaceHandle>()
-        .ok_or_else(|| missing("workspace handle"))?;
-    let known = cx
-        .service::<KnownWorkspaces>()
-        .ok_or_else(|| missing("list of known workspaces"))?;
+    let handle = cx.service::<WorkspaceHandle>()?;
+    let known = cx.service::<KnownWorkspaces>()?;
     let call = resolve_call(
         &handle,
         &known,
@@ -330,218 +312,94 @@ fn resolve_target(cx: &ResolveContext<'_>, input: &Value) -> Result<TargetCheck,
 /// Quarry's rule engine.
 pub type QuarryEngine = PolicyEngine<QuarryRule>;
 
+/// Quarry's approval policy.
+pub type QuarryPolicy = EnginePolicy<QuarryRule>;
+
 /// The fixed rules, as data.
 pub const FIXED_RULES: &str = include_str!("fixed.toml");
 
 /// The built-in rules, as data.
 pub const BUILTIN_RULES: &str = include_str!("builtin.toml");
 
-fn rules(text: &str, source: RuleSource) -> Vec<windlass_core::policy::CompiledRule<QuarryRule>> {
-    // Both files are part of the crate and parse (tested); an empty list
-    // would only make agents' calls ask.
-    PolicyFile::<QuarryRule>::parse(text, source)
-        .map(|file| file.rules)
-        .unwrap_or_default()
-}
-
 /// The engine with Quarry's fixed and built-in rules, and no user rules.
 pub fn engine() -> QuarryEngine {
-    PolicyEngine::new(
-        rules(FIXED_RULES, RuleSource::Fixed),
-        rules(BUILTIN_RULES, RuleSource::Builtin),
-    )
+    PolicyEngine::from_rule_files(FIXED_RULES, BUILTIN_RULES)
 }
 
-/// The policy: the rule engine (shared with the actions as a service),
-/// plus Quarry's prompts and grant scopes.
-#[derive(Debug, Clone)]
-pub struct QuarryPolicy {
-    engine: Arc<QuarryEngine>,
+/// The policy: the fixed and built-in rules, the user's rules from the
+/// policy file at `user_file` if any (missing: none; re-read when it
+/// changes; a file that doesn't parse keeps the last good rules), the
+/// resolver and Quarry's [`Words`].
+pub fn policy(user_file: Option<PathBuf>) -> QuarryPolicy {
+    let engine = match user_file {
+        Some(path) => engine().with_file(path),
+        None => engine(),
+    };
+    EnginePolicy::new(engine)
+        .hooks(Words)
+        .resolve(RESOLVED_ACTIONS, ResolveFn(resolve_target))
 }
 
-impl Default for QuarryPolicy {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl QuarryPolicy {
-    /// The fixed and built-in rules only.
-    pub fn new() -> Self {
-        Self::with_engine(engine())
-    }
-
-    /// Also the user's rules from the policy file at `path` (missing: none;
-    /// re-read when it changes; a file that doesn't parse keeps the last
-    /// good rules).
-    pub fn with_file(path: impl Into<PathBuf>) -> Self {
-        Self::with_engine(engine().with_file(path))
-    }
-
-    pub fn with_engine(engine: QuarryEngine) -> Self {
-        Self {
-            engine: Arc::new(engine),
-        }
-    }
-
-    pub fn engine(&self) -> &Arc<QuarryEngine> {
-        &self.engine
-    }
-
-    /// Every rule checked for `call`, and the decision.
-    pub fn explain(
-        &self,
-        caller: &Caller,
-        action: &str,
-        effect: SideEffect,
-        call: Option<&CallTarget>,
-    ) -> Explanation {
-        let subject = Subject {
-            caller,
-            action,
-            effect,
-            target: call,
-        };
-        self.engine.explain(&subject, None)
-    }
-}
-
-impl ApprovalPolicy for QuarryPolicy {
-    /// Without a resolved target: what the rules say for a call that names
-    /// nothing.
-    fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision {
-        self.decide(caller, spec, input, TargetCheck::NotApplicable)
-            .0
-    }
-
-    fn decide(
-        &self,
-        caller: &Caller,
-        spec: &ActionSpec,
-        _input: &Value,
-        target: TargetCheck,
-    ) -> (Decision, TargetCheck) {
-        if caller.acts_for_user() {
-            return (Decision::Allow, TargetCheck::NotApplicable);
-        }
-        let call = target.target().and_then(|t| t.get::<CallTarget>());
-        let evaluation = self
-            .explain(caller, spec.id.as_str(), spec.side_effect, call)
-            .evaluation;
-        // What the handler checks it runs: the database target decided on.
-        let check = match call {
-            None => TargetCheck::NotApplicable,
-            Some(call) if !call.resolved => TargetCheck::Unresolved,
-            Some(call) => call.db.as_ref().map_or(TargetCheck::NotApplicable, |db| {
-                TargetCheck::Resolved(
-                    ApprovalTarget::new(TARGET_KEY, db.clone()).with_effect(db.effect()),
-                )
-            }),
-        };
-        let action = ActionInfo {
-            id: spec.id.as_str(),
-            title: &spec.title,
-            effect: spec.side_effect,
-        };
-        (decision(&evaluation, caller, &action, call), check)
-    }
-
-    fn resolvers(&self) -> Resolvers {
-        RESOLVED_ACTIONS
-            .iter()
-            .map(|id| {
-                let resolver: Arc<dyn windlass_core::action::TargetResolver> =
-                    Arc::new(ResolveFn(resolve_target));
-                ((*id).to_owned(), resolver)
-            })
-            .collect()
-    }
-
-    fn shared_services(&self) -> Services {
-        let mut services = Services::new();
-        services.insert_arc(Arc::clone(&self.engine));
-        services
-    }
-}
-
-/// What [`decision`] needs to know about the action called.
+/// Quarry's prompts, reasons and grant keys.
 #[derive(Debug, Clone, Copy)]
-pub struct ActionInfo<'a> {
-    pub id: &'a str,
-    pub title: &'a str,
-    /// The call's effective side effect.
-    pub effect: SideEffect,
-}
+pub struct Words;
 
-/// The decision `evaluation` means for this call, with Quarry's words.
-pub fn decision(
-    evaluation: &Evaluation,
-    caller: &Caller,
-    action: &ActionInfo<'_>,
-    call: Option<&CallTarget>,
-) -> Decision {
-    let who = caller_label(caller);
-    let id = action.id;
-    let db = call.and_then(|c| c.db.as_ref());
-    let reason = reason(evaluation, action.effect, call);
-    match evaluation.decision {
-        RuleDecision::Allow => Decision::Allow,
-        RuleDecision::Deny => Decision::Deny(format!("{who} cannot run {id}: {reason}")),
-        RuleDecision::Ask => {
-            let prompt = match (call.and_then(|c| c.summary.as_deref()), db) {
-                (Some(what), _) => format!("{who} wants to {what}"),
-                (None, Some(db)) if db.prod => {
-                    format!("{who} wants to run {id}, {}", db.describe())
-                }
-                (None, Some(db)) => format!("{who} wants to run {}", db.describe()),
-                (None, None) => format!("{who} wants to run {id} ({})", action.title),
-            };
-            let scope = match db {
-                _ if !evaluation.allow_session => GrantScope::Never,
-                Some(db) => GrantScope::Key(format!("{}:{}", db.connection, db.kind)),
-                None => GrantScope::Action,
-            };
-            Ask::new(sanitize(&prompt, 900))
-                .with_scope(scope)
-                .with_context(ApprovalContext {
-                    rule: evaluation.rule.clone(),
-                    reason: sanitize(&reason, 400),
-                    target: db.map(|db| ApprovalTarget::new(TARGET_KEY, db.clone())),
-                })
-                .into()
+impl PolicyHooks<QuarryRule> for Words {
+    /// What would be saved or added, else the database target, else the
+    /// action's title.
+    fn prompt(&self, call: &Call<'_, CallTarget>) -> String {
+        let who = caller_label(call.caller);
+        let id = &call.spec.id;
+        let db = call.target.and_then(|c| c.db.as_ref());
+        match (call.target.and_then(|c| c.summary.as_deref()), db) {
+            (Some(what), _) => format!("{who} wants to {what}"),
+            (None, Some(db)) if db.prod => format!("{who} wants to run {id}, {}", db.describe()),
+            (None, Some(db)) => format!("{who} wants to run {}", db.describe()),
+            (None, None) => format!("{who} wants to run {id} ({})", call.spec.title),
         }
     }
-}
 
-/// Why, in words: the rule's note, or for the rules whose reason depends on
-/// the call, the call's specifics.
-pub fn reason(evaluation: &Evaluation, effect: SideEffect, call: Option<&CallTarget>) -> String {
-    let db = call.and_then(|c| c.db.as_ref());
-    match (evaluation.rule.as_str(), call, db) {
-        (
-            "fixed:known-workspaces",
-            Some(CallTarget {
-                unapproved: Some(why),
-                ..
-            }),
-            _,
-        ) => why.clone(),
-        ("builtin:prod", _, Some(db)) => format!(
-            "connection {:?} is tagged prod: every agent call asks",
-            db.connection
-        ),
-        ("builtin:unknown", _, Some(db)) if !db.functions.is_empty() => format!(
-            "it calls functions with side effects ({}): asks every time",
-            db.functions.join(", ")
-        ),
-        ("builtin:ask", _, _) => format!("{} actions ask", effect_word(effect)),
-        _ => evaluation.reason.clone(),
+    /// The call's specifics for the rules whose reason depends on it.
+    fn reason(&self, call: &Call<'_, CallTarget>) -> String {
+        let db = call.target.and_then(|c| c.db.as_ref());
+        match (call.evaluation.rule.as_str(), db) {
+            ("builtin:prod", Some(db)) => format!(
+                "connection {:?} is tagged prod: every agent call asks",
+                db.connection
+            ),
+            ("builtin:unknown", Some(db)) if !db.functions.is_empty() => format!(
+                "it calls functions with side effects ({}): asks every time",
+                db.functions.join(", ")
+            ),
+            ("builtin:ask", _) => format!("{} actions ask", effect_word(call.spec.side_effect)),
+            _ => call.evaluation.reason.clone(),
+        }
+    }
+
+    /// A session grant covers the same connection and statement kind.
+    fn grant_key(&self, call: &Call<'_, CallTarget>) -> Option<String> {
+        let db = call.target?.db.as_ref()?;
+        Some(format!("{}:{}", db.connection, db.kind))
+    }
+
+    /// What the handler checks it runs: the database target decided on.
+    fn hand_off(&self, call: &CallTarget, _resolved: ApprovalTarget) -> TargetCheck {
+        match &call.db {
+            _ if !call.resolved => TargetCheck::Unresolved,
+            Some(db) => TargetCheck::Resolved(
+                ApprovalTarget::new(TARGET_KEY, db.clone()).with_effect(db.effect()),
+            ),
+            None => TargetCheck::NotApplicable,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use windlass_core::action::Caller;
+    use windlass_core::policy::{PolicyFile, RuleDecision, RuleSource, Subject, describe};
 
     use super::*;
 
@@ -669,9 +527,6 @@ mod tests {
             "[[rule]]\nid = \"allow-scratch\"\nconnection = \"scratch\"\nkind = [\"write\", \"ddl\"]\ndecision = \"allow\"\n"
         );
         assert_eq!(engine.user_rules().len(), 1);
-        assert_eq!(
-            added.conditions_text(),
-            "connection scratch, kind write, ddl"
-        );
+        assert_eq!(describe(&added), "connection scratch, kind write, ddl");
     }
 }

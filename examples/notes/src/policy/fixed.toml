@@ -7,6 +7,14 @@ action = "workspace.init"
 decision = "deny"
 note = "only the user creates and approves workspaces"
 
+# `policy.test` resolves any workspace it is given: explaining the rules is
+# for the user.
+[[rule]]
+id = "policy"
+action = "policy.*"
+decision = "deny"
+note = "the approval rules are explained to the user only"
+
 # Never a workspace an agent wrote, nor a copy of a real one elsewhere.
 [[rule]]
 id = "known-roots"

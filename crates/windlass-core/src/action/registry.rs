@@ -157,6 +157,27 @@ impl Entry {
     }
 }
 
+/// The specs of the actions a registry was built with (not its runtime
+/// actions), as a service every handler can read
+/// (`cx.service::<ActionCatalog>()`): for actions about other actions,
+/// such as `policy.test`, which needs an action's title and side effect.
+#[derive(Debug, Clone, Default)]
+pub struct ActionCatalog {
+    specs: BTreeMap<String, ActionSpec>,
+}
+
+impl ActionCatalog {
+    /// The spec of the action `id`, if the registry was built with it.
+    pub fn get(&self, id: &str) -> Option<&ActionSpec> {
+        self.specs.get(id)
+    }
+
+    /// Every spec, sorted by id.
+    pub fn specs(&self) -> impl Iterator<Item = &ActionSpec> {
+        self.specs.values()
+    }
+}
+
 /// Collects actions, services, the policy, the audit sink and the event bus,
 /// then produces an immutable, shareable [`Registry`].
 pub struct RegistryBuilder<P: Product> {
@@ -322,13 +343,22 @@ impl<P: Product> RegistryBuilder<P> {
     }
 
     /// Freezes the registry. `invoke` takes `&self`, so share the result
-    /// across threads and tasks freely.
+    /// across threads and tasks freely. Installs the [`ActionCatalog`]
+    /// service.
     pub fn build(self) -> Arc<Registry<P>> {
         let events = Arc::new(self.events);
+        let mut services = self.services;
+        services.insert(ActionCatalog {
+            specs: self
+                .entries
+                .iter()
+                .map(|(id, entry)| (id.clone(), entry.spec.clone()))
+                .collect(),
+        });
         Arc::new(Registry {
             entries: self.entries,
             runtime: RwLock::default(),
-            services: self.services,
+            services,
             resolvers: self.resolvers,
             policy: self.policy,
             audit: self.audit,

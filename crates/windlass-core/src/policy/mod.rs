@@ -21,10 +21,19 @@
 //!
 //! [`PolicyEngine`] holds the rules, reloads the files when they change,
 //! and explains its decisions ([`PolicyEngine::explain`]: every rule
-//! checked and why it didn't match). A product wraps it with its target
-//! resolution and its prompts.
+//! checked and why it didn't match). [`EnginePolicy`] makes it the
+//! registry's [`ApprovalPolicy`](crate::action::ApprovalPolicy), with the
+//! product's target resolution and its words ([`PolicyHooks`]), and
+//! [`register_policy_actions`] adds `policy.rules` and `policy.test`.
+//!
+//! A product writes only its domain: the rule type
+//! ([`policy_rule!`](crate::policy_rule) plus its [`Condition`]s), its
+//! target and resolver, its rules as TOML, and the hooks it wants.
 
+pub mod actions;
+mod adapter;
 mod file;
+mod macros;
 mod rule;
 
 use std::collections::HashMap;
@@ -36,17 +45,21 @@ use std::time::SystemTime;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use actions::register_policy_actions;
+pub use adapter::{Call, DefaultHooks, EnginePolicy, PolicyHooks, Verdict};
 pub use file::{
-    PolicyFile, PolicyFileError, PolicySettings, RuleNotFound, add_rule, compile_all,
+    KERNEL_KEYS, PolicyFile, PolicyFileError, PolicySettings, RuleNotFound, add_rule, compile_all,
     parse_duration, remove_rule,
 };
+#[doc(hidden)]
+pub use macros::serde_defaults;
 pub use rule::{
-    AGENT_CLI, ANY_AGENT, CompiledRule, Condition, EffectMatch, Rule, RuleDecision, RuleError,
-    RuleHead, RuleSource, Subject, caller_matches, caller_text, describe, valid_caller_pattern,
-    wildcard_matches,
+    AGENT_CLI, ANY_AGENT, CompiledRule, Condition, EffectMatch, OneOrMany, Rule, RuleDecision,
+    RuleError, RuleFields, RuleHead, RuleSource, Subject, caller_matches, caller_text, describe,
+    valid_caller_pattern, wildcard_matches,
 };
 
-use crate::action::Caller;
+use crate::action::{Caller, SideEffect};
 
 /// What the policy decided, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -168,6 +181,22 @@ impl<R: Rule> PolicyEngine<R> {
             user: Mutex::new(Loaded::default()),
             workspace: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The product's fixed and built-in rules from the TOML texts it ships
+    /// (`include_str!("fixed.toml")`). A text that doesn't parse gives no
+    /// rules of its tier, so the product's tests should parse both
+    /// ([`PolicyFile::parse`]): with no built-in rules, agents' calls ask.
+    pub fn from_rule_files(fixed: &str, builtin: &str) -> Self {
+        let rules = |text: &str, source| {
+            PolicyFile::<R>::parse(text, source)
+                .map(|f| f.rules)
+                .unwrap_or_default()
+        };
+        Self::new(
+            rules(fixed, RuleSource::Fixed),
+            rules(builtin, RuleSource::Builtin),
+        )
     }
 
     fn with_user(mut self, loaded: Loaded<R>, path: Option<PathBuf>) -> Self {
@@ -370,7 +399,11 @@ impl<R: Rule> PolicyEngine<R> {
                     why_not: check.clone().err().unwrap_or_default(),
                 });
                 if check.is_ok() {
-                    return Some(Evaluation::of(rule));
+                    let mut evaluation = Evaluation::of(rule);
+                    if let Some(why) = rule.explain(s) {
+                        evaluation.reason = why;
+                    }
+                    return Some(evaluation);
                 }
             }
             None
@@ -406,6 +439,47 @@ impl<R: Rule> PolicyEngine<R> {
             _ => user_eval,
         };
         Explanation { evaluation, trace }
+    }
+
+    /// Whether the rules let `caller` run `action` (with `effect`) on
+    /// `target` without being denied: an `ask` counts as allowed.
+    pub fn allows(
+        &self,
+        caller: &Caller,
+        action: &str,
+        effect: SideEffect,
+        target: Option<&R::Target>,
+    ) -> bool {
+        let subject = Subject {
+            caller,
+            action,
+            effect,
+            target,
+        };
+        self.evaluate(&subject, None).decision != RuleDecision::Deny
+    }
+
+    /// The `items` `caller` may see: those the rules wouldn't deny it
+    /// `action` on (the action that reads one item, `note.get` say), each
+    /// seen as `target(item)`. Actions that list or search many items
+    /// filter their results with it, so what a rule hides from the read
+    /// action stays hidden from the listing. The user's own clients see
+    /// everything.
+    pub fn visible<I>(
+        &self,
+        caller: &Caller,
+        action: &str,
+        effect: SideEffect,
+        items: impl IntoIterator<Item = I>,
+        target: impl Fn(&I) -> R::Target,
+    ) -> Vec<I>
+    where
+        R::Target: Sized,
+    {
+        items
+            .into_iter()
+            .filter(|item| self.allows(caller, action, effect, Some(&target(item))))
+            .collect()
     }
 
     /// Adds a rule to the user's file (see [`add_rule`]).
