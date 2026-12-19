@@ -178,8 +178,10 @@ impl Fixture {
             .replace(&self.tmp, "<tmp>")
     }
 
+    /// Pretty JSON with object keys sorted, whatever `serde_json`'s
+    /// features in this build.
     fn json(&self, value: &Value) -> String {
-        self.clean(&serde_json::to_string_pretty(value).unwrap())
+        self.clean(&serde_json::to_string_pretty(&sorted(value)).unwrap())
     }
 
     fn call(&self, action: &str, input: Value, caller: Caller) -> String {
@@ -190,7 +192,7 @@ impl Fixture {
                 "error {:?}: {}\ndetails: {}",
                 e.code,
                 e.message,
-                serde_json::to_string(&e.details).unwrap()
+                serde_json::to_string(&e.details.as_ref().map(sorted)).unwrap()
             )),
         }
     }
@@ -205,11 +207,33 @@ impl Fixture {
             TargetCheck::Resolved(t) => format!(
                 "resolved {}: {}",
                 t.key(),
-                serde_json::to_string(&t.to_json()).unwrap()
+                serde_json::to_string(&sorted(&t.to_json())).unwrap()
             ),
         };
         let _ = write!(out, "\ntarget: {check}");
         self.clean(&out)
+    }
+}
+
+/// `value` as compact JSON, keys sorted.
+fn j(value: &Value) -> String {
+    sorted(value).to_string()
+}
+
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k.clone(), sorted(v)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
     }
 }
 
@@ -320,7 +344,7 @@ fn render() -> String {
         for test in &tests {
             let mut input = test.clone();
             input["caller"] = json!(caller);
-            section(&mut out, &format!("policy.test {input}"));
+            section(&mut out, &format!("policy.test {}", j(&input)));
             out.push_str(&fx.call("policy.test", input, ui.clone()));
             out.push('\n');
         }
@@ -330,7 +354,7 @@ fn render() -> String {
         json!({ "action": "Bad Id" }),
         json!({ "workspace": "nope", "url": "https://x.example/" }),
     ] {
-        section(&mut out, &format!("policy.test {bad}"));
+        section(&mut out, &format!("policy.test {}", j(&bad)));
         out.push_str(&fx.call("policy.test", bad, ui.clone()));
         out.push('\n');
     }
@@ -350,7 +374,7 @@ fn render() -> String {
         json!({ "decision": "allow", "hots": "x" }),
         json!({ "decision": "maybe" }),
     ] {
-        section(&mut out, &format!("policy.add {rule}"));
+        section(&mut out, &format!("policy.add {}", j(&rule)));
         out.push_str(&fx.call("policy.add", json!({ "rule": rule }), ui.clone()));
         out.push('\n');
     }
@@ -366,7 +390,7 @@ fn render() -> String {
         (json!({ "decision": "ask", "caller": "agent" }), false),
         (json!({ "decision": "ask", "effect": "write" }), false),
     ] {
-        section(&mut out, &format!("policy.add {rule} first={first}"));
+        section(&mut out, &format!("policy.add {} first={first}", j(&rule)));
         out.push_str(&fx.call(
             "policy.add",
             json!({ "rule": rule, "first": first }),
@@ -507,8 +531,9 @@ fn render() -> String {
             section(
                 &mut out,
                 &format!(
-                    "decide {} {action} {input}",
-                    serde_json::to_string(&caller).unwrap()
+                    "decide {} {action} {}",
+                    serde_json::to_string(&caller).unwrap(),
+                    j(input)
                 ),
             );
             out.push_str(&fx.decide(&caller, action, input));
@@ -553,8 +578,9 @@ fn render() -> String {
                 section(
                     &mut out,
                     &format!(
-                        "invoke ({label}) {} {action} {input}",
-                        serde_json::to_string(&caller).unwrap()
+                        "invoke ({label}) {} {action} {}",
+                        serde_json::to_string(&caller).unwrap(),
+                        j(input)
                     ),
                 );
                 out.push_str(&fx.call(action, input.clone(), caller.clone()));
