@@ -1,6 +1,7 @@
 //! [`Registry`], its builder and the invoke pipeline.
 
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
@@ -22,7 +23,7 @@ use super::jobs::{JobId, JobManager, Spawner};
 use super::policy::{ApprovalPolicy, Ask, Decision, DefaultPolicy};
 use super::resolve::{ResolveContext, TargetResolver};
 use super::target::TargetCheck;
-use super::{Action, ActionSpec, ErasedHandler, TypedHandler, now_ms};
+use super::{Action, ActionSpec, ErasedHandler, SideEffect, TypedHandler, now_ms};
 use crate::Product;
 use crate::events::{Event, EventBus, EventSink};
 use crate::secrets::CallerSecretEnv;
@@ -72,6 +73,13 @@ impl Invocation {
         self.cancel = cancel;
         self
     }
+}
+
+/// What the pipeline learned about a call, for its audit record.
+#[derive(Debug, Default)]
+struct CallMeta {
+    /// The effective side effect, once the action is known.
+    effect: Option<SideEffect>,
 }
 
 struct Entry {
@@ -563,7 +571,8 @@ impl<P: Product> Registry<P> {
     ) -> Result<Value, ActionError> {
         let ts = now_ms();
         let started = Instant::now();
-        let result = self.run(&invocation, expected_type, job).await;
+        let mut meta = CallMeta::default();
+        let result = self.run(&invocation, expected_type, job, &mut meta).await;
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
         let Invocation {
@@ -600,6 +609,7 @@ impl<P: Product> Registry<P> {
             input,
             outcome,
             duration_ms,
+            effect: meta.effect,
         });
         result
     }
@@ -609,6 +619,7 @@ impl<P: Product> Registry<P> {
         inv: &Invocation,
         expected_type: Option<TypeId>,
         job: Option<JobId>,
+        meta: &mut CallMeta,
     ) -> Result<Value, ActionError> {
         // 1. Lookup.
         let entry = self
@@ -658,9 +669,20 @@ impl<P: Product> Registry<P> {
             }
             None => TargetCheck::NotApplicable,
         };
+        // The policy sees the call's effective side effect: the stronger
+        // of the declared one and the resolved target's.
+        let declared = entry.spec.side_effect;
+        let effective = target.effective(declared);
+        let spec: Cow<'_, ActionSpec> = if effective == declared {
+            Cow::Borrowed(&entry.spec)
+        } else {
+            let mut spec = entry.spec.clone();
+            spec.side_effect = effective;
+            Cow::Owned(spec)
+        };
         let (mut decision, policy_check) =
-            self.policy
-                .decide(&inv.caller, &entry.spec, &inv.input, target);
+            self.policy.decide(&inv.caller, &spec, &inv.input, target);
+        meta.effect = Some(policy_check.effective(effective));
         if !matches!(decision, Decision::Deny(_))
             && inv.caller.is_agent()
             && let Some(what) = entry.handler.always_ask(&inv.input)
@@ -703,7 +725,7 @@ impl<P: Product> Registry<P> {
                         .ask_with(
                             &*self.events,
                             &inv.caller,
-                            &entry.spec,
+                            &spec,
                             &inv.input,
                             ask,
                             &inv.cancel,

@@ -61,7 +61,13 @@ pub use resolve::{ResolveContext, ResolveFn, Resolvers, TargetResolver};
 pub use target::{ApprovalTarget, TargetCheck};
 
 /// How far an action's effects reach. Serialized in `snake_case`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Ordered from weakest to strongest (`Read` < `Write` < `External`): the
+/// stronger of two is their `max`. An action declares an upper bound for
+/// what it usually does; a call's resolved target can report a stronger
+/// effect ([`ApprovalTarget::with_effect`]), which the policy and the
+/// audit then use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SideEffect {
     /// Only reads state.

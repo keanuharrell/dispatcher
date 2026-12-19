@@ -152,8 +152,9 @@ pub struct RuleHead<'a> {
 pub struct Subject<'a, T: ?Sized> {
     pub caller: &'a Caller,
     pub action: &'a str,
-    /// The effect the rules see (`effect = "read"`): the action's side
-    /// effect.
+    /// The effect the rules see (`effect = "read"`): the stronger of the
+    /// action's declared side effect and the one its resolved target
+    /// reports ([`ApprovalTarget::with_effect`](crate::action::ApprovalTarget::with_effect)).
     pub effect: SideEffect,
     pub target: Option<&'a T>,
 }

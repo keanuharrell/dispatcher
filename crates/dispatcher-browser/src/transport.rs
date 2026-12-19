@@ -258,6 +258,7 @@ impl InPageTransport {
             input,
             outcome,
             duration_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            effect: None,
         });
     }
 }

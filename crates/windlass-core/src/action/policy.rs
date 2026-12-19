@@ -91,7 +91,9 @@ pub trait ApprovalPolicy: Send + Sync {
     /// target the handler gets
     /// ([`ActionContext::policy_check`](super::ActionContext::policy_check)),
     /// which refuses to act on something else (a file edited during the
-    /// approval).
+    /// approval). `spec` carries the call's effective side effect: the
+    /// stronger of the declared one and the resolved target's
+    /// ([`ApprovalTarget::with_effect`](super::ApprovalTarget::with_effect)).
     ///
     /// By default: [`check_with_target`](Self::check_with_target) when no
     /// resolver ran, else [`check`](Self::check) with the resolved target

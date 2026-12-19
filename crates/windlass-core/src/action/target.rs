@@ -16,6 +16,8 @@ use serde::de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::SideEffect;
+
 /// What an invocation will touch (a remote endpoint, a database, a file),
 /// resolved far enough for a person to read and a policy to match.
 ///
@@ -29,6 +31,7 @@ pub struct ApprovalTarget {
     key: Cow<'static, str>,
     json: Json,
     typed: Option<Arc<dyn Any + Send + Sync>>,
+    effect: Option<SideEffect>,
 }
 
 impl ApprovalTarget {
@@ -47,6 +50,7 @@ impl ApprovalTarget {
             key: Cow::Borrowed(key),
             json,
             typed: Some(Arc::new(value)),
+            effect: None,
         }
     }
 
@@ -56,6 +60,7 @@ impl ApprovalTarget {
             key: key.into(),
             json: Json::from(json),
             typed: None,
+            effect: None,
         }
     }
 
@@ -64,7 +69,24 @@ impl ApprovalTarget {
             key,
             json,
             typed: None,
+            effect: None,
         }
+    }
+
+    /// What this call does to the target, when it is known per call and
+    /// can be stronger than the action's declared side effect: a statement
+    /// that writes, run by an action declared `Read`. The registry hands the
+    /// policy and the audit the stronger of the two; the declared value in
+    /// the spec stays as it is. Not part of the JSON.
+    #[must_use]
+    pub fn with_effect(mut self, effect: SideEffect) -> Self {
+        self.effect = Some(effect);
+        self
+    }
+
+    /// The per-call side effect set with [`with_effect`](Self::with_effect).
+    pub fn effect(&self) -> Option<SideEffect> {
+        self.effect
     }
 
     /// The key it is shown under in an [`ApprovalContext`](super::ApprovalContext).
@@ -101,14 +123,16 @@ impl fmt::Debug for ApprovalTarget {
         f.debug_struct("ApprovalTarget")
             .field("key", &self.key)
             .field("json", &self.to_json())
+            .field("effect", &self.effect)
             .finish_non_exhaustive()
     }
 }
 
-/// Equal when the key and the JSON are (the typed value is not compared).
+/// Equal when the key, the JSON and the effect are (the typed value is
+/// not compared).
 impl PartialEq for ApprovalTarget {
     fn eq(&self, other: &Self) -> bool {
-        self.key == other.key && self.to_json() == other.to_json()
+        self.key == other.key && self.to_json() == other.to_json() && self.effect == other.effect
     }
 }
 
@@ -136,6 +160,16 @@ impl TargetCheck {
             Self::Resolved(t) => Some(t),
             Self::NotApplicable | Self::Unresolved => None,
         }
+    }
+
+    /// The resolved target's per-call side effect, if it has one.
+    pub fn effect(&self) -> Option<SideEffect> {
+        self.target()?.effect()
+    }
+
+    /// The stronger of `declared` and the target's per-call effect.
+    pub fn effective(&self, declared: SideEffect) -> SideEffect {
+        self.effect().map_or(declared, |e| e.max(declared))
     }
 }
 
@@ -336,6 +370,24 @@ mod tests {
         assert_eq!(target.parse::<Place>(), Some(place()));
         assert_eq!(target, ApprovalTarget::new("database", place()));
         assert_ne!(target, ApprovalTarget::from_json("other", json!({})));
+    }
+
+    #[test]
+    fn a_per_call_effect_only_ever_strengthens_the_declared_one() {
+        let write = TargetCheck::Resolved(
+            ApprovalTarget::new("database", place()).with_effect(SideEffect::Write),
+        );
+        assert_eq!(write.effect(), Some(SideEffect::Write));
+        assert_eq!(write.effective(SideEffect::Read), SideEffect::Write);
+        assert_eq!(write.effective(SideEffect::External), SideEffect::External);
+        assert_eq!(
+            TargetCheck::Unresolved.effective(SideEffect::Read),
+            SideEffect::Read
+        );
+        // The effect is not part of the JSON, but tells targets apart.
+        let plain = ApprovalTarget::new("database", place());
+        assert_eq!(write.target().unwrap().to_json(), plain.to_json());
+        assert_ne!(write.target().unwrap(), &plain);
     }
 
     #[test]

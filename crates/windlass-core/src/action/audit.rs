@@ -3,6 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use super::SideEffect;
 use super::context::Caller;
 use super::error::ErrorCode;
 
@@ -22,6 +23,12 @@ pub struct AuditRecord {
     pub input: Value,
     pub outcome: AuditOutcome,
     pub duration_ms: u64,
+    /// The call's effective side effect: the stronger of the action's
+    /// declared one and the one its resolved target reported
+    /// ([`ApprovalTarget::with_effect`](super::ApprovalTarget::with_effect)).
+    /// `None` when the action doesn't exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<SideEffect>,
 }
 
 /// How an invocation ended. Serialized as `{ "status": "completed" }` or

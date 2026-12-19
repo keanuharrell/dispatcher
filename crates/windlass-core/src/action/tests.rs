@@ -360,3 +360,82 @@ fn a_sync_resolver_from_a_function() {
     .unwrap();
     assert_eq!(out, json!({"approved": "any"}));
 }
+
+/// Reads a note, or writes one, depending on its input.
+struct RunNote;
+
+impl Action for RunNote {
+    const ID: &'static str = "note.run";
+    const TITLE: &'static str = "Run Note";
+    const DESCRIPTION: &'static str = "Runs a note's script.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Read;
+    type Input = NoteInput;
+    type Output = NoteOutput;
+
+    fn run(
+        &self,
+        _: ActionContext,
+        _: NoteInput,
+    ) -> BoxFuture<'static, Result<NoteOutput, ActionError>> {
+        async move { Ok(NoteOutput { approved: None }) }.boxed()
+    }
+}
+
+/// Denies writes, and says which effect it saw.
+struct NoWrites;
+
+impl ApprovalPolicy for NoWrites {
+    fn check(&self, _: &Caller, spec: &ActionSpec, _: &Value) -> Decision {
+        match spec.side_effect {
+            SideEffect::Read => Decision::Allow,
+            other => Decision::Deny(format!("{other:?} denied")),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Records(std::sync::Mutex<Vec<AuditRecord>>);
+
+impl AuditSink for Arc<Records> {
+    fn record(&self, record: &AuditRecord) {
+        self.0.lock().unwrap().push(record.clone());
+    }
+}
+
+#[test]
+fn a_targets_effect_strengthens_the_declared_one_for_the_policy_and_the_audit() {
+    let records = Arc::new(Records::default());
+    let mut builder = Registry::<TestApp>::builder()
+        .policy(NoWrites)
+        .audit(Arc::clone(&records));
+    builder.register(RunNote).unwrap();
+    builder.resolver(
+        "note.run",
+        ResolveFn(|_: &ResolveContext<'_>, input: &Value| {
+            let target = ApprovalTarget::new("note", NoteTarget { note: "n".into() });
+            Ok(TargetCheck::Resolved(if input["id"] == "w" {
+                target.with_effect(SideEffect::Write)
+            } else {
+                target
+            }))
+        }),
+    );
+    let reg = builder.build();
+    let call = |id: &str| {
+        futures::executor::block_on(reg.invoke(Invocation::new(
+            "note.run",
+            json!({ "id": id }),
+            agent(),
+        )))
+    };
+    call("r").unwrap();
+    let err = call("w").unwrap_err();
+    assert_eq!(err.message, "Write denied");
+    // The spec still declares a read.
+    assert_eq!(reg.spec("note.run").unwrap().side_effect, SideEffect::Read);
+    let effects: Vec<Option<SideEffect>> =
+        records.0.lock().unwrap().iter().map(|r| r.effect).collect();
+    assert_eq!(effects, [Some(SideEffect::Read), Some(SideEffect::Write)]);
+    let line = serde_json::to_value(&records.0.lock().unwrap()[1]).unwrap();
+    assert_eq!(line["effect"], "write");
+}
