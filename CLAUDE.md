@@ -48,12 +48,14 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 
 ## Crate boundaries (enforced in review)
 
-- **`windlass-core`** is the Windlass kernel (ARCHITECTURE.md §15, `docs/plans/windlass.md`): action registry, approval broker, audit, jobs, event bus, secret stores, `toml_merge`, entitlements.
+- **`windlass-core`** is the Windlass kernel (ARCHITECTURE.md §15, `docs/plans/windlass.md`): action registry, approval broker, audit, jobs, event bus, secret stores, `toml_merge`, entitlements, the approval rule engine (`policy`: a product's `Rule` type plugs in its `Condition`s), per-action `TargetResolver`s and `InvocationId`s.
   - It depends on no workspace crate, has no UI, HTTP client or tokio runtime (only `tokio::sync`), and names no product: no HTTP, requests, hosts, URLs, browser, Dispatcher or Quarry in its API or docs.
   - Product values come in through its `Product` trait (event type, approval texts, caller labels, input redaction); Dispatcher's is `dispatcher_core::action::Dispatcher`.
   - `dispatcher-core` re-exports it at the old paths (`Registry`, `ApprovalBroker`, `EventBus` are aliases for Dispatcher). Dispatcher-only methods are extension traits: `ActionContextExt` (`events`, `policy_target`), `ApprovalPolicyExt`, `SecretKeyExt`, `CallerSecretEnvExt`, `TargetCheckExt`.
   - The JSON of every event is pinned by `crates/dispatcher-core/tests/event_json.rs`; the `approval.*` schemas keep Dispatcher's descriptions through `actions/approval_schema.rs`.
 - **`dispatcher-core`** is the workspace model, TOML I/O, interpolation, action registry, events, and the `SecretStore`, `Transport` and `Entitlements` traits.
+  - The approval rule engine is the kernel's (`windlass_core::policy`: rule files, first match wins, explanations, pluggable `Condition`s); `dispatcher-core/src/policy/` keeps Dispatcher's `PolicyRule` (`host`, `env`, `method`), its fixed and built-in rules and `RequestTarget` resolution. `tests/policy_snapshot.rs` pins what the policy shows byte for byte (`UPDATE_SNAPSHOTS=1` rewrites it; any diff is a user-visible change).
+  - Target resolution is a per-action `TargetResolver` the registry runs before `ApprovalPolicy::decide`; wrapping policies forward `decide`, `check_with_target` and `resolvers`.
   - No UI dependencies, no HTTP client, no tokio runtime (only `tokio::sync`).
   - It depends only on `windlass-core` (whose modules it re-exports).
 - **`dispatcher-http`** holds the transports and installs them into core's `Transports` service: direct (reqwest) and impersonated (wreq, feature `impersonate`) share one engine (`engine.rs`) and one test suite (`tests/suite`). It depends only on core. `request.send` itself is a core action (ARCHITECTURE.md §4).

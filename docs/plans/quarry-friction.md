@@ -1,7 +1,7 @@
 # Quarry spike: where the kernel felt HTTP- or Dispatcher-shaped
 
 Status: **findings from workstream W1-D, December 2026, updated after
-W1-A (#91) extracted `windlass-core`.** Input for seams S1 (approval
+W1-A (#91) extracted `windlass-core` and W2-B moved the policy engine.** Input for seams S1 (approval
 target) and S5 (policy engine) in [`windlass.md`](windlass.md), and for
 the identity work.
 
@@ -21,14 +21,14 @@ the kernel's shape.
 |---|---|
 | F1 approval target | **Resolved**: `ApprovalContext::target: Option<ApprovalTarget>` |
 | F2 policy-to-handler target | **Resolved**: `TargetCheck::Resolved(ApprovalTarget)`, `cx.approved_target::<T>()`; Quarry's `TargetLedger` is gone |
-| F3 invocation id | Open (wave 2) |
-| F4 async resolution with services | Open (wave 2, S5) |
-| F5 reusable rule engine | Open (wave 2, S5) |
-| F6 fixed rules in the kernel | Open (wave 2, S5) |
-| F7 per-call side effect | Open |
+| F3 invocation id | **Resolved (W2-B)**: `InvocationId` on `Invocation`, `ActionContext`, `ResolveContext`, `PendingApproval`, action/approval events and `AuditRecord` |
+| F4 async resolution with services | **Resolved (W2-B)**: per-action `TargetResolver` with `ResolveContext` (services, never the secret store), then `ApprovalPolicy::decide` |
+| F5 reusable rule engine | **Resolved (W2-B)**: `windlass_core::policy` (`PolicyEngine<R: Rule>`, pluggable `Condition`s) |
+| F6 fixed rules in the kernel | Partly (W2-B): the engine has a fixed-rule tier the product fills; no `user_only` spec flag yet |
+| F7 per-call side effect | **Resolved (W2-B)**: `ApprovalTarget::with_effect`; the policy and the audit get the stronger of declared and per-call |
 | F8 text helpers | **Resolved**: `windlass_core::text` |
 | F9 `policy_service` hook | **Resolved**: `ApprovalPolicy::shared_services` |
-| F10 four ways to ask | Open (`AskRequest` is now `Ask`; variants unchanged) |
+| F10 four ways to ask | **Resolved (W2-B)**: one `Ask` (`Ask::new`/`scoped`/`with_scope`/`with_context`, `Decision::into_ask`) and one broker entry (`ApprovalBroker::ask_for`); `Decision::Ask`/`AskScoped` and `ask`/`ask_scoped`/`ask_with` remain as wrappers |
 | F11 approval messages | **Resolved**: `Product` constants (`CONSENT_RULE` stays in the kernel, generic enough) |
 | F12 secrets naming and stores | Partly: `SecretKey::service_in(app)`, `Product::SECRET_ENV_PREFIX`; no env or keychain store in the kernel, `SecretKey.environment` remains |
 | F13 audit sink and redaction | Partly: `Product::redact_input` for approvals; file sink still in host, no per-action hook |
@@ -44,6 +44,58 @@ What fit well, for the record: the `Action` trait, `ActionSpec` schemas,
 (validate, policy, broker, handler, audit). Quarry's eight actions needed no
 workaround there, and the approval broker worked unchanged in a test that
 waits on a real `ask`.
+
+## Quarry on the policy engine (after W2-B)
+
+W2-B moved the rule engine into `windlass_core::policy` and left Quarry
+untouched: `QuarryPolicy` still implements `check_with_target`, which the
+default `ApprovalPolicy::decide` calls. The follow-up (W2-D) is
+mechanical:
+
+1. **A rule type.** `QuarryRule` in `quarry-core`: a serde struct with
+   the kernel's fields (`id`, `note`, `caller`, `action`, `effect`,
+   `decision`, `allow_session`) and Quarry's own, implementing
+   `windlass_core::policy::Rule` with `type Target = DbTarget`:
+   - `connection` (names, `*` wildcards: `windlass_core::policy::wildcard_matches`);
+   - `kind` (`read`, `write`, `ddl`, `unknown`; one or a list), matched
+     against the statement kinds of the target;
+   - `tags` (any of the listed tags is on the connection: `tags = ["prod"]`).
+
+   `conditions()` returns one `Condition<DbTarget>` per key present;
+   each returns `Err("<action> has no connection")` when the target is
+   `None`, as Dispatcher's `host` does for actions that send nothing.
+   `describe_conditions`, `write_conditions` and `id_subject` (the first
+   connection, else the first tag) mirror Dispatcher's.
+2. **Fixed and built-in rules as data.** Fixed: `approval.*` and
+   `secret.*` writes denied to agents. Built-in, in order: `prod` (`tags =
+   ["prod"]`, ask, `allow_session = false`), `reads` (`kind = "read"`,
+   allow), `writes` (`kind = ["write", "ddl"]`, ask), and a final
+   catch-all ask (`unknown` falls through to it). The session grant key
+   stays the connection plus kind: build it in `decide` from the target, as
+   `InteractivePolicy` builds `RequestTarget::grant_scope`.
+3. **Resolvers instead of check_with_target.** Register a `TargetResolver`
+   per action (`query.run`, `query.explain`, `query.save`,
+   `connection.add`, `schema.describe`) with
+   `RegistryBuilder::resolver`, or return them from
+   `QuarryPolicy::resolvers`. The resolver reads the workspace through
+   `ResolveContext::service` (no more `Arc<WorkspaceHandle>` inside the
+   policy) and builds the `DbTarget`; prompts for `query.save` and
+   `connection.add` move next to their resolvers. A statement classified
+   as a write in `query.run` (declared `Read`) sets
+   `ApprovalTarget::with_effect(SideEffect::Write)`, so `effect` rules,
+   prompts and the audit see a write, and `query.run` can be declared
+   `Read` for MCP annotations.
+4. **The policy.** `QuarryPolicy` holds a `PolicyEngine<QuarryRule>`
+   (`with_file(<config>/quarry/policy.toml)`, a workspace file
+   `quarry.policy.toml` that only tightens) and implements `decide`:
+   evaluate `Subject { caller, action, effect: spec.side_effect, target:
+   target.target().and_then(|t| t.get::<DbTarget>()) }`, then turn the
+   `Evaluation` into `Decision::Allow`, `Deny` or `Ask::new(prompt)
+   .with_scope(..).with_context(..)`. Install the engine as a shared
+   service so `policy.rules` / `policy.test` style actions can list and
+   explain it.
+5. **Invocation ids.** `JsonlAudit` gets `invocation_id` and `effect` in
+   its lines for free (they are `AuditRecord` fields).
 
 ## Approval target (S1)
 

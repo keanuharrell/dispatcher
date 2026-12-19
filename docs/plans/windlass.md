@@ -67,7 +67,7 @@ What goes where. "Seam" marks coupling to cut before or during the move.
 | `toml_merge.rs` | `windlass-core` | one `model` reference to cut |
 | `store.rs` (`WorkspaceStore`, `FsStore`) | `windlass-core` if generic after review | |
 | `mask.rs` | split: generic masking → kernel, HTTP headers stay | |
-| `policy/` | split in wave 2: rule engine → kernel, host targets stay | Seam S5 |
+| `policy/` | split (W2-B): rule engine → `windlass_core::policy`, `PolicyRule` and host targets stay | Seam S5 |
 | `model`, `workspace`, `id`, `interpolate`, `expect`, `convert`, `transport`, `network`, `session`, `state`, `actions/` | stay in `dispatcher-core` | `interpolate` may become `windlass-vars` once Quarry needs it |
 | `dispatcher-protocol` | `windlass-protocol` | done (W2-A); `dispatcher-protocol` keeps `DISPATCHER` and re-exports |
 | `dispatcher-daemon` (lifecycle parts) | `windlass-daemon` | done (W2-A); the file watcher, browser bridge and MCP HTTP wiring stay |
@@ -215,9 +215,20 @@ C, then D, merging main into each branch in between.
   for later: the MCP HTTP token-file helpers (still in `dispatcher-daemon`),
   a generic file watcher, and dropping the re-export shims once no caller
   uses them.
-- **W2-B:** S5, the policy engine split. Kernel rule engine with pluggable
-  conditions; Dispatcher's host conditions and Quarry's
-  connection/statement-kind conditions as the two implementations.
+- **W2-B (done, branch `windlass/policy`):** S5, the policy engine split.
+  As built (ARCHITECTURE.md §15): `windlass_core::policy` holds the rule
+  engine (`PolicyEngine<R: Rule>`: rule files, fixed/user/built-in tiers,
+  workspace files that only tighten, first match wins, `explain`,
+  comment-preserving add/remove); a product's rule type implements `Rule`
+  and supplies `Condition`s over its resolved target. Dispatcher's
+  `PolicyRule` (host, env, method) is the first implementation; its file
+  format, decisions, prompts and `policy.*` outputs are pinned by
+  `dispatcher-core/tests/policy_snapshot.rs`. Also in W2-B: per-action
+  async `TargetResolver`s before `ApprovalPolicy::decide` (F4), per-call
+  side effects (`ApprovalTarget::with_effect`, F7), `InvocationId` (F3) and
+  one way to ask (`Ask`, `ApprovalBroker::ask_for`, F10). Quarry's
+  connection/kind/tag conditions are the follow-up (quarry-friction.md,
+  "Quarry on the policy engine").
 - **W2-C:** `windlass-ui`: the GPUI app shell (window, palette, approvals
   panel, settings, theme tokens from the brand). `gpui-component` stays
   confined to the `ui/` module of `windlass-ui` and `dispatcher-app`.

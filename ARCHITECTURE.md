@@ -571,7 +571,7 @@ outgoing queue fills, the broadcast channel drops events for it, and it gets
 ## 4. Action registry
 
 ```rust
-pub enum SideEffect { Read, Write, External }   // External = leaves the machine (network, browser)
+pub enum SideEffect { Read, Write, External }   // External = leaves the machine (network, browser); ordered weakest → strongest
 
 pub struct ActionSpec {
     pub id: ActionId,               // "request.send"; dotted, namespace first
@@ -635,18 +635,42 @@ pub trait Action: Send + Sync + 'static {
     since the runtime table may change while a caller holds the list.
     `runtime_ids()` lists the runtime ids. In-flight invocations keep the
     entry they looked up.
-- **One dispatch pipeline.** `Registry::invoke(Invocation { action, input, caller })`
+- **One dispatch pipeline.** `Registry::invoke(Invocation { id, action, input, caller })`
   runs these steps:
   1. Look up the action.
   2. Validate the input against its schema with `jsonschema` (no default
      features).
-  3. Ask the **approval policy**. `Caller` is `Ui{client}`, `Cli{client}`,
-     `Agent{session}` or `Mcp{client}`. Every variant names its client,
-     because one long-lived daemon serves many app windows, CLI processes and
-     MCP clients. The policy sees the caller, the spec and the input, and returns
-     `Allow`, `Deny(reason)` or `Ask(prompt)`. On `Ask`, the registry waits
-     on the `ApprovalBroker` service if one is installed (§8b); without one,
-     `Ask` becomes an `approval_required` error.
+  3. **Resolve the target, then ask the approval policy** (W2-B).
+     - If the action has a `TargetResolver` (registered per action with
+       `RegistryBuilder::resolver`, or brought by the policy through
+       `ApprovalPolicy::resolvers`), the registry runs it, async and raced
+       against cancellation. It gets a `ResolveContext`: the caller, the
+       spec, the invocation id and the registry's services, never the
+       secret store. It returns a `TargetCheck` (`NotApplicable`,
+       `Unresolved`, `Resolved(ApprovalTarget)`) or an error that fails
+       the call.
+     - **Effective side effect.** A resolved target may report what this
+       one call does (`ApprovalTarget::with_effect`): a write run by an
+       action declared `Read`. The policy gets a spec carrying the stronger
+       of the two (`Read` < `Write` < `External`), and the audit record's
+       `effect` says which applied. The declared spec (MCP annotations,
+       the palette) is unchanged.
+     - The policy decides with `ApprovalPolicy::decide(caller, spec, input,
+       target)` and returns the target the handler gets
+       (`ActionContext::policy_check`). `Caller` is `Ui{client}`,
+       `Cli{client}`, `Agent{session}`, `Mcp{client}` or
+       `AgentCli{harness}`. Every variant names its client, because one
+       long-lived daemon serves many app windows, CLI processes and MCP
+       clients. The decision is `Allow`, `Deny(reason)` or an ask: one
+       `Ask { prompt, scope, context }` (`Decision::AskWith`, built with
+       `Decision::ask`, `Ask::scoped`, `.with_context`; the older
+       `Decision::Ask(prompt)` and `AskScoped` shorthands become the same
+       `Ask`). On an ask, the registry waits on the `ApprovalBroker` service
+       (`ApprovalBroker::ask_for`) if one is installed (§8b); without one,
+       it becomes an `approval_required` error.
+     - Policies written before resolvers implement `check_with_target`
+       (resolve and decide synchronously); the default `decide` calls it
+       when no resolver ran.
      - The core's `DefaultPolicy` allows `Ui` and `Cli` and denies everything
        else. The host installs `InteractivePolicy` instead (§8b).
   4. Run the handler.
@@ -655,6 +679,16 @@ pub trait Action: Send + Sync + 'static {
      JSONL file in §8b). Every invocation is recorded, including failures at
      any step. The input is recorded unredacted, so a sink that persists
      records must mask sensitive fields itself (`action::redact`).
+
+  **Invocation ids.** `Invocation::new` gives every call an `InvocationId`
+  (64 bits, time-ordered, 16 hex digits as a JSON string;
+  `Invocation::with_id` to choose one). The handler reads it from
+  `cx.invocation_id()`, and it rides in the pending approval, the
+  `ActionCompleted`, `ActionFailed`, `ApprovalRequested` and
+  `ApprovalResolved` events and the audit record, all as an optional
+  `invocation_id` field (left out when absent, so older JSON reads the
+  same). The daemon makes its own for calls arriving over the socket (the
+  wire protocol doesn't carry the client's).
 
   In debug builds the handler's output is also validated against the output
   schema; a mismatch is an `internal` error.
@@ -2634,7 +2668,7 @@ user didn't allow.
 
   The decision comes from the `approval.respond` action: `allow_once`, `allow_session` (remembered for that caller and action until the daemon restarts; for a request only for its host, environment and method class, see "Policy file") or `deny`. Pending approvals time out as denied, after 10 minutes by default, or after 5 seconds when nobody can answer. `approval.list` shows what is waiting.
 - **Who can answer.** Any UI window, or `dispatch approvals`, can respond. Embedded mode with no UI denies at once with a message pointing to the app or the daemon. The app's own embedded fallback is `Interactive`, since its cards answer (§7).
-- **Audit.** The daemon installs a JSONL audit sink at `<state dir>/dispatcher/audit.jsonl`. It records every `Agent`, `Mcp` and `AgentCli` invocation and every approval decision, with secret-redacted inputs.
+- **Audit.** The daemon installs a JSONL audit sink at `<state dir>/dispatcher/audit.jsonl`. It records every `Agent`, `Mcp` and `AgentCli` invocation and every approval decision, with secret-redacted inputs. Since W2-B a line also has `effect` (the call's effective side effect) and `invocation_id` (shared with the call's approval and events).
 
 #### Implementation (M2)
 
@@ -2649,14 +2683,14 @@ user didn't allow.
   2. in `NoResponder` mode, denies at once ("approve it in the Dispatcher app or
      with `dispatch approvals` (both require the daemon)");
   3. otherwise stores a `PendingApproval { approval_id, caller, action, summary,
-     input (redacted), created_ms, expires_ms }`, emits `ApprovalRequested`
-     with the same fields, and waits for the first of: an answer, the
+     input (redacted), created_ms, expires_ms, invocation_id? }`, emits
+     `ApprovalRequested` with the same fields, and waits for the first of: an answer, the
      invocation's cancellation (→ `cancelled`, entry removed) or the timeout
      (→ `denied`, "expired after 10 minutes without an answer" plus
      `APPROVAL_HINT`, which names `dispatch approvals watch`, so an agent can
      tell its user; an MCP `approval_required` error gets the same hint);
   4. emits `ApprovalResolved { approval_id, caller, action, decision, by,
-     reason }`. `decision` is `allow_once`, `allow_session`, `deny`, `expired`
+     reason, invocation_id? }`. `decision` is `allow_once`, `allow_session`, `deny`, `expired`
      or `cancelled`; `by` is the responder's `Caller`, `null` for `expired`
      and `cancelled`.
 
@@ -2859,8 +2893,13 @@ captures, `{{$dynamic}}` values and undefined variables stay `{{name}}`.
 - **Checked again at send time.** What the policy found out reaches the
   handler as a `TargetCheck` (`Resolved(RequestTarget)`, `Unresolved` for a
   send whose request couldn't be worked out, or `NotApplicable`;
-  `ApprovalPolicy::check_with_target`, `ActionContext::policy_check`;
-  wrapping policies forward it). For agents and MCP clients, `request.send`
+  `ActionContext::policy_check`). `InteractivePolicy` brings a resolver for
+  `request.send` (`ApprovalPolicy::resolvers`; it calls
+  `PolicyService::resolve_target`, which re-reads the workspace files) and
+  decides in `ApprovalPolicy::decide`; its `check_with_target` resolves and
+  decides in one synchronous call, with the same result. Wrapping policies
+  (`BrowserPolicy`, the host's `SharedPolicy`) forward `decide`,
+  `check_with_target` and `resolvers`. For agents and MCP clients, `request.send`
   resolves the target again from the files it actually reloaded and
   refuses (`denied`, "changed after it was checked") when it differs from
   the checked one, or nothing was resolved, and it isn't allowed on its own
@@ -2933,12 +2972,18 @@ broker assumes someone can answer.
 
 **Core API**: `policy::PolicyService`
 (a registry service, shared with `InteractivePolicy` and the `policy.*`
-actions) has `evaluate(&Subject { caller, action, effect, request:
-Option<&RequestTarget> }, workspace_root) -> Evaluation { decision, rule,
-source, reason, allow_session }`, `explain` (the same plus every rule
-checked, with why each didn't match), `check(caller, spec, input)` (resolve
-and evaluate an invocation) and `add_rule`/`remove_rule` (`toml_edit`,
-comments kept, the whole file validated before writing).
+actions) wraps the kernel's `windlass_core::policy::PolicyEngine<PolicyRule>`
+(§15, W2-B) with Dispatcher's resolution. It has `evaluate(&Subject { caller,
+action, effect, target: Option<&RequestTarget> }, workspace_root) ->
+Evaluation { decision, rule, source, reason, allow_session }`, `explain` (the
+same plus every rule checked, with why each didn't match),
+`resolve_target(caller, spec, input)` (the `request.send` resolver),
+`evaluate_call(caller, spec, input, request)` (with the workspace's rules),
+`check(caller, spec, input)` (both) and `add_rule`/`remove_rule`
+(`toml_edit`, comments kept, the whole file validated before writing).
+`PolicyRule` is Dispatcher's rule format (it implements the kernel's
+`Rule`): `host`, `env` and `method` are its conditions, checked in that
+order of method, host, env after the kernel's caller, action and effect.
 
 **Actions** (core, `actions/policy.rs`):
 - `policy.rules` (read) `{ workspace? }` → `{ path, error?, workspace_path?,
@@ -4759,8 +4804,9 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
   - *Approval target:* the kernel's `ApprovalTarget` carries the product's
     typed value (handlers get it back with `ActionContext::approved_target`)
     and its JSON in field order, shown in `ApprovalContext` under the
-    target's own key. The product's `ApprovalPolicy::check_with_target` is
-    the resolver; it returns the kernel's `TargetCheck`. Dispatcher's
+    target's own key. The product's `ApprovalPolicy::check_with_target` was
+    the resolver; it returns the kernel's `TargetCheck` (W2-B added
+    per-action resolvers, below). Dispatcher's
     `RequestTarget` is a target under `"request"`, so events, prompts and
     audit lines are unchanged.
   - *Policy services:* `ApprovalPolicy::shared_services` replaces
@@ -4779,7 +4825,7 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
     again before any handler (`tests/caller_env.rs`).
   - Left in `dispatcher-core`: `store.rs` (its layout is Dispatcher's
     workspace: `dispatcher.toml`, `requests/`), `mask.rs` (HTTP headers),
-    `policy/` (wave 2, S5).
+    `policy/` (split in W2-B, below).
 - **`windlass-protocol`, `windlass-daemon`, `windlass-mcp` (W2-A, as
   built).** Each `dispatcher-*` crate became thin: Dispatcher's values plus
   re-exports at the old paths.
@@ -4805,4 +4851,41 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
     approval hint is an `McpProduct` field. A shared action whose schema
     text names something product-specific registers with
     `RegistryBuilder::register_adjusted` (`mcp.servers`' config path).
+- **The policy engine (W2-B, as built).** Seam S5 is cut.
+  - *Engine:* `windlass_core::policy` holds the generic half of
+    Dispatcher's policy: `PolicyEngine<R: Rule>` with the product's fixed
+    and built-in rules, the user's file (reloaded on change, last good
+    rules kept on a parse error), workspace files that only tighten (an
+    invalid one asks for everything), first match wins, `explain` traces,
+    and `add_rule`/`remove_rule` through `toml_edit`. `RuleDecision`,
+    `RuleSource`, `EffectMatch`, `Evaluation`, `TraceStep`, `Explanation`,
+    `PolicySettings`, `PolicyFileError` and the caller patterns
+    (`any-agent`, `agent-cli:<harness>`, ...) moved with it; their serde
+    and schema output is unchanged.
+  - *Pluggable conditions:* a product's rule type implements `Rule`: it
+    lends the kernel its common fields (`RuleHead`: id, note, caller,
+    action, effect, decision, `allow_session`) and returns its own
+    conditions as `Condition<Target>`s, each checked against the resolved
+    target with a "why not" for traces. The product owns the type, so its
+    file format and published schema stay its own. Dispatcher's
+    `PolicyRule` supplies `method`, `host` and `env`.
+  - *Resolvers:* `TargetResolver` per action, async, with a
+    `ResolveContext` (services minus the secret store); policies decide
+    with `ApprovalPolicy::decide` and may bring resolvers
+    (`ApprovalPolicy::resolvers`). `check_with_target` remains the
+    compatibility path (Quarry still uses it).
+  - *Per-call effects:* `ApprovalTarget::with_effect`; the registry gives
+    the policy and the audit the stronger of declared and per-call.
+  - *Invocation ids* (§4) and *one way to ask*: `Ask` with constructors,
+    `Decision::into_ask`, `ApprovalBroker::ask_for(AskFor { caller,
+    action, input, invocation }, ask, cancel)`; the earlier variants and
+    broker methods are thin wrappers.
+  - *Wire changes (additive):* an optional `invocation_id` on
+    `PendingApproval` (and `approval.list`'s schema), on the
+    `action_completed`, `action_failed`, `approval_requested` and
+    `approval_resolved` events; optional `effect` and `invocation_id` on
+    audit records.
+  - *Guard:* `dispatcher-core/tests/policy_snapshot.rs` pins every
+    `policy.test` explanation, `policy.rules` listing, rule and file
+    error, prompt, grant scope and approval context byte for byte.
 app ─> windlass-ui ─> windlass-core
