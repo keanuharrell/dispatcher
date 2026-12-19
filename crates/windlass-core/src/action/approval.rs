@@ -1,80 +1,144 @@
-//! The approval broker (ARCHITECTURE.md §8b, "Approvals").
+//! The approval broker.
 //!
 //! When the [`ApprovalPolicy`](super::ApprovalPolicy) answers
 //! [`Decision::Ask`](super::Decision::Ask) and an [`ApprovalBroker`] is
 //! installed as a service, the registry parks the invocation in
-//! [`ApprovalBroker::request`] until someone answers through
-//! `approval.respond` ([`ApprovalBroker::respond`]), the invocation is
-//! cancelled, or the approval expires. Without a broker the registry keeps
-//! the non-blocking behaviour: an `approval_required` error.
+//! [`ApprovalBroker::ask`] until someone answers ([`ApprovalBroker::respond`],
+//! which the product exposes as an action such as `approval.respond`), the
+//! invocation is cancelled, or the approval expires. Without a broker the
+//! registry keeps the non-blocking behaviour: an `approval_required` error.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::marker::PhantomData;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use futures::future::{BoxFuture, Either, select};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::de::{self, MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::context::{Caller, CancellationToken};
 use super::error::ActionError;
-use super::policy::AskRequest;
-use super::redact::redact_action_input;
+use super::policy::Ask;
+use super::target::{ApprovalTarget, Json};
 use super::{ActionSpec, now_ms, time_ordered_id};
-use crate::events::{Event, EventBus};
-use crate::policy::RequestTarget;
+use crate::Product;
+use crate::events::{Event, EventSink};
 
 /// How long a pending approval waits before it is denied as expired.
 pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// How long a pending approval waits when the [`ResponderProbe`] says
-/// nobody can answer (no app window, no `dispatch approvals watch`).
+/// nobody can answer (no app window, no approvals console).
 pub const DEFAULT_NO_RESPONDER_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Whether anyone can answer approvals right now (the daemon counts app
-/// windows and `dispatch approvals watch` consoles subscribed to approval
-/// events).
+/// Whether anyone can answer approvals right now (a daemon counts the app
+/// windows and approvals consoles subscribed to approval events).
 pub type ResponderProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// Why an approval asks, beyond its one-line prompt: the deciding rule and
-/// the resolved request. Carried by [`PendingApproval`] and
+/// the resolved target. Carried by [`PendingApproval`] and
 /// [`Event::ApprovalRequested`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// Serialized as `{ "rule": ..., "reason": ..., "<key>": <target> }`, where
+/// `<key>` is the target's own [`key`](ApprovalTarget::key). Read back, the
+/// first other key is the target.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApprovalContext {
     /// The rule that asked, `<source>:<id>` (e.g. `builtin:ask`).
     pub rule: String,
     /// Why, in words.
     pub reason: String,
-    /// What would be sent, for `request.send`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request: Option<RequestTarget>,
+    /// What the action will touch, when the policy resolved it.
+    pub target: Option<ApprovalTarget>,
 }
 
-/// The [`ApprovalContext::rule`] of a consent change only the user may
-/// make, asked through [`ApprovalBroker::ask_patiently`] (a consent that
-/// arrived through the browser bridge, ARCHITECTURE.md §8c). Clients show
-/// these as confirmations ("Confirm" / "Decline", no session grant).
+impl Serialize for ApprovalContext {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let len = 2 + usize::from(self.target.is_some());
+        let mut map = serializer.serialize_map(Some(len))?;
+        map.serialize_entry("rule", &self.rule)?;
+        map.serialize_entry("reason", &self.reason)?;
+        if let Some(target) = &self.target {
+            map.serialize_entry(target.key(), target.json())?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ApprovalContext {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ContextVisitor;
+
+        impl<'de> Visitor<'de> for ContextVisitor {
+            type Value = ApprovalContext;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an approval context")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ApprovalContext, A::Error> {
+                let (mut rule, mut reason, mut target) = (None, None, None);
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "rule" => rule = Some(map.next_value::<String>()?),
+                        "reason" => reason = Some(map.next_value::<String>()?),
+                        _ if target.is_none() => {
+                            let json = map.next_value::<Json>()?;
+                            target = Some(ApprovalTarget::from_parts(Cow::Owned(key), json));
+                        }
+                        _ => {
+                            map.next_value::<de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(ApprovalContext {
+                    rule: rule.ok_or_else(|| de::Error::missing_field("rule"))?,
+                    reason: reason.ok_or_else(|| de::Error::missing_field("reason"))?,
+                    target,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ContextVisitor)
+    }
+}
+
+impl JsonSchema for ApprovalContext {
+    fn schema_name() -> Cow<'static, str> {
+        "ApprovalContext".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "Why an approval asks: the deciding rule and, under one more key, the resolved target.",
+            "type": "object",
+            "properties": {
+                "rule": {
+                    "description": "The rule that asked, `<source>:<id>` (e.g. `builtin:ask`).",
+                    "type": "string"
+                },
+                "reason": { "description": "Why, in words.", "type": "string" }
+            },
+            "required": ["rule", "reason"]
+        })
+    }
+}
+
+/// The [`ApprovalContext::rule`] of a change only the user may make, asked
+/// through [`ApprovalBroker::ask_patiently`] (a consent that arrived from
+/// outside the app, say). Clients show these as confirmations ("Confirm" /
+/// "Decline", no session grant).
 pub const CONSENT_RULE: &str = "builtin:consent";
 
-/// The `Ui` client prefix of the browser extension's popup
-/// (`browser-extension:<extension id>`).
-pub const BROWSER_EXTENSION_CLIENT: &str = "browser-extension:";
-
-/// The denial message of [`BrokerMode::NoResponder`].
-pub const NO_RESPONDER_MESSAGE: &str = "this action needs your approval, but nobody can answer \
-approvals in embedded mode: approve it in the Dispatcher app or with `dispatch approvals` \
-(both require the daemon: `dispatch daemon start`)";
-
-/// Where to answer approvals, appended to the error of an approval that
-/// expired unanswered, so an agent can tell its user.
-pub const APPROVAL_HINT: &str = "answer approvals in the Dispatcher app, or from a terminal with \
-`dispatch approvals watch` (`dispatch approvals` lists them)";
-
-/// Sleeps without tying the core to a runtime. The host implements it with
+/// Sleeps without tying the kernel to a runtime. The app implements it with
 /// tokio's timer; closures `Fn(Duration) -> BoxFuture<'static, ()>` implement
 /// it too.
 pub trait Timer: Send + Sync {
@@ -114,8 +178,8 @@ pub enum BrokerMode {
     /// Park the invocation and wait for `approval.respond` (the daemon).
     #[default]
     Interactive,
-    /// Deny at once with [`NO_RESPONDER_MESSAGE`] (embedded mode, where no
-    /// UI can answer). Session grants still apply.
+    /// Deny at once with [`Product::NO_RESPONDER_MESSAGE`] (embedded mode,
+    /// where no UI can answer). Session grants still apply.
     NoResponder,
 }
 
@@ -161,7 +225,7 @@ impl From<ApprovalDecision> for ApprovalOutcome {
 pub enum GrantScope {
     /// The caller may run the action again without asking (`Ask`).
     Action,
-    /// Only calls with the same key (a host, say) skip the prompt.
+    /// Only calls with the same key (one target, say) skip the prompt.
     Key(String),
     /// Nothing: `allow_session` counts as `allow_once`.
     Never,
@@ -200,7 +264,7 @@ pub struct PendingApproval {
     pub approval_id: String,
     /// Who wants to run the action.
     pub caller: Caller,
-    /// The action id, such as `request.send`.
+    /// The action id.
     pub action: String,
     /// The policy's prompt, a one-line description for the user.
     pub summary: String,
@@ -216,10 +280,10 @@ pub struct PendingApproval {
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub grantable: bool,
     /// What an `allow_session` grant covers besides the caller and the
-    /// action, e.g. a host; `None`: every call of the action.
+    /// action, e.g. one target; `None`: every call of the action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant_scope: Option<String>,
-    /// The deciding rule and the resolved request.
+    /// The deciding rule and the resolved target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Box<ApprovalContext>>,
 }
@@ -244,8 +308,8 @@ pub struct SessionGrant {
     pub caller: Caller,
     /// The action id the grant applies to.
     pub action: String,
-    /// Only calls with this key (e.g. a host) are covered; `None`: every
-    /// call of the action.
+    /// Only calls with this key (e.g. one target) are covered; `None`:
+    /// every call of the action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     /// Who answered `allow_session`.
@@ -282,17 +346,28 @@ struct Inner {
 }
 
 /// Parks invocations the policy wants confirmed and resolves them from
-/// `approval.respond`. Install it as a registry service (the host does,
-/// according to its `ApprovalMode`). Cheap to clone; clones share state.
+/// [`respond`](Self::respond). Install it as a registry service
+/// ([`RegistryBuilder::approvals`](super::RegistryBuilder::approvals)).
+/// Cheap to clone; clones share state. `P` supplies the words it shows and
+/// how it masks inputs.
 ///
 /// Session grants live in memory, so they last until the broker is dropped
 /// (a daemon restart).
-#[derive(Clone)]
-pub struct ApprovalBroker {
+pub struct ApprovalBroker<P> {
     inner: Arc<Inner>,
+    product: PhantomData<fn() -> P>,
 }
 
-impl fmt::Debug for ApprovalBroker {
+impl<P> Clone for ApprovalBroker<P> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            product: PhantomData,
+        }
+    }
+}
+
+impl<P> fmt::Debug for ApprovalBroker<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let state = self.state();
         f.debug_struct("ApprovalBroker")
@@ -304,13 +379,24 @@ impl fmt::Debug for ApprovalBroker {
     }
 }
 
-impl Default for ApprovalBroker {
+impl<P: Product> Default for ApprovalBroker<P> {
     fn default() -> Self {
         Self::new(BrokerMode::Interactive)
     }
 }
 
-impl ApprovalBroker {
+impl<P> ApprovalBroker<P> {
+    fn state(&self) -> MutexGuard<'_, State> {
+        // The state stays consistent between statements, so a panic while
+        // holding the lock leaves nothing half-done.
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl<P: Product> ApprovalBroker<P> {
     /// A broker with [`DEFAULT_APPROVAL_TIMEOUT`] and a [`ThreadTimer`].
     pub fn new(mode: BrokerMode) -> Self {
         Self {
@@ -322,6 +408,7 @@ impl ApprovalBroker {
                 responders: OnceLock::new(),
                 state: Mutex::new(State::default()),
             }),
+            product: PhantomData,
         }
     }
 
@@ -331,7 +418,7 @@ impl ApprovalBroker {
     }
 
     /// A broker that denies every prompt at once with
-    /// [`NO_RESPONDER_MESSAGE`].
+    /// [`Product::NO_RESPONDER_MESSAGE`].
     pub fn no_responder() -> Self {
         Self::new(BrokerMode::NoResponder)
     }
@@ -392,6 +479,7 @@ impl ApprovalBroker {
         change(&mut inner);
         Self {
             inner: Arc::new(inner),
+            product: PhantomData,
         }
     }
 
@@ -401,15 +489,6 @@ impl ApprovalBroker {
 
     pub fn timeout(&self) -> Duration {
         self.inner.timeout
-    }
-
-    fn state(&self) -> MutexGuard<'_, State> {
-        // The state stays consistent between statements, so a panic while
-        // holding the lock leaves nothing half-done.
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Every pending approval, oldest first.
@@ -464,16 +543,16 @@ impl ApprovalBroker {
     /// an answer), `denied` when refused or expired, `cancelled` when
     /// `cancel` fires first. Emits [`Event::ApprovalRequested`] and
     /// [`Event::ApprovalResolved`] on `events`.
-    pub async fn request(
+    pub async fn ask(
         &self,
-        events: &EventBus,
+        events: &dyn EventSink,
         caller: &Caller,
         spec: &ActionSpec,
         input: &Value,
         prompt: String,
         cancel: &CancellationToken,
     ) -> Result<(), ActionError> {
-        self.request_scoped(
+        self.ask_scoped(
             events,
             caller,
             spec,
@@ -485,11 +564,11 @@ impl ApprovalBroker {
         .await
     }
 
-    /// [`request`](Self::request) with what `allow_session` remembers.
+    /// [`ask`](Self::ask) with what `allow_session` remembers.
     #[allow(clippy::too_many_arguments)]
-    pub async fn request_scoped(
+    pub async fn ask_scoped(
         &self,
-        events: &EventBus,
+        events: &dyn EventSink,
         caller: &Caller,
         spec: &ActionSpec,
         input: &Value,
@@ -497,31 +576,31 @@ impl ApprovalBroker {
         scope: GrantScope,
         cancel: &CancellationToken,
     ) -> Result<(), ActionError> {
-        let ask = AskRequest {
+        let ask = Ask {
             prompt,
             scope,
             context: None,
         };
-        self.request_with(events, caller, spec, input, ask, cancel)
+        self.ask_with(events, caller, spec, input, ask, cancel)
             .await
     }
 
-    /// [`request`](Self::request) with a full [`AskRequest`]: the prompt,
-    /// what `allow_session` remembers and the context shown with it.
-    pub async fn request_with(
+    /// [`ask`](Self::ask) with a full [`Ask`]: the prompt, what
+    /// `allow_session` remembers and the context shown with it.
+    pub async fn ask_with(
         &self,
-        events: &EventBus,
+        events: &dyn EventSink,
         caller: &Caller,
         spec: &ActionSpec,
         input: &Value,
-        ask: AskRequest,
+        ask: Ask,
         cancel: &CancellationToken,
     ) -> Result<(), ActionError> {
         if self.is_granted_scoped(caller, spec.id.as_str(), &ask.scope) {
             return Ok(());
         }
         if self.inner.mode == BrokerMode::NoResponder {
-            return Err(ActionError::denied(NO_RESPONDER_MESSAGE)
+            return Err(ActionError::denied(P::NO_RESPONDER_MESSAGE)
                 .with_details(json!({ "prompt": ask.prompt, "action": spec.id.as_str() })));
         }
         if cancel.is_cancelled() {
@@ -538,26 +617,30 @@ impl ApprovalBroker {
         self.wait(events, info, rx, first_wait, false, cancel).await
     }
 
-    /// Asks the user to confirm a change only they may make (a consent
-    /// arriving through the browser bridge, ARCHITECTURE.md §8c). Unlike
-    /// [`request_with`](Self::request_with) it never uses a session grant
-    /// (pass [`GrantScope::Never`]) and waits the full timeout whether or
-    /// not anyone can answer right now: the user may open the app later.
+    /// Asks the user to confirm a change only they may make (a consent that
+    /// arrived from outside the app). Unlike [`ask_with`](Self::ask_with)
+    /// it never uses a session grant (pass [`GrantScope::Never`]) and waits
+    /// the full timeout whether or not anyone can answer right now: the
+    /// user may open the app later.
     ///
     /// Returns the pending approval at once (it is already listed and
-    /// announced) and a future that resolves like `request_with`'s. The
-    /// future owns what it needs; drop it to withdraw the approval.
-    pub fn ask_patiently(
+    /// announced) and a future that resolves like `ask_with`'s. The future
+    /// owns what it needs; drop it to withdraw the approval. `events` is
+    /// cloned into the future.
+    pub fn ask_patiently<E>(
         &self,
-        events: &EventBus,
+        events: &E,
         caller: &Caller,
         action: &str,
         input: &Value,
-        ask: AskRequest,
+        ask: Ask,
         cancel: CancellationToken,
-    ) -> Result<(PendingApproval, BoxFuture<'static, Result<(), ActionError>>), ActionError> {
+    ) -> Result<(PendingApproval, BoxFuture<'static, Result<(), ActionError>>), ActionError>
+    where
+        E: EventSink + Clone,
+    {
         if self.inner.mode == BrokerMode::NoResponder {
-            return Err(ActionError::denied(NO_RESPONDER_MESSAGE)
+            return Err(ActionError::denied(P::NO_RESPONDER_MESSAGE)
                 .with_details(json!({ "prompt": ask.prompt, "action": action })));
         }
         let wait = self.inner.timeout;
@@ -573,14 +656,14 @@ impl ApprovalBroker {
     /// Stores a pending approval and announces it.
     fn enqueue(
         &self,
-        events: &EventBus,
+        events: &dyn EventSink,
         caller: &Caller,
         action: &str,
         input: &Value,
-        ask: AskRequest,
+        ask: Ask,
         first_wait: Duration,
     ) -> (PendingApproval, oneshot::Receiver<Answer>) {
-        let AskRequest {
+        let Ask {
             prompt,
             scope,
             context,
@@ -592,7 +675,7 @@ impl ApprovalBroker {
             caller: caller.clone(),
             action: action.to_owned(),
             summary: prompt,
-            input: redact_action_input(action, input),
+            input: P::redact_input(action, input),
             created_ms,
             expires_ms: created_ms.saturating_add(wait_ms),
             grantable: scope != GrantScope::Never,
@@ -607,7 +690,7 @@ impl ApprovalBroker {
                 tx,
             },
         );
-        events.emit(Event::ApprovalRequested {
+        events.emit_event(Event::ApprovalRequested {
             approval_id: info.approval_id.clone(),
             caller: info.caller.clone(),
             action: info.action.clone(),
@@ -627,7 +710,7 @@ impl ApprovalBroker {
     /// missing responder doesn't change the message.
     async fn wait(
         &self,
-        events: &EventBus,
+        events: &dyn EventSink,
         info: PendingApproval,
         rx: oneshot::Receiver<Answer>,
         first_wait: Duration,
@@ -638,7 +721,7 @@ impl ApprovalBroker {
         let action = info.action.as_str();
         let caller = &info.caller;
         // Removes the pending entry if this future is dropped while waiting
-        // (e.g. the host shut down).
+        // (e.g. the app shut down).
         let _guard = PendingGuard {
             broker: self,
             id: &id,
@@ -677,9 +760,9 @@ impl ApprovalBroker {
                 !patient && outcome == ApprovalOutcome::Expired && !self.has_responder();
             let reason = match outcome {
                 ApprovalOutcome::Expired if no_responder => format!(
-                    "nobody answered the approval to run {action} within {}: no Dispatcher window \
-                     or `dispatch approvals watch` is connected",
-                    human_duration(waited)
+                    "nobody answered the approval to run {action} within {}: {}",
+                    human_duration(waited),
+                    P::NO_RESPONDER_REASON
                 ),
                 ApprovalOutcome::Expired => format!(
                     "the approval to run {action} expired after {} without an answer",
@@ -687,7 +770,7 @@ impl ApprovalBroker {
                 ),
                 _ => format!("{action} was cancelled while waiting for approval"),
             };
-            events.emit(Event::ApprovalResolved {
+            events.emit_event(Event::ApprovalResolved {
                 approval_id: id.clone(),
                 caller: caller.clone(),
                 action: action.to_owned(),
@@ -698,12 +781,11 @@ impl ApprovalBroker {
             return Err(match outcome {
                 ApprovalOutcome::Cancelled => ActionError::cancelled(reason),
                 // No rule suggestion here: the caller is an agent or MCP
-                // client, and how to loosen the policy is the user's call
-                // (`dispatch approvals rules test` shows it to them).
+                // client, and how to loosen the policy is the user's call.
                 _ if no_responder => ActionError::denied(format!(
-                    "{}\n{reason}. Ask the user to open the Dispatcher app or run `dispatch \
-                     approvals watch` in a terminal, then retry.",
-                    info.summary
+                    "{}\n{reason}. {}",
+                    info.summary,
+                    P::NO_RESPONDER_ADVICE
                 ))
                 .with_details(json!({
                     "approval_id": id,
@@ -711,7 +793,7 @@ impl ApprovalBroker {
                     "prompt": info.summary,
                     "outcome": "expired",
                 })),
-                _ => ActionError::denied(format!("{reason}; {APPROVAL_HINT}"))
+                _ => ActionError::denied(format!("{reason}; {}", P::APPROVAL_HINT))
                     .with_details(json!({ "approval_id": id, "outcome": "expired" })),
             });
         }
@@ -762,7 +844,7 @@ impl ApprovalBroker {
     /// that isn't `grantable`, `allow_session` is taken as `allow_once`.
     pub fn respond(
         &self,
-        events: &EventBus,
+        events: &dyn EventSink,
         approval_id: &str,
         mut decision: ApprovalDecision,
         reason: Option<String>,
@@ -795,7 +877,7 @@ impl ApprovalBroker {
             }
             pending
         };
-        events.emit(Event::ApprovalResolved {
+        events.emit_event(Event::ApprovalResolved {
             approval_id: approval_id.to_owned(),
             caller: pending.info.caller.clone(),
             action: pending.info.action.clone(),
@@ -826,12 +908,12 @@ fn human_duration(d: Duration) -> String {
 }
 
 /// Drops the pending entry when the waiting invocation goes away.
-struct PendingGuard<'a> {
-    broker: &'a ApprovalBroker,
+struct PendingGuard<'a, P> {
+    broker: &'a ApprovalBroker<P>,
     id: &'a str,
 }
 
-impl Drop for PendingGuard<'_> {
+impl<P> Drop for PendingGuard<'_, P> {
     fn drop(&mut self) {
         self.broker.state().pending.remove(self.id);
     }

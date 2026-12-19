@@ -31,7 +31,7 @@ fn context() -> ApprovalContext {
     ApprovalContext {
         rule: "builtin:ask".into(),
         reason: "no rule allows it".into(),
-        request: Some(target()),
+        target: Some(target().into()),
     }
 }
 
@@ -186,7 +186,7 @@ fn cases() -> Vec<(Event, &'static str)> {
                 context: Some(Box::new(ApprovalContext {
                     rule: "fixed:known-workspaces".into(),
                     reason: "r".into(),
-                    request: None,
+                    target: None,
                 })),
             },
             r#"{"type":"approval_requested","approval_id":"a3","caller":{"kind":"mcp","client":"claude-code"},"action":"workspace.create","summary":"s","input":{},"created_ms":5,"expires_ms":6,"context":{"rule":"fixed:known-workspaces","reason":"r"}}"#,

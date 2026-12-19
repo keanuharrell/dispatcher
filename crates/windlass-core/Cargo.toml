@@ -13,12 +13,15 @@ keywords = ["actions", "approvals", "ai-agents", "mcp", "local-first"]
 categories = ["development-tools"]
 
 [dependencies]
+futures.workspace = true
+jsonschema.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 toml_edit.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [lints]
 workspace = true

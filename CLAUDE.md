@@ -48,9 +48,14 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 
 ## Crate boundaries (enforced in review)
 
+- **`windlass-core`** is the Windlass kernel (ARCHITECTURE.md §15, `docs/plans/windlass.md`): action registry, approval broker, audit, jobs, event bus, secret stores, `toml_merge`, entitlements.
+  - It depends on no workspace crate, has no UI, HTTP client or tokio runtime (only `tokio::sync`), and names no product: no HTTP, requests, hosts, URLs, browser, Dispatcher or Quarry in its API or docs.
+  - Product values come in through its `Product` trait (event type, approval texts, caller labels, input redaction); Dispatcher's is `dispatcher_core::action::Dispatcher`.
+  - `dispatcher-core` re-exports it at the old paths (`Registry`, `ApprovalBroker`, `EventBus` are aliases for Dispatcher). Dispatcher-only methods are extension traits: `ActionContextExt` (`events`, `policy_target`), `ApprovalPolicyExt`, `SecretKeyExt`, `CallerSecretEnvExt`, `TargetCheckExt`.
+  - The JSON of every event is pinned by `crates/dispatcher-core/tests/event_json.rs`; the `approval.*` schemas keep Dispatcher's descriptions through `actions/approval_schema.rs`.
 - **`dispatcher-core`** is the workspace model, TOML I/O, interpolation, action registry, events, and the `SecretStore`, `Transport` and `Entitlements` traits.
   - No UI dependencies, no HTTP client, no tokio runtime (only `tokio::sync`).
-  - It depends on no other workspace crate.
+  - It depends only on `windlass-core` (whose modules it re-exports).
 - **`dispatcher-http`** holds the transports and installs them into core's `Transports` service: direct (reqwest) and impersonated (wreq, feature `impersonate`) share one engine (`engine.rs`) and one test suite (`tests/suite`). It depends only on core. `request.send` itself is a core action (ARCHITECTURE.md §4).
 - **`dispatcher-host`** is the composition root: it builds the registry with every first-party module and owns the tokio runtime.
   - The CLI and the app create a `Host`. Neither assembles modules itself.
@@ -105,6 +110,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 ## Layout
 
 ```
+crates/windlass-core/       the Windlass kernel
 crates/dispatcher-{core,http,host,protocol,daemon,mcp,agent,browser,cli,app}/
 extension/                 Chrome MV3 extension (TypeScript)
 tests/fixtures/            shared fixture workspaces

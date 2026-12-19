@@ -1,9 +1,99 @@
 //! Windlass: the kernel shared by agent-ready local apps.
 //!
-//! What every such app needs, whatever it does: secret values and the
-//! stores that hold them, a comment-preserving TOML writer and the
-//! open-core [`Entitlements`](entitlements::Entitlements) seam. No UI, no network client, no async runtime (only `tokio::sync`).
+//! What every such app needs, whatever it does:
+//!
+//! - [`action`]: a registry of typed, schema'd actions that people, the
+//!   CLI, coding agents and MCP clients all call through the same pipeline
+//!   (validation, approval policy, approvals, audit, jobs);
+//! - [`events`]: the event bus clients refresh from;
+//! - [`secrets`]: secret values and the stores that hold them;
+//! - [`toml_merge`]: comment-preserving TOML writes;
+//! - [`entitlements`]: the open-core seam.
+//!
+//! No UI, no network client, no async runtime (only `tokio::sync`). What
+//! differs between apps comes in through a [`Product`].
 
+pub mod action;
 pub mod entitlements;
+pub mod events;
 pub mod secrets;
+pub mod text;
 pub mod toml_merge;
+
+use serde_json::Value;
+
+use crate::action::Caller;
+
+/// The app a kernel instance serves, as a type: its event type and the
+/// words the kernel shows its users. [`Registry`](action::Registry) and
+/// [`ApprovalBroker`](action::ApprovalBroker) take it as a parameter; a
+/// product usually names them through type aliases
+/// (`type Registry = windlass_core::action::Registry<MyApp>;`).
+///
+/// Implement it on an uninhabited marker type:
+///
+/// ```
+/// use windlass_core::Product;
+///
+/// enum Notes {}
+///
+/// impl Product for Notes {
+///     type Event = windlass_core::events::Event;
+///     const NO_RESPONDER_MESSAGE: &'static str =
+///         "this action needs your approval, but nobody can answer approvals here";
+///     const APPROVAL_HINT: &'static str = "answer approvals in the Notes app";
+///     const NO_RESPONDER_REASON: &'static str = "no Notes window is open";
+///     const NO_RESPONDER_ADVICE: &'static str = "Ask the user to open the Notes app, then retry.";
+/// }
+/// ```
+pub trait Product: Send + Sync + 'static {
+    /// What the app's event bus carries: the kernel's [`events::Event`]s
+    /// and the app's own.
+    type Event: From<events::Event> + Clone + Send + Sync + std::fmt::Debug + 'static;
+
+    /// The denial when an approval is needed and the broker has nobody to
+    /// ask at all ([`BrokerMode::NoResponder`](action::BrokerMode::NoResponder)).
+    const NO_RESPONDER_MESSAGE: &'static str;
+
+    /// Where to answer approvals, appended to the error of an approval that
+    /// expired unanswered, so an agent can tell its user.
+    const APPROVAL_HINT: &'static str;
+
+    /// Why an approval expired while nobody could answer, after "nobody
+    /// answered the approval to run `<action>` within `<time>`: ".
+    const NO_RESPONDER_REASON: &'static str;
+
+    /// What an agent should ask its user to do when nobody could answer,
+    /// one sentence.
+    const NO_RESPONDER_ADVICE: &'static str;
+
+    /// How prompts name `caller` ([`text::caller_label`] by default).
+    fn caller_label(caller: &Caller) -> String {
+        text::caller_label(caller)
+    }
+
+    /// `input` of `action` with credentials masked, as approvals show it
+    /// ([`action::redact_action_input`] by default). Override it to mask
+    /// free text the key rules can't see.
+    fn redact_input(action: &str, input: &Value) -> Value {
+        action::redact_action_input(action, input)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_product {
+    //! A product for the kernel's own tests.
+
+    use crate::Product;
+
+    #[derive(Debug)]
+    pub enum TestApp {}
+
+    impl Product for TestApp {
+        type Event = crate::events::Event;
+        const NO_RESPONDER_MESSAGE: &'static str = "nobody can answer approvals here";
+        const APPROVAL_HINT: &'static str = "answer approvals in the test app";
+        const NO_RESPONDER_REASON: &'static str = "no test window is open";
+        const NO_RESPONDER_ADVICE: &'static str = "Ask the user to open the test app, then retry.";
+    }
+}
