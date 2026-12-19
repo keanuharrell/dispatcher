@@ -10,6 +10,7 @@
 //!   explanations), with conditions the product plugs in;
 //! - [`secrets`]: secret values and the stores that hold them;
 //! - [`file_audit`]: the JSON Lines audit log, with rotation;
+//! - [`known_roots`]: the roots (workspaces) the user approved for agents;
 //! - [`toml_merge`]: comment-preserving TOML writes;
 //! - [`entitlements`]: the open-core seam.
 //!
@@ -20,6 +21,7 @@ pub mod action;
 pub mod entitlements;
 pub mod events;
 pub mod file_audit;
+pub mod known_roots;
 pub mod policy;
 pub mod secrets;
 pub mod text;
