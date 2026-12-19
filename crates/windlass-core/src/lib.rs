@@ -6,6 +6,8 @@
 //!   CLI, coding agents and MCP clients all call through the same pipeline
 //!   (validation, approval policy, approvals, audit, jobs);
 //! - [`events`]: the event bus clients refresh from;
+//! - [`policy`]: the approval rule engine (rule files, first match wins,
+//!   explanations), with conditions the product plugs in;
 //! - [`secrets`]: secret values and the stores that hold them;
 //! - [`file_audit`]: the JSON Lines audit log, with rotation;
 //! - [`toml_merge`]: comment-preserving TOML writes;
@@ -18,6 +20,7 @@ pub mod action;
 pub mod entitlements;
 pub mod events;
 pub mod file_audit;
+pub mod policy;
 pub mod secrets;
 pub mod text;
 pub mod toml_merge;

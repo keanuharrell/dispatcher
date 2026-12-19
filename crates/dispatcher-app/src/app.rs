@@ -531,6 +531,7 @@ impl DispatcherApp {
                 grantable,
                 grant_scope,
                 context,
+                invocation_id,
             } => {
                 let approval = PendingApproval {
                     approval_id: approval_id.clone(),
@@ -543,6 +544,7 @@ impl DispatcherApp {
                     grantable: *grantable,
                     grant_scope: grant_scope.clone(),
                     context: context.clone(),
+                    invocation_id: *invocation_id,
                 };
                 let consent = approval.is_consent();
                 self.approvals

@@ -7,11 +7,12 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{
-    ActionSpec, ApprovalContext, ApprovalPolicy, AskRequest, Caller, Decision, GrantScope, Services,
+    ActionSpec, ApprovalContext, ApprovalPolicy, AskRequest, Caller, Decision, GrantScope,
+    ResolveContext, ResolveFn, Resolvers, Services,
 };
 use crate::policy::{
     Evaluation, PolicyFileError, PolicyRule, PolicyService, RequestTarget, RuleDecision,
-    RuleSource, TargetCheck, caller_label, effect_word, sanitize,
+    RuleSource, TargetCheck, TargetCheckExt, caller_label, effect_word, sanitize,
 };
 
 /// The policy the host installs (ARCHITECTURE.md §8b, "Approvals"): the
@@ -80,13 +81,29 @@ impl ApprovalPolicy for InteractivePolicy {
         self.check_with_target(caller, spec, input).0
     }
 
+    /// Resolves the target itself (as the `request.send` resolver does),
+    /// then [`decide`](Self::decide)s.
     fn check_with_target(
         &self,
         caller: &Caller,
         spec: &ActionSpec,
         input: &Value,
     ) -> (Decision, TargetCheck) {
-        let (mut evaluation, target) = self.service.check(caller, spec, input);
+        let target = self.service.resolve_target(caller, spec, input);
+        self.decide(caller, spec, input, target)
+    }
+
+    fn decide(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        target: TargetCheck,
+    ) -> (Decision, TargetCheck) {
+        let target = target.request().cloned();
+        let mut evaluation = self
+            .service
+            .evaluate_call(caller, spec, input, target.as_ref());
         let sends = id_sends(spec);
         let id = spec.id.as_str();
         let who = caller_label(caller);
@@ -162,6 +179,18 @@ impl ApprovalPolicy for InteractivePolicy {
             (false, None) => TargetCheck::NotApplicable,
         };
         (decision, check)
+    }
+
+    /// `request.send`'s: the request it will send, re-read from the
+    /// workspace files ([`PolicyService::resolve_target`]).
+    fn resolvers(&self) -> Resolvers {
+        let service = Arc::clone(&self.service);
+        vec![(
+            "request.send".to_owned(),
+            Arc::new(ResolveFn(move |cx: &ResolveContext<'_>, input: &Value| {
+                Ok(service.resolve_target(cx.caller(), cx.spec(), input))
+            })),
+        )]
     }
 
     /// The rules, for the `policy.*` actions.

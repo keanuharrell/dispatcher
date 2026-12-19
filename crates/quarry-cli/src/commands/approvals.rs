@@ -396,9 +396,9 @@ async fn watch(client: &Client<QuarryEvent>, socket: &Path) -> anyhow::Result<Co
                 };
                 let Ok(event) = event else { continue };
                 match kernel_event(&event) {
-                    Some(Event::ApprovalRequested { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context }) => {
+                    Some(Event::ApprovalRequested { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context, invocation_id }) => {
                         if !queue.iter().any(|p| p.approval_id == approval_id) {
-                            queue.push_back(PendingApproval { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context });
+                            queue.push_back(PendingApproval { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context, invocation_id });
                         }
                     }
                     Some(Event::ApprovalResolved { approval_id, by, .. }) => {

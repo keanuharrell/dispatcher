@@ -322,6 +322,8 @@ mod tests {
             input: json!({"id": "x", "password": "hunter2", "sql": "select 'a'"}),
             outcome: AuditOutcome::Completed,
             duration_ms: 2,
+            effect: None,
+            invocation_id: None,
         }
     }
 

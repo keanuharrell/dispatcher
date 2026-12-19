@@ -504,6 +504,13 @@
               "input": {
                 "description": "The invocation input, with credentials masked\n([`redact_action_input`](super::redact_action_input))."
               },
+              "invocation_id": {
+                "description": "The invocation waiting for the answer: its events and audit record\ncarry the same id.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "summary": {
                 "description": "The policy's prompt, a one-line description for the user.",
                 "type": "string"

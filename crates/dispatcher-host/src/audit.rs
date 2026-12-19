@@ -120,6 +120,8 @@ mod tests {
             input: json!({"id": "x", "password": "hunter2"}),
             outcome: AuditOutcome::Completed,
             duration_ms: 2,
+            effect: None,
+            invocation_id: None,
         }
     }
 

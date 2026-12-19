@@ -23,10 +23,12 @@ mod audit;
 mod context;
 mod error;
 mod id;
+mod invocation;
 mod jobs;
 mod policy;
 mod redact;
 mod registry;
+mod resolve;
 mod target;
 
 use std::sync::Arc;
@@ -40,14 +42,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use approval::{
-    ApprovalBroker, ApprovalContext, ApprovalDecision, ApprovalOutcome, BrokerMode, CONSENT_RULE,
-    DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, GrantScope, PendingApproval,
-    ResponderProbe, SessionGrant, ThreadTimer, Timer,
+    ApprovalBroker, ApprovalContext, ApprovalDecision, ApprovalOutcome, AskFor, BrokerMode,
+    CONSENT_RULE, DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, GrantScope,
+    PendingApproval, ResponderProbe, SessionGrant, ThreadTimer, Timer,
 };
 pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};
 pub use error::{ActionError, ErrorCode, RegistryError};
 pub use id::{ActionId, InvalidActionId};
+pub use invocation::{InvalidInvocationId, InvocationId};
 pub use jobs::{
     Job, JobId, JobManager, JobState, JobStatus, LogLevel, ProgressUpdate, Spawner, time_ordered_id,
 };
@@ -56,10 +59,17 @@ pub use redact::{
     REDACTED, SENSITIVE_ACTION_PREFIXES, is_sensitive_key, redact, redact_action_input,
 };
 pub use registry::{Invocation, Registry, RegistryBuilder};
+pub use resolve::{ResolveContext, ResolveFn, Resolvers, TargetResolver};
 pub use target::{ApprovalTarget, TargetCheck};
 
 /// How far an action's effects reach. Serialized in `snake_case`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Ordered from weakest to strongest (`Read` < `Write` < `External`): the
+/// stronger of two is their `max`. An action declares an upper bound for
+/// what it usually does; a call's resolved target can report a stronger
+/// effect ([`ApprovalTarget::with_effect`]), which the policy and the
+/// audit then use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SideEffect {
     /// Only reads state.

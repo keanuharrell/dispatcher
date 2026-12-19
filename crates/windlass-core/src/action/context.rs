@@ -12,6 +12,7 @@ use tokio::sync::watch;
 
 use super::error::ActionError;
 use super::id::ActionId;
+use super::invocation::InvocationId;
 use super::jobs::{JobId, LogLevel, ProgressUpdate};
 use super::target::TargetCheck;
 use crate::events::{Event, EventSink};
@@ -191,6 +192,7 @@ pub struct ActionContext {
     events: Arc<dyn EventSink>,
     cancel: CancellationToken,
     job: Option<JobId>,
+    invocation: InvocationId,
     /// The target the approval policy decided on.
     policy_check: Arc<TargetCheck>,
     secret_env: Option<CallerSecretEnv>,
@@ -212,9 +214,20 @@ impl ActionContext {
             events,
             cancel,
             job,
+            invocation: InvocationId::generate(),
             policy_check: Arc::new(TargetCheck::NotApplicable),
             secret_env: None,
         }
+    }
+
+    pub(crate) fn with_invocation(mut self, id: InvocationId) -> Self {
+        self.invocation = id;
+        self
+    }
+
+    /// This call's id: its approval, events and audit record carry it too.
+    pub fn invocation_id(&self) -> InvocationId {
+        self.invocation
     }
 
     pub(crate) fn with_policy_check(mut self, check: TargetCheck) -> Self {

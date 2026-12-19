@@ -469,9 +469,9 @@ async fn watch(client: &Client) -> anyhow::Result<Code> {
                 };
                 let Ok(event) = event else { continue };
                 match event {
-                    Event::ApprovalRequested { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context } => {
+                    Event::ApprovalRequested { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context, invocation_id } => {
                         if !queue.iter().any(|p| p.approval_id == approval_id) {
-                            queue.push_back(PendingApproval { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context });
+                            queue.push_back(PendingApproval { approval_id, caller, action, summary, input, created_ms, expires_ms, grantable, grant_scope, context, invocation_id });
                         }
                     }
                     Event::ApprovalResolved { approval_id, decision, by, .. } => {

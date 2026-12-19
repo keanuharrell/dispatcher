@@ -351,12 +351,18 @@ fn events_are_emitted() {
         }
         other => panic!("unexpected {other:?}"),
     }
+    let failed = rx.try_recv().unwrap();
+    let Event::ActionFailed { invocation_id, .. } = &failed else {
+        panic!("unexpected {failed:?}");
+    };
+    assert!(invocation_id.is_some());
     assert_eq!(
-        rx.try_recv().unwrap(),
+        failed,
         Event::ActionFailed {
             id: "test.echo".into(),
             caller: cli(),
-            code: ErrorCode::InvalidInput
+            code: ErrorCode::InvalidInput,
+            invocation_id: *invocation_id,
         }
     );
     // The registry exposes its bus too.

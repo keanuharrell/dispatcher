@@ -678,6 +678,7 @@ impl Turns {
                 grantable,
                 grant_scope,
                 context,
+                invocation_id,
             } if matches!(&caller, Caller::Agent { session } if ours(session)) => {
                 if self.can_prompt && !self.stdin.at_eof() {
                     queue.push_back(Pending {
@@ -691,6 +692,7 @@ impl Turns {
                         grantable,
                         grant_scope,
                         context,
+                        invocation_id,
                     });
                 } else if hinted.insert(approval_id.clone()) {
                     let y = style(AnsiColor::Yellow);
