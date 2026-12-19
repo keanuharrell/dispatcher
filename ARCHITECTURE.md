@@ -319,7 +319,7 @@ connection always pins it (`ServerStats::pinning_clients`; `clients` still
 counts all, and the idle timer still waits for every connection to close).
 
 `dispatch mcp` proxies declare it, so an MCP client such as Claude Code that
-keeps a proxy open no longer blocks an upgrade. `DispatcherMcpServer`
+keeps a proxy open no longer blocks an upgrade. `McpServer`
 (`dispatcher-mcp`) retries a call once on a new connection when it failed
 with `dispatcher_protocol::is_retryable`. That holds when the error's
 `details.daemon` is `unreachable` (the protocol client never sent it:
@@ -2998,7 +2998,22 @@ Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative
 each request's `_meta`). We read the client name with
 `RequestContext::client_info()`, which covers both.
 
-- **`DispatcherMcpServer`** implements rmcp's `ServerHandler` by hand
+- **Per product.** The server, the HTTP endpoint and the client hard-code no
+  Dispatcher values: the product passes an `McpProduct`
+  (`dispatcher_mcp::product`) with its `serverInfo`/`clientInfo` identity (name, version,
+  title), the server `instructions`, its `ToolCatalog` (named groups with
+  member ids and id prefixes, a fallback group, the default groups, hidden
+  actions, hidden arguments and shape-by-reference arguments) and where
+  `mcp.toml` lives (`ClientConfigLocation`: an override env var, else
+  `<config dir>/<dir>/<file>`). `HiddenActions::default()` hides the
+  kernel's `approval.*` and `secret.*`; a product adds its own. Dispatcher's
+  preset is `dispatcher_mcp::dispatcher` (`product()`, the `ToolGroup`/
+  `ToolGroups` types `--tools` parses, `default_config_path()`,
+  `HTTP_ADDR`), the values below; it moves to Dispatcher's side when the
+  crate becomes `windlass-mcp` (docs/plans/windlass.md, W1-C). Snapshot
+  tests (`tests/snapshot.rs`, `tests/snapshots/tools-all.json`) pin what
+  `dispatch mcp` offers.
+- **`McpServer`** implements rmcp's `ServerHandler` by hand
   (dynamic tools, no macros). One value per stdio connection or HTTP session.
   - **Tool names are action ids, unchanged** (`request.send`). The MCP tool
     name rules (SEP-986, rmcp's `tool_name_validation`) allow
@@ -3035,7 +3050,7 @@ each request's `_meta`). We read the client name with
     `policy.remove` (all denied to MCP
     callers by the policy, so listing them only costs context), and the MCP client
     tools `mcp.<server>.<tool>` unless
-    `DispatcherMcpServer::expose_mcp_client_tools(true)` (default false: a
+    `McpServer::expose_mcp_client_tools(true)` (default false: a
     client such as Claude Code connected to Dispatcher would otherwise see a
     proxy of servers it usually runs itself). `mcp.servers`, `mcp.reload`
     and `mcp.server_tools` are offered.
@@ -3045,7 +3060,7 @@ each request's `_meta`). We read the client name with
 - **Slim tool list (#54).** Tool definitions cost the client's context on
   every turn: before this, `tools/list` was 48 tools and 178 KB (101 KB of
   it `outputSchema`). Now:
-  - **Groups** (`dispatcher_mcp::ToolGroups`): `core` (default:
+  - **Groups** (`dispatcher_mcp::dispatcher::ToolGroups`): `core` (default:
     `workspace.list`, `workspace.open`, `request.get`, `request.create`,
     `request.update`, `request.from_curl`, `request.send`, `response.get`),
     `extra` (every other action, including ones from modules that name no
@@ -3067,7 +3082,7 @@ each request's `_meta`). We read the client name with
     schema. `request.send`'s `overrides` lists only its description ("same
     shape as request.update's `patch`"), and `response.get`'s
     `reveal_secrets` (UI only) is left out. The workflow lives in the server
-    `instructions` (`dispatcher_mcp::INSTRUCTIONS`).
+    `instructions` (`dispatcher_mcp::dispatcher::INSTRUCTIONS`).
   - **One call per request.** `request.send` returns headers and body
     inline (§4, "Inline response").
   - **One payload.** Clients differ in which result field reaches the model
@@ -3123,7 +3138,9 @@ each request's `_meta`). We read the client name with
 depends on core only; the host installs it.
 
 - **Config** `<config dir>/dispatcher/mcp.toml` (`$DISPATCHER_MCP_CONFIG`
-  overrides the path):
+  overrides the path; both come from the product's `ClientConfigLocation`,
+  and `McpClientOptions::new(&product)` also takes the `clientInfo` sent to
+  every server from it):
 
   ```toml
   [servers.github]                       # stdio: command, args, env, cwd
