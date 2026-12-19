@@ -2057,6 +2057,7 @@ dependencies = [
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "uuid",
+ "windlass-mcp",
  "windlass-protocol",
  "wiremock",
  "zeroize",
@@ -2108,6 +2109,7 @@ dependencies = [
  "tokio",
  "tracing",
  "windlass-daemon",
+ "windlass-mcp",
  "windlass-protocol",
 ]
 
@@ -2134,6 +2136,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "windlass-mcp",
  "windlass-protocol",
  "windows-native-keyring-store",
  "wiremock",

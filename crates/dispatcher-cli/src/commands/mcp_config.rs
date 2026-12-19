@@ -16,8 +16,8 @@ use clap::{Args, ValueEnum};
 use dispatcher_daemon::mcp_http::read_token;
 use dispatcher_daemon::{DEFAULT_MCP_HTTP_ADDR, mcp_token_path};
 use dispatcher_mcp::dispatcher::ToolGroups;
-use dispatcher_mcp::http::url;
 use serde_json::{Value, json};
+use windlass_mcp::http::url;
 
 use crate::cli::GlobalArgs;
 use crate::commands::edit::{

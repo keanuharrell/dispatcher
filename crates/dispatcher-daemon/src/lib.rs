@@ -55,10 +55,11 @@ use dispatcher_browser::BridgeServer;
 use dispatcher_core::action::{CancellationToken, Dispatcher, Registry};
 use dispatcher_core::events::Event;
 use dispatcher_host::{ApprovalMode, FileAudit, Host, HostBuilder, HostError};
-use dispatcher_protocol::{AppIdentity, DISPATCHER};
+use dispatcher_protocol::DISPATCHER;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use windlass_daemon::DaemonApp;
+use windlass_protocol::AppIdentity;
 
 pub use crate::mcp_http::{DEFAULT_MCP_HTTP_ADDR, McpHttpConfig, mcp_token_path};
 pub use windlass_daemon::{
@@ -316,7 +317,7 @@ impl DaemonApp for DispatcherApp {
                 let shutdown = async move { stop.cancelled().await };
                 let product = dispatcher_mcp::dispatcher::product();
                 if let Err(e) =
-                    dispatcher_mcp::http::serve(product, listener, backend, token, shutdown).await
+                    windlass_mcp::http::serve(product, listener, backend, token, shutdown).await
                 {
                     tracing::error!(error = %e, "the MCP HTTP server failed");
                 }
@@ -344,7 +345,7 @@ impl DaemonApp for DispatcherApp {
     /// killed), the browser bridge, and Dispatcher-launched browsers (CDP
     /// sessions: closed, then killed; ARCHITECTURE.md §8d).
     async fn stop(&self) {
-        dispatcher_mcp::client::shutdown(self.host.registry()).await;
+        windlass_mcp::client::shutdown(self.host.registry()).await;
         let bridge = lock(&self.bridge).take();
         if let Some(bridge) = bridge {
             bridge.shutdown().await;
@@ -360,7 +361,7 @@ impl DaemonApp for DispatcherApp {
 async fn bind_mcp_http(
     mcp: &McpHttpConfig,
 ) -> Result<(tokio::net::TcpListener, String), DaemonError> {
-    dispatcher_mcp::http::check_loopback(mcp.bind).map_err(DaemonError::McpHttp)?;
+    windlass_mcp::http::check_loopback(mcp.bind).map_err(DaemonError::McpHttp)?;
     let token = mcp_http::load_or_create_token(&mcp.token_file).map_err(|e| {
         DaemonError::McpHttp(format!(
             "cannot read or create the token file {}: {e}",
@@ -375,7 +376,7 @@ async fn bind_mcp_http(
         .map_err(|e| DaemonError::McpHttp(e.to_string()))?;
     tracing::info!(
         %addr,
-        url = %dispatcher_mcp::http::url(addr),
+        url = %windlass_mcp::http::url(addr),
         token_file = %mcp.token_file.display(),
         "mcp http listening"
     );

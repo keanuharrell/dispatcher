@@ -205,10 +205,10 @@ async fn watch_in_rex(global: &GlobalArgs, rex: &RexEnv) -> anyhow::Result<Code>
 
 /// Approvals live in this daemon: never restart it, but say when it is
 /// another build.
-fn warn_if_other_build(init: &dispatcher_protocol::InitializeResult) {
+fn warn_if_other_build(init: &windlass_protocol::InitializeResult) {
     let local = crate::daemon_spawn::local_build();
-    let fresh = dispatcher_protocol::build_info::freshness(&local, &init.server);
-    if fresh != dispatcher_protocol::Freshness::Current {
+    let fresh = windlass_protocol::build_info::freshness(&local, &init.server);
+    if fresh != windlass_protocol::Freshness::Current {
         eprintln!(
             "warning: the daemon (pid {}) is another build ({}) than this dispatch ({}); \
              `dispatch daemon status` shows more",

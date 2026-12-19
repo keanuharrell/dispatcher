@@ -19,7 +19,6 @@ use dispatcher_core::events::{Event, EventBus};
 use dispatcher_core::policy::PolicyService;
 use dispatcher_core::secrets::{MemorySecretStore, SecretStore};
 use dispatcher_core::transport::Transports;
-use dispatcher_mcp::client::McpClientOptions;
 use futures::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -27,6 +26,7 @@ use serde_json::Value;
 use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
 use tokio::sync::{broadcast, oneshot};
 use tracing::Instrument;
+use windlass_mcp::client::McpClientOptions;
 
 use crate::keychain::default_secret_store;
 
@@ -469,7 +469,7 @@ impl HostBuilder {
             dispatcher_agent::register(&mut builder)?;
         }
         if let Some(options) = self.mcp_clients {
-            dispatcher_mcp::client::register(&mut builder, options)?;
+            windlass_mcp::client::register(&mut builder, options)?;
         }
         if let Some(mut options) = self.browser {
             // In-page fetches are audited with the host's sink.
@@ -489,7 +489,7 @@ impl HostBuilder {
         dispatcher_agent::bind(&registry, Arc::new(TokioSpawner(runtime.handle.clone())));
         // Starts connecting to MCP servers in the background; a no-op unless
         // MCP clients are enabled.
-        dispatcher_mcp::client::bind(&registry, runtime.handle.clone());
+        windlass_mcp::client::bind(&registry, runtime.handle.clone());
         // Gives the browser bridge its events, secrets and runtime; the
         // daemon also serves its socket.
         dispatcher_browser::bind(&registry, runtime.handle.clone());

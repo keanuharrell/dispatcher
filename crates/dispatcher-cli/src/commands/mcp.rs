@@ -23,8 +23,8 @@ use clap::{Args, Subcommand};
 use dispatcher_core::action::ActionError;
 use dispatcher_mcp::dispatcher::{ToolGroups, product};
 use dispatcher_mcp::{Connect, McpServer, PerClientBackend};
-use dispatcher_protocol::{ClientInfo, ClientKind};
 use futures::FutureExt;
+use windlass_protocol::{ClientInfo, ClientKind};
 
 use crate::backend::embedded_host;
 use crate::cli::GlobalArgs;

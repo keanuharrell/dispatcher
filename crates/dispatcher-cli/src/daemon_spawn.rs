@@ -18,9 +18,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
-use dispatcher_protocol::{
-    BuildInfo, Client, ClientError, ClientInfo, ClientKind, InitializeResult, Outcome,
-    connect_or_spawn_with, prepare_socket_dir, replace_if_outdated,
+use dispatcher_protocol::{Client, connect_or_spawn_with, replace_if_outdated};
+use windlass_protocol::{
+    BuildInfo, ClientError, ClientInfo, ClientKind, InitializeResult, Outcome, prepare_socket_dir,
 };
 
 /// How long [`connect_or_start`] waits for a freshly spawned daemon.

@@ -9,11 +9,10 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Args, Subcommand};
 use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging};
-use dispatcher_protocol::build_info::freshness;
-use dispatcher_protocol::{
-    BuildInfo, DISPATCHER, DaemonStatus, Freshness, Outcome, prepare_socket_dir,
-};
+use dispatcher_protocol::DISPATCHER;
 use tracing::level_filters::LevelFilter;
+use windlass_protocol::build_info::freshness;
+use windlass_protocol::{BuildInfo, DaemonStatus, Freshness, Outcome, prepare_socket_dir};
 
 use crate::backend::{native_host_exe, outcome_message, secrets_from_env};
 use crate::cli::GlobalArgs;
