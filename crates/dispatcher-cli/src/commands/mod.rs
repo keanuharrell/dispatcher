@@ -121,10 +121,7 @@ pub async fn invoke(
 /// The exit code for an action error: 2 for errors in what the user asked
 /// (`invalid_input`, `not_found`), 1 for everything else.
 pub fn code_for(code: ErrorCode) -> Code {
-    match code {
-        ErrorCode::InvalidInput | ErrorCode::NotFound => Code::USAGE,
-        _ => Code::FAILED,
-    }
+    windlass_cli::code_for(code)
 }
 
 /// The workspace root: the workspace containing `explicit` if given, else
