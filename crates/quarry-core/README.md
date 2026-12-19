@@ -19,9 +19,12 @@ Not released: `publish = false`, and release-plz skips it.
   password <name>`: the OS keychain), or for CI in the read-only
   `QUARRY_SECRET_<CONNECTION>` environment variable (the connection name
   uppercased, other characters `_`).
-- Actions: `connection.list`, `connection.test`, `schema.describe`,
-  `query.run`, `query.explain`, `secret.set`, `secret.delete`,
-  `workspace.init`.
+- Actions: `connection.list`, `connection.add`, `connection.test`,
+  `schema.describe`, `query.run`, `query.explain`, `query.list`,
+  `query.save`, `secret.set`, `secret.delete`, `workspace.init`.
+  Agents may run `query.list`; `query.save` asks (a session grant covers
+  later saves); `connection.add` asks every time and never takes a
+  password.
 - Safety: statements are classified with `sqlparser` (read, write, DDL,
   unknown); reads run read-only; row limit and statement timeout by default;
   agents may read, writes/DDL/unknown ask, connections tagged `prod` always

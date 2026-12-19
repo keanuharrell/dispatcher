@@ -15,10 +15,13 @@ use crate::commands::schema::SchemaArgs;
 const TOP_EXAMPLES: &str = "Examples:
   quarry init my-db --sqlite app.db
   quarry connection list
+  quarry connection add app --engine postgres --host db --database app --user ro --tag prod
   quarry schema describe local
   quarry query run local 'SELECT * FROM users LIMIT 10'
   quarry query run local --file queries/report.sql --json
   quarry query explain local 'SELECT * FROM users WHERE email = $1'
+  quarry query save reports/top 'SELECT * FROM users ORDER BY score DESC'
+  quarry query list
   quarry call query.run --input '{\"connection\": \"local\", \"sql\": \"SELECT 1\"}'
 
 Agents may read; writes, DDL and SQL Quarry can't classify need the user's
@@ -58,11 +61,11 @@ pub struct GlobalArgs {
 pub enum Command {
     /// Create a workspace: quarry.toml, connections/, queries/.
     Init(InitArgs),
-    /// List and test connections; set their passwords.
+    /// List, add and test connections; set their passwords.
     Connection(ConnectionArgs),
     /// Describe tables, columns, indexes and foreign keys.
     Schema(SchemaArgs),
-    /// Run or explain SQL.
+    /// Run, explain, save and list SQL.
     Query(QueryArgs),
     /// List every action (`quarry call` invokes one).
     Actions(ActionsArgs),

@@ -55,6 +55,10 @@ pub enum WorkspaceError {
     NoConnection(String),
     #[error("no saved query named {0:?}")]
     NoQuery(String),
+    #[error("a connection named {0:?} already exists; edit connections/{0}.toml by hand")]
+    ConnectionExists(String),
+    #[error("a saved query named {0:?} already exists; pass overwrite to replace it")]
+    QueryExists(String),
     #[error("invalid name {0:?}: use letters, digits, `-`, `_` and `/` (queries only)")]
     InvalidName(String),
 }
@@ -313,6 +317,128 @@ impl Workspace {
         Ok(path)
     }
 
+    /// Creates `connections/<name>.toml`; fails if it exists. A
+    /// connection file never holds a password.
+    pub fn add_connection(
+        &self,
+        name: &str,
+        file: &ConnectionFile,
+    ) -> Result<PathBuf, WorkspaceError> {
+        check_name(name, false)?;
+        let dir = self.root.join(CONNECTIONS_DIR);
+        let path = dir.join(format!("{name}.toml"));
+        let text = toml::to_string(file).map_err(|e| WorkspaceError::Parse {
+            path: path.clone(),
+            message: e.to_string(),
+        })?;
+        let text =
+            format!("# Never put a password here: `quarry connection password {name}`.\n{text}");
+        write_new(&dir, &path, &text, || {
+            WorkspaceError::ConnectionExists(name.to_owned())
+        })?;
+        Ok(path)
+    }
+
+    /// Writes `queries/<name>.sql` (subfolders allowed). Without
+    /// `overwrite`, an existing query is an error.
+    pub fn save_query(
+        &self,
+        name: &str,
+        sql: &str,
+        overwrite: bool,
+    ) -> Result<PathBuf, WorkspaceError> {
+        let name = name.strip_suffix(".sql").unwrap_or(name);
+        check_name(name, true)?;
+        let path = self.root.join(QUERIES_DIR).join(format!("{name}.sql"));
+        let dir = path.parent().unwrap_or(&self.root).to_path_buf();
+        let mut text = sql.trim_end().to_owned();
+        text.push('\n');
+        if overwrite {
+            fs::create_dir_all(&dir).map_err(|source| WorkspaceError::Write {
+                path: dir.clone(),
+                source,
+            })?;
+            fs::write(&path, text).map_err(|source| WorkspaceError::Write {
+                path: path.clone(),
+                source,
+            })?;
+        } else {
+            write_new(&dir, &path, &text, || {
+                WorkspaceError::QueryExists(name.to_owned())
+            })?;
+        }
+        Ok(path)
+    }
+
+    /// Every saved query under `queries/` (or under `queries/<folder>/`),
+    /// sorted by name.
+    pub fn saved_queries(&self, folder: Option<&str>) -> Result<Vec<SavedQuery>, WorkspaceError> {
+        let queries = self.root.join(QUERIES_DIR);
+        let start = match folder {
+            Some(folder) => {
+                let folder = folder.trim_end_matches('/');
+                check_name(folder, true)?;
+                queries.join(folder)
+            }
+            None => queries.clone(),
+        };
+        let mut out = Vec::new();
+        let mut dirs = vec![start];
+        while let Some(dir) = dirs.pop() {
+            let entries = match fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(WorkspaceError::Read { path: dir, source }),
+            };
+            for entry in entries {
+                let entry = entry.map_err(|source| WorkspaceError::Read {
+                    path: dir.clone(),
+                    source,
+                })?;
+                let path = entry.path();
+                let hidden = entry.file_name().to_string_lossy().starts_with('.');
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                // Symlinks are skipped: saved queries stay inside queries/.
+                if hidden || kind.is_symlink() {
+                    continue;
+                }
+                if kind.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("sql") {
+                    continue;
+                }
+                let Ok(rel) = path.strip_prefix(&queries) else {
+                    continue;
+                };
+                let Some(rel) = rel.to_str() else {
+                    continue;
+                };
+                let rel = rel.replace('\\', "/");
+                let Some(name) = rel.strip_suffix(".sql") else {
+                    continue;
+                };
+                if check_name(name, true).is_err() {
+                    continue;
+                }
+                let text = fs::read_to_string(&path).map_err(|source| WorkspaceError::Read {
+                    path: path.clone(),
+                    source,
+                })?;
+                out.push(SavedQuery {
+                    name: name.to_owned(),
+                    path: format!("{QUERIES_DIR}/{rel}"),
+                    description: description(&text),
+                });
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
     /// The text of the saved query `name` (`queries/<name>.sql`; the
     /// `.sql` suffix is optional). Names can't leave `queries/`.
     pub fn saved_query(&self, name: &str) -> Result<String, WorkspaceError> {
@@ -353,6 +479,65 @@ impl Workspace {
             self.root.join(path)
         })
     }
+}
+
+/// A saved query, as `query.list` reports it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SavedQuery {
+    /// The name `query.run` takes (`reports/top`).
+    pub name: String,
+    /// The file, relative to the workspace root.
+    pub path: String,
+    /// The leading `--` comment lines, joined; absent if there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// The leading `--` comment block of a saved query.
+fn description(sql: &str) -> Option<String> {
+    let lines: Vec<&str> = sql
+        .lines()
+        .map(str::trim)
+        .take_while(|l| l.starts_with("--"))
+        .map(|l| l.trim_start_matches('-').trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    (!lines.is_empty()).then(|| lines.join(" "))
+}
+
+/// Creates `path` (and `dir`) with `text`, failing with `exists()` if the
+/// file is already there. `create_new` makes the check and the write one
+/// step.
+fn write_new(
+    dir: &Path,
+    path: &Path,
+    text: &str,
+    exists: impl FnOnce() -> WorkspaceError,
+) -> Result<(), WorkspaceError> {
+    use std::io::Write;
+    fs::create_dir_all(dir).map_err(|source| WorkspaceError::Write {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    let mut file = match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(exists()),
+        Err(source) => {
+            return Err(WorkspaceError::Write {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    file.write_all(text.as_bytes())
+        .map_err(|source| WorkspaceError::Write {
+            path: path.to_path_buf(),
+            source,
+        })
 }
 
 /// The directory holding `quarry.toml`, from `start` upward.
@@ -436,6 +621,65 @@ mod tests {
             again.sqlite_path(&conns[0]).unwrap(),
             dir.path().join("app.db")
         );
+    }
+
+    #[test]
+    fn add_connection_and_save_queries() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(dir.path(), None).unwrap();
+        let file = ConnectionFile {
+            engine: Engine::Postgres,
+            host: Some("db".into()),
+            port: None,
+            database: Some("app".into()),
+            user: Some("ro".into()),
+            path: None,
+            sslmode: None,
+            tags: vec!["prod".into()],
+        };
+        ws.add_connection("app", &file).unwrap();
+        assert_eq!(ws.connection("app").unwrap().file, file);
+        assert!(matches!(
+            ws.add_connection("app", &file),
+            Err(WorkspaceError::ConnectionExists(_))
+        ));
+        assert!(matches!(
+            ws.add_connection("../app", &file),
+            Err(WorkspaceError::InvalidName(_))
+        ));
+
+        ws.save_query("reports/top", "-- Top users\n-- by score\nSELECT 1", false)
+            .unwrap();
+        ws.save_query("a", "SELECT 2;", false).unwrap();
+        assert!(matches!(
+            ws.save_query("a.sql", "SELECT 3", false),
+            Err(WorkspaceError::QueryExists(_))
+        ));
+        ws.save_query("a", "SELECT 3", true).unwrap();
+        assert_eq!(ws.saved_query("a").unwrap(), "SELECT 3\n");
+        fs::write(dir.path().join("queries/notes.txt"), "x").unwrap();
+        let all = ws.saved_queries(None).unwrap();
+        assert_eq!(
+            all,
+            vec![
+                SavedQuery {
+                    name: "a".into(),
+                    path: "queries/a.sql".into(),
+                    description: None
+                },
+                SavedQuery {
+                    name: "reports/top".into(),
+                    path: "queries/reports/top.sql".into(),
+                    description: Some("Top users by score".into())
+                },
+            ]
+        );
+        assert_eq!(ws.saved_queries(Some("reports")).unwrap().len(), 1);
+        assert!(ws.saved_queries(Some("missing")).unwrap().is_empty());
+        assert!(matches!(
+            ws.saved_queries(Some("../x")),
+            Err(WorkspaceError::InvalidName(_))
+        ));
     }
 
     #[test]

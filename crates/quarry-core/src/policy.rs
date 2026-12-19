@@ -10,6 +10,9 @@
 //! | a read (`connection.test`, `schema.describe`, `query.explain`, a `query.run` that only reads) | allow |
 //! | a `query.run` that writes or changes the schema | ask; a session grant covers that connection and kind |
 //! | a `query.run` whose SQL is unknown, doesn't parse or calls a function with side effects (`classify::DANGEROUS_FUNCTIONS`) | ask, every time |
+//! | `query.list` | allow |
+//! | `query.save` | ask; a session grant covers later saves |
+//! | `connection.add` | ask, every time |
 //! | other actions | by side effect: reads allowed, the rest ask |
 //!
 //! The policy is also Quarry's target resolver: it returns the [`DbTarget`]
@@ -194,6 +197,69 @@ impl ApprovalPolicy for QuarryPolicy {
                 )),
                 TargetCheck::NotApplicable,
             );
+        }
+        // Writes to the workspace: show what would be written.
+        match id {
+            "query.save" => {
+                let name = input.get("name").and_then(Value::as_str).unwrap_or("?");
+                let sql = input.get("sql").and_then(Value::as_str).unwrap_or("");
+                let overwrite = input
+                    .get("overwrite")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let verb = if overwrite {
+                    "save (replacing)"
+                } else {
+                    "save"
+                };
+                return (
+                    Self::ask(
+                        format!(
+                            "{who} wants to {verb} queries/{name}.sql: {}",
+                            summary(sql, 300)
+                        ),
+                        GrantScope::Action,
+                        "builtin:query-save",
+                        "saved queries are run by people later: saving one asks".to_owned(),
+                        None,
+                    ),
+                    TargetCheck::NotApplicable,
+                );
+            }
+            "connection.add" => {
+                let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
+                let mut what = format!("{:?} ({}", text("name"), text("engine"));
+                for key in ["host", "database", "user", "path"] {
+                    if !text(key).is_empty() {
+                        what.push_str(&format!(", {key} {}", text(key)));
+                    }
+                }
+                let tags: Vec<&str> = input
+                    .get("tags")
+                    .and_then(Value::as_array)
+                    .map(|t| t.iter().filter_map(Value::as_str).collect())
+                    .unwrap_or_default();
+                what.push_str(&format!(
+                    ", tags [{}])",
+                    if tags.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        tags.join(", ")
+                    }
+                ));
+                return (
+                    Self::ask(
+                        format!("{who} wants to add the connection {what}"),
+                        GrantScope::Never,
+                        "builtin:connection-add",
+                        "a new connection decides what agents can reach: asks every time"
+                            .to_owned(),
+                        None,
+                    ),
+                    TargetCheck::NotApplicable,
+                );
+            }
+            _ => {}
         }
         let target = match self.workspace.open() {
             Ok(workspace) => resolve(&workspace, id, input),
