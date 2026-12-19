@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use dispatcher_core::secrets::CallerSecretEnvExt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

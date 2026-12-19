@@ -5,12 +5,12 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// The id of an action, such as `request.send`.
+/// The id of an action, such as `note.create`.
 ///
 /// An id is two or more dot-separated segments. Each segment starts with a
 /// lowercase ASCII letter and continues with lowercase letters, digits or
 /// underscores: `[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+`. The first segment is
-/// the namespace (`request`, `workspace`, ...).
+/// the namespace (`note`, `workspace`, ...).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ActionId(String);
@@ -18,7 +18,7 @@ pub struct ActionId(String);
 /// Returned when a string is not a valid [`ActionId`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "invalid action id {0:?}: expected dotted lowercase segments like \"request.send\" \
+    "invalid action id {0:?}: expected dotted lowercase segments like \"note.create\" \
      ([a-z][a-z0-9_]* separated by '.', at least two segments)"
 )]
 pub struct InvalidActionId(pub String);
@@ -39,7 +39,7 @@ impl ActionId {
         &self.0
     }
 
-    /// The namespace, i.e. the first segment (`request` for `request.send`).
+    /// The namespace, i.e. the first segment (`note` for `note.create`).
     pub fn namespace(&self) -> &str {
         self.0.split('.').next().unwrap_or(&self.0)
     }
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn accepts_valid_ids() {
         for id in [
-            "request.send",
+            "note.create",
             "workspace.open",
             "a.b.c",
             "test.add_2",
@@ -115,21 +115,18 @@ mod tests {
         ] {
             assert!(ActionId::new(id).is_ok(), "{id}");
         }
-        assert_eq!(
-            ActionId::new("request.send").unwrap().namespace(),
-            "request"
-        );
+        assert_eq!(ActionId::new("note.create").unwrap().namespace(), "note");
     }
 
     #[test]
     fn rejects_invalid_ids() {
         for id in [
             "",
-            "request",
-            "Request.send",
-            "request.",
+            "note",
+            "Note.create",
+            "note.",
             ".send",
-            "request..send",
+            "note..create",
             "1a.b",
             "a._b",
             "a.b-c",

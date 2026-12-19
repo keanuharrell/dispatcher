@@ -129,7 +129,7 @@ pub fn print_approval_prompt(p: &PendingApproval) {
         let _ = err.flush();
         return;
     }
-    if p.context.as_ref().is_some_and(|c| c.request.is_some()) {
+    if p.context.as_ref().is_some_and(|c| c.target.is_some()) {
         let _ = writeln!(err, "{q}?{q:#} {}", p.summary);
     } else {
         let _ = writeln!(

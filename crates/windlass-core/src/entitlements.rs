@@ -3,7 +3,7 @@
 //! **Core code must never branch on [`Entitlements`].** Every local capability
 //! is free and always available. Only optional add-on modules, which live
 //! outside this repository, ask `has(feature)` before enabling themselves. The
-//! open-source host installs [`AllFeatures`].
+//! open-source build installs [`AllFeatures`].
 
 /// Answers whether a named add-on feature is enabled.
 pub trait Entitlements: Send + Sync {

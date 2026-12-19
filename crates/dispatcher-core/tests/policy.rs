@@ -221,7 +221,10 @@ fn prompts_say_what_where_and_why() {
     );
     let context = ask.context.unwrap();
     assert_eq!(context.rule, "builtin:ask");
-    let request = context.request.unwrap();
+    let target = context.target.unwrap();
+    let request = target
+        .get::<dispatcher_core::policy::RequestTarget>()
+        .unwrap();
     assert_eq!(request.method, "POST");
     assert_eq!(request.host.as_deref(), Some("api.example.com"));
     assert_eq!(request.environment.as_deref(), Some("prod"));
@@ -1417,7 +1420,7 @@ fn consent_asks_wait_without_a_responder_and_are_never_granted() {
         context: Some(ApprovalContext {
             rule: CONSENT_RULE.into(),
             reason: "consent".into(),
-            request: None,
+            target: None,
         }),
     };
     let caller = Caller::Ui {

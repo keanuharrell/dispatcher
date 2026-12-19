@@ -590,40 +590,27 @@ pub fn caller_text(caller: &Caller) -> String {
     }
 }
 
-/// `MCP client "claude-code"`, `Agent session "s1"`. Names are the
+/// `MCP client "claude-code"`, `Agent session "s1"`, `Dispatcher window
+/// "w1"`: the kernel's labels ([`windlass_core::text::caller_label`]), with
+/// Dispatcher's windows and the browser extension by name. Names are the
 /// caller's own (an MCP client declares its name), so they are escaped and
 /// cut for display.
 pub fn caller_label(caller: &Caller) -> String {
-    let clean = |s: &str| super::target::sanitize(s, 60);
     match caller {
-        Caller::Agent { session } => format!("Agent session {:?}", clean(session)),
-        Caller::Mcp { client } => format!("MCP client {:?}", clean(client)),
         Caller::Ui { client } if client.starts_with(crate::action::BROWSER_EXTENSION_CLIENT) => {
             "Chrome extension".to_owned()
         }
-        Caller::Ui { client } => format!("Dispatcher window {:?}", clean(client)),
-        Caller::Cli { client } => format!("CLI {:?}", clean(client)),
-        Caller::AgentCli { harness } => format!("{} (via the CLI)", harness_name(harness)),
+        Caller::Ui { client } => {
+            format!(
+                "Dispatcher window {:?}",
+                super::target::sanitize(client, 60)
+            )
+        }
+        other => windlass_core::text::caller_label(other),
     }
 }
 
-/// A harness id as people call it: `claude-code` is `Claude Code`. Ids
-/// we don't know are shown escaped and cut, in quotes.
-pub fn harness_name(harness: &str) -> String {
-    match harness {
-        "claude-code" => "Claude Code".to_owned(),
-        "codex" => "Codex".to_owned(),
-        "grok" => "Grok Build".to_owned(),
-        "cursor" => "Cursor".to_owned(),
-        "gemini-cli" => "Gemini CLI".to_owned(),
-        "copilot" => "GitHub Copilot".to_owned(),
-        "opencode" => "OpenCode".to_owned(),
-        "amp" => "Amp".to_owned(),
-        "goose" => "Goose".to_owned(),
-        "agent" => "A coding agent".to_owned(),
-        other => format!("Agent {:?}", super::target::sanitize(other, 40)),
-    }
-}
+pub use windlass_core::text::harness_name;
 
 #[cfg(test)]
 mod tests {

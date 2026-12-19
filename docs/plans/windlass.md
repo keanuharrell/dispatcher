@@ -111,7 +111,8 @@ What goes where. "Seam" marks coupling to cut before or during the move.
 **Goal:** the database tool your coding agent can use safely. The pitch is
 the same as Dispatcher's, for databases.
 
-- **Engines:** SQLite and Postgres first, through `sqlx`. MySQL after v0.1.
+- **Engines:** SQLite and Postgres first, through `sqlx`. Then more behind
+  one `Engine` trait (see "Engines" below).
 - **Workspace:** a directory in git, for example `quarry.toml`,
   `connections/<name>.toml` (host, port, db, user, `tags = ["prod"]`) and
   `queries/**/*.sql` (saved queries; metadata in a leading comment block or
@@ -138,6 +139,47 @@ the same as Dispatcher's, for databases.
 - **Release plumbing:** Quarry crates are `publish = false` and excluded from
   release-plz (`release = false`) until Quarry has its own release flow, so
   they never bump Dispatcher's version.
+
+### Engines
+
+Every engine implements one `Engine` trait: connect, test, describe,
+classify (the `sqlparser` dialect to use), run, explain, and **capabilities**.
+Capabilities say what the engine can enforce: a read-only session, a
+statement timeout, a server-side row limit, a cost estimate, branches. The
+policy and the UI read capabilities instead of matching on engine names.
+Results use one columnar type, with Arrow as the interchange format, so big
+warehouse results and the grid share one path.
+
+Engines come in three families, by how we reach them:
+
+| Family | Engines | How |
+|---|---|---|
+| Native Rust drivers | Postgres and anything that speaks its protocol (Neon, Supabase, CockroachDB, AlloyDB, Timescale), MySQL/MariaDB/PlanetScale, SQLite/libSQL/Turso, DuckDB/MotherDuck, ClickHouse | `sqlx`, `tokio-postgres`, `duckdb`, `clickhouse` |
+| Warehouse REST APIs | Snowflake (SQL API), Databricks (Statement Execution API), BigQuery (jobs API) | `reqwest` + the engine's auth (key pair / OAuth / PAT / service account); credentials only in the keychain |
+| ADBC fallback | anything with an Arrow ADBC driver (Snowflake, Flight SQL, ...) | ADBC driver manager; driver loaded at runtime, optional feature |
+
+Warehouses change the safety model in two ways:
+- **Read-only is a role, not a transaction.** Connections name the role or
+  warehouse to use. Agents default to a read-only role when one is
+  configured, and the approval prompt shows which role runs the query.
+- **Cost is a risk.** The approval target carries a cost estimate when the
+  engine has one (BigQuery dry-run bytes, Snowflake/Databricks EXPLAIN).
+  Policy can ask above a threshold, for example "agents may read, but ask
+  when a query scans more than 10 GB".
+
+**Engine-native features**, as actions, only where the engine has them:
+- **Neon:** `branch.create` / `branch.delete` / `branch.reset` through the
+  Neon API. An agent tests a migration on a throwaway branch, then the user
+  applies it to main. Branch from a point in time for "what did this table
+  look like yesterday". This is a strong safe-agent story.
+- **Snowflake/Databricks:** warehouse/cluster selection and the query
+  history of the current session.
+- **BigQuery:** dry runs as `query.estimate`.
+
+Order: Postgres + SQLite (v0.1), then Neon branches, MySQL, DuckDB (v0.2),
+then Snowflake, Databricks, BigQuery, ClickHouse (v0.3). Warehouse tests
+run against recorded HTTP fixtures (wiremock), plus live jobs gated on
+credentials in CI secrets.
 
 ## Waves
 
@@ -181,6 +223,24 @@ C, then D, merging main into each branch in between.
 - Postgres CI job (service container), MySQL engine.
 - Quarry's repo (`keanuharrell/<name>`), release flow (DMG + brew), and a
   site. It depends on windlass by git until wave 4.
+
+- **App mesh** (Windlass apps on the same computer). Each app keeps its own
+  daemon, version and keychain items; there is no shared process. Windlass
+  defines the convention:
+  - **Discovery:** each running daemon writes
+    `~/.windlass/apps/<name>.json` (name, version, socket, protocol
+    version) and removes it on exit.
+  - **One approvals inbox:** `approvals watch` and the app's approvals panel
+    show and answer requests from every Windlass app.
+  - **Optional single MCP entry:** a `windlass mcp` proxy exposes every
+    installed app's tools under one server config. Each app's own server
+    stays, and tool groups still apply.
+  - **Cross-app policy:** rules about a caller ("Claude Code may read
+    anywhere") that every app honors; an app's own rules take priority.
+  - **Cross-app calls:** one app invokes another's actions through that
+    app's daemon, so its approvals and audit still apply.
+  - Wave 1/2 constraint: the protocol handshake must carry the app identity
+    and protocol version, so a client can tell which app it reached.
 
 ### Wave 4: Windlass on its own
 
