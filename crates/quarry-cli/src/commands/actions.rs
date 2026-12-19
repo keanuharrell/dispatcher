@@ -3,8 +3,8 @@
 use clap::{Args, Subcommand};
 
 use super::Ctx;
-use crate::exit::Code;
 use crate::output::{self, table};
+use windlass_cli::Code;
 
 #[derive(Debug, Args)]
 pub struct ActionsArgs {

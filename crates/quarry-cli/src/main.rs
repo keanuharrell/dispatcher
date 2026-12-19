@@ -6,21 +6,21 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-mod agent_caller;
 mod backend;
 mod cli;
 mod commands;
-mod exit;
-mod keychain;
 mod output;
+mod secrets;
 
 fn main() -> ExitCode {
     let cli = cli::Cli::parse();
-    match commands::run(&cli) {
+    let result = commands::run(&cli);
+    backend::flush_audit();
+    match result {
         Ok(code) => code.into(),
         Err(error) => {
             eprintln!("quarry: {error:#}");
-            exit::code_of(&error).into()
+            windlass_cli::code_of(&error).into()
         }
     }
 }

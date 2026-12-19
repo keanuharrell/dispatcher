@@ -12,6 +12,7 @@ use crate::commands::connection::ConnectionArgs;
 use crate::commands::daemon::DaemonArgs;
 use crate::commands::init::InitArgs;
 use crate::commands::mcp::McpArgs;
+use crate::commands::policy::PolicyArgs;
 use crate::commands::query::QueryArgs;
 use crate::commands::schema::SchemaArgs;
 use crate::commands::workspace::WorkspaceArgs;
@@ -28,10 +29,12 @@ const TOP_EXAMPLES: &str = "Examples:
   quarry query list
   quarry call query.run --input '{\"connection\": \"local\", \"sql\": \"SELECT 1\"}'
   quarry daemon start && quarry approvals watch
+  quarry policy test query.run '{\"connection\": \"local\", \"sql\": \"DELETE FROM t\"}'
   quarry mcp config --client claude-code
 
 Agents may read; writes, DDL and SQL Quarry can't classify need the user's
-approval, and so does anything on a connection tagged prod. Agents may only
+approval, and so does anything on a connection tagged prod (`quarry policy
+rules`; add your own rules in policy.toml). Agents may only
 use workspaces you created (`quarry init`) or approved (`quarry workspace
 add`), at the place you approved them. With the daemon
 running (`quarry daemon start`), an agent's call waits for the answer in
@@ -118,6 +121,9 @@ pub enum Command {
     /// Answer the approvals agents and MCP clients wait for (needs the
     /// daemon).
     Approvals(ApprovalsArgs),
+    /// List and explain the approval rules agents are held to; add your own
+    /// in policy.toml.
+    Policy(PolicyArgs),
     /// Serve Quarry to an MCP client over stdio; `mcp config` prints a
     /// client's config.
     Mcp(McpArgs),

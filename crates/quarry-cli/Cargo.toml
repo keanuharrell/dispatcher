@@ -17,7 +17,6 @@ anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
 futures.workspace = true
-keyring-core.workspace = true
 quarry-core = { path = "../quarry-core" }
 quarry-daemon = { path = "../quarry-daemon" }
 rpassword.workspace = true
@@ -25,21 +24,15 @@ serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
+windlass-cli = { path = "../windlass-cli" }
 windlass-core = { path = "../windlass-core" }
+windlass-keychain = { path = "../windlass-keychain" }
 windlass-mcp = { path = "../windlass-mcp" }
 windlass-protocol = { path = "../windlass-protocol" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { workspace = true, features = ["keychain"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus-secret-service-keyring-store = { workspace = true, features = ["rt-tokio-crypto-rust"] }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-windows-native-keyring-store.workspace = true
-
 [dev-dependencies]
 assert_cmd.workspace = true
+keyring-core.workspace = true
 predicates.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

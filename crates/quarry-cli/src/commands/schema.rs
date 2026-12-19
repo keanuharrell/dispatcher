@@ -5,7 +5,7 @@ use quarry_core::actions::SchemaDescribeOutput;
 use serde_json::json;
 
 use super::{Ctx, invoke_and_print};
-use crate::exit::Code;
+use windlass_cli::Code;
 
 #[derive(Debug, Args)]
 pub struct SchemaArgs {

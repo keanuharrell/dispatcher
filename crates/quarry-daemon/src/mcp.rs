@@ -4,8 +4,9 @@
 //!   `query.run`, `query.explain`, `query.list`) and `extra` (every other
 //!   action an agent may call: `connection.test`, `connection.add`,
 //!   `query.save`, `workspace.init`).
-//! - Never offered: the kernel's `approval.*` and `secret.*`, and
-//!   `workspace.add` (the user approves workspaces).
+//! - Never offered: the kernel's `approval.*` and `secret.*`,
+//!   `workspace.add` (the user approves workspaces) and `policy.*` (the
+//!   rules are explained to the user).
 //! - The `workspace` argument is left out of every tool: `quarry mcp` fills
 //!   it in from its own current directory ([`CallDefaults`](crate::CallDefaults)).
 
@@ -48,6 +49,9 @@ static PRODUCT: LazyLock<Arc<McpProduct>> = LazyLock::new(|| {
     // Only the user approves workspaces for agents (the policy denies it too).
     let mut hidden = HiddenActions::default();
     hidden.ids.push("workspace.add".into());
+    // The approval rules are explained to the user (the policy denies them).
+    hidden.ids.push("policy.rules".into());
+    hidden.ids.push("policy.test".into());
     let hidden_arguments = WORKSPACE_ACTIONS
         .iter()
         .map(|id| (Text::Borrowed(id), Text::Borrowed(WORKSPACE_FIELD)))
@@ -101,6 +105,8 @@ mod tests {
             "approval.list",
             "approval.respond",
             "workspace.add",
+            "policy.rules",
+            "policy.test",
         ] {
             assert!(!tools.offers(all, id), "{id}");
         }

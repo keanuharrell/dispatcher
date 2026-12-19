@@ -12,8 +12,8 @@ use quarry_core::actions::{QueryExplainOutput, QueryListOutput, QueryRunOutput, 
 use serde_json::json;
 
 use super::{Ctx, invoke_and_print};
-use crate::exit::{Code, Exit};
 use crate::output::{cell, table};
+use windlass_cli::{Code, Exit};
 
 #[derive(Debug, Args)]
 pub struct QueryArgs {

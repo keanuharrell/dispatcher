@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use quarry_core::audit::JsonlAudit;
+use quarry_core::audit::file_audit;
 use quarry_core::engine::{self, Limits};
 use quarry_core::{
     ApprovalBroker, ConnectionFile, Engine, Options, QuarryPolicy, Registry, Workspace,
@@ -29,6 +29,7 @@ struct Fixture {
     workspace: Workspace,
     registry: Arc<Registry>,
     audit: std::path::PathBuf,
+    sink: Arc<windlass_core::file_audit::FileAudit>,
 }
 
 fn user() -> Caller {
@@ -83,11 +84,13 @@ async fn fixture() -> Fixture {
         .write_connection("pg", &postgres_connection())
         .unwrap();
     let audit = dir.path().join("state/audit.jsonl");
+    let sink = Arc::new(file_audit(&audit).unwrap());
     let registry = quarry_core::build(Options {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: Arc::new(MemorySecretStore::new()),
         known: known(&workspace),
-        audit: Some(Arc::new(JsonlAudit::new(&audit))),
+        policy_file: None,
+        audit: Some(sink.clone()),
         approvals: None,
     })
     .unwrap();
@@ -96,6 +99,7 @@ async fn fixture() -> Fixture {
         workspace,
         registry,
         audit,
+        sink,
     };
     f.run(
         user(),
@@ -134,6 +138,7 @@ impl Fixture {
     }
 
     fn audit_lines(&self) -> Vec<Value> {
+        self.sink.flush();
         std::fs::read_to_string(&self.audit)
             .unwrap_or_default()
             .lines()
@@ -380,10 +385,7 @@ async fn a_saved_query_edited_during_the_approval_does_not_run() {
     let approved = known(&handle.open().unwrap());
     let broker = ApprovalBroker::interactive();
     let mut builder = Registry::builder()
-        .policy(QuarryPolicy::new(
-            Arc::new(handle.clone()),
-            Arc::clone(&approved),
-        ))
+        .policy(QuarryPolicy::new())
         .approvals(broker.clone());
     quarry_core::register(
         &mut builder,
@@ -585,12 +587,14 @@ async fn passwords_are_user_only_and_never_leak() {
         .write_connection("pg", &postgres_connection())
         .unwrap();
     let audit = dir.path().join("audit.jsonl");
+    let sink = Arc::new(file_audit(&audit).unwrap());
     let store = Arc::new(MemorySecretStore::new());
     let registry = quarry_core::build(Options {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: store.clone(),
         known: known(&workspace),
-        audit: Some(Arc::new(JsonlAudit::new(&audit))),
+        policy_file: None,
+        audit: Some(sink.clone()),
         approvals: None,
     })
     .unwrap();
@@ -632,6 +636,7 @@ async fn passwords_are_user_only_and_never_leak() {
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Transport, "{err}");
 
+    sink.flush();
     let everything = format!(
         "{list}\n{err:?}\n{}\n{:?}\n{:?}",
         std::fs::read_to_string(&audit).unwrap(),
@@ -674,6 +679,22 @@ async fn every_call_is_audited() {
     assert_eq!(last["outcome"]["code"], "approval_required");
     let before = &lines[lines.len() - 2];
     assert_eq!(before["outcome"]["status"], "completed");
+
+    // Literals never reach the log: a password, an email.
+    f.run(
+        user(),
+        "query.run",
+        json!({ "connection": "local", "sql": "UPDATE users SET email = 'x@example.com' WHERE id = 7" }),
+    )
+    .await
+    .unwrap();
+    let lines = f.audit_lines();
+    let last = &lines[lines.len() - 1];
+    assert_eq!(
+        last["input"]["sql"],
+        "UPDATE users SET email = ? WHERE id = ?"
+    );
+    assert!(last["invocation_id"].is_string(), "{last}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -897,10 +918,7 @@ async fn connection_add_never_takes_a_password_and_always_asks_agents() {
     assert!(err.message.contains("tags [prod]"), "{err}");
     // A session grant would not cover the next one.
     let spec = f.registry.spec("connection.add").unwrap();
-    let policy = QuarryPolicy::new(
-        Arc::new(WorkspaceHandle::new(f.dir.path())),
-        known(&f.workspace),
-    );
+    let policy = QuarryPolicy::new();
     match windlass_core::action::ApprovalPolicy::check(&policy, &agent(), &spec, &input) {
         windlass_core::action::Decision::AskWith(ask) => {
             assert_eq!(ask.scope, windlass_core::action::GrantScope::Never);
@@ -980,6 +998,7 @@ async fn calls_name_their_workspace() {
         workspace: WorkspaceHandle::named_only(),
         secrets: Arc::new(MemorySecretStore::new()),
         known: known(&f.workspace),
+        policy_file: None,
         audit: None,
         approvals: None,
     })
@@ -1062,6 +1081,7 @@ async fn agents_only_use_approved_workspaces() {
         workspace: WorkspaceHandle::named_only(),
         secrets: store,
         known: Arc::clone(&approved),
+        policy_file: None,
         audit: None,
         approvals: None,
     })
@@ -1143,6 +1163,7 @@ async fn init_approves_only_the_users_workspaces() {
         workspace: WorkspaceHandle::named_only(),
         secrets: Arc::new(MemorySecretStore::new()),
         known: Arc::clone(&approved),
+        policy_file: None,
         audit: None,
         approvals: None,
     })

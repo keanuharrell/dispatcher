@@ -320,7 +320,7 @@ pub fn split_statements(engine: Engine, sql: &str) -> Option<Vec<&str>> {
 }
 
 /// The byte offset of each line's start.
-fn line_starts(sql: &str) -> Vec<usize> {
+pub(crate) fn line_starts(sql: &str) -> Vec<usize> {
     std::iter::once(0)
         .chain(sql.match_indices('\n').map(|(i, _)| i + 1))
         .collect()
@@ -328,7 +328,7 @@ fn line_starts(sql: &str) -> Vec<usize> {
 
 /// The byte offset of a tokenizer location (1-based line, 1-based column
 /// counted in characters).
-fn byte_offset(sql: &str, lines: &[usize], at: Location) -> Option<usize> {
+pub(crate) fn byte_offset(sql: &str, lines: &[usize], at: Location) -> Option<usize> {
     let line_start = *lines.get(usize::try_from(at.line).ok()?.checked_sub(1)?)?;
     let column = usize::try_from(at.column).ok()?.checked_sub(1)?;
     let rest = sql.get(line_start..)?;

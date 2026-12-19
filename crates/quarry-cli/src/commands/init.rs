@@ -7,7 +7,7 @@ use quarry_core::actions::WorkspaceInitOutput;
 use serde_json::json;
 
 use super::{Ctx, invoke_and_print};
-use crate::exit::Code;
+use windlass_cli::Code;
 
 #[derive(Debug, Args)]
 #[command(after_help = "Examples:
