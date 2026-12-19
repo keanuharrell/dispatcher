@@ -14,6 +14,7 @@
 //! host whose approvals this command answers itself (or, without a
 //! terminal, denies at once).
 
+use dispatcher_core::secrets::SecretKeyExt;
 use std::io::{IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;

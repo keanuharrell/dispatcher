@@ -1,280 +1,82 @@
 //! Secret values and where they are stored (ARCHITECTURE.md §5, Secrets).
 //!
 //! Workspace files only declare secret *names*; values come from a
-//! [`SecretStore`]. Core ships platform-free stores: [`MemorySecretStore`]
-//! (tests, embedded use), [`EnvSecretStore`] (CI) and [`ChainSecretStore`].
-//! The host adds the OS keychain store (through `keyring-core`) in front of
-//! the env store.
+//! [`SecretStore`]. The stores and types are the Windlass kernel's
+//! ([`windlass_core::secrets`]); Dispatcher adds its names: keychain service
+//! `dispatcher:<workspace_id>` ([`SecretKeyExt::service`]) and the
+//! `DISPATCHER_SECRET_*` variables ([`EnvSecretStore`],
+//! [`CallerSecretEnvExt`]). Core ships platform-free stores:
+//! [`MemorySecretStore`] (tests, embedded use), [`EnvSecretStore`] (CI) and
+//! [`ChainSecretStore`]. The host adds the OS keychain store (through
+//! `keyring-core`) in front of the env store.
 
-use std::collections::{BTreeMap, HashMap};
-use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::HashMap;
+use std::sync::Arc;
 
-/// A secret value. `Debug` and `Display` print `••••`; call
-/// [`Secret::expose`] to get the value.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(String);
+pub use windlass_core::secrets::{
+    CallerSecretEnv, ChainSecretStore, MemorySecretStore, Secret, SecretError, SecretKey,
+    SecretStore,
+};
 
-impl Secret {
-    /// Wraps a value.
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
-    }
+/// The app part of Dispatcher's keychain service names.
+pub const KEYCHAIN_APP: &str = "dispatcher";
 
-    /// The secret value. Never log or display it.
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl From<String> for Secret {
-    fn from(value: String) -> Self {
-        Self(value)
-    }
-}
-
-impl From<&str> for Secret {
-    fn from(value: &str) -> Self {
-        Self(value.to_owned())
-    }
-}
-
-impl fmt::Debug for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Secret(••••)")
-    }
-}
-
-impl fmt::Display for Secret {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("••••")
-    }
-}
-
-/// Identifies one secret value.
-///
-/// In the OS keychain it maps to service `dispatcher:<workspace_id>` and
-/// account `<environment>/<name>` (see [`SecretKey::service`] and
-/// [`SecretKey::account`]).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct SecretKey {
-    /// The workspace id from `dispatcher.toml`.
-    pub workspace_id: String,
-    /// The environment key (file stem), such as `dev`.
-    pub environment: String,
-    /// The secret's name as declared in the environment's `[secrets]`.
-    pub name: String,
-}
-
-impl SecretKey {
-    /// A key for a secret of one environment of one workspace.
-    pub fn new(
-        workspace_id: impl Into<String>,
-        environment: impl Into<String>,
-        name: impl Into<String>,
-    ) -> Self {
-        Self {
-            workspace_id: workspace_id.into(),
-            environment: environment.into(),
-            name: name.into(),
-        }
-    }
-
+/// Dispatcher's keychain naming for a [`SecretKey`].
+pub trait SecretKeyExt {
     /// Keychain service: `dispatcher:<workspace_id>`.
-    pub fn service(&self) -> String {
-        format!("dispatcher:{}", self.workspace_id)
-    }
+    fn service(&self) -> String;
+}
 
-    /// Keychain account: `<environment>/<name>`.
-    pub fn account(&self) -> String {
-        format!("{}/{}", self.environment, self.name)
+impl SecretKeyExt for SecretKey {
+    fn service(&self) -> String {
+        self.service_in(KEYCHAIN_APP)
     }
 }
 
-/// Errors from a [`SecretStore`].
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SecretError {
-    /// The store can't be written to (for example, environment variables).
-    #[error("the {store} secret store is read-only")]
-    ReadOnly {
-        /// Which store.
-        store: &'static str,
-    },
-    /// A chain has no writable store.
-    #[error("no writable secret store is configured")]
-    NoWritableStore,
-    /// The backing store failed (keychain locked, access denied, ...). The
-    /// message never contains a secret value.
-    #[error("secret store error: {0}")]
-    Backend(String),
-}
-
-/// Where secret values live. Implementations must never log values.
-pub trait SecretStore: Send + Sync + fmt::Debug {
-    /// The value for `key`, or `None` if none is stored.
-    fn get(&self, key: &SecretKey) -> Result<Option<Secret>, SecretError>;
-
-    /// Stores (or replaces) the value for `key`.
-    fn set(&self, key: &SecretKey, value: &Secret) -> Result<(), SecretError>;
-
-    /// Removes the value for `key`. Removing a missing value is not an error.
-    fn delete(&self, key: &SecretKey) -> Result<(), SecretError>;
-
-    /// Whether a value is stored for `key`. Stores that can tell without
-    /// reading the value (the OS keychain) override this, so a status
-    /// screen never pulls secrets into memory.
-    fn contains(&self, key: &SecretKey) -> Result<bool, SecretError> {
-        Ok(self.get(key)?.is_some())
-    }
-
-    /// Whether `set` and `delete` can succeed. [`ChainSecretStore`] writes to
-    /// the first writable store.
-    fn is_writable(&self) -> bool {
-        true
-    }
-
-    /// What this store is, for people: `keychain`, `environment variable`,
-    /// `memory`. Shown by `secret.list` as where a value comes from.
-    fn kind(&self) -> &'static str {
-        "store"
-    }
-
-    /// Which store holds a value for `key` ([`kind`](Self::kind)), or `None`
-    /// if none does. Like [`contains`](Self::contains), it never needs to
-    /// read the value where the store can tell without.
-    fn locate(&self, key: &SecretKey) -> Result<Option<&'static str>, SecretError> {
-        Ok(self.contains(key)?.then(|| self.kind()))
-    }
-
-    /// This store as seen by one call whose client forwarded its own
-    /// `DISPATCHER_SECRET_*` variables (ARCHITECTURE.md §5, "Secret
-    /// environment variables"): `Some` replacement when the store reads the
-    /// process environment, `None` when it is unaffected. A daemon serves
-    /// many shells, so the caller's variables replace the daemon's own.
-    fn scoped_to_caller(&self, _env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
-        None
-    }
-}
-
-/// The `DISPATCHER_SECRET_*` variables of a client's environment, forwarded
+/// The `DISPATCHER_SECRET_*` variables as a [`CallerSecretEnv`], forwarded
 /// with a call to the daemon so a secret resolves the same with or without
-/// one (the daemon's own environment is ignored for that call).
-///
-/// Values are [`Secret`]s: `Debug` lists only the variable names. The type
-/// serializes as a plain `{ name: value }` map on the wire; never log it.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct CallerSecretEnv(BTreeMap<String, Secret>);
-
-impl CallerSecretEnv {
+/// one (ARCHITECTURE.md §5, "Secret environment variables").
+pub trait CallerSecretEnvExt: Sized {
     /// The `DISPATCHER_SECRET_*` variables of this process.
-    pub fn from_process_env() -> Self {
-        Self::from_vars(
-            std::env::vars_os()
-                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))),
-        )
-    }
+    fn from_process_env() -> Self;
 
     /// The `DISPATCHER_SECRET_*` entries of `vars`; others are ignored.
-    pub fn from_vars<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Self
+    fn from_vars<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>;
+
+    /// An [`EnvSecretStore`] reading these variables.
+    fn store(&self) -> EnvSecretStore;
+
+    /// Only the `DISPATCHER_SECRET_*` entries. Apply it to whatever comes
+    /// off the wire (the registry applies it again before a handler).
+    fn dispatcher_only(self) -> Self;
+}
+
+impl CallerSecretEnvExt for CallerSecretEnv {
+    fn from_process_env() -> Self {
+        Self::from_process_env_with_prefix(EnvSecretStore::PREFIX)
+    }
+
+    fn from_vars<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<String>,
         V: Into<String>,
     {
-        Self(
-            vars.into_iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .filter(|(k, _)| k.starts_with(EnvSecretStore::PREFIX))
-                .map(|(k, v)| (k, Secret::new(v)))
-                .collect(),
-        )
+        Self::with_prefix(EnvSecretStore::PREFIX, vars)
     }
 
-    /// Variable names, sorted.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// An [`EnvSecretStore`] reading these variables.
-    pub fn store(&self) -> EnvSecretStore {
-        EnvSecretStore::from_vars(
-            self.0
-                .iter()
-                .map(|(k, v)| (k.clone(), v.expose().to_owned())),
-        )
-    }
-}
-
-impl fmt::Debug for CallerSecretEnv {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("CallerSecretEnv")
-            .field(&self.0.keys().collect::<Vec<_>>())
-            .finish()
-    }
-}
-
-impl serde::Serialize for CallerSecretEnv {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(self.0.len()))?;
-        for (k, v) in &self.0 {
-            map.serialize_entry(k, v.expose())?;
-        }
-        map.end()
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for CallerSecretEnv {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let map = BTreeMap::<String, String>::deserialize(deserializer)?;
-        Ok(Self::from_vars(map))
-    }
-}
-
-/// An in-memory store, for tests and embedded use.
-#[derive(Debug, Default)]
-pub struct MemorySecretStore {
-    values: Mutex<HashMap<SecretKey, Secret>>,
-}
-
-impl MemorySecretStore {
-    /// An empty store.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Builder-style insert.
-    pub fn with(self, key: SecretKey, value: impl Into<Secret>) -> Self {
-        self.lock().insert(key, value.into());
+    fn dispatcher_only(mut self) -> Self {
+        self.retain_prefix(EnvSecretStore::PREFIX);
         self
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<SecretKey, Secret>> {
-        // A panic while holding the lock can't leave the map half-updated.
-        self.values.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl SecretStore for MemorySecretStore {
-    fn get(&self, key: &SecretKey) -> Result<Option<Secret>, SecretError> {
-        Ok(self.lock().get(key).cloned())
-    }
-
-    fn set(&self, key: &SecretKey, value: &Secret) -> Result<(), SecretError> {
-        self.lock().insert(key.clone(), value.clone());
-        Ok(())
-    }
-
-    fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
-        self.lock().remove(key);
-        Ok(())
-    }
-
-    fn kind(&self) -> &'static str {
-        "memory"
+    fn store(&self) -> EnvSecretStore {
+        EnvSecretStore::from_vars(
+            self.iter()
+                .map(|(k, v)| (k.to_owned(), v.expose().to_owned())),
+        )
     }
 }
 
@@ -365,82 +167,6 @@ impl SecretStore for EnvSecretStore {
 
     fn scoped_to_caller(&self, env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
         Some(Arc::new(env.store()))
-    }
-}
-
-/// Several stores in order. Reads return the first hit; writes and deletes
-/// go to the first writable store.
-#[derive(Debug, Default)]
-pub struct ChainSecretStore(pub Vec<Arc<dyn SecretStore>>);
-
-impl ChainSecretStore {
-    /// A chain of `stores`, highest priority first.
-    pub fn new(stores: Vec<Arc<dyn SecretStore>>) -> Self {
-        Self(stores)
-    }
-
-    fn writable(&self) -> Result<&Arc<dyn SecretStore>, SecretError> {
-        self.0
-            .iter()
-            .find(|s| s.is_writable())
-            .ok_or(SecretError::NoWritableStore)
-    }
-}
-
-impl SecretStore for ChainSecretStore {
-    fn get(&self, key: &SecretKey) -> Result<Option<Secret>, SecretError> {
-        for store in &self.0 {
-            if let Some(value) = store.get(key)? {
-                return Ok(Some(value));
-            }
-        }
-        Ok(None)
-    }
-
-    fn set(&self, key: &SecretKey, value: &Secret) -> Result<(), SecretError> {
-        self.writable()?.set(key, value)
-    }
-
-    fn contains(&self, key: &SecretKey) -> Result<bool, SecretError> {
-        for store in &self.0 {
-            if store.contains(key)? {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    fn delete(&self, key: &SecretKey) -> Result<(), SecretError> {
-        self.writable()?.delete(key)
-    }
-
-    fn is_writable(&self) -> bool {
-        self.0.iter().any(|s| s.is_writable())
-    }
-
-    fn locate(&self, key: &SecretKey) -> Result<Option<&'static str>, SecretError> {
-        for store in &self.0 {
-            if let Some(kind) = store.locate(key)? {
-                return Ok(Some(kind));
-            }
-        }
-        Ok(None)
-    }
-
-    fn scoped_to_caller(&self, env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
-        let mut changed = false;
-        let stores = self
-            .0
-            .iter()
-            .map(|store| match store.scoped_to_caller(env) {
-                Some(scoped) => {
-                    changed = true;
-                    scoped
-                }
-                None => Arc::clone(store),
-            })
-            .collect();
-        changed.then(|| Arc::new(Self(stores)) as Arc<dyn SecretStore>)
     }
 }
 

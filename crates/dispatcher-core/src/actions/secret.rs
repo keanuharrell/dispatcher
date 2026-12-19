@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use super::environment::{reload, unknown_environment};
 use super::resolve;
 use crate::action::{Action, ActionContext, ActionError, SideEffect};
-use crate::secrets::{EnvSecretStore, Secret, SecretError, SecretKey, SecretStore};
+use crate::secrets::{EnvSecretStore, Secret, SecretError, SecretKey, SecretKeyExt, SecretStore};
 
 /// Input of `secret.set`.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]

@@ -6,6 +6,7 @@
 //! ([`InteractivePolicy`](crate::action::InteractivePolicy) always denies
 //! them), or an agent could approve itself.
 
+use crate::action::ActionContextExt;
 use futures::future::{BoxFuture, FutureExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,7 @@ pub struct ListApprovalsInput {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ListApprovalsOutput {
     /// Pending approvals, oldest first.
+    #[schemars(with = "Vec<super::approval_schema::PendingApprovalSchema>")]
     pub approvals: Vec<PendingApproval>,
 }
 
@@ -84,6 +86,7 @@ pub struct RespondApprovalOutput {
     pub approval_id: String,
     pub decision: ApprovalDecision,
     /// Who was waiting.
+    #[schemars(with = "super::approval_schema::CallerSchema")]
     pub caller: Caller,
     /// The action that was waiting.
     pub action: String,
@@ -143,6 +146,7 @@ pub struct ListGrantsInput {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ListGrantsOutput {
     /// Session grants, oldest first.
+    #[schemars(with = "Vec<super::approval_schema::SessionGrantSchema>")]
     pub grants: Vec<SessionGrant>,
 }
 
@@ -185,6 +189,7 @@ pub struct RevokeGrantInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RevokeGrantOutput {
     /// The grant that was removed.
+    #[schemars(with = "super::approval_schema::SessionGrantSchema")]
     pub grant: SessionGrant,
 }
 

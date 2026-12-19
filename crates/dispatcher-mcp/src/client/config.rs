@@ -32,7 +32,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use dispatcher_core::action::SideEffect;
-use dispatcher_core::secrets::{EnvSecretStore, SecretKey, SecretStore};
+use dispatcher_core::secrets::{EnvSecretStore, SecretKey, SecretKeyExt, SecretStore};
 use serde::Deserialize;
 
 /// The `SecretKey` workspace id for MCP secrets: keychain service

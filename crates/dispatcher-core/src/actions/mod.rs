@@ -12,6 +12,7 @@
 //! where that is acceptable; see [`crate::state::workspaces`].
 
 mod approval;
+mod approval_schema;
 mod capture;
 mod convert;
 mod environment;
@@ -24,6 +25,7 @@ mod secret;
 mod send;
 mod workspace;
 
+use crate::action::ActionContextExt;
 use std::sync::Arc;
 
 use serde_json::{Value, json};

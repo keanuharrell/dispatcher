@@ -45,7 +45,8 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 
 ```
 crates/
-  dispatcher-core/      model, workspace I/O, interpolation, action registry, events, secrets trait, cURL/HAR/.http conversion. No UI, no HTTP client.
+  windlass-core/        the Windlass kernel (§15): action registry, approvals broker, audit, jobs, event bus, secret stores, comment-preserving TOML writes. Product-neutral; depends on no workspace crate.
+  dispatcher-core/      model, workspace I/O, interpolation, Dispatcher's product on the kernel (re-exported at the old paths), policy rules, events, cURL/HAR/.http conversion. No UI, no HTTP client.
   dispatcher-http/      transports (Direct on reqwest; Impersonated on wreq behind the `impersonate` feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
   dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
@@ -77,9 +78,25 @@ cli ───> daemon ─> host, protocol, mcp, browser
 cli ───> mcp ─> protocol, core
 cli ───> browser ─> core
 cli, app ─> protocol ─> core
+core ─> windlass-core
 ```
 
-- `core` depends on no other workspace crate.
+- `windlass-core` depends on no other workspace crate, has no UI or network
+  client, uses only `tokio::sync`, and names no product (no HTTP, requests,
+  hosts, URLs, browser, Dispatcher). What differs per app comes in through
+  its `Product` trait: the event type, approval texts, caller labels and
+  input redaction. Dispatcher is `dispatcher_core::action::Dispatcher`;
+  `Registry`, `RegistryBuilder`, `ApprovalBroker` and `EventBus` in
+  `dispatcher-core` are aliases of the kernel's types for it.
+- `core` depends only on `windlass-core`. It re-exports the kernel's modules
+  at their old paths (`dispatcher_core::action`, `::secrets`, `::events`,
+  `::toml_merge`, `::entitlements`), adding Dispatcher's pieces: the flat
+  `Event` enum (kernel variants plus Dispatcher's, same JSON), the
+  `InteractivePolicy`, the approval texts, `RequestTarget` as the approval
+  target (`"request"` key), `redact_action_input` with cURL/HAR/.http, the
+  `DISPATCHER_SECRET_*` env store and keychain naming, and extension traits
+  (`ActionContextExt::events`, `ApprovalPolicyExt::policy_service`,
+  `SecretKeyExt::service`, `CallerSecretEnvExt`, `TargetCheckExt::request`).
 - `http` depends only on `core`.
 - `app` must not reach past `host` into module internals for behavior. It may
   use `core` model types for rendering.
@@ -4593,3 +4610,52 @@ Reasons for the shape:
 - **The built-in agent's switch is the app's own preference**, not an action:
   it changes what one app window draws, like the panel's open state, and
   agents, MCP and the CLI are unaffected.
+
+## 15. Windlass: the shared kernel
+
+**Decision (December 2026):** the product-neutral machinery of Dispatcher is
+extracted into a kernel, **Windlass** (crates `windlass-*`), so more
+local-first, agent-ready apps can be built on it. The first is a database
+client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
+
+- **What the kernel is:** the action registry with approvals, audit, jobs,
+  redaction and events; secrets; entitlements; comment-preserving TOML
+  writes; and, from wave 2 on, the daemon protocol and lifecycle, the MCP
+  server and client, the policy rule engine and a GPUI app shell.
+- **What it isn't:** anything about HTTP, requests, hosts or browsers. That
+  stays in `dispatcher-*`. No `windlass-*` crate names a product; product
+  values come in through an `AppIdentity`.
+- **Extracted from two users.** Quarry is built while the kernel is
+  extracted, so each kernel API has two callers before it's called stable.
+- **Dispatcher doesn't change for its users.** Files, paths, env vars,
+  keychain entries, action ids, CLI and MCP tool names stay the same. Moves
+  keep the old paths working through re-exports until callers migrate.
+- **Monorepo first.** The kernel lives under `crates/windlass-*` here until
+  its API settles. Then it moves to its own repository and is published to
+  crates.io.
+- **Licensing:** MIT OR Apache-2.0, like the rest. §10 is unchanged.
+- **`windlass-core` (W1-A, as built).** Seams cut:
+  - *Approval target:* the kernel's `ApprovalTarget` carries the product's
+    typed value (handlers get it back with `ActionContext::approved_target`)
+    and its JSON in field order, shown in `ApprovalContext` under the
+    target's own key. The product's `ApprovalPolicy::check_with_target` is
+    the resolver; it returns the kernel's `TargetCheck`. Dispatcher's
+    `RequestTarget` is a target under `"request"`, so events, prompts and
+    audit lines are unchanged.
+  - *Policy services:* `ApprovalPolicy::shared_services` replaces
+    `policy_service`; the builder installs each missing one.
+  - *Events:* the kernel's `Event` holds its own variants; a product's bus
+    item type is anything `From<windlass_core::events::Event>`
+    (`EventBus<E>`), and kernel code emits through `EventSink`. Dispatcher's
+    flat `Event` repeats the kernel variants; `tests/event_json.rs` pins
+    the JSON of every variant.
+  - *Words:* `Product` constants supply approval texts; caller labels and
+    input redaction are `Product` hooks.
+  - *Forwarded secret variables:* `Product::SECRET_ENV_PREFIX`
+    (`DISPATCHER_SECRET_`) limits what a client's `CallerSecretEnv` holds:
+    the protocol server filters it off the wire
+    (`CallerSecretEnvExt::dispatcher_only`) and the registry filters it
+    again before any handler (`tests/caller_env.rs`).
+  - Left in `dispatcher-core`: `store.rs` (its layout is Dispatcher's
+    workspace: `dispatcher.toml`, `requests/`), `mask.rs` (HTTP headers),
+    `policy/` (wave 2, S5).

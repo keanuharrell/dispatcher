@@ -1,131 +1,18 @@
-//! Approval policies: step 3 of the invoke pipeline.
+//! [`InteractivePolicy`], Dispatcher's approval policy: the rules of a
+//! [`PolicyService`], with prompts that say what is sent where.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::ActionSpec;
-use super::approval::{ApprovalContext, GrantScope};
-use super::context::Caller;
-use crate::policy::{
-    Evaluation, PolicyService, RequestTarget, RuleDecision, RuleSource, TargetCheck, caller_label,
-    effect_word, sanitize,
+use super::{
+    ActionSpec, ApprovalContext, ApprovalPolicy, AskRequest, Caller, Decision, GrantScope, Services,
 };
-pub use crate::policy::{PolicyFileError, PolicyRule};
-
-/// What the policy decided for one invocation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decision {
-    Allow,
-    /// Refuse, with a reason shown to the caller (`denied` error).
-    Deny(String),
-    /// A human must confirm first; the string is the prompt. With an
-    /// [`ApprovalBroker`](super::ApprovalBroker) service installed the
-    /// registry waits for an answer; without one it fails with
-    /// `approval_required`.
-    Ask(String),
-    /// Like [`Ask`](Self::Ask), with control over what `allow_session`
-    /// remembers. `scope: Some(key)`: a grant for (caller, action, `key`)
-    /// only, e.g. one host of `browser.navigate`. `scope: None`: nothing is
-    /// remembered and `allow_session` counts as `allow_once`, so every call
-    /// asks (`browser.eval`).
-    AskScoped {
-        prompt: String,
-        scope: Option<String>,
-    },
-    /// Ask, with what `allow_session` covers and what the prompt is about
-    /// ([`InteractivePolicy`] for every ask).
-    AskWith(Box<AskRequest>),
-}
-
-/// A [`Decision::AskWith`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AskRequest {
-    /// One line for the user.
-    pub prompt: String,
-    /// What an `allow_session` answer remembers.
-    pub scope: GrantScope,
-    /// The rule that asked and the resolved request, shown with the prompt.
-    pub context: Option<ApprovalContext>,
-}
-
-impl Decision {
-    /// The prompt of an `Ask` or `AskScoped`.
-    pub fn prompt(&self) -> Option<&str> {
-        match self {
-            Self::Ask(prompt) | Self::AskScoped { prompt, .. } => Some(prompt),
-            Self::AskWith(ask) => Some(&ask.prompt),
-            Self::Allow | Self::Deny(_) => None,
-        }
-    }
-
-    /// Whether a human must confirm (`Ask` or `AskScoped`).
-    pub fn is_ask(&self) -> bool {
-        self.prompt().is_some()
-    }
-}
-
-/// Decides whether `caller` may run the action described by `spec` with
-/// `input`. Runs after input validation, so `input` matches the schema.
-pub trait ApprovalPolicy: Send + Sync {
-    fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision;
-
-    /// [`check`](Self::check), plus the resolved request it decided on (for
-    /// `request.send`). The registry hands that to the handler, which
-    /// refuses to send something else (a file edited during the approval).
-    /// Wrapping policies must forward it.
-    fn check_with_target(
-        &self,
-        caller: &Caller,
-        spec: &ActionSpec,
-        input: &Value,
-    ) -> (Decision, TargetCheck) {
-        (self.check(caller, spec, input), TargetCheck::NotApplicable)
-    }
-
-    /// The rules behind this policy, if it has a [`PolicyService`], so the
-    /// host can share them with the `policy.*` actions.
-    fn policy_service(&self) -> Option<Arc<PolicyService>> {
-        None
-    }
-}
-
-/// The M1 policy: the user's own clients (`Ui`, `Cli`) may run anything;
-/// agents and MCP clients are denied until the approval flow exists (M2).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct DefaultPolicy;
-
-impl ApprovalPolicy for DefaultPolicy {
-    fn check(&self, caller: &Caller, spec: &ActionSpec, _input: &Value) -> Decision {
-        match caller {
-            Caller::Ui { .. } | Caller::Cli { .. } => Decision::Allow,
-            Caller::Agent { .. } => Decision::Deny(format!(
-                "agents cannot run {} yet: agent approval arrives in a later milestone",
-                spec.id
-            )),
-            Caller::Mcp { client } => Decision::Deny(format!(
-                "MCP client {client:?} cannot run {} yet: MCP approval arrives in a later milestone",
-                spec.id
-            )),
-            Caller::AgentCli { .. } => Decision::Deny(format!(
-                "{} cannot run {} under this policy",
-                caller_label(caller),
-                spec.id
-            )),
-        }
-    }
-}
-
-/// Allows everything. For tests and trusted headless setups only.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AllowAll;
-
-impl ApprovalPolicy for AllowAll {
-    fn check(&self, _caller: &Caller, _spec: &ActionSpec, _input: &Value) -> Decision {
-        Decision::Allow
-    }
-}
+use crate::policy::{
+    Evaluation, PolicyFileError, PolicyRule, PolicyService, RequestTarget, RuleDecision,
+    RuleSource, TargetCheck, caller_label, effect_word, sanitize,
+};
 
 /// The policy the host installs (ARCHITECTURE.md §8b, "Approvals"): the
 /// rules of a [`PolicyService`] (fixed, user, built-in and workspace rules,
@@ -230,7 +117,7 @@ impl ApprovalPolicy for InteractivePolicy {
                     context: Some(ApprovalContext {
                         rule: "fixed:known-workspaces".to_owned(),
                         reason: sanitize(&reason, 400),
-                        request: None,
+                        target: None,
                     }),
                 })),
                 TargetCheck::NotApplicable,
@@ -264,21 +151,24 @@ impl ApprovalPolicy for InteractivePolicy {
                     context: Some(ApprovalContext {
                         rule: evaluation.rule,
                         reason: sanitize(&evaluation.reason, 200),
-                        request: target.clone(),
+                        target: target.clone().map(Into::into),
                     }),
                 }))
             }
         };
         let check = match (sends, target) {
-            (_, Some(t)) => TargetCheck::Resolved(t),
+            (_, Some(t)) => TargetCheck::Resolved(t.into()),
             (true, None) => TargetCheck::Unresolved,
             (false, None) => TargetCheck::NotApplicable,
         };
         (decision, check)
     }
 
-    fn policy_service(&self) -> Option<Arc<PolicyService>> {
-        Some(Arc::clone(&self.service))
+    /// The rules, for the `policy.*` actions.
+    fn shared_services(&self) -> Services {
+        let mut services = Services::new();
+        services.insert_arc(Arc::clone(&self.service));
+        services
     }
 }
 
@@ -466,13 +356,4 @@ fn prompt(
         sanitize(&evaluation.reason, 200)
     );
     sanitize(&line, 900)
-}
-
-/// `*` matches everything, `prefix*` matches ids starting with `prefix`,
-/// anything else must be equal.
-pub fn glob_matches(pattern: &str, id: &str) -> bool {
-    match pattern.strip_suffix('*') {
-        Some(prefix) => id.starts_with(prefix),
-        None => pattern == id,
-    }
 }
