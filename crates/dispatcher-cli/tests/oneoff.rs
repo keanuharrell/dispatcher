@@ -175,6 +175,23 @@ fn get_prints_the_body_pretty_and_a_summary() {
 }
 
 #[test]
+fn fetch_is_a_hidden_alias_of_get() {
+    let env = Env::new();
+    env.mock(
+        Mock::given(method("GET"))
+            .and(path("/users"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([]))),
+    );
+    let out = env
+        .dispatch(&["fetch", &env.url("/users"), "-s"])
+        .assert()
+        .success();
+    assert_eq!(stdout(&out), "[]\n");
+    let help = stdout(&env.dispatch(&["--help"]).assert().success());
+    assert!(!help.contains("fetch"), "{help}");
+}
+
+#[test]
 fn trace_prints_a_waterfall_and_json_has_the_phases() {
     let env = Env::new();
     env.mock(

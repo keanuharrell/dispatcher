@@ -106,7 +106,7 @@ impl GlobalArgs {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// One-off GET request (no workspace needed).
-    #[command(alias = "GET", after_help = after_help("GET"))]
+    #[command(aliases = ["GET", "fetch"], after_help = after_help("GET"))]
     Get(RequestArgs),
     /// One-off POST request.
     #[command(alias = "POST", after_help = after_help("POST"))]
