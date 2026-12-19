@@ -1,0 +1,23 @@
+# Checked first, for every agent. No policy file can change these. The
+# user's own `notes` commands never reach the rules.
+
+[[rule]]
+id = "workspace-init"
+action = "workspace.init"
+decision = "deny"
+note = "only the user creates and approves workspaces"
+
+# Never a workspace an agent wrote, nor a copy of a real one elsewhere.
+[[rule]]
+id = "known-roots"
+workspace = "unapproved"
+decision = "deny"
+note = "the workspace is not one the user approved for agents"
+
+# `note.list` and `note.search` drop the notes this rule denies.
+[[rule]]
+id = "private"
+action = "note.*"
+tags = ["private"]
+decision = "deny"
+note = "notes tagged private are the user's alone"

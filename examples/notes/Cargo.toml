@@ -1,0 +1,45 @@
+[package]
+name = "windlass-example-notes"
+description = "A tiny local-first notes app on the Windlass kernel: the worked example of docs/plans/windlass.md (W2-E)"
+# Its own version: an example, never released with Dispatcher.
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "notes"
+
+[[bin]]
+name = "notes"
+path = "src/main.rs"
+
+[dependencies]
+# Only the kernel and external crates: never `dispatcher-*` or `quarry-*`.
+windlass-cli = { path = "../../crates/windlass-cli" }
+windlass-core = { path = "../../crates/windlass-core" }
+windlass-daemon = { path = "../../crates/windlass-daemon" }
+windlass-mcp = { path = "../../crates/windlass-mcp" }
+windlass-protocol = { path = "../../crates/windlass-protocol" }
+anyhow.workspace = true
+dirs.workspace = true
+clap.workspace = true
+futures.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+toml.workspace = true
+toml_edit.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

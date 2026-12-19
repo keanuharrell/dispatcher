@@ -1,0 +1,34 @@
+# Checked after the user's policy.toml; the first match wins.
+
+[[rule]]
+id = "delete"
+action = "note.delete"
+decision = "ask"
+allow_session = false
+note = "deleting a note asks every time"
+
+# note.publish: it leaves the app.
+[[rule]]
+id = "external"
+effect = "external"
+decision = "ask"
+allow_session = false
+note = "publishing asks every time"
+
+# note.create, note.update. "Allow for session" covers later calls.
+[[rule]]
+id = "writes"
+effect = "write"
+decision = "ask"
+note = "changes to notes ask"
+
+[[rule]]
+id = "reads"
+effect = "read"
+decision = "allow"
+note = "reading notes is allowed"
+
+[[rule]]
+id = "ask"
+decision = "ask"
+note = "other actions ask"
