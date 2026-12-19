@@ -2,7 +2,7 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-export const GITHUB = 'https://github.com/keanuharrell/dispatcher';
+export const GITHUB = 'https://github.com/windlass-rs/dispatcher';
 
 export default defineConfig({
   site: 'https://dispatche.rs',

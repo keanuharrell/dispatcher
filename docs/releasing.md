@@ -21,7 +21,7 @@ The install script, `site/public/install.sh` (served at
 prefix breaks it: change the script in the same commit. It skips
 prereleases unless run with `--version`.
 
-The tap job then updates `keanuharrell/homebrew-tap` (`Casks/dispatcher.rb`,
+The tap job then updates `windlass-rs/homebrew-tap` (`Casks/dispatcher.rb`,
 `Formula/dispatch.rb`), so `brew upgrade` picks the release up.
 
 ## What gets published
@@ -129,12 +129,12 @@ the end of the file.
    sometimes much longer (the script waits up to 30 minutes).
 6. **Verify.**
    ```sh
-   brew trust keanuharrell/tap   # once per machine (Homebrew 7)
-   brew update && brew upgrade --cask dispatcher || brew install --cask keanuharrell/tap/dispatcher
+   brew trust windlass-rs/tap   # once per machine (Homebrew 7)
+   brew update && brew upgrade --cask dispatcher || brew install --cask windlass-rs/tap/dispatcher
    dispatch --version
    spctl --assess --type execute -vv /Applications/Dispatcher.app   # "source=Notarized Developer ID"
    ```
-   On Linux: `brew trust keanuharrell/tap && brew install keanuharrell/tap/dispatch && dispatch --version`.
+   On Linux: `brew trust windlass-rs/tap && brew install windlass-rs/tap/dispatch && dispatch --version`.
 
 A failed release: delete the release and the tag (`gh release delete v0.2.0
 --cleanup-tag`), merge the fix, then tag the new `main` by hand (`git tag -a
@@ -145,7 +145,7 @@ next successful run overwrites it.
 
 ## Secrets
 
-Add them in GitHub: `keanuharrell/dispatcher`, Settings, Secrets and variables,
+Add them in GitHub: `windlass-rs/dispatcher`, Settings, Secrets and variables,
 Actions, New repository secret. `RELEASE_PLZ_TOKEN` is required for
 automated releases; every other one is optional, and what's missing is
 skipped with a warning.
@@ -158,7 +158,7 @@ skipped with a warning.
 | `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | notarization with an App Store Connect API key (preferred) |
 | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` | notarization with an Apple ID instead |
 | `RELEASE_PLZ_TOKEN` | release-plz: opening the release PR and pushing the `v*` tag so that release.yml runs |
-| `HOMEBREW_TAP_TOKEN` | pushing to `keanuharrell/homebrew-tap` |
+| `HOMEBREW_TAP_TOKEN` | pushing to `windlass-rs/homebrew-tap` |
 | `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`, `CWS_REFRESH_TOKEN` | Chrome Web Store API: OAuth client and refresh token (see "Chrome Web Store") |
 | `CWS_EXTENSION_ID`, `CWS_PUBLISHER_ID` | the store item's id and the publisher id, for the upload URL |
 
@@ -226,8 +226,10 @@ workflow fails if it is missing rather than push a tag nothing builds.
 A fine-grained personal access token:
 
 1. GitHub, Settings, Developer settings, Personal access tokens,
-   Fine-grained tokens, Generate new token. Resource owner `keanuharrell`,
-   Repository access "Only select repositories": `keanuharrell/dispatcher`.
+   Fine-grained tokens, Generate new token. Resource owner `windlass-rs`
+   (the organization must allow fine-grained tokens: Organization settings,
+   Personal access tokens), Repository access "Only select repositories":
+   `windlass-rs/dispatcher`.
 2. Repository permissions: **Contents: Read and write** and **Pull
    requests: Read and write** (Metadata: Read is added automatically).
    Pick an expiry and put a reminder in your calendar; an expired token
@@ -237,7 +239,7 @@ A fine-grained personal access token:
 The release PR and the tag are authored by the token's owner. To keep them
 apart from your account, use a GitHub App instead: create one with Contents
 and Pull requests read and write (no webhook), install it on
-`keanuharrell/dispatcher`, store its id and private key as secrets, and in
+`windlass-rs/dispatcher`, store its id and private key as secrets, and in
 `release-plz.yml` mint the token with `actions/create-github-app-token`
 and pass its output as `GITHUB_TOKEN` (and change the token check to look
 for the app's secrets). The repository setting "Allow GitHub Actions to
@@ -245,7 +247,7 @@ create and approve pull requests" isn't needed either way.
 
 ### Homebrew tap token
 
-A fine-grained personal access token limited to `keanuharrell/homebrew-tap`
+A fine-grained personal access token limited to `windlass-rs/homebrew-tap`
 with **Contents: Read and write**; see `packaging/homebrew/README.md`, which
 also covers creating the tap repository.
 

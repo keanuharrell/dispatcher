@@ -41,7 +41,7 @@ You stay in control
 Requirements
 Dispatcher installed on macOS or Linux (https://dispatche.rs/install), then once: dispatch browser install.
 
-Open source (MIT or Apache-2.0): https://github.com/keanuharrell/dispatcher
+Open source (MIT or Apache-2.0): https://github.com/windlass-rs/dispatcher
 Privacy policy: https://dispatche.rs/privacy/
 ```
 
@@ -183,4 +183,4 @@ Certify all three statements:
 - Payment: free (no in-app purchases).
 
 **Homepage URL:** https://dispatche.rs
-**Support URL:** https://github.com/keanuharrell/dispatcher/issues
+**Support URL:** https://github.com/windlass-rs/dispatcher/issues

@@ -4486,7 +4486,7 @@ checklist and every secret are in `docs/releasing.md`.
     notarized DMG, and `dispatch` tarballs per architecture.
   - Linux: `dispatch` tarballs for x86_64 and aarch64 (gnu, built on Ubuntu
     22.04 for glibc 2.35+). No Linux app package yet.
-  - Homebrew, from the `keanuharrell/homebrew-tap` repository: the cask
+  - Homebrew, from the `windlass-rs/homebrew-tap` repository: the cask
     `dispatcher` (the app, and `dispatch` linked onto PATH) and the formula
     `dispatch` (the CLI alone, macOS and Linux). Templates live in
     `packaging/homebrew/`; the release workflow renders and pushes them for

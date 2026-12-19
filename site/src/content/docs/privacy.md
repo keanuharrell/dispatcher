@@ -13,7 +13,7 @@ nothing is ever sent to us.** We run no servers that Dispatcher talks to,
 and there is no account, no analytics and no telemetry.
 
 The source code is public at
-[github.com/keanuharrell/dispatcher](https://github.com/keanuharrell/dispatcher),
+[github.com/windlass-rs/dispatcher](https://github.com/windlass-rs/dispatcher),
 so every statement here can be checked.
 
 ## What we collect
@@ -105,4 +105,4 @@ If this policy changes, this page will say so with a new date, and the
 change will be visible in the repository's history.
 
 Questions or concerns: open an issue at
-[github.com/keanuharrell/dispatcher/issues](https://github.com/keanuharrell/dispatcher/issues).
+[github.com/windlass-rs/dispatcher/issues](https://github.com/windlass-rs/dispatcher/issues).

@@ -7,7 +7,7 @@
 #   Dispatcher-VERSION-universal.dmg.sha256
 #   dispatch-VERSION-<target>.tar.gz.sha256 for the four targets below
 # Writes OUT_DIR/Casks/dispatcher.rb and OUT_DIR/Formula/dispatch.rb (the
-# layout of the keanuharrell/homebrew-tap repository). Fails if a checksum is
+# layout of the windlass-rs/homebrew-tap repository). Fails if a checksum is
 # missing, so a tap never points at an asset the release doesn't have.
 set -euo pipefail
 

@@ -48,14 +48,14 @@ option is on [dispatche.rs/install](https://dispatche.rs/install).
 asks you to trust a third-party tap once:
 
 ```sh
-brew trust keanuharrell/tap
-brew install --cask keanuharrell/tap/dispatcher   # macOS: Dispatcher.app, with `dispatch` on your PATH
-brew install keanuharrell/tap/dispatch            # or the CLI only (macOS and Linux)
+brew trust windlass-rs/tap
+brew install --cask windlass-rs/tap/dispatcher   # macOS: Dispatcher.app, with `dispatch` on your PATH
+brew install windlass-rs/tap/dispatch            # or the CLI only (macOS and Linux)
 ```
 
 **Without Homebrew:** download `Dispatcher-<version>-universal.dmg` (signed and
 notarized; macOS 10.15.7 or later) or a `dispatch-<version>-<target>.tar.gz`
-from [GitHub Releases](https://github.com/keanuharrell/dispatcher/releases)
+from [GitHub Releases](https://github.com/windlass-rs/dispatcher/releases)
 and check it against `SHA256SUMS`. The app runs the `dispatch` inside its
 bundle; to use it from a terminal, link
 `/Applications/Dispatcher.app/Contents/MacOS/dispatch` onto your PATH.
@@ -76,7 +76,7 @@ sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
 ```
 
 ```sh
-git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
+git clone https://github.com/windlass-rs/dispatcher && cd dispatcher
 cargo install --locked --path crates/dispatcher-cli   # installs the `dispatch` binary
 cargo run -p dispatcher-app                           # runs the desktop app
 ```
@@ -292,7 +292,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - name: Install dispatch
-        run: cargo install --locked --git https://github.com/keanuharrell/dispatcher dispatcher-cli
+        run: cargo install --locked --git https://github.com/windlass-rs/dispatcher dispatcher-cli
       - name: Run API requests
         run: dispatch run . --env ci
         env:
@@ -542,7 +542,7 @@ authorized testing; each needs you to enable it per domain. See
 
 Contributions are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) (dev
 setup, crate boundaries, DCO sign-off) and the
-[good first issues](https://github.com/keanuharrell/dispatcher/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
+[good first issues](https://github.com/windlass-rs/dispatcher/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## License

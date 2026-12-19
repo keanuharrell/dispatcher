@@ -17,8 +17,8 @@ Install a release, send a request, then save it in a workspace.
        third-party tap once:
 
        ```sh
-       brew trust keanuharrell/tap
-       brew install --cask keanuharrell/tap/dispatcher   # or the CLI only: keanuharrell/tap/dispatch
+       brew trust windlass-rs/tap
+       brew install --cask windlass-rs/tap/dispatcher   # or the CLI only: windlass-rs/tap/dispatch
        ```
 
        Without Homebrew, the install script puts the CLI in `~/.local/bin`:
@@ -37,8 +37,8 @@ Install a release, send a request, then save it in a workspace.
        Or with Homebrew, which asks you to trust a third-party tap once (Homebrew 7):
 
        ```sh
-       brew trust keanuharrell/tap
-       brew install keanuharrell/tap/dispatch
+       brew trust windlass-rs/tap
+       brew install windlass-rs/tap/dispatch
        ```
      </TabItem>
    </Tabs>
@@ -142,7 +142,7 @@ sudo apt-get install -y build-essential pkg-config libfontconfig-dev \
 Then build the `dispatch` command and run the app:
 
 ```sh
-git clone https://github.com/keanuharrell/dispatcher && cd dispatcher
+git clone https://github.com/windlass-rs/dispatcher && cd dispatcher
 cargo install --locked --path crates/dispatcher-cli
 cargo run -p dispatcher-app -- path/to/my-api
 ```
