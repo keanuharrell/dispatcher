@@ -31,11 +31,11 @@ the kernel's shape.
 | F9 `policy_service` hook | **Resolved**: `ApprovalPolicy::shared_services` |
 | F10 four ways to ask | Open (`AskRequest` is now `Ask`; variants unchanged) |
 | F11 approval messages | **Resolved**: `Product` constants (`CONSENT_RULE` stays in the kernel, generic enough) |
-| F12 secrets naming and stores | Partly: `SecretKey::service_in(app)`, `Product::SECRET_ENV_PREFIX`; no env or keychain store in the kernel, `SecretKey.environment` remains |
-| F13 audit sink and redaction | Partly: `Product::redact_input` for approvals; file sink still in host, no per-action hook |
-| F14 agent detection, CLI helpers | Open |
+| F12 secrets naming and stores | **Resolved in the kernel** (W2-F): `EnvSecretStore<P>`, `windlass-keychain`, `SecretKey.scope`; Quarry not migrated yet (see "Migration") |
+| F13 audit sink and redaction | **Resolved in the kernel** (W2-F): `windlass_core::file_audit::FileAudit` with rotation and per-action redaction; Quarry not migrated yet |
+| F14 agent detection, CLI helpers | **Resolved in the kernel** (W2-F): `windlass-cli`; Quarry not migrated yet |
 | F15 product events | **Resolved**: `Product::Event`, `cx.event_bus::<E>()`; Quarry emits `QueryFinished` |
-| F16 builder takes trait objects by value | Open |
+| F16 builder takes trait objects by value | **Resolved** (W2-F): `RegistryBuilder::shared_policy` / `shared_audit` |
 | F17 error code docs | Partly: `Internal` is generic; `Conflict` still documents `current_revision` |
 | F18 `Caller::Cli` docs | **Resolved**: "the app's CLI" |
 | F19 `approval.*` actions | Open (W2-D): copied into `quarry_core::approvals` |
@@ -290,7 +290,7 @@ Original finding:
   CLI name); the browser-extension and consent constants stay in
   Dispatcher.
 
-### F12. Secret keys and stores carry Dispatcher's names (partly resolved in #91)
+### F12. Secret keys and stores carry Dispatcher's names (resolved in the kernel by W2-F)
 
 - **Resolved:** `SecretKey::service_in(app)` replaces the hard-coded
   `dispatcher:` prefix (Quarry's keychain copy uses `service_in("quarry")`);
@@ -326,7 +326,7 @@ Original finding:
   keyed by the identity's prefix. Dispatcher's keys must map to the same
   keychain entries as today.
 
-### F13. Audit: the file sink is in the host, redaction knows Dispatcher's actions (partly resolved in #91)
+### F13. Audit: the file sink is in the host, redaction knows Dispatcher's actions (resolved in the kernel by W2-F)
 
 - **Resolved:** the kernel's `redact_action_input` no longer knows
   Dispatcher's import actions; a product masks free text through
@@ -350,7 +350,7 @@ Original finding:
   Value`, default: the key rules) so Dispatcher's cURL masking and Quarry's
   SQL literal masking live with their actions.
 
-### F14. Agent-caller detection and CLI conventions live in `dispatcher-cli` (open)
+### F14. Agent-caller detection and CLI conventions live in `dispatcher-cli` (resolved in the kernel by W2-F)
 
 - **Where:** `dispatcher-cli/src/agent_caller.rs` (`detect`,
   `DETECTION_VARS`, `DISPATCHER_CALLER`), `exit.rs` (exit codes),
@@ -381,7 +381,7 @@ Original finding:
 
 ## Smaller things
 
-- **F16 (open). Builder takes trait objects by value.** `RegistryBuilder::policy`
+- **F16 (resolved in W2-F: `shared_policy`, `shared_audit`). Builder takes trait objects by value.** `RegistryBuilder::policy`
   and `::audit` take `impl Trait`; sharing one sink between the registry and
   the host needs a newtype (`SharedAudit` in Quarry, `SharedAudit` and
   `SharedPolicy` in dispatcher-host). Accept `Arc<dyn …>` too.
@@ -525,6 +525,23 @@ over stdio only. Once they move, a `DaemonApp::spawn_tasks` running
   add, `(id, canonical path)` matching, and a hook the registry runs for
   non-user callers before a handler opens a root) would serve both, and
   could bind `SecretKey` to the approved root instead of the id alone.
+
+## Migration: Quarry's copies and the kernel pieces that replace them
+
+W2-F (branch `windlass/batteries`) moved the batteries into the kernel
+without touching `crates/quarry-*`. To migrate Quarry (one PR, in
+`crates/quarry-*` only):
+
+| Quarry copy | Replace with | Notes |
+|---|---|---|
+| `quarry_core::secrets::EnvPasswords` (`QUARRY_SECRET_<CONNECTION>`) | `windlass_core::secrets::EnvSecretStore<Quarry>` | Same naming rule (`secret_var_name`): the key's name uppercased, non-alphanumerics to `_`, empty counts as unset. Forwarded variables come for free (`scoped_to_caller`). |
+| `quarry-cli/src/keychain.rs` (`KeychainSecretStore` copy, `service_in("quarry")`) | `windlass_keychain::KeychainSecretStore::platform(QUARRY.keychain_service)` and `windlass_keychain::secret_chain(keychain, env, "QUARRY_SECRET_")` | Same items (`quarry:<workspace id>` / `connections/<name>`). Tests: `KeychainSecretStore::with_store("quarry", mock::Store::new()?)`. |
+| `PASSWORD_SCOPE` passed as `SecretKey.environment` | `SecretKey.scope` (same position in `SecretKey::new`) | Nothing to change but the field name, if read. |
+| `quarry_core::audit::JsonlAudit` (rotation at 10 MB, three files) | `windlass_core::file_audit::FileAudit::builder(path).redact(Quarry::redact_input).redact_action("query.run", mask_sql_literals).open()` | Defaults are already 10 MB and three files. The kernel rotates when the next line would pass the limit (Quarry: once the file reached it), writes on a background thread (call `flush()` before reading the file in tests) and logs write errors with `tracing` instead of `eprintln!`. The path can come from `QUARRY.audit_path()` (`<state dir>/quarry/audit.jsonl`) unless `QUARRY_AUDIT_LOG` is set. |
+| `SharedAudit` newtype in `quarry-core/src/lib.rs` | `RegistryBuilder::shared_audit(Arc<dyn AuditSink>)` | Delete the newtype. |
+| `quarry-cli/src/agent_caller.rs` (`QUARRY_CALLER`, `DETECTION_VARS`, `detect`, `normalize`) | `windlass_cli::AgentDetector::for_identity(&QUARRY)` (`detect_process`, `detection_vars`) | Same harness list and normalization; `Detection.variable` is a `String`. |
+| `quarry-cli/src/exit.rs` (`Code`, `Exit`, `code_of`, `code_for`) | `windlass_cli::{Code, Exit, code_of, code_for}` | `Code::NO_APPROVER` is `Code::APPROVAL_NEEDED` (3). The kernel's `code_for` maps only `invalid_input`/`not_found` to 2; keep Quarry's `ApprovalRequired => Code::APPROVAL_NEEDED` arm before calling it. |
+| `Ctx::user_only` in `quarry-cli/src/commands/mod.rs` | `windlass_cli::user_only(detection, "quarry", command)` | The kernel's message says "run `<command>`" and "a secret value" (Quarry's said "run it" and "a password"); update Quarry's test expectation if it pins the text. |
 
 ## Deferred in the spike (not kernel friction)
 

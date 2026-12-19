@@ -1,0 +1,22 @@
+[package]
+name = "windlass-cli"
+description = "Windlass kernel: CLI conventions for agent-ready apps (coding-agent caller detection, exit codes, user-only commands)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+readme.workspace = true
+keywords = ["cli", "ai-agents", "approvals", "local-first"]
+categories = ["command-line-interface", "development-tools"]
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+windlass-core = { path = "../windlass-core" }
+windlass-protocol = { path = "../windlass-protocol" }
+
+[lints]
+workspace = true

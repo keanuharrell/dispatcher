@@ -26,20 +26,19 @@
 //! secrets out of everything it returns.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use dispatcher_core::action::{
-    ActionError, ActionSpec, ApprovalOutcome, Caller, ErrorCode, Invocation, Job, JobId, JobState,
-    NO_RESPONDER_MESSAGE,
+    ActionError, ActionSpec, ApprovalOutcome, Caller, Dispatcher, Invocation, Job, JobId, JobState,
 };
 use dispatcher_core::events::Event;
-use dispatcher_core::policy::harness_name;
 use dispatcher_protocol::{Backend, EventStream};
 use futures::StreamExt;
 use futures::future::BoxFuture;
 use serde_json::Value;
+use windlass_cli::agent::{AgentDetector, mark_unanswerable};
+pub use windlass_cli::agent::{Detection, approval_was_unanswerable};
 
-use crate::exit::{Code, Exit};
+use crate::exit::Exit;
 
 /// Set to `agent` or `agent:<name>` to mark `dispatch` as run by a coding
 /// agent. Other values are ignored (there is no way to claim "user").
@@ -60,127 +59,15 @@ pub const DETECTION_VARS: &[&str] = &[
     "AGENT",
 ];
 
-/// `AGENT` values trusted as a harness name.
-const KNOWN_AGENT_VALUES: &[&str] = &[
-    "amp",
-    "goose",
-    "claude",
-    "claude-code",
-    "codex",
-    "cursor",
-    "cursor-cli",
-    "gemini",
-    "gemini-cli",
-    "grok",
-    "grok-build",
-    "opencode",
-    "cline",
-    "augment",
-    "github-copilot",
-    "github-copilot-cli",
-];
-
-/// An agent caller found in the environment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Detection {
-    /// The harness id (`claude-code`, `codex`, ...), as in
-    /// [`Caller::AgentCli`].
-    pub harness: String,
-    /// The variable that gave it away.
-    pub variable: &'static str,
-}
-
-impl Detection {
-    pub fn caller(&self) -> Caller {
-        Caller::AgentCli {
-            harness: self.harness.clone(),
-        }
-    }
-
-    /// `Claude Code`, `Codex`, ...
-    pub fn name(&self) -> String {
-        harness_name(&self.harness)
-    }
-}
-
-/// A harness id from free text: lowercase `[a-z0-9-]`, at most 40
-/// characters; `agent` when nothing is left.
-fn normalize(raw: &str) -> String {
-    let mut id = String::new();
-    for c in raw.trim().chars() {
-        let c = c.to_ascii_lowercase();
-        if c.is_ascii_alphanumeric() {
-            id.push(c);
-        } else if !id.is_empty() && !id.ends_with('-') {
-            id.push('-');
-        }
-        if id.len() >= 40 {
-            break;
-        }
-    }
-    let id = id.trim_end_matches('-');
-    match id {
-        "" => "agent".to_owned(),
-        "claude" | "claudecode" => "claude-code".to_owned(),
-        "cursor-cli" | "cursor-agent" => "cursor".to_owned(),
-        "gemini" => "gemini-cli".to_owned(),
-        "grok-build" => "grok".to_owned(),
-        "github-copilot" | "github-copilot-cli" | "copilot-cli" => "copilot".to_owned(),
-        other => other.to_owned(),
-    }
+/// Dispatcher's detector: the harnesses' variables plus [`CALLER_ENV`]
+/// (the kernel's [`AgentDetector`]).
+fn detector() -> AgentDetector {
+    AgentDetector::new(CALLER_ENV)
 }
 
 /// The agent caller `get` (an environment lookup) describes, if any.
 pub fn detect(get: impl Fn(&str) -> Option<String>) -> Option<Detection> {
-    let set = |name: &str| get(name).filter(|v| !v.trim().is_empty());
-    let found = |harness: &str, variable: &'static str| {
-        Some(Detection {
-            harness: harness.to_owned(),
-            variable,
-        })
-    };
-    if let Some(value) = set(CALLER_ENV) {
-        let value = value.trim();
-        if value == "agent" {
-            return found("agent", CALLER_ENV);
-        }
-        if let Some(name) = value.strip_prefix("agent:") {
-            return found(&normalize(name), CALLER_ENV);
-        }
-    }
-    if set("CLAUDECODE").is_some() {
-        return found("claude-code", "CLAUDECODE");
-    }
-    for var in [
-        "CODEX_SANDBOX",
-        "CODEX_SANDBOX_NETWORK_DISABLED",
-        "CODEX_THREAD_ID",
-    ] {
-        if set(var).is_some() {
-            return found("codex", var);
-        }
-    }
-    if set("CURSOR_AGENT").is_some() {
-        return found("cursor", "CURSOR_AGENT");
-    }
-    if set("CURSOR_EXTENSION_HOST_ROLE").is_some_and(|v| v.trim() == "agent-exec") {
-        return found("cursor", "CURSOR_EXTENSION_HOST_ROLE");
-    }
-    if set("GEMINI_CLI").is_some() {
-        return found("gemini-cli", "GEMINI_CLI");
-    }
-    if let Some(value) = set("AI_AGENT") {
-        // `claude-code_2-1-346_agent`: the name is the first segment.
-        let name = value.split(['_', '/', ' ']).next().unwrap_or_default();
-        return found(&normalize(name), "AI_AGENT");
-    }
-    if let Some(value) = set("AGENT") {
-        let lower = value.trim().to_ascii_lowercase();
-        if KNOWN_AGENT_VALUES.contains(&lower.as_str()) {
-            return found(&normalize(&lower), "AGENT");
-        }
-    }
-    None
+    detector().detect(get)
 }
 
 /// [`detect`] on this process's environment, once.
@@ -195,46 +82,19 @@ pub fn detected() -> Option<&'static Detection> {
 /// `dispatch approvals allow`, ...) when an agent runs it, telling the
 /// agent to ask the user. `command` is what the user should run.
 pub fn refuse_for_agent(detection: &Detection, command: &str) -> Exit {
-    Exit::new(
-        Code::FAILED,
-        format!(
-            "`{command}` is for the user only, and this looks like {} running dispatch (${} is \
-             set). Ask the user to run `{command}` in their own terminal; never ask them to \
-             paste a secret value into this conversation.",
-            detection.name(),
-            detection.variable
-        ),
-    )
-}
-
-/// Set when an agent's call needed an approval nobody could give (no
-/// daemon, or no Dispatcher window and no `dispatch approvals watch`), so
-/// the command exits with [`Code::NOT_RUNNING`] (3).
-static UNANSWERABLE: AtomicBool = AtomicBool::new(false);
-
-/// Whether an approval this process needed couldn't be answered.
-pub fn approval_was_unanswerable() -> bool {
-    UNANSWERABLE.load(Ordering::SeqCst)
+    windlass_cli::refuse_for_agent(detection, "dispatch", command)
 }
 
 /// Whether `error` is the policy failing fast because nobody can answer:
 /// an embedded host (no responder at all) or a daemon with no window and
 /// no `dispatch approvals watch` connected.
 pub fn is_unanswerable(error: &ActionError) -> bool {
-    if error.code != ErrorCode::Denied {
-        return false;
-    }
-    let details = error.details.as_ref();
-    details
-        .and_then(|d| d.get("no_responder"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || error.message == NO_RESPONDER_MESSAGE
+    windlass_cli::agent::is_unanswerable::<Dispatcher>(error)
 }
 
 /// The message an agent gets for [`is_unanswerable`] errors.
 fn unanswerable(error: ActionError, embedded: bool) -> ActionError {
-    UNANSWERABLE.store(true, Ordering::SeqCst);
+    mark_unanswerable();
     let prompt = error
         .details
         .as_ref()
@@ -445,6 +305,8 @@ impl windlass_protocol::Backend for AgentCliBackend {
 
 #[cfg(test)]
 mod tests {
+    use dispatcher_core::action::NO_RESPONDER_MESSAGE;
+
     use super::*;
 
     fn with(vars: &[(&str, &str)]) -> Option<Detection> {
@@ -537,5 +399,12 @@ mod tests {
         assert!(out.message.starts_with("p\nThe user must approve it"));
         assert!(out.message.contains("dispatch approvals watch"));
         assert!(approval_was_unanswerable());
+    }
+
+    /// Dispatcher's names are the kernel's for its identity.
+    #[test]
+    fn names_match_the_kernel() {
+        assert_eq!(dispatcher_protocol::DISPATCHER.caller_env(), CALLER_ENV);
+        assert_eq!(detector().detection_vars(), DETECTION_VARS);
     }
 }

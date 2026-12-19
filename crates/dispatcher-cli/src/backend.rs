@@ -238,7 +238,7 @@ fn finish(socket: &Path, opened: OpenedBackend) -> anyhow::Result<OpenedBackend>
     tracing::info!(socket = %socket.display(), "backend: {}", opened.kind);
     Ok(match crate::agent_caller::detected() {
         Some(agent) => {
-            tracing::info!(harness = %agent.harness, variable = agent.variable, "running as an agent caller");
+            tracing::info!(harness = %agent.harness, variable = agent.variable.as_str(), "running as an agent caller");
             let embedded = !opened.kind.is_daemon();
             OpenedBackend {
                 backend: Arc::new(crate::agent_caller::AgentCliBackend::new(

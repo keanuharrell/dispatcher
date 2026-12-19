@@ -10,9 +10,6 @@
 //! [`ChainSecretStore`]. The host adds the OS keychain store (through
 //! `keyring-core`) in front of the env store.
 
-use std::collections::HashMap;
-use std::sync::Arc;
-
 pub use windlass_core::secrets::{
     CallerSecretEnv, ChainSecretStore, MemorySecretStore, Secret, SecretError, SecretKey,
     SecretStore,
@@ -73,105 +70,25 @@ impl CallerSecretEnvExt for CallerSecretEnv {
     }
 
     fn store(&self) -> EnvSecretStore {
-        EnvSecretStore::from_vars(
-            self.iter()
-                .map(|(k, v)| (k.to_owned(), v.expose().to_owned())),
-        )
+        EnvSecretStore::from_caller(self)
     }
 }
 
-/// Reads secrets from environment variables, for CI where there is no
-/// keychain. Read-only.
+/// Reads secrets from `DISPATCHER_SECRET_*` environment variables, for CI
+/// where there is no keychain. Read-only.
 ///
 /// The variable is `DISPATCHER_SECRET_<NAME>`, where `NAME` is the secret
 /// name uppercased with every non-alphanumeric character replaced by `_`
 /// (`api-key` reads `DISPATCHER_SECRET_API_KEY`). The workspace and
 /// environment are not part of the variable name: CI runs one environment.
-#[derive(Debug, Default)]
-pub struct EnvSecretStore {
-    /// `None` reads the process environment.
-    fixed: Option<HashMap<String, String>>,
-}
-
-impl EnvSecretStore {
-    /// Prefix of the variables this store reads.
-    pub const PREFIX: &'static str = "DISPATCHER_SECRET_";
-
-    /// Reads the process environment.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Reads the given variables instead of the process environment (tests).
-    pub fn from_vars<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Self
-    where
-        K: Into<String>,
-        V: Into<String>,
-    {
-        Self {
-            fixed: Some(
-                vars.into_iter()
-                    .map(|(k, v)| (k.into(), v.into()))
-                    .collect(),
-            ),
-        }
-    }
-
-    /// The variable that holds the secret `name`.
-    pub fn var_name(name: &str) -> String {
-        let suffix: String = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_uppercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        format!("{}{suffix}", Self::PREFIX)
-    }
-}
-
-impl SecretStore for EnvSecretStore {
-    fn get(&self, key: &SecretKey) -> Result<Option<Secret>, SecretError> {
-        let var = Self::var_name(&key.name);
-        let value = match &self.fixed {
-            Some(vars) => vars.get(&var).cloned(),
-            None => std::env::var(&var).ok(),
-        };
-        // An empty variable usually means an unconfigured CI secret: report
-        // it missing rather than send an empty credential.
-        Ok(value.filter(|v| !v.is_empty()).map(Secret::from))
-    }
-
-    fn set(&self, _: &SecretKey, _: &Secret) -> Result<(), SecretError> {
-        Err(SecretError::ReadOnly {
-            store: "environment",
-        })
-    }
-
-    fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
-        Err(SecretError::ReadOnly {
-            store: "environment",
-        })
-    }
-
-    fn is_writable(&self) -> bool {
-        false
-    }
-
-    fn kind(&self) -> &'static str {
-        "environment variable"
-    }
-
-    fn scoped_to_caller(&self, env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
-        Some(Arc::new(env.store()))
-    }
-}
+/// The kernel's store ([`windlass_core::secrets::EnvSecretStore`]) with
+/// Dispatcher's prefix.
+pub type EnvSecretStore = windlass_core::secrets::EnvSecretStore<crate::action::Dispatcher>;
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     fn key(name: &str) -> SecretKey {

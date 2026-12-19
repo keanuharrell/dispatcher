@@ -25,6 +25,8 @@ dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-http = { path = "../dispatcher-http" }
 dispatcher-mcp = { path = "../dispatcher-mcp" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }
+windlass-core = { path = "../windlass-core" }
+windlass-keychain = { path = "../windlass-keychain" }
 windlass-mcp = { path = "../windlass-mcp" }
 windlass-protocol = { path = "../windlass-protocol" }
 dirs.workspace = true
@@ -37,17 +39,6 @@ thiserror.workspace = true
 toml.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
-
-# OS keychains through keyring-core 1.x (ARCHITECTURE.md §5, Secrets). Each
-# platform store is only built on its own OS.
-[target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { workspace = true, features = ["keychain"] }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-zbus-secret-service-keyring-store = { workspace = true, features = ["rt-tokio-crypto-rust"] }
-
-[target.'cfg(target_os = "windows")'.dependencies]
-windows-native-keyring-store.workspace = true
 
 [dev-dependencies]
 schemars.workspace = true

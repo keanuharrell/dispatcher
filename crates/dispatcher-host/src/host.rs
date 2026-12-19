@@ -9,10 +9,9 @@ use std::time::Duration;
 
 use dispatcher_browser::BrowserOptions;
 use dispatcher_core::action::{
-    Action, ActionError, ActionSpec, ApprovalBroker, ApprovalPolicy, AuditRecord, AuditSink,
-    BrokerMode, Caller, DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, Decision,
-    InteractivePolicy, Invocation, Job, JobId, Registry, RegistryBuilder, RegistryError,
-    SideEffect, Spawner, Timer,
+    Action, ActionError, ActionSpec, ApprovalBroker, ApprovalPolicy, AuditSink, BrokerMode, Caller,
+    DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, InteractivePolicy, Invocation, Job,
+    JobId, Registry, RegistryBuilder, RegistryError, SideEffect, Spawner, Timer,
 };
 use dispatcher_core::entitlements::{AllFeatures, Entitlements};
 use dispatcher_core::events::{Event, EventBus};
@@ -454,7 +453,7 @@ impl HostBuilder {
             );
         }
         if let Some(audit) = &self.audit {
-            builder = builder.audit(SharedAudit(Arc::clone(audit)));
+            builder = builder.shared_audit(Arc::clone(audit));
         }
         builder.insert_service::<Arc<dyn SecretStore>>(Arc::clone(&secrets));
         builder.insert_service::<Arc<dyn Entitlements>>(self.entitlements);
@@ -482,7 +481,7 @@ impl HostBuilder {
         // Browser sessions stay behind approval whatever the user's rules
         // say, unless a domain allows agents (ARCHITECTURE.md §8c).
         let policy = dispatcher_browser::wrap_policy(&builder, policy);
-        builder = builder.policy(SharedPolicy(policy));
+        builder = builder.shared_policy(policy);
         let registry = builder.build();
         // The agent runs its tools through the registry; a no-op unless an
         // agent module was registered.
@@ -734,30 +733,5 @@ impl Timer for TokioTimer {
         // another executor is fine while that runtime lives.
         let _entered = self.0.enter();
         Box::pin(tokio::time::sleep(duration))
-    }
-}
-
-struct SharedPolicy(Arc<dyn ApprovalPolicy>);
-
-impl ApprovalPolicy for SharedPolicy {
-    fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision {
-        self.0.check(caller, spec, input)
-    }
-
-    fn check_with_target(
-        &self,
-        caller: &Caller,
-        spec: &ActionSpec,
-        input: &Value,
-    ) -> (Decision, dispatcher_core::policy::TargetCheck) {
-        self.0.check_with_target(caller, spec, input)
-    }
-}
-
-struct SharedAudit(Arc<dyn AuditSink>);
-
-impl AuditSink for SharedAudit {
-    fn record(&self, record: &AuditRecord) {
-        self.0.record(record);
     }
 }
