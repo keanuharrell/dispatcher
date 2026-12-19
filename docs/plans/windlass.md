@@ -1,0 +1,268 @@
+# Windlass: a shared kernel for agent-ready local apps
+
+Status: **plan, December 2026.** The decision is recorded in ARCHITECTURE.md
+§15. This file is the working plan: waves, workstreams, acceptance checks.
+Update it as workstreams land.
+
+## Why
+
+Dispatcher's most reusable part isn't its HTTP code. It's the machinery that
+makes a local-first app usable by people, the CLI and coding agents through
+the same path:
+
+- an action registry: typed, schema'd, side-effect-tagged
+- approvals with per-caller policy, an audit log and redaction
+- jobs and an event bus
+- a `SecretStore` backed by the OS keychain, and comment-preserving TOML writes
+- a background daemon: lock, socket, upgrades, idle exit
+- an MCP server and client generated from the registry
+
+Little open source does this. Pulled out into a kernel, it lets us build more
+native, open-source alternatives to slow or Electron/JVM tools, each one
+agent-ready from day one. The first is a database client (codename
+**Quarry**, a TablePlus / DataGrip / DBeaver alternative).
+
+**Names.** The kernel is **Windlass**, crates `windlass-*`. (A windlass is the
+winch that raises a ship's anchor: the machinery underneath. `windlass` and
+`windlass-*` were free on crates.io in December 2026.) **Quarry** is only a
+codename; pick a real name before any public release. Nothing new is named
+`dispatcher-*`.
+
+## Principles
+
+1. **Extract from two products, not one.** Quarry is built *while* the
+   kernel is extracted, so each kernel API is shaped by two users. Anything
+   only Dispatcher needs stays in Dispatcher.
+2. **Dispatcher doesn't change for its users.** These stay byte-for-byte the
+   same: workspace files, socket and config paths, `DISPATCHER_*` env vars,
+   keychain entries, action ids, CLI, MCP tool names and the wire protocol
+   (both ends are the same build). The existing test suites are the guard: a
+   workstream that has to change an assertion about user-visible behavior
+   stops and asks.
+3. **Non-breaking moves.** Code moves into `windlass-*` and the old path
+   re-exports it (`pub use windlass_core::action;` in `dispatcher-core`), so
+   downstream crates and in-flight branches keep compiling. Callers migrate
+   to the new paths later, in a mechanical pass.
+4. **The kernel knows no product.** No `windlass-*` crate mentions HTTP,
+   requests, hosts, SQL, "dispatcher" or "quarry". Product-specific values
+   (app name, config dir, env prefix, keychain service, socket name, MCP
+   server name) come in through one `AppIdentity` value.
+5. **Monorepo first, own repo later.** The kernel lives in this repo under
+   `crates/windlass-*` until its API stops changing weekly. Then it moves to
+   `keanuharrell/windlass` and is published to crates.io (wave 4).
+6. **Open core holds** (ARCHITECTURE.md §10). The kernel and every local app
+   are MIT OR Apache-2.0. Paid layers stay behind `Entitlements`, in separate
+   repos.
+
+## Kernel boundary
+
+What goes where. "Seam" marks coupling to cut before or during the move.
+
+| Today (`dispatcher-core` unless noted) | Goes to | Notes |
+|---|---|---|
+| `action/` (registry, context, jobs, audit, approval broker, redact, error, id) | `windlass-core` | Seams S1–S3 |
+| `events.rs` | `windlass-core` (generic part) | Seam S4 |
+| `secrets.rs` | `windlass-core` | already generic |
+| `entitlements.rs` | `windlass-core` | already generic |
+| `toml_merge.rs` | `windlass-core` | one `model` reference to cut |
+| `store.rs` (`WorkspaceStore`, `FsStore`) | `windlass-core` if generic after review | |
+| `mask.rs` | split: generic masking → kernel, HTTP headers stay | |
+| `policy/` | split in wave 2: rule engine → kernel, host targets stay | Seam S5 |
+| `model`, `workspace`, `id`, `interpolate`, `expect`, `convert`, `transport`, `network`, `session`, `state`, `actions/` | stay in `dispatcher-core` | `interpolate` may become `windlass-vars` once Quarry needs it |
+| `dispatcher-protocol` | `windlass-protocol` | identity-parameterized in wave 1, moved in wave 2 |
+| `dispatcher-daemon` (lifecycle parts) | `windlass-daemon` | same |
+| `dispatcher-mcp` | `windlass-mcp` | same |
+| `dispatcher-host` | stays per product | kernel may offer a small `HostBuilder` base |
+| `dispatcher-agent` | stays (parked, §14) | |
+| GPUI shell (window, palette, approvals panel, settings, theme tokens) | `windlass-ui` (wave 2) | the gpui-component rule moves with it |
+
+### Seams found so far
+
+- **S1: approval target.** `action/approval.rs` and `action/context.rs` hold
+  `policy::RequestTarget` (an HTTP request). The kernel needs a generic
+  `ApprovalTarget`: what the action will touch, readable by a person,
+  resolved without secrets (for example kind, a resource like a host or a
+  database, a summary, details as JSON). It's produced by a product-provided
+  resolver service. Dispatcher maps `RequestTarget` into it. Approval
+  prompts and audit lines for Dispatcher must read exactly as they do today.
+- **S2: registry → `PolicyService`.** `action/registry.rs` looks up the
+  concrete `policy::PolicyService` and calls `policy::caller_label` /
+  `policy::sanitize`. Go through the existing `ApprovalPolicy` trait (or a
+  new one), and move the label/sanitize helpers into the kernel.
+- **S3: redact tests use `convert`.** Those tests move to `dispatcher-core`;
+  the redaction framework stays generic.
+- **S4: events.** `Event` mixes generic variants (`Action*`, `ActionsChanged`,
+  `Job*`, `Approval*`) with product ones (`WorkspaceOpened`, `RequestChanged`,
+  `ResponseReceived`, `BrowserChanged`, `Agent*`). The kernel owns the
+  generic variants plus an extension point for product events. The JSON a
+  Dispatcher client sees must stay the same.
+- **S5: policy engine.** The rule file and matching (caller, action glob,
+  decision, first match wins) are generic; the `host` conditions and
+  `RequestTarget` resolution are Dispatcher's. Split into a kernel engine
+  with pluggable conditions (wave 2, once Quarry's targets exist to test the
+  shape).
+- **Identity.** Hard-coded `dispatcher` names in protocol, daemon, MCP,
+  secrets and paths become fields of `AppIdentity` (name, display name,
+  config dir name, env prefix, keychain service prefix, socket file name,
+  MCP server name). Dispatcher's identity reproduces today's values exactly.
+
+## Quarry v0.1 (codename): the database client
+
+**Goal:** the database tool your coding agent can use safely. The pitch is
+the same as Dispatcher's, for databases.
+
+- **Engines:** SQLite and Postgres first, through `sqlx`. Then more behind
+  one `Engine` trait (see "Engines" below).
+- **Workspace:** a directory in git, for example `quarry.toml`,
+  `connections/<name>.toml` (host, port, db, user, `tags = ["prod"]`) and
+  `queries/**/*.sql` (saved queries; metadata in a leading comment block or
+  a sidecar TOML, decided in the spike). Passwords are only in the keychain
+  through `secret.set`.
+- **Actions** (small core MCP group, per the "few MCP tools" preference):
+  `connection.list`, `connection.test`, `schema.describe` (schemas, tables,
+  columns, indexes, FKs), `query.run`, `query.explain`; then `query.save`,
+  `query.list`, `connection.add`.
+- **Safety model:**
+  - Classify each statement with `sqlparser`: read, write, DDL, unknown.
+  - Reads run in a read-only transaction (Postgres `SET TRANSACTION READ
+    ONLY`, SQLite `PRAGMA query_only`) as defense in depth.
+  - Row limit and statement timeout are on by default.
+  - Agents are allowed reads by default; writes, DDL and unknown ask. Any
+    connection tagged `prod` always asks.
+  - The approval target is "connection + statement kind + summary" (this is
+    what S1/S5 must express).
+- **Surfaces:** `quarry` CLI (one module per subcommand, like `dispatch`),
+  MCP over stdio and through the daemon, then a GPUI app on `windlass-ui`.
+- **Tests:** SQLite in-memory and temp files always run. Postgres tests are
+  gated on `QUARRY_TEST_POSTGRES_URL` (CI service container in wave 3). No
+  real keychain; same rules as Dispatcher's CLAUDE.md.
+- **Release plumbing:** Quarry crates are `publish = false` and excluded from
+  release-plz (`release = false`) until Quarry has its own release flow, so
+  they never bump Dispatcher's version.
+
+### Engines
+
+Every engine implements one `Engine` trait: connect, test, describe,
+classify (the `sqlparser` dialect to use), run, explain, and **capabilities**.
+Capabilities say what the engine can enforce: a read-only session, a
+statement timeout, a server-side row limit, a cost estimate, branches. The
+policy and the UI read capabilities instead of matching on engine names.
+Results use one columnar type, with Arrow as the interchange format, so big
+warehouse results and the grid share one path.
+
+Engines come in three families, by how we reach them:
+
+| Family | Engines | How |
+|---|---|---|
+| Native Rust drivers | Postgres and anything that speaks its protocol (Neon, Supabase, CockroachDB, AlloyDB, Timescale), MySQL/MariaDB/PlanetScale, SQLite/libSQL/Turso, DuckDB/MotherDuck, ClickHouse | `sqlx`, `tokio-postgres`, `duckdb`, `clickhouse` |
+| Warehouse REST APIs | Snowflake (SQL API), Databricks (Statement Execution API), BigQuery (jobs API) | `reqwest` + the engine's auth (key pair / OAuth / PAT / service account); credentials only in the keychain |
+| ADBC fallback | anything with an Arrow ADBC driver (Snowflake, Flight SQL, ...) | ADBC driver manager; driver loaded at runtime, optional feature |
+
+Warehouses change the safety model in two ways:
+- **Read-only is a role, not a transaction.** Connections name the role or
+  warehouse to use. Agents default to a read-only role when one is
+  configured, and the approval prompt shows which role runs the query.
+- **Cost is a risk.** The approval target carries a cost estimate when the
+  engine has one (BigQuery dry-run bytes, Snowflake/Databricks EXPLAIN).
+  Policy can ask above a threshold, for example "agents may read, but ask
+  when a query scans more than 10 GB".
+
+**Engine-native features**, as actions, only where the engine has them:
+- **Neon:** `branch.create` / `branch.delete` / `branch.reset` through the
+  Neon API. An agent tests a migration on a throwaway branch, then the user
+  applies it to main. Branch from a point in time for "what did this table
+  look like yesterday". This is a strong safe-agent story.
+- **Snowflake/Databricks:** warehouse/cluster selection and the query
+  history of the current session.
+- **BigQuery:** dry runs as `query.estimate`.
+
+Order: Postgres + SQLite (v0.1), then Neon branches, MySQL, DuckDB (v0.2),
+then Snowflake, Databricks, BigQuery, ClickHouse (v0.3). Warehouse tests
+run against recorded HTTP fixtures (wiremock), plus live jobs gated on
+credentials in CI secrets.
+
+## Waves
+
+Workstreams in a wave run in parallel, each in its own worktree and branch
+with its own PR. The plan's owner reviews and merges. Each wave starts from
+main with the previous wave merged.
+
+### Wave 1: seams and a second user (now)
+
+| ID | Workstream | Touches | Done when |
+|---|---|---|---|
+| W1-A | **windlass-core**: create the crate, move `action/`, `secrets`, `entitlements`, the generic part of `events` and `toml_merge`; cut S1–S4; `dispatcher-core` re-exports the moved modules | core, new crate; callers only if a re-export can't cover them | every test passes unchanged; `windlass-core` depends on no workspace crate and contains no product words |
+| W1-B | **AppIdentity in protocol + daemon**: one identity value replaces hard-coded names/paths in `dispatcher-protocol` and `dispatcher-daemon`; Dispatcher passes its own | protocol, daemon, small call-site changes in cli/app/host | same socket, lock, env vars, build-id behavior; tests unchanged |
+| W1-C | **Configurable MCP**: server name/version/instructions, tool groups, hidden-action rules and the client config path become config the product passes in | mcp, call sites in cli/daemon | `dispatch mcp` output identical (tool list snapshot test added first) |
+| W1-D | **Quarry spike**: `crates/quarry-core` (actions over sqlx, SQLite + Postgres) and `crates/quarry-cli` (`quarry`, embedded host only), built only on public `dispatcher-core` APIs; writes `docs/plans/quarry-friction.md` listing each place the kernel felt HTTP-shaped | new crates, root Cargo.toml, release-plz.toml | `quarry query run` and `quarry schema describe` work against SQLite with approvals and audit; friction doc lists concrete seams |
+
+W1-A, W1-B and W1-C overlap only at call sites. W1-D uses `dispatcher_core::`
+paths that W1-A keeps working through re-exports. Merge order: A, then B and
+C, then D, merging main into each branch in between.
+
+### Wave 2: kernel crates and Quarry on the kernel
+
+- **W2-A:** move protocol/daemon/mcp into `windlass-protocol`,
+  `windlass-daemon` and `windlass-mcp` (mechanical; old crates re-export or
+  become thin), then migrate Dispatcher's imports off the re-exports.
+- **W2-B:** S5, the policy engine split. Kernel rule engine with pluggable
+  conditions; Dispatcher's host conditions and Quarry's
+  connection/statement-kind conditions as the two implementations.
+- **W2-C:** `windlass-ui`: the GPUI app shell (window, palette, approvals
+  panel, settings, theme tokens from the brand). `gpui-component` stays
+  confined to the `ui/` module of `windlass-ui` and `dispatcher-app`.
+- **W2-D:** Quarry on the kernel: daemon, MCP (`quarry mcp`, core group),
+  approvals with real targets, `quarry setup` for harness config.
+- **W2-E:** a `windlass` example app (`examples/notes`-sized) that proves a
+  new product takes about a day: identity, two actions, CLI, MCP.
+
+### Wave 3: Quarry desktop and v0.1
+
+- Quarry GPUI app: connection tree, editor with results grid, schema
+  browser, approvals.
+- Postgres CI job (service container), MySQL engine.
+- Quarry's repo (`keanuharrell/<name>`), release flow (DMG + brew), and a
+  site. It depends on windlass by git until wave 4.
+
+- **App mesh** (Windlass apps on the same computer). Each app keeps its own
+  daemon, version and keychain items; there is no shared process. Windlass
+  defines the convention:
+  - **Discovery:** each running daemon writes
+    `~/.windlass/apps/<name>.json` (name, version, socket, protocol
+    version) and removes it on exit.
+  - **One approvals inbox:** `approvals watch` and the app's approvals panel
+    show and answer requests from every Windlass app.
+  - **Optional single MCP entry:** a `windlass mcp` proxy exposes every
+    installed app's tools under one server config. Each app's own server
+    stays, and tool groups still apply.
+  - **Cross-app policy:** rules about a caller ("Claude Code may read
+    anywhere") that every app honors; an app's own rules take priority.
+  - **Cross-app calls:** one app invokes another's actions through that
+    app's daemon, so its approvals and audit still apply.
+  - Wave 1/2 constraint: the protocol handshake must carry the app identity
+    and protocol version, so a client can tell which app it reached.
+
+### Wave 4: Windlass on its own
+
+- Move `crates/windlass-*` to `keanuharrell/windlass`, publish to crates.io,
+  docs site, `cargo generate` template, semver checks.
+- Dispatcher and Quarry depend on the published crates.
+- Choose product 3. Candidates: an HTTP debugging proxy (Charles/Proxyman),
+  a local trace/log viewer (OpenTelemetry), a notes app (Obsidian), a
+  launcher (Raycast).
+
+## Rules for every workstream
+
+- Read CLAUDE.md, ARCHITECTURE.md (§1, §2, §4, §8b at least) and this plan.
+- Before each commit: `cargo fmt --all`,
+  `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`.
+- Small focused commits with imperative subjects. The PR title is a
+  Conventional Commit: `refactor:` for moves, `feat:` for Quarry (scope
+  `quarry`, which stays out of Dispatcher's changelog via release-plz).
+- Update ARCHITECTURE.md §2 and CLAUDE.md "Crate boundaries" in the same PR
+  when a crate is added or a boundary moves.
+- Never edit user-visible Dispatcher behavior or test expectations to make a
+  move compile. Stop and report instead.
+- Pushed branches are updated with `git merge origin/main`, never rebase +
+  force-push.
