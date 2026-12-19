@@ -80,6 +80,25 @@ pub const DAEMON_UNREACHABLE: &str = "unreachable";
 /// `details.daemon` of the error a draining daemon answers new work with
 /// (`ServerStats::set_draining`).
 pub const DAEMON_RESTARTING: &str = "restarting";
+/// `details.daemon` when the connection broke after a request was sent:
+/// the daemon may or may not have run it.
+pub const DAEMON_LOST: &str = "lost";
+/// `details.daemon` of any other failure of the connection or the protocol.
+pub const DAEMON_FAILED: &str = "failed";
+
+/// Whether `error` is about the daemon connection rather than the action
+/// (`transport`, with `details.daemon`): a client holding the connection
+/// should open a new one. Every error from
+/// [`ClientError::into_action_error`](crate::ClientError::into_action_error)
+/// but an action's is one.
+pub fn is_connection_error(error: &ActionError) -> bool {
+    error.code == windlass_core::action::ErrorCode::Transport
+        && error
+            .details
+            .as_ref()
+            .and_then(|d| d.get("daemon"))
+            .is_some_and(Value::is_string)
+}
 
 /// Whether `error` says the call never ran because the daemon was gone or
 /// restarting, so a client that [reconnects](crate::ClientInfo::reconnects)

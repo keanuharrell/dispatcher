@@ -3,7 +3,7 @@
 use std::fmt;
 use std::process::ExitCode;
 
-use windlass_core::action::ErrorCode;
+use windlass_core::action::{ActionError, ErrorCode};
 
 /// A process exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +83,30 @@ pub fn code_for(code: ErrorCode) -> Code {
     }
 }
 
+/// The exit code for an action error a command ends with: 3 for an
+/// approval nobody could answer (`approval_required` from a registry with
+/// no broker, or a denial [`AgentCliBackend`](crate::agent_backend::AgentCliBackend)
+/// marked unanswerable), else [`code_for`].
+pub fn code_for_error(error: &ActionError) -> Code {
+    error_code(error, crate::agent::approval_was_unanswerable())
+}
+
+fn error_code(error: &ActionError, unanswerable: bool) -> Code {
+    if error.code == ErrorCode::ApprovalRequired || unanswerable {
+        Code::APPROVAL_NEEDED
+    } else {
+        code_for(error.code)
+    }
+}
+
+/// An action error as the command's exit: [`code_for_error`] and the
+/// error's message.
+impl From<ActionError> for Exit {
+    fn from(error: ActionError) -> Self {
+        Self::new(code_for_error(&error), error.message)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,5 +133,11 @@ mod tests {
         assert_eq!(code_of(&error), Code::USAGE);
         assert_eq!(error.to_string(), "bad");
         assert_eq!(code_of(&anyhow::anyhow!("x")), Code::FAILED);
+        let error = ActionError::not_found("no such note");
+        assert_eq!(error_code(&error, false), Code::USAGE);
+        assert_eq!(error_code(&error, true), Code::APPROVAL_NEEDED);
+        let ask = ActionError::new(ErrorCode::ApprovalRequired, "ask");
+        assert_eq!(error_code(&ask, false), Code::APPROVAL_NEEDED);
+        assert_eq!(Exit::from(ask).message, "ask");
     }
 }

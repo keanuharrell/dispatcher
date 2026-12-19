@@ -63,6 +63,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -77,7 +78,7 @@ use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ErrorData, Peer, RoleServer, ServerHandler};
 use serde_json::Value;
 use windlass_core::action::{
-    ActionError, ActionSpec, Caller, CancellationToken, ErrorCode, Invocation, JobId, JobState,
+    ActionError, ActionSpec, Caller, CancellationToken, Invocation, JobId, JobState,
 };
 use windlass_core::events::Event;
 use windlass_protocol::wire::DAEMON_RESTARTING;
@@ -158,9 +159,9 @@ pub type Connect<E> = Arc<
 ///
 /// Used for daemon connections, whose caller is fixed when they are opened.
 /// A connection is dropped (and reopened on the next call) when a call
-/// fails with a `transport` error whose message starts with `daemon:`,
-/// which is how the protocol client reports a lost connection
-/// (`ClientError::into_action_error`).
+/// fails with a connection error
+/// ([`is_connection_error`](windlass_protocol::is_connection_error): how
+/// the protocol client reports a lost or broken connection).
 pub struct PerClientBackend<E> {
     connect: Connect<E>,
     open: tokio::sync::Mutex<HashMap<String, Arc<DynBackend<E>>>>,
@@ -200,7 +201,7 @@ impl<E: WireEvent> BackendProvider<E> for Arc<PerClientBackend<E>> {
     }
 
     fn call_failed(&self, client: &str, error: &ActionError) -> BoxFuture<'static, ()> {
-        let lost = error.code == ErrorCode::Transport && error.message.starts_with("daemon:");
+        let lost = windlass_protocol::is_connection_error(error);
         let this = Arc::clone(self);
         let client = client.to_owned();
         async move {
@@ -325,6 +326,38 @@ impl<E: WireEvent> McpServer<E> {
             .map_err(|e| ErrorData::invalid_params(format!("?tools=: {e}"), None))?;
         *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = groups;
         Ok(())
+    }
+
+    /// The client root this request names in the endpoint URL's `root`
+    /// query parameter (percent-encoded), if it came over streamable HTTP
+    /// with one: HTTP clients have no connection to declare a root on, so
+    /// they name it once in their config. Like a connection's root it only
+    /// names a default; the product's policy checks it as it checks any
+    /// root (an agent may only use one the user approved).
+    fn read_root(context: &RequestContext<RoleServer>) -> Result<Option<PathBuf>, ErrorData> {
+        let Some(query) = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.uri.query())
+        else {
+            return Ok(None);
+        };
+        let Some(value) = query.split('&').find_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (key == "root").then_some(value)
+        }) else {
+            return Ok(None);
+        };
+        let root = PathBuf::from(percent_decode(value).ok_or_else(|| {
+            ErrorData::invalid_params("?root=: not valid percent-encoded UTF-8", None)
+        })?);
+        if !root.is_absolute() {
+            return Err(ErrorData::invalid_params(
+                format!("?root=: {} is not an absolute path", root.display()),
+                None,
+            ));
+        }
+        Ok(Some(root))
     }
 
     /// A server over one in-process backend ([`SharedBackend`]).
@@ -507,6 +540,33 @@ fn query_param(query: &str, name: &str) -> Option<String> {
     })
 }
 
+/// `value` with `%XX` escapes (and `+` as a space) decoded; `None` when an
+/// escape is broken or the result isn't UTF-8.
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                let hex = bytes.get(i + 1..i + 3)?;
+                let hex = std::str::from_utf8(hex).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// The MCP client's name for this request.
 fn client_name(context: &RequestContext<RoleServer>) -> String {
     context
@@ -577,7 +637,8 @@ impl<E: WireEvent> ServerHandler for McpServer<E> {
             Caller::Mcp {
                 client: client.clone(),
             },
-        );
+        )
+        .with_client_root(Self::read_root(&context)?);
         tracing::debug!(tool = %request.name, %client, "MCP tool call");
 
         let progress = context.meta.get_progress_token();
@@ -718,4 +779,21 @@ async fn job_finished<E: WireEvent>(
         .job(job_id.clone())
         .await?
         .is_none_or(|job| job.state.is_finished()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_query_values() {
+        assert_eq!(
+            percent_decode("%2Fhome%2Fme%2Fmy%20notes").as_deref(),
+            Some("/home/me/my notes")
+        );
+        assert_eq!(percent_decode("/a+b").as_deref(), Some("/a b"));
+        assert_eq!(percent_decode("%2"), None);
+        assert_eq!(percent_decode("%zz"), None);
+        assert_eq!(percent_decode("%ff"), None);
+    }
 }

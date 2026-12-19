@@ -1,7 +1,8 @@
 //! [`AgentCliBackend`]: the backend a coding agent's CLI call uses. It
 //! prints a line on stderr while a call waits for the user's approval and
 //! turns "nobody can answer" denials into an actionable message (and exit
-//! code 3, [`approval_was_unanswerable`](crate::agent::approval_was_unanswerable)).
+//! code 3, [`approval_was_unanswerable`](crate::agent::approval_was_unanswerable)),
+//! an in-process `approval_required` included ([`approval_required`]).
 
 use std::collections::HashSet;
 use std::fmt;
@@ -13,7 +14,7 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use windlass_core::Product;
 use windlass_core::action::{
-    ActionError, ActionSpec, ApprovalOutcome, Caller, Invocation, Job, JobId, JobState,
+    ActionError, ActionSpec, ApprovalOutcome, Caller, ErrorCode, Invocation, Job, JobId, JobState,
 };
 use windlass_core::events::Event;
 use windlass_protocol::{Backend, EventStream, WireEvent, kernel_event};
@@ -41,6 +42,24 @@ pub fn unanswerable(app: &CliApp, error: ActionError, embedded: bool) -> ActionE
     let mut out = ActionError::denied(format!("{what}\nThe user must approve it, {how}."));
     out.details = error.details;
     out
+}
+
+/// An in-process registry without an approval broker fails an `ask` with
+/// `approval_required`: nobody can answer it here either. The error keeps
+/// its code (the audit log and `--json` output say `approval_required`),
+/// gets the same advice as [`unanswerable`], and marks the process so it
+/// exits with code 3.
+pub fn approval_required(app: &CliApp, error: ActionError) -> ActionError {
+    mark_unanswerable();
+    with_advice(app, error)
+}
+
+fn with_advice(app: &CliApp, mut error: ActionError) -> ActionError {
+    error.message = format!(
+        "{}\nThe user must approve it, {}.",
+        error.message, app.unanswerable_embedded
+    );
+    error
 }
 
 /// The backend an agent-driven CLI call uses (see the module docs).
@@ -86,6 +105,8 @@ where
     fn map_error(app: &CliApp, embedded: bool, error: ActionError) -> ActionError {
         if is_unanswerable::<P>(&error) {
             unanswerable(app, error, embedded)
+        } else if embedded && error.code == ErrorCode::ApprovalRequired {
+            approval_required(app, error)
         } else {
             error
         }
@@ -95,9 +116,10 @@ where
     /// message.
     fn map_job(app: &CliApp, mut job: Job, embedded: bool) -> Job {
         if let JobState::Failed(error) = &job.state
-            && is_unanswerable::<P>(error)
+            && (is_unanswerable::<P>(error)
+                || (embedded && error.code == ErrorCode::ApprovalRequired))
         {
-            job.state = JobState::Failed(unanswerable(app, error.clone(), embedded));
+            job.state = JobState::Failed(Self::map_error(app, embedded, error.clone()));
         }
         job
     }
@@ -258,5 +280,35 @@ where
 
     fn open_workspaces(&self) -> Option<usize> {
         self.inner.open_workspaces()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windlass_protocol::AppIdentity;
+
+    use super::*;
+
+    /// In-process, `approval_required` keeps its code (the audit log and
+    /// `--json` say so) and gets the advice.
+    #[test]
+    fn in_process_approval_required_is_unanswerable() {
+        let app = CliApp::new(
+            AppIdentity::new("notes", "Notes", "NOTES", "0.1.0"),
+            "notes",
+            "0.1.0",
+        );
+        let error = with_advice(
+            &app,
+            ActionError::new(ErrorCode::ApprovalRequired, "approval required"),
+        );
+        assert_eq!(error.code, ErrorCode::ApprovalRequired);
+        assert!(
+            error
+                .message
+                .starts_with("approval required\nThe user must approve it, but no Notes daemon"),
+            "{}",
+            error.message
+        );
     }
 }

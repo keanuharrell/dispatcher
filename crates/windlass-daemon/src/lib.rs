@@ -35,6 +35,7 @@
 
 mod lock;
 mod logging;
+mod registry_app;
 
 use std::error::Error as StdError;
 use std::fs;
@@ -57,6 +58,7 @@ use windlass_protocol::{
 
 use crate::lock::{InstanceLock, LockError};
 pub use crate::logging::{LogTarget, MAX_LOG_BYTES, RotatingFile, init_logging};
+pub use crate::registry_app::{RegistryApp, RegistryAppError};
 
 /// Default [`DaemonConfig::idle_timeout`]: 30 minutes.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);

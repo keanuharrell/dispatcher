@@ -26,17 +26,24 @@ pub mod agent_backend;
 mod app;
 pub mod approvals;
 pub mod backend;
+#[cfg(feature = "clap")]
+pub mod commands;
 pub mod console;
 pub mod daemon;
 pub mod edit;
 pub mod exit;
 pub mod harness;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod mcp_config;
+pub mod output;
+mod run;
 pub mod spawn;
 
 pub use agent::{AgentDetector, Detection};
 pub use app::CliApp;
-pub use exit::{Code, Exit, code_for, code_of};
+pub use exit::{Code, Exit, code_for, code_for_error, code_of};
+pub use run::{audit, exit_code, run_main};
 
 /// The refusal of a command only the user may run (`notes secret set`,
 /// `notes approvals allow`, ...) when an agent runs it, telling the agent

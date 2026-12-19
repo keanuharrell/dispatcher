@@ -12,10 +12,21 @@ readme.workspace = true
 keywords = ["cli", "ai-agents", "approvals", "local-first"]
 categories = ["command-line-interface", "development-tools"]
 
+[features]
+# `windlass_cli::mcp` (the stdio proxy to the daemon) and MCP over HTTP in
+# `daemon::run_foreground`.
+mcp = ["dep:windlass-mcp", "windlass-daemon/mcp-http"]
+# `windlass_cli::commands`: the standard subcommands as clap types and
+# handlers (daemon, approvals, mcp, mcp config, actions, call, completions,
+# setup), so an app declares only its domain commands.
+clap = ["dep:clap", "dep:clap_complete", "mcp"]
+
 [dependencies]
 anstream.workspace = true
 anstyle.workspace = true
 anyhow.workspace = true
+clap = { workspace = true, optional = true }
+clap_complete = { workspace = true, optional = true }
 dirs.workspace = true
 futures.workspace = true
 serde.workspace = true
@@ -23,11 +34,16 @@ serde_json.workspace = true
 similar.workspace = true
 tempfile.workspace = true
 toml_edit.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
 windlass-core = { path = "../windlass-core" }
 windlass-daemon = { path = "../windlass-daemon" }
 windlass-protocol = { path = "../windlass-protocol" }
+windlass-mcp = { path = "../windlass-mcp", optional = true }
+
+[dev-dependencies]
+# The `clap` feature's tests (`tests/commands.rs`).
+windlass-cli = { path = ".", features = ["clap"] }
 
 [lints]
 workspace = true

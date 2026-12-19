@@ -1,21 +1,15 @@
-//! Command-line definitions (clap derive). One module per subcommand under
-//! `commands/`.
+//! Command-line definitions (clap derive). One module per domain
+//! subcommand under `commands/`; the standard ones are the kernel's.
 
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
+use windlass_cli::commands::StandardCommand;
 
-use crate::commands::actions::ActionsArgs;
-use crate::commands::approvals::ApprovalsArgs;
-use crate::commands::call::CallArgs;
 use crate::commands::connection::ConnectionArgs;
-use crate::commands::daemon::DaemonArgs;
 use crate::commands::init::InitArgs;
-use crate::commands::mcp::McpArgs;
-use crate::commands::policy::PolicyArgs;
 use crate::commands::query::QueryArgs;
 use crate::commands::schema::SchemaArgs;
-use crate::commands::setup::SetupArgs;
 use crate::commands::workspace::WorkspaceArgs;
 
 const TOP_EXAMPLES: &str = "Examples:
@@ -67,38 +61,9 @@ pub struct GlobalArgs {
         value_name = "DIR"
     )]
     pub workspace: Option<PathBuf>,
-    /// Print the action's JSON output instead of text.
-    #[arg(long, global = true)]
-    pub json: bool,
-    /// Run actions in the daemon, starting it if needed. Default: the
-    /// daemon if one is running, else in this process.
-    #[arg(long, global = true, conflicts_with = "no_daemon")]
-    pub daemon: bool,
-    /// Run actions in this process, even if a daemon is running.
-    #[arg(long, global = true)]
-    pub no_daemon: bool,
-    /// The daemon's socket. Default: $QUARRY_SOCKET, else
-    /// ~/Library/Application Support/quarry/quarry.sock on macOS and
-    /// $XDG_RUNTIME_DIR/quarry/quarry.sock elsewhere.
-    #[arg(long, global = true, value_name = "PATH")]
-    pub socket: Option<PathBuf>,
-    /// More logging on stderr (repeat for more).
-    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
-    pub verbose: u8,
-}
-
-impl GlobalArgs {
-    /// `--socket`, else Quarry's per-user socket.
-    pub fn socket_path(&self) -> anyhow::Result<PathBuf> {
-        match &self.socket {
-            Some(path) => Ok(path.clone()),
-            None => Ok(quarry_daemon::QUARRY.default_socket_path()?),
-        }
-    }
-
-    pub fn mode(&self) -> windlass_cli::backend::BackendMode {
-        windlass_cli::backend::BackendMode::from_flags(self.daemon, self.no_daemon)
-    }
+    /// `--json`, `--daemon`, `--no-daemon`, `--socket`, `-v`: the kernel's.
+    #[command(flatten)]
+    pub common: windlass_cli::commands::GlobalArgs,
 }
 
 #[derive(Debug, Subcommand)]
@@ -113,22 +78,8 @@ pub enum Command {
     Schema(SchemaArgs),
     /// Run, explain, save and list SQL.
     Query(QueryArgs),
-    /// List every action (`quarry call` invokes one).
-    Actions(ActionsArgs),
-    /// Invoke any action with JSON input and print its JSON output.
-    Call(CallArgs),
-    /// Start, stop and inspect the background daemon, where agents' calls
-    /// wait for your approval.
-    Daemon(DaemonArgs),
-    /// Answer the approvals agents and MCP clients wait for (needs the
-    /// daemon).
-    Approvals(ApprovalsArgs),
-    /// List and explain the approval rules agents are held to; add your own
-    /// in policy.toml.
-    Policy(PolicyArgs),
-    /// Serve Quarry to an MCP client over stdio; `mcp config` prints or
-    /// writes a client's config.
-    Mcp(McpArgs),
-    /// Connect the coding agents on this machine to Quarry (MCP configs).
-    Setup(SetupArgs),
+    /// `actions`, `call`, `daemon`, `approvals`, `policy`, `mcp`, `setup`,
+    /// `completions`: the kernel's (`windlass_cli::commands`).
+    #[command(flatten)]
+    Standard(StandardCommand),
 }

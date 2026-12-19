@@ -102,6 +102,51 @@ pub trait Product: Send + Sync + 'static {
     }
 }
 
+/// The [`Product`] texts of an app whose approvals are answered from its
+/// CLI (`<program> daemon start`, `<program> approvals watch`), derived
+/// from the program name and the environment prefix as `windlass-cli`'s
+/// `CliApp` derives its own. Use it inside the `impl Product` block:
+///
+/// ```
+/// use windlass_core::Product;
+///
+/// enum Notes {}
+///
+/// impl Product for Notes {
+///     type Event = windlass_core::events::Event;
+///     windlass_core::cli_product_texts!(program: "notes", env_prefix: "NOTES");
+/// }
+///
+/// assert_eq!(Notes::NO_RESPONDER_REASON, "no `notes approvals watch` is connected");
+/// assert_eq!(Notes::SECRET_ENV_PREFIX, "NOTES_SECRET_");
+/// ```
+#[macro_export]
+macro_rules! cli_product_texts {
+    (program: $program:literal, env_prefix: $prefix:literal $(,)?) => {
+        const NO_RESPONDER_MESSAGE: &'static str = concat!(
+            "this needs the user's approval, but nobody can answer approvals here: ask the user \
+             to run `",
+            $program,
+            " daemon start` and `",
+            $program,
+            " approvals watch`"
+        );
+        const APPROVAL_HINT: &'static str = concat!(
+            "answer it with `",
+            $program,
+            " approvals watch` in your terminal"
+        );
+        const NO_RESPONDER_REASON: &'static str =
+            concat!("no `", $program, " approvals watch` is connected");
+        const NO_RESPONDER_ADVICE: &'static str = concat!(
+            "Ask the user to run `",
+            $program,
+            " approvals watch` in a terminal of their own, then retry."
+        );
+        const SECRET_ENV_PREFIX: &'static str = concat!($prefix, "_SECRET_");
+    };
+}
+
 #[cfg(test)]
 pub(crate) mod test_product {
     //! A product for the kernel's own tests.

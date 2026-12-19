@@ -6442,7 +6442,6 @@ dependencies = [
 name = "quarry-daemon"
 version = "0.0.1"
 dependencies = [
- "dirs",
  "quarry-core",
  "thiserror 2.0.21",
  "tokio",
@@ -9753,6 +9752,8 @@ dependencies = [
  "anstream",
  "anstyle",
  "anyhow",
+ "clap",
+ "clap_complete",
  "dirs",
  "futures",
  "serde",
@@ -9762,8 +9763,10 @@ dependencies = [
  "tokio",
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
+ "windlass-cli",
  "windlass-core",
  "windlass-daemon",
+ "windlass-mcp",
  "windlass-protocol",
 ]
 
@@ -9794,6 +9797,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windlass-core",
+ "windlass-mcp",
  "windlass-protocol",
 ]
 
@@ -9803,7 +9807,6 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "clap",
- "dirs",
  "futures",
  "schemars",
  "serde",

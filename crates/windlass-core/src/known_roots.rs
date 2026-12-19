@@ -13,7 +13,9 @@
 //! The file is JSON, `{"workspaces": [{"root": "...", "id": "..."}]}`,
 //! sorted by root. [`KnownRoots::file`] re-reads it on every call, so a
 //! daemon sees what the user's CLI added; [`KnownRoots::cached_file`] reads
-//! it once and keeps this process's view, writing through.
+//! it once and keeps this process's view, writing through. Every write
+//! holds an OS lock on `<file>.lock` and keeps what other processes wrote
+//! since, so concurrent writers never lose an entry.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -231,7 +233,13 @@ impl KnownRoots {
                     roots.clone()
                 };
                 if let Some(path) = path {
-                    write_file(path, &snapshot)?;
+                    // The same lock as `Reread` mode, and what other
+                    // processes added since this one read the file is kept:
+                    // this process's view wins for its own entries.
+                    let _lock = lock_file(path)?;
+                    let mut merged = read_file(path);
+                    merged.extend(snapshot);
+                    write_file(path, &merged)?;
                 }
                 Ok(true)
             }
@@ -338,6 +346,34 @@ mod tests {
             }
         });
         assert_eq!(KnownRoots::file(&file).list().len(), roots.len());
+    }
+
+    /// Two processes each keep their own cached view; neither write loses
+    /// the other's entry, and each keeps only its own view in memory.
+    #[test]
+    fn cached_writers_keep_each_others_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("cfg/known.json");
+        let first = KnownRoots::cached_file(&file);
+        let second = KnownRoots::cached_file(&file);
+        assert!(first.record(Path::new("/a"), "id-a").unwrap());
+        assert!(second.record(Path::new("/b"), "id-b").unwrap());
+        assert!(!first.is_known(Path::new("/b"), "id-b"), "its own view");
+        let fresh = KnownRoots::cached_file(&file);
+        assert!(fresh.is_known(Path::new("/a"), "id-a"));
+        assert!(fresh.is_known(Path::new("/b"), "id-b"));
+        // Many writers at once, as separate processes would be.
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                let file = file.clone();
+                scope.spawn(move || {
+                    KnownRoots::cached_file(file)
+                        .record(Path::new(&format!("/r{i}")), &format!("id{i}"))
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(KnownRoots::file(&file).list().len(), 18);
     }
 
     fn agent() -> Caller {

@@ -43,8 +43,3 @@ pub fn product() -> Arc<McpProduct> {
         approval_hint: Notes::APPROVAL_HINT.into(),
     })
 }
-
-/// Parses `--tools`: `core`, `extra`, a list of both, or `all`.
-pub fn parse_tools(s: &str) -> Result<GroupSet, String> {
-    product().tools.parse(s)
-}

@@ -37,6 +37,9 @@ pub struct CliApp {
     /// The stderr line an agent-driven call prints while it waits for an
     /// approval, before ` (asked by <rule>: <reason>)`.
     pub waiting_notice: String,
+    /// What [`run_main`](crate::run_main) prints before a failed command's
+    /// error (`error: `).
+    pub error_prefix: String,
 }
 
 fn same_path(path: &Path) -> PathBuf {
@@ -69,7 +72,14 @@ impl CliApp {
             waiting_notice: format!(
                 "waiting for the user's approval in `{program} approvals watch`"
             ),
+            error_prefix: "error: ".to_owned(),
         }
+    }
+
+    /// See [`error_prefix`](Self::error_prefix).
+    pub fn with_error_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.error_prefix = prefix.into();
+        self
     }
 
     /// The name the CLI gives the daemon in its handshake.
@@ -155,5 +165,12 @@ impl CliApp {
             }
             None => ClientInfo::new(self.client_name(), ClientKind::Cli, self.version),
         }
+    }
+
+    /// [`client_info`](Self::client_info) naming `root` (the workspace the
+    /// command runs in) as the connection's client root: the daemon's
+    /// handlers see it as `ActionContext::client_root`.
+    pub fn client_info_at(&self, root: Option<&Path>) -> ClientInfo {
+        self.client_info().with_root(root.map(Path::to_path_buf))
     }
 }

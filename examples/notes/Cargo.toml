@@ -18,13 +18,12 @@ path = "src/main.rs"
 
 [dependencies]
 # Only the kernel and external crates: never `dispatcher-*` or `quarry-*`.
-windlass-cli = { path = "../../crates/windlass-cli" }
+windlass-cli = { path = "../../crates/windlass-cli", features = ["clap"] }
 windlass-core = { path = "../../crates/windlass-core" }
 windlass-daemon = { path = "../../crates/windlass-daemon" }
 windlass-mcp = { path = "../../crates/windlass-mcp" }
 windlass-protocol = { path = "../../crates/windlass-protocol" }
 anyhow.workspace = true
-dirs.workspace = true
 clap.workspace = true
 futures.workspace = true
 schemars.workspace = true

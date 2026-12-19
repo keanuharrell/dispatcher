@@ -16,7 +16,9 @@ use windlass_protocol::{
 
 use crate::CliApp;
 use crate::agent_backend::AgentCliBackend;
-use crate::spawn::{Connected, SpawnOptions, check_build, connect, connect_or_start, local_build};
+use crate::spawn::{
+    Connected, SpawnOptions, check_build, connect_as, connect_or_start_as, local_build,
+};
 
 /// A shared backend of events `E`.
 pub type DynBackend<E> = Arc<dyn Backend<Event = E>>;
@@ -173,6 +175,29 @@ where
     P: Product,
     P::Event: WireEvent,
 {
+    open_backend_at::<P>(app, mode, socket, spawn, busy, None, embedded).await
+}
+
+/// [`open_backend`] for a command that runs in the workspace `root`: a
+/// daemon connection names it as its client root
+/// ([`CliApp::client_info_at`]), so the daemon's handlers see it as
+/// `ActionContext::client_root`. Give the in-process backend the same root
+/// (`RegistryBackend::with_client_root`), and actions read
+/// `cx.client_root()` whichever ran them.
+pub async fn open_backend_at<P>(
+    app: &CliApp,
+    mode: BackendMode,
+    socket: &Path,
+    spawn: &SpawnOptions,
+    busy: BusyDaemon,
+    root: Option<&Path>,
+    embedded: impl FnOnce() -> anyhow::Result<DynBackend<P::Event>>,
+) -> anyhow::Result<OpenedBackend<P::Event>>
+where
+    P: Product,
+    P::Event: WireEvent,
+{
+    let info = app.client_info_at(root);
     enum Choice<E> {
         Embedded(EmbeddedReason),
         Daemon(Box<Connected<E>>),
@@ -184,9 +209,9 @@ where
         BackendMode::Auto if ci() && app.detected().is_none() => {
             Choice::Embedded(EmbeddedReason::Ci)
         }
-        BackendMode::Auto => match connect::<P::Event>(app, socket).await {
+        BackendMode::Auto => match connect_as::<P::Event>(socket, info.clone()).await {
             Ok(Some((client, init))) => {
-                match check_build(app, client, init, socket, spawn, app.client_info()).await {
+                match check_build(app, client, init, socket, spawn, info).await {
                     Ok(connected) => {
                         let bypass = busy == BusyDaemon::RunInProcess
                             && matches!(connected.outcome, Outcome::Busy { .. });
@@ -212,7 +237,7 @@ where
             }
         },
         BackendMode::Daemon => {
-            let connected = connect_or_start(app, socket, spawn).await?;
+            let connected = connect_or_start_as(app, socket, spawn, info).await?;
             report(app, &connected, false);
             Choice::Daemon(Box::new(connected))
         }

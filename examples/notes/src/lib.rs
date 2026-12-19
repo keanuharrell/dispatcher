@@ -9,11 +9,12 @@
 //! - [`policy`]: who may run what without asking, as rule data.
 //! - [`registry`]: everything assembled; the CLI, the daemon and the tests
 //!   all start here.
-//! - [`daemon`], [`mcp`], [`backend`]: the surfaces' glue.
+//! - [`mcp`]: what `notes mcp` serves (tool groups, instructions).
+//!
+//! The CLI (`main.rs`) adds the note commands to the kernel's standard
+//! ones; the daemon, MCP and approvals are the kernel's.
 
 pub mod actions;
-pub mod backend;
-pub mod daemon;
 pub mod mcp;
 pub mod policy;
 pub mod workspace;
@@ -42,14 +43,9 @@ pub enum Notes {}
 impl Product for Notes {
     // No events of its own: the kernel's (actions, jobs, approvals).
     type Event = windlass_core::events::Event;
-    const NO_RESPONDER_MESSAGE: &'static str = "this needs the user's approval, but nobody can \
-        answer approvals here: ask the user to run `notes daemon start` and `notes approvals \
-        watch`";
-    const APPROVAL_HINT: &'static str = "answer it with `notes approvals watch` in your terminal";
-    const NO_RESPONDER_REASON: &'static str = "no `notes approvals watch` is connected";
-    const NO_RESPONDER_ADVICE: &'static str =
-        "Ask the user to run `notes approvals watch` in a terminal of their own, then retry.";
-    const SECRET_ENV_PREFIX: &'static str = "NOTES_SECRET_";
+    // "nobody can answer approvals here: ask the user to run `notes daemon
+    // start` and `notes approvals watch`", and the like.
+    windlass_core::cli_product_texts!(program: "notes", env_prefix: "NOTES");
 }
 
 pub type Registry = windlass_core::action::Registry<Notes>;
@@ -116,20 +112,6 @@ pub fn registry(options: Options) -> Result<Arc<Registry>, RegistryError> {
     register_approval_actions(&mut builder)?;
     register_policy_actions::<_, policy::NoteRule>(&mut builder)?;
     Ok(builder.build())
-}
-
-/// `$NOTES_<suffix>` when set and not empty, else `<config dir>/notes/<file>`.
-fn config_file(suffix: &str, file: &str) -> Option<PathBuf> {
-    std::env::var_os(NOTES.env_var(suffix))
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::config_dir().map(|d| d.join(NOTES.config_dir).join(file)))
-}
-
-/// The user's policy file: `$NOTES_POLICY_FILE`, else
-/// `<config dir>/notes/policy.toml`.
-pub fn policy_path() -> Option<PathBuf> {
-    config_file("POLICY_FILE", "policy.toml")
 }
 
 /// The approved workspaces (`$NOTES_KNOWN_ROOTS`, else

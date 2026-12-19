@@ -116,16 +116,25 @@ pub async fn connect<E: WireEvent>(
     app: &CliApp,
     socket: &Path,
 ) -> anyhow::Result<Option<(Client<E>, InitializeResult)>> {
-    let client = match Client::connect(socket).await {
-        Ok(client) => client,
+    connect_as(socket, app.client_info()).await
+}
+
+/// [`connect`], initializing the connection as `client` (the CLI with a
+/// client root, say: [`CliApp::client_info_at`]).
+pub async fn connect_as<E: WireEvent>(
+    socket: &Path,
+    client: ClientInfo,
+) -> anyhow::Result<Option<(Client<E>, InitializeResult)>> {
+    let connection = match Client::connect(socket).await {
+        Ok(connection) => connection,
         Err(ClientError::Connect { .. }) => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let init = client
-        .initialize(app.client_info())
+    let init = connection
+        .initialize(client)
         .await
         .context("the daemon refused the handshake")?;
-    Ok(Some((client, init)))
+    Ok(Some((connection, init)))
 }
 
 /// A connection from [`connect_or_start`].
@@ -183,10 +192,16 @@ pub async fn connect_or_start_as<E: WireEvent>(
             let log = windlass_daemon::log_path(socket);
             let exited = spawned.as_ref().and_then(|s| s.exited.get().copied());
             return Err(match exited {
-                Some(status) => anyhow::anyhow!(
-                    "the daemon exited ({status}) before it was ready; see {}",
-                    log.display()
-                ),
+                Some(status) => match last_error(&log, &app.error_prefix) {
+                    Some(error) => anyhow::anyhow!(
+                        "the daemon exited ({status}) before it was ready: {error}; see {}",
+                        log.display()
+                    ),
+                    None => anyhow::anyhow!(
+                        "the daemon exited ({status}) before it was ready; see {}",
+                        log.display()
+                    ),
+                },
                 None => anyhow::Error::new(e).context(format!(
                     "the daemon didn't answer on {} within {}s; see {}",
                     socket.display(),
@@ -209,6 +224,25 @@ pub async fn connect_or_start_as<E: WireEvent>(
         });
     }
     check_build(app, connection, init, socket, options, client).await
+}
+
+/// The last line of the daemon's log that starts with `prefix` (what a
+/// daemon that failed to start printed last: `run_main` writes
+/// `<error prefix><error>` to stderr, which is the log), without it.
+pub fn last_error(log: &Path, prefix: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 16 * 1024;
+    let mut file = std::fs::File::open(log).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    String::from_utf8_lossy(&tail)
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(prefix))
+        .map(|error| error.trim().to_owned())
+        .filter(|error| !error.is_empty())
 }
 
 /// Replaces the daemon behind `client` if it is an older build and idle,
@@ -249,4 +283,31 @@ pub async fn check_build<E: WireEvent>(
         spawned,
         outcome: checked.outcome,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn the_last_error_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("d.log");
+        assert_eq!(last_error(&log, "error: "), None);
+        std::fs::write(
+            &log,
+            "error: an old one\n2026-01-01T00:00:00Z  INFO daemon listening\nerror: no tokio \
+             runtime is running here\n",
+        )
+        .unwrap();
+        assert_eq!(
+            last_error(&log, "error: ").as_deref(),
+            Some("no tokio runtime is running here")
+        );
+        assert_eq!(last_error(&log, "notes: "), None);
+        std::fs::write(&log, "INFO started\n").unwrap();
+        assert_eq!(last_error(&log, "error: "), None);
+    }
 }
