@@ -1,0 +1,202 @@
+# The example app: where the kernel made a new product harder
+
+Status: **findings from workstream W2-E, December 2026.** The notes app
+(`examples/notes`, see its README) is the third user of the kernel, after
+Dispatcher and Quarry, and the first written from scratch on the round-2
+kernel (`windlass-cli`'s `CliApp`, `approval_actions`, `KnownRoots`). It
+uses only `windlass-*` crates. Each item says where it hurt, what the app
+did, and what the kernel could offer. Numbering continues Quarry's
+(`quarry-friction.md` ends at F29).
+
+## Size and time
+
+- **1,677 lines of code** (2,086 with comments and blank lines), tests
+  excluded: `main.rs` 433, `actions.rs` 350, `workspace.rs` 232,
+  `policy/mod.rs` 203, `policy/rule.rs` 143, `lib.rs` 97, `backend.rs`
+  60, `daemon.rs` 40, `mcp.rs` 39, rule files 42, `Cargo.toml` 38. Tests:
+  about 840 lines.
+- About 580 lines are the app (files on disk, action bodies), 390 the
+  policy, 700 glue for the surfaces. The glue is where the items below
+  live: with them fixed, an estimated 350–400 lines go away.
+- **Time:** about an hour of agent time end to end, half of it reading the
+  kernel and Quarry; the code compiled and the tests passed nearly first
+  time because Quarry showed every pattern. One bug (E8) cost a manual
+  session. A person new to the kernel should budget the day the plan
+  promises, mostly for E1, E2 and E5.
+
+## Policy
+
+### E1. No adapter from the rule engine to an `ApprovalPolicy`
+
+`PolicyEngine<R>` evaluates, but every product still writes the
+`ApprovalPolicy` around it: `decide` (build the `Subject`, evaluate), the
+`Evaluation` → `Decision` mapping, the prompt, the `GrantScope` from
+`allow_session`, the `ApprovalContext`, `shared_services` for the engine
+and `resolvers` for each action id. Notes: about 80 lines
+(`policy/mod.rs`), Quarry's is about 130. They differ only in the
+prompt text and the grant key. **Kernel:** an `EnginePolicy<R>` that does
+all of it, with a product hook for the prompt and the grant scope
+(defaults: "<caller> wants to run <action>", `Action`/`Never` from
+`allow_session`).
+
+### E2. A rule type repeats the kernel's seven fields
+
+`NoteRule` re-declares `id`, `note`, `caller`, `action`, `effect`,
+`decision`, `allow_session` with the same serde defaults
+(`star`/`is_star`/`yes`/`is_true` helpers), then `new`, `head`, `set_id`,
+`set_note`: about 60 lines identical to `QuarryRule`. `#[serde(flatten)]`
+of a shared struct doesn't work because the rule needs
+`deny_unknown_fields`. **Kernel:** a `rule!` macro or derive that
+generates the common fields and the `Rule` boilerplate, leaving only the
+product's conditions.
+
+### E3. Conditions are written three times
+
+Each condition key appears in the struct (serde), in
+`describe_conditions` and in `write_conditions` (by hand into
+`toml_edit`), though the type already derives `Serialize`. **Kernel:** a
+default `write_conditions` that serializes the rule and copies the
+non-kernel keys.
+
+### E4. No per-item visibility
+
+The policy decides per call. `note.list` and `note.search` return many
+notes, and a private one must not be among them for an agent. The handler
+re-evaluates the engine for each note with a made-up `note.get` subject
+(`policy::visible`) and drops the denied ones. It works and keeps the rule
+as data, but every app with private items will rediscover it. **Kernel:**
+`PolicyEngine::allows(caller, action, effect, target) -> bool`, and a
+documented pattern ("filter results with the read action's decision").
+
+### E5. A condition can't explain its own match
+
+The `known-roots` rule's `note` is generic ("not one the user approved");
+the useful text (which root, and "run `notes init <root>`") comes from
+`KnownRoots::check_caller` in the resolver. The app carries it in a
+`#[serde(skip)]` field of the target and special-cases
+`fixed:known-roots` when building the denial. Quarry does the same for
+two rules. **Kernel:** let `Condition::check` return a "why it matched"
+the `Evaluation` keeps, or let a target supply a reason for a rule id.
+
+### E6. `ResolveContext::service` and `ActionContext::service` disagree
+
+One returns `Option<Arc<T>>`, the other `Result<Arc<T>, ActionError>`; a
+resolver writes its own "service not installed" error. **Kernel:** the
+same `Result` on both.
+
+## Surfaces
+
+### E7. The CLI can't send a client root, so every action takes `workspace`
+
+Round 2 added `ClientInfo::root` and `ActionContext::client_root`, but
+`open_backend` always handshakes with `CliApp::client_info()`, which has
+no root, and an in-process `RegistryBackend` or `McpServer::in_process`
+has no way to set one either. So the app does what Quarry does: a
+`workspace` field in every `note.*` input, a `Backend` wrapper that fills
+it in (`backend.rs`, 60 lines, a copy of Quarry's `CallDefaults` minus
+the secrets), and an MCP hidden argument. **Kernel:** `CliApp::with_root`
+(or a root argument to `open_backend` and `connect_or_start_as`) and a
+default root for `RegistryBackend`; then actions read
+`cx.client_root()` and the field, the wrapper and the hidden argument go.
+
+### E8. `RegistryBackend::tokio` panics outside a runtime
+
+Building the daemon's backend before `runtime.block_on` panicked with
+"there is no reactor running"; the daemon died at start and the CLI only
+said "exited before it was ready; see <log>". Quarry never hit it because
+its `run` is async. **Kernel:** take a runtime `Handle`, return an error,
+or at least say so in the doc comment.
+
+### E9. Every app writes the same `daemon run`
+
+A `DaemonApp` impl that only hands over the registry and a backend, the
+runtime, logging to stderr or the log file, the `replaceable` rule
+(`detached && no idle timeout`), and the idle-timeout flag: about 60
+lines (`daemon.rs` plus the `Run` arm in `main.rs`), the same as
+Quarry's. **Kernel:** `windlass_daemon::RegistryApp` (a ready
+`DaemonApp` over a registry) and `windlass_cli::daemon::run_foreground(app,
+socket, idle, detached, verbose, build)`.
+
+### E10. The MCP stdio proxy is copied
+
+The `Connect` closure (client kind `mcp`, `with_reconnects(true)`,
+`connect_or_start_as`, errors mapped to a `transport` error whose message
+starts with `daemon:`, which `PerClientBackend` matches on) is the same
+in Dispatcher, Quarry and Notes. **Kernel:**
+`windlass_cli::mcp::serve_stdio(app, socket, product, groups, wrap)`,
+and an error type instead of the `daemon:` prefix.
+
+### E11. No clap types
+
+`daemon run|start|stop|restart|status`, `approvals
+list|watch|allow|deny|grants|revoke` and `mcp config --client` are
+declared by each app and mapped onto `windlass_cli`'s enums by hand;
+`McpClient` isn't a `ValueEnum`, so the app parses client names itself.
+About 120 lines of `main.rs`. **Kernel:** an optional `clap` feature in
+`windlass-cli` with `Args`/`Subcommand` types and a `run` for each.
+
+### E12. `main` is the same 20 lines everywhere
+
+Map an `ActionError` to an `Exit` (`code_for`), print `error: ...`, use
+`code_of`, turn a failure into exit 3 when `approval_was_unanswerable()`,
+and flush the audit log (F29) from a `static OnceLock<FileAudit>` the CLI
+keeps so it can flush it. **Kernel:** `Exit::from(ActionError)` and
+`windlass_cli::finish(result, audit) -> ExitCode`.
+
+### E13. No config-file path on `AppIdentity`
+
+The identity knows the state dir, the audit log and the known-roots file,
+but not the config dir, so the user's `policy.toml` needs the `dirs`
+crate and a hand-made `$NOTES_POLICY_FILE` override, and the audit log's
+override (`$NOTES_AUDIT_LOG`) is app-defined too (Quarry: `QUARRY_*`,
+spelled the same way by convention only). **Kernel:**
+`AppIdentity::config_file(name)` and `policy_path()`, with the `<PREFIX>_`
+overrides built in.
+
+### E14. Backend wrappers forward seven methods
+
+`WithWorkspace` changes one thing (the invocation) and forwards
+`specs`, `spawn_job`, `jobs`, `job`, `cancel_job`, `subscribe`.
+`ForwardSecretEnv`, `AgentCliBackend` and Quarry's `CallDefaults` do the
+same. **Kernel:** a `MapInvocation<B, F>` backend.
+
+### E15. The product's texts are written twice
+
+`Product` wants five sentences about where to answer approvals;
+`CliApp::new` derives its own four from the program name. They say the
+same thing. **Kernel:** default the `Product` texts from a name, as
+`CliApp` does.
+
+### E16. Concurrent `KnownRoots` writers lost entries or failed (fixed in this PR)
+
+`KnownRoots::file` read the file, added the entry and wrote it back
+through one fixed temporary name (`known-roots.json.tmp`). Two writers at
+once (two `notes init`s, or the daemon and a CLI) renamed each other's
+temporary file away (`cannot update the list of approved roots: No such
+file or directory`) and the slower one's entry was lost: 30 parallel
+`notes init`s kept 11. Linux CI showed it because `XDG_CONFIG_HOME` wins
+over the test's `HOME`, so both e2e tests shared the runner's real file.
+**Fixed in the kernel:** each writer uses its own temporary name, and
+the read-modify-write holds an OS lock on `<file>.lock`
+(`concurrent_adds_under_a_missing_directory_all_land`). The notes tests
+now clear `XDG_*`. Quarry's tests set `QUARRY_WORKSPACES_FILE` and
+Dispatcher's set `XDG_CONFIG_HOME`, so neither hit it in CI; both use the
+same write path in real use (Dispatcher through `KnownRoots::cached_file`,
+without the lock, since its process keeps its own view).
+
+## Repository
+
+- CI's `rust` path filter (`ci.yml`) lists `crates/**` but not
+  `examples/**`: a change only under `examples/` skips the Rust jobs. Add
+  `examples/**` there (left out of this PR, which stays in its files).
+
+## What worked well
+
+Worth keeping as they are: `AppIdentity` (one `const`), `Product` with
+the kernel's own `Event` (no event type to write), `Action` (a struct per
+action, schemas for free), rules as TOML with fixed/user/built-in tiers,
+`TargetResolver` + `approved_target`, `KnownRoots::check_caller`,
+`ApprovalBroker::no_responder` (agents exit 3 in-process with no extra
+code), `open_backend`, the approvals console, `AgentDetector::detection_vars`
+for tests, `<PREFIX>_TEST_NO_RESPONDER_MS`, and `HiddenActions`/
+`hidden_arguments` with globs.

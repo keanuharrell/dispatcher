@@ -136,6 +136,11 @@ release = false
 name = "quarry-daemon"
 release = false
 
+# The Windlass example app (examples/notes): never released.
+[[package]]
+name = "windlass-example-notes"
+release = false
+
 [changelog]
 # release.yml takes the release notes from the section whose heading starts
 # with `## [<version>]`. The leading blank line separates it from
