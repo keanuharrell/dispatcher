@@ -53,6 +53,12 @@ codename; pick a real name before any public release. Nothing new is named
 6. **Open core holds** (ARCHITECTURE.md §10). The kernel and every local app
    are MIT OR Apache-2.0. Paid layers stay behind `Entitlements`, in separate
    repos.
+7. **Apps are their domain.** Anything that isn't about the app's subject
+   belongs in Windlass. For Dispatcher that subject is requests, HTTP and the
+   browser; for Quarry it's connections, SQL, engines and its rules. When a
+   second app would need the same code, the code goes into a kernel crate
+   (or an opt-in extension), not into both apps. The measure is how much of
+   each app is not domain code, and every wave should shrink it.
 
 ## Kernel boundary
 
@@ -278,6 +284,28 @@ C, then D, merging main into each branch in between.
   new product takes about a day: identity, two actions, CLI, MCP.
 
 ### Wave 3: Quarry desktop and v0.1
+
+- **Domain-only apps** (principle 7). Audit each app (Dispatcher, Quarry,
+  the example app) for code that isn't about its domain, then move it into
+  the kernel. Candidates, to confirm against the example app's friction
+  list:
+  - A generic **workspace**: a directory of TOML files in git, `find_root`,
+    revisions and concurrent-edit checks, `toml_edit` writes that keep
+    comments, the file watcher, known roots. Apps describe only their file
+    kinds.
+  - **Standard CLI commands** as an opt-in clap feature of `windlass-cli`:
+    `daemon`, `approvals`, `mcp`, `mcp config`, `actions list`, `call`,
+    `policy rules|test`, `completions`, `setup`. An app adds only its
+    domain subcommands.
+  - **Standard actions:** `policy.rules` and `policy.test` (generic over the
+    product's rule type) next to the `approval.*` actions.
+  - **Daemon serving:** MCP over HTTP and the token/origin guard wired in by
+    `windlass-daemon`, so a product turns it on with one flag.
+  - **App shell:** the settings frame (daemon, MCP clients, approvals,
+    harness setup) and the brand theme in `windlass-ui`.
+  - **Interpolation and environments** (`{{var}}` layers), if a second app
+    needs them.
+  - Track lines of non-domain code per app in each wave's report.
 
 - Quarry GPUI app: connection tree, editor with results grid, schema
   browser, approvals.
