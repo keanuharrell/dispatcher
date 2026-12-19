@@ -378,24 +378,64 @@ impl PolicyService {
         spec: &ActionSpec,
         input: &Value,
     ) -> (Evaluation, Option<RequestTarget>) {
-        if matches!(caller, Caller::Ui { .. } | Caller::Cli { .. }) {
-            let s = Subject {
-                caller,
-                action: spec.id.as_str(),
-                effect: spec.side_effect,
-                target: None,
-            };
-            return (self.evaluate(&s, None), None);
+        let target = self.resolve_target(caller, spec, input);
+        let request = target.request().cloned();
+        (
+            self.evaluate_call(caller, spec, input, request.as_ref()),
+            request,
+        )
+    }
+
+    /// What the `request.send` resolver hands the policy: the resolved
+    /// request of an agent's or MCP client's send (`Unresolved` when it
+    /// couldn't be worked out), re-reading the workspace files it uses.
+    /// `NotApplicable` for the user's own clients (nothing to check) and
+    /// other actions.
+    pub fn resolve_target(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> TargetCheck {
+        if caller.acts_for_user() || spec.id.as_str() != "request.send" {
+            return TargetCheck::NotApplicable;
         }
-        let resolved = self.resolve(spec, input);
+        match self.resolve(spec, input).target {
+            Some(target) => TargetCheck::Resolved(target.into()),
+            None => TargetCheck::Unresolved,
+        }
+    }
+
+    /// The root of the workspace whose policy file applies to `spec` with
+    /// `input`: for `request.send`, the workspace its saved request or its
+    /// `workspace` names; for other actions, the `workspace` input (default:
+    /// the only open workspace).
+    pub fn workspace_root(&self, spec: &ActionSpec, input: &Value) -> Option<PathBuf> {
+        let workspaces = self.workspaces()?;
+        if spec.id.as_str() == "request.send" {
+            return target::send_workspace_root(workspaces, input);
+        }
+        let selector = input.get("workspace").and_then(Value::as_str);
+        workspaces
+            .resolve(selector)
+            .ok()
+            .map(|h| h.root().to_owned())
+    }
+
+    /// Evaluates one invocation whose request (for `request.send`) was
+    /// resolved already, with its workspace's rules.
+    pub fn evaluate_call(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        request: Option<&RequestTarget>,
+    ) -> Evaluation {
         let s = Subject {
             caller,
             action: spec.id.as_str(),
             effect: spec.side_effect,
-            target: resolved.target.as_ref(),
+            target: request,
         };
-        let evaluation = self.evaluate(&s, resolved.workspace_root.as_deref());
-        (evaluation, resolved.target)
+        if caller.acts_for_user() {
+            return self.evaluate(&s, None);
+        }
+        self.evaluate(&s, self.workspace_root(spec, input).as_deref())
     }
 
     /// Adds a rule to the user's file (see [`add_rule`]).

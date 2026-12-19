@@ -27,6 +27,7 @@ mod jobs;
 mod policy;
 mod redact;
 mod registry;
+mod resolve;
 mod target;
 
 use std::sync::Arc;
@@ -56,6 +57,7 @@ pub use redact::{
     REDACTED, SENSITIVE_ACTION_PREFIXES, is_sensitive_key, redact, redact_action_input,
 };
 pub use registry::{Invocation, Registry, RegistryBuilder};
+pub use resolve::{ResolveContext, ResolveFn, Resolvers, TargetResolver};
 pub use target::{ApprovalTarget, TargetCheck};
 
 /// How far an action's effects reach. Serialized in `snake_case`.

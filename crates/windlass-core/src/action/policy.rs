@@ -5,6 +5,7 @@ use serde_json::Value;
 use super::ActionSpec;
 use super::approval::{ApprovalContext, GrantScope};
 use super::context::{Caller, Services};
+use super::resolve::Resolvers;
 use super::target::TargetCheck;
 use crate::text::caller_label;
 
@@ -61,16 +62,21 @@ impl Decision {
 
 /// Decides whether `caller` may run the action described by `spec` with
 /// `input`. Runs after input validation, so `input` matches the schema.
-/// The product's policy is also its target resolver
-/// ([`check_with_target`](Self::check_with_target)).
+///
+/// The registry calls [`decide`](Self::decide), after the action's
+/// [`TargetResolver`](super::TargetResolver) (if any) worked out what the call will touch. A
+/// policy can bring its resolvers along ([`resolvers`](Self::resolvers)).
+/// Wrapping policies must forward `decide`, `check_with_target`,
+/// `resolvers` and `shared_services`.
 pub trait ApprovalPolicy: Send + Sync {
+    /// The decision without a resolver's target: for policies that need
+    /// none, and for checking a call by hand.
     fn check(&self, caller: &Caller, spec: &ActionSpec, input: &Value) -> Decision;
 
-    /// [`check`](Self::check), plus the target it decided on. The registry
-    /// hands that to the handler
-    /// ([`ActionContext::policy_check`](super::ActionContext::policy_check)),
-    /// which refuses to act on something else (a file edited during the
-    /// approval). Wrapping policies must forward it.
+    /// [`check`](Self::check), plus the target it decided on, resolved by
+    /// the policy itself, synchronously. The compatibility path for
+    /// policies written before [`decide`](Self::decide) and resolvers: the
+    /// default `decide` calls it when no resolver ran.
     fn check_with_target(
         &self,
         caller: &Caller,
@@ -78,6 +84,36 @@ pub trait ApprovalPolicy: Send + Sync {
         input: &Value,
     ) -> (Decision, TargetCheck) {
         (self.check(caller, spec, input), TargetCheck::NotApplicable)
+    }
+
+    /// Decides on a call whose target the action's resolver worked out
+    /// (`NotApplicable` when the action has no resolver), and returns the
+    /// target the handler gets
+    /// ([`ActionContext::policy_check`](super::ActionContext::policy_check)),
+    /// which refuses to act on something else (a file edited during the
+    /// approval).
+    ///
+    /// By default: [`check_with_target`](Self::check_with_target) when no
+    /// resolver ran, else [`check`](Self::check) with the resolved target
+    /// passed through.
+    fn decide(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        target: TargetCheck,
+    ) -> (Decision, TargetCheck) {
+        match target {
+            TargetCheck::NotApplicable => self.check_with_target(caller, spec, input),
+            resolved => (self.check(caller, spec, input), resolved),
+        }
+    }
+
+    /// Target resolvers this policy decides with, by action id.
+    /// [`RegistryBuilder::policy`](super::RegistryBuilder::policy) installs
+    /// each one whose action has none yet.
+    fn resolvers(&self) -> Resolvers {
+        Resolvers::new()
     }
 
     /// Services this policy shares with actions (its rule set, say).

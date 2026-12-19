@@ -5,7 +5,7 @@
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision};
+use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision, Resolvers};
 use dispatcher_core::policy::{
     RequestTarget, TargetCheck, TargetCheckExt, caller_label, resolve_send, sanitize,
 };
@@ -319,7 +319,37 @@ impl ApprovalPolicy for BrowserPolicy {
         spec: &ActionSpec,
         input: &Value,
     ) -> (Decision, TargetCheck) {
-        let (inner, mut target) = self.inner.check_with_target(caller, spec, input);
+        let (inner, target) = self.inner.check_with_target(caller, spec, input);
+        self.finish(caller, spec, input, inner, target)
+    }
+
+    fn decide(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        target: TargetCheck,
+    ) -> (Decision, TargetCheck) {
+        let (inner, target) = self.inner.decide(caller, spec, input, target);
+        self.finish(caller, spec, input, inner, target)
+    }
+
+    /// The inner policy's resolvers.
+    fn resolvers(&self) -> Resolvers {
+        self.inner.resolvers()
+    }
+}
+
+impl BrowserPolicy {
+    /// This policy's decision and target, given the inner policy's.
+    fn finish(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        inner: Decision,
+        mut target: TargetCheck,
+    ) -> (Decision, TargetCheck) {
         // The inner policy may not resolve requests (no workspaces): work
         // out the target here, from plain variables only, and hand it to
         // request.send as the one decided on (its re-check compares).

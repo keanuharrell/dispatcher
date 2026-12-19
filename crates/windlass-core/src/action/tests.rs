@@ -213,3 +213,150 @@ fn handlers_see_only_the_products_secret_variables() {
     .unwrap();
     assert_eq!(out, json!(["TEST_SECRET_X"]));
 }
+
+/// Resolves `note.delete`'s note, asynchronously, from a service.
+struct NoteResolver;
+
+/// The notes that exist, as a service.
+struct Notes(Vec<String>);
+
+impl TargetResolver for NoteResolver {
+    fn resolve<'a>(
+        &'a self,
+        cx: &'a ResolveContext<'a>,
+        input: &'a Value,
+    ) -> BoxFuture<'a, Result<TargetCheck, ActionError>> {
+        async move {
+            // Secrets are out of reach while resolving.
+            assert!(
+                cx.service::<Arc<dyn crate::secrets::SecretStore>>()
+                    .is_none()
+            );
+            let notes = cx
+                .service::<Notes>()
+                .ok_or_else(|| ActionError::internal("no notes"))?;
+            let id = input["id"].as_str().unwrap_or_default();
+            if id == "boom" {
+                return Err(ActionError::failed("cannot reach the notes server"));
+            }
+            Ok(if notes.0.iter().any(|n| n == id) {
+                TargetCheck::Resolved(ApprovalTarget::new(
+                    "note",
+                    NoteTarget {
+                        note: id.to_owned(),
+                    },
+                ))
+            } else {
+                TargetCheck::Unresolved
+            })
+        }
+        .boxed()
+    }
+}
+
+/// Decides from the resolved target only.
+struct OnTarget;
+
+impl ApprovalPolicy for OnTarget {
+    fn check(&self, _: &Caller, _: &ActionSpec, _: &Value) -> Decision {
+        Decision::Deny("no target".into())
+    }
+
+    fn decide(
+        &self,
+        _: &Caller,
+        _: &ActionSpec,
+        _: &Value,
+        target: TargetCheck,
+    ) -> (Decision, TargetCheck) {
+        let decision = match &target {
+            TargetCheck::Resolved(_) => Decision::Allow,
+            TargetCheck::Unresolved => Decision::Deny("no such note".into()),
+            TargetCheck::NotApplicable => Decision::Deny("no resolver".into()),
+        };
+        (decision, target)
+    }
+
+    fn resolvers(&self) -> Resolvers {
+        vec![("note.delete".into(), Arc::new(NoteResolver))]
+    }
+}
+
+fn resolving(policy: impl ApprovalPolicy + 'static) -> Arc<Registry<TestApp>> {
+    let mut builder = Registry::<TestApp>::builder()
+        .policy(policy)
+        .service(Notes(vec!["n1".into()]))
+        .service::<Arc<dyn crate::secrets::SecretStore>>(Arc::new(
+            crate::secrets::MemorySecretStore::new(),
+        ));
+    builder.register(DeleteNote).unwrap();
+    builder.build()
+}
+
+#[test]
+fn a_resolver_runs_before_the_policy_and_its_target_reaches_the_handler() {
+    let reg = resolving(OnTarget);
+    let call = |id: &str| {
+        futures::executor::block_on(reg.invoke(Invocation::new(
+            "note.delete",
+            json!({ "id": id }),
+            agent(),
+        )))
+    };
+    assert_eq!(call("n1").unwrap(), json!({"approved": "n1"}));
+    let err = call("n2").unwrap_err();
+    assert_eq!(
+        (err.code, err.message.as_str()),
+        (ErrorCode::Denied, "no such note")
+    );
+    let err = call("boom").unwrap_err();
+    assert_eq!(err.code, ErrorCode::Failed);
+}
+
+#[test]
+fn a_policy_without_decide_gets_the_resolved_target_passed_through() {
+    struct Allow;
+    impl ApprovalPolicy for Allow {
+        fn check(&self, _: &Caller, _: &ActionSpec, _: &Value) -> Decision {
+            Decision::Allow
+        }
+    }
+    let mut builder = Registry::<TestApp>::builder()
+        .policy(Allow)
+        .service(Notes(vec!["n1".into()]));
+    builder.register(DeleteNote).unwrap();
+    builder.resolver("note.delete", NoteResolver);
+    let reg = builder.build();
+    let out = futures::executor::block_on(reg.invoke(Invocation::new(
+        "note.delete",
+        json!({ "id": "n1" }),
+        agent(),
+    )))
+    .unwrap();
+    assert_eq!(out, json!({"approved": "n1"}));
+}
+
+#[test]
+fn a_sync_resolver_from_a_function() {
+    let mut builder = Registry::<TestApp>::builder().policy(OnTarget);
+    builder.register(DeleteNote).unwrap();
+    // Replaces the policy's resolver for the action.
+    builder.resolver(
+        "note.delete",
+        ResolveFn(|cx: &ResolveContext<'_>, _: &Value| {
+            assert_eq!(cx.spec().id.as_str(), "note.delete");
+            Ok(TargetCheck::Resolved(ApprovalTarget::new(
+                "note",
+                NoteTarget { note: "any".into() },
+            )))
+        }),
+    );
+    let reg = builder.build();
+    let out = futures::executor::block_on(reg.invoke(Invocation::new(
+        "note.delete",
+        json!({ "id": "zz" }),
+        agent(),
+    )))
+    .unwrap();
+    assert_eq!(out, json!({"approved": "any"}));
+}

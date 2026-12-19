@@ -34,7 +34,7 @@ use crate::action::{REDACTED, is_sensitive_key};
 use crate::actions::SendRequestInput;
 use crate::interpolate::{Candidate, Layer, Segment, VarLayers, parse};
 use crate::model::{CookieSource, KeyValue, Method, Request, SendMode};
-use crate::state::{CaptureStore, RunVar, Workspaces};
+use crate::state::{CaptureStore, RunVar, WorkspaceHandle, Workspaces};
 use crate::workspace::{ENVIRONMENTS_DIR, LOCAL_FILE, MANIFEST_FILE, Workspace};
 
 fn is_false(b: &bool) -> bool {
@@ -265,11 +265,7 @@ pub fn resolve_send(
     let Ok(input) = serde_json::from_value::<SendRequestInput>(input.clone()) else {
         return ResolvedSend::default();
     };
-    let handle = match (&input.id, &input.workspace, workspaces) {
-        (Some(_), selector, Some(ws)) => ws.resolve(selector.as_deref()).ok(),
-        (None, Some(selector), Some(ws)) => ws.resolve(Some(selector)).ok(),
-        _ => None,
-    };
+    let handle = workspaces.and_then(|ws| send_workspace(ws, &input));
     let workspace_root = handle.as_ref().map(|h| h.root().to_owned());
     let mut guard = handle.as_ref().map(|h| h.write());
     if let Some(ws) = guard.as_deref_mut() {
@@ -312,6 +308,23 @@ pub fn resolve_send(
         target: Some(target),
         workspace_root,
     }
+}
+
+/// The workspace a send reads: the one its saved request is in, or the one
+/// an inline request names.
+fn send_workspace(workspaces: &Workspaces, input: &SendRequestInput) -> Option<WorkspaceHandle> {
+    match (&input.id, &input.workspace) {
+        (Some(_), selector) => workspaces.resolve(selector.as_deref()).ok(),
+        (None, Some(selector)) => workspaces.resolve(Some(selector)).ok(),
+        (None, None) => None,
+    }
+}
+
+/// The root of [`send_workspace`] for a `request.send` input, as
+/// [`resolve_send`] finds it (without reading any file).
+pub(crate) fn send_workspace_root(workspaces: &Workspaces, input: &Value) -> Option<PathBuf> {
+    let input = serde_json::from_value::<SendRequestInput>(input.clone()).ok()?;
+    send_workspace(workspaces, &input).map(|h| h.root().to_owned())
 }
 
 /// A target from its parts, for `policy.test`. The workspace's (and

@@ -20,6 +20,8 @@ use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
 use super::jobs::{JobId, JobManager, Spawner};
 use super::policy::{ApprovalPolicy, Ask, Decision, DefaultPolicy};
+use super::resolve::{ResolveContext, TargetResolver};
+use super::target::TargetCheck;
 use super::{Action, ActionSpec, ErasedHandler, TypedHandler, now_ms};
 use crate::Product;
 use crate::events::{Event, EventBus, EventSink};
@@ -122,6 +124,7 @@ impl Entry {
 pub struct RegistryBuilder<P: Product> {
     entries: BTreeMap<String, Arc<Entry>>,
     services: Services,
+    resolvers: BTreeMap<String, Arc<dyn TargetResolver>>,
     policy: Arc<dyn ApprovalPolicy>,
     audit: Arc<dyn AuditSink>,
     events: EventBus<P::Event>,
@@ -132,6 +135,7 @@ impl<P: Product> RegistryBuilder<P> {
         Self {
             entries: BTreeMap::new(),
             services: Services::new(),
+            resolvers: BTreeMap::new(),
             policy: Arc::new(DefaultPolicy),
             audit: Arc::new(NoopAudit),
             events: EventBus::new(),
@@ -170,11 +174,27 @@ impl<P: Product> RegistryBuilder<P> {
     /// Replaces the approval policy (default: [`DefaultPolicy`]). The
     /// policy's [shared services](ApprovalPolicy::shared_services) (its
     /// rules, say) are installed too, each unless one of its type is
-    /// installed already, so actions see them.
+    /// installed already, so actions see them; so are its
+    /// [resolvers](ApprovalPolicy::resolvers), each unless its action has
+    /// one already.
     #[must_use]
     pub fn policy(mut self, policy: impl ApprovalPolicy + 'static) -> Self {
         self.services.extend_missing(&policy.shared_services());
+        for (action, resolver) in policy.resolvers() {
+            self.resolvers.entry(action).or_insert(resolver);
+        }
         self.policy = Arc::new(policy);
+        self
+    }
+
+    /// Resolves `action`'s target before the policy decides on a call
+    /// ([`TargetResolver`]), replacing any resolver it had.
+    pub fn resolver(
+        &mut self,
+        action: impl Into<String>,
+        resolver: impl TargetResolver + 'static,
+    ) -> &mut Self {
+        self.resolvers.insert(action.into(), Arc::new(resolver));
         self
     }
 
@@ -257,6 +277,7 @@ impl<P: Product> RegistryBuilder<P> {
             entries: self.entries,
             runtime: RwLock::default(),
             services: self.services,
+            resolvers: self.resolvers,
             policy: self.policy,
             audit: self.audit,
             jobs: JobManager::new(events.clone()),
@@ -294,6 +315,7 @@ pub struct Registry<P: Product> {
     /// await.
     runtime: RwLock<BTreeMap<String, Arc<Entry>>>,
     services: Services,
+    resolvers: BTreeMap<String, Arc<dyn TargetResolver>>,
     policy: Arc<dyn ApprovalPolicy>,
     audit: Arc<dyn AuditSink>,
     events: Arc<EventBus<P::Event>>,
@@ -617,12 +639,28 @@ impl<P: Product> Registry<P> {
             .with_details(Value::Array(errors)));
         }
 
-        // 3. Approval policy, then the action's own hook: a sensitive
-        // change by an agent or MCP client is asked every time. A deny
-        // always wins.
+        // 3. The action's target, then the approval policy, then the
+        // action's own hook: a sensitive change by an agent or MCP client is
+        // asked every time. A deny always wins.
+        let target = match self.resolvers.get(entry.spec.id.as_str()) {
+            Some(resolver) => {
+                let rcx = ResolveContext::new(&inv.caller, &entry.spec, &self.services);
+                let resolve = resolver.resolve(&rcx, &inv.input);
+                match select(resolve, pin!(inv.cancel.cancelled())).await {
+                    Either::Left((result, _)) => result?,
+                    Either::Right(((), _)) => {
+                        return Err(ActionError::cancelled(format!(
+                            "{} was cancelled",
+                            inv.action
+                        )));
+                    }
+                }
+            }
+            None => TargetCheck::NotApplicable,
+        };
         let (mut decision, policy_check) =
             self.policy
-                .check_with_target(&inv.caller, &entry.spec, &inv.input);
+                .decide(&inv.caller, &entry.spec, &inv.input, target);
         if !matches!(decision, Decision::Deny(_))
             && inv.caller.is_agent()
             && let Some(what) = entry.handler.always_ask(&inv.input)

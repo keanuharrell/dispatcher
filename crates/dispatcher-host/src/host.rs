@@ -752,6 +752,20 @@ impl ApprovalPolicy for SharedPolicy {
     ) -> (Decision, dispatcher_core::policy::TargetCheck) {
         self.0.check_with_target(caller, spec, input)
     }
+
+    fn decide(
+        &self,
+        caller: &Caller,
+        spec: &ActionSpec,
+        input: &Value,
+        target: dispatcher_core::policy::TargetCheck,
+    ) -> (Decision, dispatcher_core::policy::TargetCheck) {
+        self.0.decide(caller, spec, input, target)
+    }
+
+    fn resolvers(&self) -> dispatcher_core::action::Resolvers {
+        self.0.resolvers()
+    }
 }
 
 struct SharedAudit(Arc<dyn AuditSink>);
