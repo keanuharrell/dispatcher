@@ -167,6 +167,23 @@ same. **Kernel:** a `MapInvocation<B, F>` backend.
 same thing. **Kernel:** default the `Product` texts from a name, as
 `CliApp` does.
 
+### E16. Concurrent `KnownRoots` writers lost entries or failed (fixed in this PR)
+
+`KnownRoots::file` read the file, added the entry and wrote it back
+through one fixed temporary name (`known-roots.json.tmp`). Two writers at
+once (two `notes init`s, or the daemon and a CLI) renamed each other's
+temporary file away (`cannot update the list of approved roots: No such
+file or directory`) and the slower one's entry was lost: 30 parallel
+`notes init`s kept 11. Linux CI showed it because `XDG_CONFIG_HOME` wins
+over the test's `HOME`, so both e2e tests shared the runner's real file.
+**Fixed in the kernel:** each writer uses its own temporary name, and
+the read-modify-write holds an OS lock on `<file>.lock`
+(`concurrent_adds_under_a_missing_directory_all_land`). The notes tests
+now clear `XDG_*`. Quarry's tests set `QUARRY_WORKSPACES_FILE` and
+Dispatcher's set `XDG_CONFIG_HOME`, so neither hit it in CI; both use the
+same write path in real use (Dispatcher through `KnownRoots::cached_file`,
+without the lock, since its process keeps its own view).
+
 ## Repository
 
 - CI's `rust` path filter (`ci.yml`) lists `crates/**` but not

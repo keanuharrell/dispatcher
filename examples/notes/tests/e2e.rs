@@ -1,5 +1,6 @@
 //! `notes` end to end: the daemon, an agent waiting for an approval, and
-//! MCP. Each test has a temp `HOME` (known roots, audit log), its own
+//! MCP. Each test has a temp `HOME` (known roots, audit log; `XDG_*`
+//! cleared so it applies on Linux), its own
 //! socket, an empty `PATH`, and no agent variable unless it sets one. The
 //! daemon is stopped (or killed) when the test ends.
 
@@ -47,6 +48,16 @@ impl Sandbox {
     fn notes(&self, cwd: &Path) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_notes"));
         for var in AgentDetector::for_identity(&notes::NOTES).detection_vars() {
+            cmd.env_remove(var);
+        }
+        // Linux CI sets XDG_* dirs, which win over HOME: without this the
+        // tests would share (and write) the runner's real config.
+        for var in [
+            "XDG_CONFIG_HOME",
+            "XDG_STATE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_RUNTIME_DIR",
+        ] {
             cmd.env_remove(var);
         }
         cmd.env_remove("CI")
