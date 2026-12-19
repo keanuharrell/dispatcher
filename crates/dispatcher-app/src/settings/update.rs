@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 
 /// GitHub's latest release of Dispatcher.
 pub const LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/keanuharrell/dispatcher/releases/latest";
+    "https://api.github.com/repos/windlass-rs/dispatcher/releases/latest";
 
 /// The releases page, for the "Download" link when no DMG is attached.
-pub const RELEASES_PAGE: &str = "https://github.com/keanuharrell/dispatcher/releases";
+pub const RELEASES_PAGE: &str = "https://github.com/windlass-rs/dispatcher/releases";
 
 /// How a Homebrew install updates.
 pub const BREW_UPGRADE: &str = "brew upgrade --cask dispatcher";
@@ -99,7 +99,7 @@ mod tests {
 
     const BODY: &str = r#"{
         "tag_name": "v0.2.0",
-        "html_url": "https://github.com/keanuharrell/dispatcher/releases/tag/v0.2.0",
+        "html_url": "https://github.com/windlass-rs/dispatcher/releases/tag/v0.2.0",
         "assets": [
             {"name": "dispatch-0.2.0-aarch64-apple-darwin.tar.gz", "browser_download_url": "https://x/tar"},
             {"name": "Dispatcher-0.2.0.dmg", "browser_download_url": "https://x/dmg"}

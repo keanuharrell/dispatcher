@@ -49,7 +49,7 @@ codename; pick a real name before any public release. Nothing new is named
    server name) come in through one `AppIdentity` value.
 5. **Monorepo first, own repo later.** The kernel lives in this repo under
    `crates/windlass-*` until its API stops changing weekly. Then it moves to
-   `keanuharrell/windlass` and is published to crates.io (wave 4).
+   `windlass-rs/windlass` and is published to crates.io (wave 4).
 6. **Open core holds** (ARCHITECTURE.md §10). The kernel and every local app
    are MIT OR Apache-2.0. Paid layers stay behind `Entitlements`, in separate
    repos.
@@ -221,7 +221,7 @@ C, then D, merging main into each branch in between.
 - Quarry GPUI app: connection tree, editor with results grid, schema
   browser, approvals.
 - Postgres CI job (service container), MySQL engine.
-- Quarry's repo (`keanuharrell/<name>`), release flow (DMG + brew), and a
+- Quarry's repo (`windlass-rs/<name>`), release flow (DMG + brew), and a
   site. It depends on windlass by git until wave 4.
 
 - **App mesh** (Windlass apps on the same computer). Each app keeps its own
@@ -244,7 +244,7 @@ C, then D, merging main into each branch in between.
 
 ### Wave 4: Windlass on its own
 
-- Move `crates/windlass-*` to `keanuharrell/windlass`, publish to crates.io,
+- Move `crates/windlass-*` to `windlass-rs/windlass`, publish to crates.io,
   docs site, `cargo generate` template, semver checks.
 - Dispatcher and Quarry depend on the published crates.
 - Choose product 3. Candidates: an HTTP debugging proxy (Charles/Proxyman),

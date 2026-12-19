@@ -19,14 +19,14 @@
 # aarch64). It never uses sudo. More ways to install: https://dispatche.rs/install
 #
 # The asset names follow scripts/package-cli.sh and the release workflow
-# (.github/workflows/release.yml) in github.com/keanuharrell/dispatcher.
+# (.github/workflows/release.yml) in github.com/windlass-rs/dispatcher.
 #
 # Everything runs from `main` on the last line, so a partial download
 # defines functions and runs nothing.
 
 set -eu
 
-REPO="keanuharrell/dispatcher"
+REPO="windlass-rs/dispatcher"
 PAGE="https://dispatche.rs/install"
 
 usage() {
@@ -323,13 +323,13 @@ main() {
     if [ "$OS" = Darwin ]; then
       note "Homebrew found. For the desktop app with dispatch on your PATH,"
       note "kept up to date by brew (Homebrew 7 asks you to trust the tap once):"
-      note "  brew trust keanuharrell/tap"
-      note "  brew install --cask keanuharrell/tap/dispatcher"
+      note "  brew trust windlass-rs/tap"
+      note "  brew install --cask windlass-rs/tap/dispatcher"
     else
       note "Homebrew found. To have brew keep dispatch up to date"
       note "(Homebrew 7 asks you to trust the tap once):"
-      note "  brew trust keanuharrell/tap"
-      note "  brew install keanuharrell/tap/dispatch"
+      note "  brew trust windlass-rs/tap"
+      note "  brew install windlass-rs/tap/dispatch"
     fi
     note "Installing the standalone CLI now."
     say ""
@@ -410,8 +410,8 @@ main() {
   if [ "$OS" = Darwin ]; then
     say ""
     say "The desktop app, Dispatcher.app:"
-    say "  brew trust keanuharrell/tap"
-    say "  brew install --cask keanuharrell/tap/dispatcher"
+    say "  brew trust windlass-rs/tap"
+    say "  brew install --cask windlass-rs/tap/dispatcher"
     say "  or the DMG: https://github.com/$REPO/releases/latest"
     note "  (the cask also links dispatch; remove this copy if you use it)"
   fi

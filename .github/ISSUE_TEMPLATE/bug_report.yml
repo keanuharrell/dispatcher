@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for the report! Please **don't paste secrets, tokens or cookies**: redact them as `••••`.
-        Security problems go to a [private advisory](https://github.com/keanuharrell/dispatcher/security/advisories/new) instead.
+        Security problems go to a [private advisory](https://github.com/windlass-rs/dispatcher/security/advisories/new) instead.
   - type: dropdown
     id: component
     attributes:

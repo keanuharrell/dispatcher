@@ -23,7 +23,7 @@ permissions:
 jobs:
   release:
     name: Tag a merged release PR
-    if: github.repository == 'keanuharrell/dispatcher'
+    if: github.repository == 'windlass-rs/dispatcher'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -55,7 +55,7 @@ jobs:
 
   release-pr:
     name: Open or update the release PR
-    if: github.repository == 'keanuharrell/dispatcher'
+    if: github.repository == 'windlass-rs/dispatcher'
     runs-on: ubuntu-latest
     permissions:
       contents: write

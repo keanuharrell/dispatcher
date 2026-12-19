@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check the [roadmap](https://github.com/keanuharrell/dispatcher#roadmap) and existing issues first.
+        Check the [roadmap](https://github.com/windlass-rs/dispatcher#roadmap) and existing issues first.
         Remember the core rule: every capability is an action, so a feature usually starts as a new action that the app, CLI and agents all share.
   - type: textarea
     id: problem

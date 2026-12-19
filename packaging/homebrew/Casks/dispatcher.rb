@@ -1,10 +1,10 @@
 # Template: packaging/homebrew/render.sh fills in @VERSION@ and the checksums
-# and the release workflow commits the result to keanuharrell/homebrew-tap.
+# and the release workflow commits the result to windlass-rs/homebrew-tap.
 cask "dispatcher" do
   version "@VERSION@"
   sha256 "@DMG_SHA256@"
 
-  url "https://github.com/keanuharrell/dispatcher/releases/download/v#{version}/Dispatcher-#{version}-universal.dmg"
+  url "https://github.com/windlass-rs/dispatcher/releases/download/v#{version}/Dispatcher-#{version}-universal.dmg"
   name "Dispatcher"
   desc "AI-native, local-first HTTP workbench with a browser bridge"
   homepage "https://dispatche.rs/"
@@ -14,7 +14,7 @@ cask "dispatcher" do
     strategy :github_latest
   end
 
-  # The CLI-only formula keanuharrell/tap/dispatch also installs bin/dispatch;
+  # The CLI-only formula windlass-rs/tap/dispatch also installs bin/dispatch;
   # Homebrew 7 casks can only declare conflicts with other casks, so brew
   # reports the clash when linking instead.
 
