@@ -65,6 +65,9 @@ What goes where. "Seam" marks coupling to cut before or during the move.
 | `secrets.rs` | `windlass-core` | already generic; the env store too (W2-F) |
 | `dispatcher-host` keychain store, `FileAudit` | `windlass-keychain`, `windlass-core::file_audit` | done (W2-F); Dispatcher's names and settings stay in the host |
 | `dispatcher-cli` agent detection, exit codes | `windlass-cli` | done (W2-F) |
+| `dispatcher-cli` daemon wiring, `daemon`/`approvals` logic, harness table, `mcp config --apply` | `windlass-cli` | done (W2-G); clap types and `daemon run` stay in `dispatcher-cli` |
+| `dispatcher-core` `approval.*` actions, known workspaces | `windlass-core` (`approval_actions`, `known_roots`) | done (W2-G); Dispatcher keeps its schema texts and file |
+| `dispatcher-daemon` MCP HTTP token helpers | `windlass-mcp::http_token` | done (W2-G) |
 | `entitlements.rs` | `windlass-core` | already generic |
 | `toml_merge.rs` | `windlass-core` | one `model` reference to cut |
 | `store.rs` (`WorkspaceStore`, `FsStore`) | `windlass-core` if generic after review | |
@@ -260,6 +263,17 @@ C, then D, merging main into each branch in between.
   path, exit codes and messages are unchanged (pinned by tests). Quarry is
   not migrated yet; `quarry-friction.md`, "Migration", lists what each of
   its copies becomes.
+- **W2-G (done, branch `windlass/kernel-round-2`):** the rest of what
+  Quarry copied (quarry-friction F19–F26): the `approval.*` actions and
+  the "agents never answer approvals" rule in `windlass-core`; the CLI's
+  daemon wiring, `daemon start|stop|restart|status`, the approvals console,
+  the agent backend (waiting notice, exit 3), harness detection and the
+  MCP client-config writer in `windlass-cli` (a `CliApp` carries the
+  product's names and texts); an optional client root in the handshake;
+  wildcard hidden MCP arguments; a settable no-responder timeout; the MCP
+  HTTP token helpers in `windlass-mcp`; and `KnownRoots`. Dispatcher's
+  output is unchanged. Quarry is not migrated yet;
+  `quarry-friction.md`, "Round 2", lists what each of its copies becomes.
 - **W2-E:** a `windlass` example app (`examples/notes`-sized) that proves a
   new product takes about a day: identity, two actions, CLI, MCP.
 

@@ -47,7 +47,7 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 crates/
   windlass-core/        the Windlass kernel (§15): action registry, approvals broker, audit (and the JSONL file sink with rotation), jobs, event bus, secret stores (memory, chain, the product's env variables), comment-preserving TOML writes. Product-neutral; depends on no workspace crate.
   windlass-keychain/    the OS keychain as a secret store (§5, Secrets): keyring-core and the per-OS stores, service prefix from the product. Depends only on windlass-core.
-  windlass-cli/         CLI conventions (§8, §8b): coding-agent detection, exit codes, user-only refusals. Plain functions, no clap. Depends on windlass-core + windlass-protocol.
+  windlass-cli/         CLI conventions (§8, §8b): coding-agent detection, exit codes, user-only refusals, daemon wiring (spawn, connect, build checks, backend choice), `daemon start|stop|status`, the approvals console, harness detection and MCP client configs. Plain functions, no clap. Depends on windlass-core, windlass-protocol and windlass-daemon (log and lock paths).
   windlass-ui/          the Windlass app shell (§7, §15): the gpui-component wrapper (`ui/`), command palette, approval cards, status-bar pieces. Product-neutral; depends on windlass-core only.
   dispatcher-core/      model, workspace I/O, interpolation, Dispatcher's product on the kernel (re-exported at the old paths), policy rules, events, cURL/HAR/.http conversion. No UI, no HTTP client.
   dispatcher-http/      transports (Direct on reqwest; Impersonated on wreq behind the `impersonate` feature), installed into core's Transports service
@@ -84,7 +84,7 @@ cli ─┐
 app ─┼─> host ─> http ─> core
      │        ├─> agent, mcp (client), browser ─> core
      │        └─> windlass-keychain ─> windlass-core
-cli ───> windlass-cli ─> windlass-protocol, windlass-core
+cli ───> windlass-cli ─> windlass-daemon, windlass-protocol, windlass-core
 cli ───> daemon ─> host, protocol, mcp, browser, windlass-daemon
 cli ───> mcp ─> protocol, core, windlass-mcp
 cli ───> browser ─> core
@@ -94,7 +94,7 @@ core ─> windlass-core
 
 windlass-daemon ─> windlass-protocol, windlass-core
 windlass-mcp ───> windlass-protocol, windlass-core
-windlass-cli ───> windlass-protocol, windlass-core
+windlass-cli ───> windlass-daemon, windlass-protocol, windlass-core
 windlass-keychain ─> windlass-core
 windlass-protocol ─> windlass-core
 ```
@@ -4873,7 +4873,7 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
     `start` (before the socket binds), `spawn_tasks`, `busy`, `pinned` and
     `stop`. Dispatcher's watcher stays in `dispatcher-daemon`: it reloads
     Dispatcher's workspace files, nothing generic. The MCP HTTP token file
-    helpers stay there too for now.
+    helpers moved to `windlass_mcp::http_token` in round 2 (below).
   - *MCP:* `McpServer<E>` and the backend providers are generic over the
     event type and read kernel events with `windlass_protocol::kernel_event`
     (the JSON decides: product event types repeat the kernel's variants).
@@ -4942,4 +4942,57 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
   - *Guard:* `dispatcher-core/tests/policy_snapshot.rs` pins every
     `policy.test` explanation, `policy.rules` listing, rule and file
     error, prompt, grant scope and approval context byte for byte.
+- **Round 2: what Quarry still copied (quarry-friction F19–F26, as
+  built).** Dispatcher's output, exit codes, MCP tool lists and schemas,
+  docs export, policy snapshot and audit are unchanged; the `dispatcher-*`
+  modules are thin wrappers that keep their old paths and names.
+  - *Approval actions:* `windlass_core::action::approval_actions` holds
+    `approval.list|respond|grants|revoke`, generic over the product,
+    registered with `register_approval_actions(_adjusted)`. The registry
+    denies `approval.*` to every caller that doesn't act for the user,
+    whatever the policy said ("<caller> cannot run <id>: approvals are
+    answered by the user only"); Dispatcher's fixed rule still denies
+    first, with its own words. Dispatcher registers them with its schema
+    mirrors (`approval_schema.rs`), so `actions.json` is unchanged.
+    `Product::NO_BROKER_MESSAGE` is their error without a broker.
+  - *CLI daemon wiring:* `windlass-cli` takes a `CliApp` (identity, binary
+    name, handshake name, stable-exe hook, and the texts that name the
+    product's app: approvals-not-running, the two unanswerable-approval
+    endings, the waiting notice). `spawn` (spawn, connect,
+    `connect_or_start(_as)`, `check_build`), `backend` (`BackendMode`,
+    `BusyDaemon`, `open_backend::<P>` with the product's embedded host as
+    a closure, `ForwardSecretEnv`, `outcome_message`), `agent_backend`
+    (`AgentCliBackend<P>`), `daemon` (`start`, `stop`, `restart`,
+    `status`, `IdleTimeout`, `test_exit_gate`), `approvals`
+    (`ApprovalsCommand` list/watch/allow/deny/grants/revoke, Rex split) and
+    `console` (the prompt). `daemon run` stays the product's: it builds
+    the host. `windlass_protocol::Backend` is implemented for `Arc<B>`, so
+    a kernel `DynBackend<E>` sits behind `dispatcher_protocol::Backend`.
+  - *MCP client configs:* `windlass_cli::mcp_config` (snippets for
+    claude-code, codex, grok, cursor, vscode, claude-desktop; `plan_apply`
+    with the diff-then-merge or `claude mcp add`), `windlass_cli::edit`
+    (the JSON/TOML editor) and `windlass_cli::harness` (the table,
+    detection, `found_line`). The server name is the identity's
+    `mcp_server_name`; tool groups arrive as text.
+  - *Client root (additive wire field):* `ClientInfo::root`
+    (`with_root`), omitted when unset and ignored by older daemons. The
+    server attaches it to every invocation of the connection
+    (`Invocation::client_root`); handlers read
+    `ActionContext::client_root`, resolvers `ResolveContext::client_root`.
+  - *Hidden arguments by pattern:* `ToolCatalog::hidden_arguments` matches
+    tools with `glob_matches` (`("*", "workspace")`).
+  - *No-responder timeout:* `ApprovalBroker::set_no_responder_timeout`
+    (on a shared broker), `windlass_daemon::DaemonConfig::no_responder_timeout`,
+    and `<PREFIX>_TEST_NO_RESPONDER_MS` in debug builds.
+  - *MCP HTTP token:* `windlass_mcp::http_token` (`McpHttpConfig`,
+    `mcp_token_path`, `load_or_create_token`, `read_token`, `bind`).
+  - *Known roots:* `windlass_core::known_roots::KnownRoots`, `(canonical
+    root, id)` pairs in a JSON file outside every root
+    (`AppIdentity::known_roots_path`: `$<PREFIX>_KNOWN_ROOTS`, else
+    `<config dir>/<config dir name>/known-roots.json`). `file` re-reads it
+    on every call (a daemon sees the CLI's additions); `cached_file` reads
+    it once. `add` refuses agents; `check_caller` is the policy helper
+    (user clients pass, agents need location and id to match). Dispatcher's
+    `KnownWorkspaces` is a `cached_file` over its own
+    `known-workspaces.json`, byte-identical.
 app ─> windlass-ui ─> windlass-core
