@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, CommandFactory, Parser, Subcommand};
-use dispatcher_protocol::{SOCKET_PATH_ENV, default_socket_path};
+use dispatcher_protocol::{DISPATCHER, SOCKET_PATH_ENV};
 use tracing::level_filters::LevelFilter;
 
 use crate::backend::BackendMode;
@@ -85,7 +85,7 @@ impl GlobalArgs {
     pub fn socket_path(&self) -> anyhow::Result<PathBuf> {
         match &self.socket {
             Some(path) => Ok(path.clone()),
-            None => Ok(default_socket_path()?),
+            None => Ok(DISPATCHER.default_socket_path()?),
         }
     }
 

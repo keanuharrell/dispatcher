@@ -271,7 +271,7 @@ impl Client {
     }
 
     /// [`invoke_detached`](Self::invoke_detached) forwarding the caller's
-    /// `DISPATCHER_SECRET_*` variables.
+    /// `<PREFIX>_SECRET_*` variables.
     pub async fn invoke_detached_with(
         &self,
         action: &str,

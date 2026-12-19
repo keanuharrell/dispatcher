@@ -1,4 +1,4 @@
-//! Where the daemon's socket lives.
+//! Where a product's daemon socket lives.
 
 use std::env;
 use std::ffi::OsString;
@@ -7,38 +7,40 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-/// Overrides [`default_socket_path`] when set to a non-empty value.
-pub const SOCKET_PATH_ENV: &str = "DISPATCHER_SOCKET";
-
-/// The socket file name inside its directory.
-pub const SOCKET_FILE: &str = "daemon.sock";
+use crate::identity::AppIdentity;
 
 /// `sockaddr_un.sun_path` is 104 bytes on macOS and the BSDs and 108 on
 /// Linux, including the trailing NUL. We stay under the smaller one
 /// everywhere.
 pub const MAX_SOCKET_PATH_BYTES: usize = 103;
 
-/// The per-user socket path:
-///
-/// 1. `$DISPATCHER_SOCKET`, if set;
-/// 2. macOS: `~/Library/Application Support/dispatcher/daemon.sock`;
-///    other Unix: `$XDG_RUNTIME_DIR/dispatcher/daemon.sock`;
-/// 3. if that is unavailable or longer than [`MAX_SOCKET_PATH_BYTES`]:
-///    `<temp dir>/dispatcher-<uid>/daemon.sock` (`$TMPDIR` is already
-///    per-user on macOS; elsewhere it's usually `/tmp`).
-///
-/// This only computes the path. The daemon calls [`prepare_socket_dir`]
-/// before binding.
-pub fn default_socket_path() -> io::Result<PathBuf> {
-    socket_path_from(
-        env::var_os(SOCKET_PATH_ENV),
-        env::var_os("XDG_RUNTIME_DIR"),
-        env::home_dir(),
-        env::temp_dir(),
-    )
+impl AppIdentity {
+    /// The per-user socket path, with `<dir>` the
+    /// [`config_dir`](Self::config_dir) and `<socket>` the
+    /// [`socket_file`](Self::socket_file):
+    ///
+    /// 1. [`socket_env`](Self::socket_env) (`$<PREFIX>_SOCKET`), if set;
+    /// 2. macOS: `~/Library/Application Support/<dir>/<socket>`;
+    ///    other Unix: `$XDG_RUNTIME_DIR/<dir>/<socket>`;
+    /// 3. if that is unavailable or longer than [`MAX_SOCKET_PATH_BYTES`]:
+    ///    `<temp dir>/<dir>-<uid>/<socket>` (`$TMPDIR` is already per-user on
+    ///    macOS; elsewhere it's usually `/tmp`).
+    ///
+    /// This only computes the path. The daemon calls [`prepare_socket_dir`]
+    /// before binding.
+    pub fn default_socket_path(&self) -> io::Result<PathBuf> {
+        socket_path_from(
+            self,
+            env::var_os(self.socket_env()),
+            env::var_os("XDG_RUNTIME_DIR"),
+            env::home_dir(),
+            env::temp_dir(),
+        )
+    }
 }
 
 fn socket_path_from(
+    identity: &AppIdentity,
     explicit: Option<OsString>,
     runtime_dir: Option<OsString>,
     home: Option<PathBuf>,
@@ -48,16 +50,18 @@ fn socket_path_from(
         return checked(PathBuf::from(path));
     }
     let preferred = if cfg!(target_os = "macos") {
-        home.as_ref()
-            .map(|h| h.join("Library/Application Support/dispatcher"))
+        home.as_ref().map(|h| {
+            h.join("Library/Application Support")
+                .join(identity.config_dir)
+        })
     } else {
         runtime_dir
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
-            .map(|p| p.join("dispatcher"))
+            .map(|p| p.join(identity.config_dir))
     };
     if let Some(dir) = preferred {
-        let path = dir.join(SOCKET_FILE);
+        let path = dir.join(identity.socket_file);
         if fits(&path) {
             return Ok(path);
         }
@@ -66,7 +70,10 @@ fn socket_path_from(
         .as_deref()
         .and_then(|h| fs::metadata(h).ok())
         .map_or_else(user_name, |m| m.uid().to_string());
-    checked(temp.join(format!("dispatcher-{uid}")).join(SOCKET_FILE))
+    checked(
+        temp.join(format!("{}-{uid}", identity.config_dir))
+            .join(identity.socket_file),
+    )
 }
 
 fn user_name() -> String {
@@ -124,16 +131,26 @@ pub fn prepare_socket_dir(socket: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DISPATCHER;
+    use crate::identity::SOCKET_FILE;
 
     #[test]
     fn explicit_path_wins() {
-        let path = socket_path_from(Some("/x/d.sock".into()), None, None, "/tmp".into()).unwrap();
+        let path = socket_path_from(
+            &DISPATCHER,
+            Some("/x/d.sock".into()),
+            None,
+            None,
+            "/tmp".into(),
+        )
+        .unwrap();
         assert_eq!(path, PathBuf::from("/x/d.sock"));
     }
 
     #[test]
     fn platform_default() {
         let path = socket_path_from(
+            &DISPATCHER,
             None,
             Some("/run/user/1000".into()),
             Some("/Users/me".into()),
@@ -152,6 +169,7 @@ mod tests {
     fn long_paths_fall_back_to_temp() {
         let long = format!("/{}", "a".repeat(120));
         let path = socket_path_from(
+            &DISPATCHER,
             None,
             Some(long.clone().into()),
             Some(long.into()),
@@ -166,7 +184,9 @@ mod tests {
     #[test]
     fn rejects_overlong_explicit_path() {
         let long = format!("/{}", "a".repeat(200));
-        assert!(socket_path_from(Some(long.into()), None, None, "/tmp".into()).is_err());
+        assert!(
+            socket_path_from(&DISPATCHER, Some(long.into()), None, None, "/tmp".into()).is_err()
+        );
     }
 
     #[test]
@@ -181,5 +201,46 @@ mod tests {
         prepare_socket_dir(&socket).unwrap();
         let mode = fs::metadata(tmp.path().join("a/b")).unwrap().mode() & 0o777;
         assert_eq!(mode, 0o700);
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn paths_follow_the_identity() {
+        let other = AppIdentity::new("other", "Other", "OTHER", "1.0.0")
+            .with_config_dir("other-app")
+            .with_socket_file("o.sock");
+        let path = socket_path_from(
+            &other,
+            None,
+            Some("/run/user/1000".into()),
+            Some("/Users/me".into()),
+            "/tmp".into(),
+        )
+        .unwrap();
+        let expected = if cfg!(target_os = "macos") {
+            "/Users/me/Library/Application Support/other-app/o.sock"
+        } else {
+            "/run/user/1000/other-app/o.sock"
+        };
+        assert_eq!(path, PathBuf::from(expected));
+        let long = format!("/nonexistent/{}", "a".repeat(120));
+        let fallback = socket_path_from(
+            &other,
+            None,
+            Some(long.clone().into()),
+            Some(long.into()),
+            "/tmp".into(),
+        )
+        .unwrap();
+        assert!(
+            fallback.to_string_lossy().starts_with("/tmp/other-app-"),
+            "{}",
+            fallback.display()
+        );
+        assert!(fallback.ends_with("o.sock"));
     }
 }

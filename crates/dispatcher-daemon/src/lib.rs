@@ -55,7 +55,7 @@ use dispatcher_core::action::{CancellationToken, JobState};
 use dispatcher_host::{ApprovalMode, FileAudit, Host, HostBuilder, HostError};
 use dispatcher_protocol::build_info::{self, fingerprint};
 use dispatcher_protocol::{
-    Backend, BusyProbe, ServerConfig, ServerStats, default_socket_path, prepare_socket_dir,
+    AppIdentity, Backend, BusyProbe, DISPATCHER, ServerConfig, ServerStats, prepare_socket_dir,
     serve_with_config,
 };
 use tokio::net::UnixListener;
@@ -89,6 +89,9 @@ const LOCK_GRACE: Duration = Duration::from_secs(10);
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct DaemonConfig {
+    /// The product the daemon serves: its server name, version, build-id
+    /// overrides and thread names come from here.
+    pub identity: AppIdentity,
     /// The socket path. The lock and log files live next to it.
     pub socket: PathBuf,
     /// Exit after this long with no connected clients and no running jobs.
@@ -126,9 +129,18 @@ pub struct DaemonConfig {
 }
 
 impl DaemonConfig {
-    /// Defaults for a daemon on `socket`.
+    /// Defaults for Dispatcher's daemon on `socket`: [`for_identity`]
+    /// [`DISPATCHER`].
+    ///
+    /// [`for_identity`]: Self::for_identity
     pub fn new(socket: impl Into<PathBuf>) -> Self {
+        Self::for_identity(DISPATCHER, socket)
+    }
+
+    /// Defaults for `identity`'s daemon on `socket`.
+    pub fn for_identity(identity: AppIdentity, socket: impl Into<PathBuf>) -> Self {
         Self {
+            identity,
             socket: socket.into(),
             idle_timeout: Some(DEFAULT_IDLE_TIMEOUT),
             job_retention: DEFAULT_JOB_RETENTION,
@@ -143,10 +155,21 @@ impl DaemonConfig {
         }
     }
 
-    /// Defaults on the per-user socket ([`default_socket_path`], which
-    /// honours `$DISPATCHER_SOCKET`).
+    /// Dispatcher's defaults on its per-user socket: [`from_env_for`]
+    /// [`DISPATCHER`].
+    ///
+    /// [`from_env_for`]: Self::from_env_for
     pub fn from_env() -> io::Result<Self> {
-        default_socket_path().map(Self::new)
+        Self::from_env_for(DISPATCHER)
+    }
+
+    /// `identity`'s defaults on its per-user socket
+    /// ([`AppIdentity::default_socket_path`], which honours its
+    /// [`socket_env`](AppIdentity::socket_env)).
+    pub fn from_env_for(identity: AppIdentity) -> io::Result<Self> {
+        identity
+            .default_socket_path()
+            .map(|socket| Self::for_identity(identity, socket))
     }
 
     /// The single-instance lock file: the socket path with a `.lock`
@@ -269,10 +292,10 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
     };
     let listener = UnixListener::bind(&socket).map_err(bind_err)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(bind_err)?;
-    let build_id = build_info::build_id(config.exe.as_deref());
+    let build_id = build_info::build_id(&config.identity, config.exe.as_deref());
     tracing::info!(
         pid = std::process::id(),
-        version = env!("CARGO_PKG_VERSION"),
+        version = config.identity.version,
         build = %build_id,
         exe = ?config.exe,
         replaceable = config.replaceable,
@@ -356,7 +379,7 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
         build_id: Some(build_id),
         exe: config.exe.clone(),
         busy: Some(busy_probe(host.clone(), role)),
-        ..ServerConfig::default()
+        ..ServerConfig::new(&config.identity)
     };
     let backend: Arc<dyn Backend> = Arc::new(host.clone());
     let served = serve_with_config(listener, backend, shutdown, server_config).await;
@@ -457,7 +480,7 @@ pub fn run_blocking_with(
 ) -> Result<(), DaemonError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .thread_name("dispatcher-daemon")
+        .thread_name(config.identity.daemon_thread_name())
         .build()
         .map_err(DaemonError::Runtime)?;
     let host = adjust(daemon_host_builder(runtime.handle().clone())).build()?;

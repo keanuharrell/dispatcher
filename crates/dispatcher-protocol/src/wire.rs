@@ -183,13 +183,13 @@ pub fn response(id: &Value, result: Result<Value, RpcError>) -> Value {
 pub enum ClientKind {
     /// A desktop app window.
     Ui,
-    /// The `dispatch` CLI.
+    /// The product's CLI.
     Cli,
     /// An MCP client, through the stdio shim.
     Mcp,
     /// An agent session.
     Agent,
-    /// The `dispatch` CLI run by a coding agent's shell tool (detected by
+    /// The product's CLI run by a coding agent's shell tool (detected by
     /// the CLI, ARCHITECTURE.md §8b): [`ClientInfo::name`] is the harness
     /// (`claude-code`, `codex`, ...), and the connection runs as
     /// [`Caller::AgentCli`], through the approval rules like an MCP client.
@@ -203,7 +203,7 @@ pub enum ClientKind {
 /// Who is connecting, sent in `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientInfo {
-    /// Identifies the client, e.g. `dispatch-cli` or `window-2`. Ends up in
+    /// Identifies the client, e.g. `<app>-cli` or `window-2`. Ends up in
     /// the [`Caller`], hence in events and the audit log.
     pub name: String,
     pub kind: ClientKind,
@@ -213,7 +213,7 @@ pub struct ClientInfo {
     /// its connection drops, and retries a call that never reached the
     /// daemon. Such a connection keeps the daemon from being replaced only
     /// while it has a request in flight (ARCHITECTURE.md §2b, "Upgrades").
-    /// `dispatch mcp` proxies set it. Daemons from before it ignore it.
+    /// MCP stdio proxies set it. Daemons from before it ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reconnects: bool,
 }
@@ -321,7 +321,7 @@ pub struct InvokeParams {
     /// Run as a background job and return `{ job_id }` at once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub detach: bool,
-    /// The client's `DISPATCHER_SECRET_*` variables (the CLI sends them):
+    /// The client's `<PREFIX>_SECRET_*` variables (the CLI sends them):
     /// for this call they replace the daemon's own environment, so secrets
     /// resolve as they would in-process. Optional, so older clients and
     /// daemons interoperate. Never logged or audited; `Debug` shows names
