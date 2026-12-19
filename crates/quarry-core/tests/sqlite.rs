@@ -704,3 +704,18 @@ async fn query_run_emits_query_finished() {
     let json = serde_json::to_value(quarry_core::QuarryEvent::Quarry(found.unwrap())).unwrap();
     assert_eq!(json["type"], "query_finished");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn side_effecting_functions_ask_agents() {
+    let f = fixture().await;
+    let err = f
+        .run(
+            agent(),
+            "query.run",
+            json!({ "connection": "local", "sql": "SELECT load_extension('x')" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ApprovalRequired);
+    assert!(err.message.contains("an unknown"), "{err}");
+}

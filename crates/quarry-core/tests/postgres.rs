@@ -6,12 +6,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use quarry_core::Registry;
+use quarry_core::engine::{self, Limits};
 use quarry_core::{ConnectionFile, Engine, Options, Workspace, WorkspaceHandle};
 use serde_json::{Value, json};
 use windlass_core::action::{Caller, ErrorCode, Invocation};
-use windlass_core::secrets::{MemorySecretStore, SecretStore};
+use windlass_core::secrets::{MemorySecretStore, Secret, SecretStore};
 
 const URL_ENV: &str = "QUARRY_TEST_POSTGRES_URL";
 
@@ -28,12 +30,23 @@ fn agent() -> Caller {
 }
 
 struct Pg {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     registry: Arc<Registry>,
+    store: Arc<MemorySecretStore>,
     schema: String,
 }
 
 impl Pg {
+    fn workspace(&self) -> Workspace {
+        Workspace::open(self.dir.path()).unwrap()
+    }
+
+    fn password(&self) -> Option<Secret> {
+        self.store
+            .get(&self.workspace().password_key("pg"))
+            .unwrap()
+    }
+
     async fn run(
         &self,
         caller: Caller,
@@ -90,14 +103,15 @@ async fn setup(name: &str) -> Option<Pg> {
     }
     let registry = quarry_core::build(Options {
         workspace: WorkspaceHandle::new(dir.path()),
-        secrets: store,
+        secrets: store.clone(),
         audit: None,
     })
     .unwrap();
     let schema = format!("quarry_test_{name}_{}", std::process::id());
     let pg = Pg {
-        _dir: dir,
+        dir,
         registry,
+        store,
         schema,
     };
     pg.drop_schema().await;
@@ -194,17 +208,58 @@ async fn postgres_reads_writes_and_approvals() {
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::ApprovalRequired);
 
-    // A function call with side effects classifies as a read; the
-    // read-only transaction still refuses it.
+    // A function with side effects makes the statement unknown: agents
+    // are asked, the user runs it read-write.
+    let nextval =
+        json!({ "connection": "pg", "sql": format!("SELECT nextval('{s}.users_id_seq')") });
     let err = pg
-        .run(
-            user(),
-            "query.run",
-            json!({ "connection": "pg", "sql": format!("SELECT nextval('{s}.users_id_seq')") }),
-        )
+        .run(agent(), "query.run", nextval.clone())
         .await
         .unwrap_err();
-    assert!(err.message.contains("read-only"), "{err}");
+    assert_eq!(err.code, ErrorCode::ApprovalRequired, "{err}");
+    assert!(err.message.contains("nextval"), "{err}");
+    let out = pg.run(user(), "query.run", nextval).await.unwrap();
+    assert_eq!(out["kind"], "unknown");
+    assert_eq!(out["read_only"], false);
+    for sql in [
+        "SELECT pg_terminate_backend(pg_backend_pid())",
+        "SELECT set_config('search_path', 'x', false)",
+        "SELECT pg_advisory_lock(1)",
+    ] {
+        let err = pg
+            .run(
+                agent(),
+                "query.run",
+                json!({ "connection": "pg", "sql": sql }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ApprovalRequired, "{sql}: {err}");
+    }
+
+    // Were it misclassified as a read, the read-only transaction still
+    // refuses it.
+    let connection = pg.workspace().connection("pg").unwrap();
+    let limits = Limits {
+        row_limit: 10,
+        timeout: Duration::from_secs(10),
+    };
+    let password = pg.password();
+    let mut db = engine::connect(
+        &pg.workspace(),
+        &connection,
+        password.as_ref(),
+        true,
+        limits,
+    )
+    .await
+    .unwrap();
+    let err = db
+        .run(&format!("SELECT nextval('{s}.users_id_seq')"), true, limits)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("read-only"), "{err}");
+    db.close().await;
 
     let out = pg
         .run(
@@ -232,7 +287,6 @@ async fn postgres_reads_writes_and_approvals() {
         .unwrap();
     assert_eq!(limited["row_count"], 5);
     assert_eq!(limited["truncated"], true);
-
     let slow = pg
         .run(
             user(),

@@ -9,7 +9,7 @@
 //! | any call on a connection tagged `prod` | ask, every time (no session grant) |
 //! | a read (`connection.test`, `schema.describe`, `query.explain`, a `query.run` that only reads) | allow |
 //! | a `query.run` that writes or changes the schema | ask; a session grant covers that connection and kind |
-//! | a `query.run` whose SQL is unknown or doesn't parse | ask, every time |
+//! | a `query.run` whose SQL is unknown, doesn't parse or calls a function with side effects (`classify::DANGEROUS_FUNCTIONS`) | ask, every time |
 //! | other actions | by side effect: reads allowed, the rest ask |
 //!
 //! The policy is also Quarry's target resolver: it returns the [`DbTarget`]
@@ -40,6 +40,10 @@ pub struct DbTarget {
     pub prod: bool,
     pub kind: StatementKind,
     pub statements: usize,
+    /// Functions with side effects the SQL calls (`query.run`), which make
+    /// it `unknown`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<String>,
     /// The SQL that will run (`query.run` and `query.explain`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql: Option<String>,
@@ -104,6 +108,7 @@ pub fn resolve(
         tags: connection.file.tags.clone(),
         kind: StatementKind::Read,
         statements: 0,
+        functions: Vec::new(),
         sql: None,
     };
     if action == "query.run" || action == "query.explain" {
@@ -112,6 +117,7 @@ pub fn resolve(
             let c = classify(connection.file.engine, &sql);
             target.kind = c.kind;
             target.statements = c.statements;
+            target.functions = c.functions;
         }
         target.sql = Some(sql);
     }
@@ -241,7 +247,14 @@ impl ApprovalPolicy for QuarryPolicy {
                     format!("{who} wants to run {what}"),
                     GrantScope::Never,
                     "builtin:unknown",
-                    "statements Quarry can't classify ask every time".to_owned(),
+                    if target.functions.is_empty() {
+                        "statements Quarry can't classify ask every time".to_owned()
+                    } else {
+                        format!(
+                            "it calls functions with side effects ({}): asks every time",
+                            target.functions.join(", ")
+                        )
+                    },
                     Some(&target),
                 ),
             }

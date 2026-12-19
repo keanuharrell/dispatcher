@@ -125,7 +125,9 @@ pub struct ConnectionFile {
     /// Postgres: database name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
-    /// Postgres: user name.
+    /// Postgres: user name. For connections agents use, a read-only
+    /// database role is recommended (crate README, "Safety, in layers"):
+    /// what the database refuses, no approval can let through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     /// SQLite: the database file, relative to the workspace root (or
