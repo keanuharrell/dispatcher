@@ -11,6 +11,7 @@
 
 use std::any::{Any, TypeId};
 use std::fmt;
+use std::path::Path;
 use std::sync::Arc;
 
 use futures::future::{BoxFuture, ready};
@@ -31,6 +32,7 @@ pub struct ResolveContext<'a> {
     spec: &'a ActionSpec,
     services: &'a Services,
     invocation: &'a InvocationId,
+    client_root: Option<&'a Path>,
 }
 
 impl fmt::Debug for ResolveContext<'_> {
@@ -54,7 +56,19 @@ impl<'a> ResolveContext<'a> {
             spec,
             services,
             invocation,
+            client_root: None,
         }
+    }
+
+    pub(crate) fn with_client_root(mut self, root: Option<&'a Path>) -> Self {
+        self.client_root = root;
+        self
+    }
+
+    /// The directory the client works in, if it said: the policy resolves
+    /// the target in the same place the handler will run.
+    pub fn client_root(&self) -> Option<&Path> {
+        self.client_root
     }
 
     /// The call being resolved.

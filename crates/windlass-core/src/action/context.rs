@@ -4,6 +4,7 @@
 use std::any::{Any, TypeId, type_name};
 use std::collections::HashMap;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -196,6 +197,7 @@ pub struct ActionContext {
     /// The target the approval policy decided on.
     policy_check: Arc<TargetCheck>,
     secret_env: Option<CallerSecretEnv>,
+    client_root: Option<PathBuf>,
 }
 
 impl ActionContext {
@@ -217,7 +219,20 @@ impl ActionContext {
             invocation: InvocationId::generate(),
             policy_check: Arc::new(TargetCheck::NotApplicable),
             secret_env: None,
+            client_root: None,
         }
+    }
+
+    pub(crate) fn with_client_root(mut self, root: Option<PathBuf>) -> Self {
+        self.client_root = root;
+        self
+    }
+
+    /// The directory the client works in, if it said
+    /// ([`Invocation::client_root`](super::Invocation::client_root)): a
+    /// daemon serving many workspaces scopes the call to this one.
+    pub fn client_root(&self) -> Option<&Path> {
+        self.client_root.as_deref()
     }
 
     pub(crate) fn with_invocation(mut self, id: InvocationId) -> Self {
