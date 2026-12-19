@@ -32,6 +32,7 @@ toml.workspace = true
 toml_edit.workspace = true
 url.workspace = true
 uuid.workspace = true
+windlass-core = { path = "../windlass-core" }
 
 [dev-dependencies]
 tempfile.workspace = true
