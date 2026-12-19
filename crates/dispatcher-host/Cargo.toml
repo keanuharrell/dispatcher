@@ -25,6 +25,7 @@ dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-http = { path = "../dispatcher-http" }
 dispatcher-mcp = { path = "../dispatcher-mcp" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }
+windlass-protocol = { path = "../windlass-protocol" }
 dirs.workspace = true
 futures.workspace = true
 indexmap.workspace = true

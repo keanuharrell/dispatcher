@@ -1,7 +1,6 @@
 //! The server loop: accepts connections on a Unix socket and serves the
 //! protocol from a [`Backend`].
 
-use dispatcher_core::CallerSecretEnv;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
@@ -9,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use windlass_core::secrets::CallerSecretEnv;
 
-use dispatcher_core::action::{ActionError, Caller, CancellationToken, Invocation};
 use futures::StreamExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -20,8 +19,9 @@ use tokio::net::unix::OwnedWriteHalf;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
+use windlass_core::action::{ActionError, Caller, CancellationToken, Invocation};
 
-use crate::backend::{Backend, EventStream, is_live, is_running};
+use crate::backend::{Backend, EventStream, WireEvent, is_live, is_running};
 use crate::build_info::BuildInfo;
 use crate::frame::{Frame, read_frame};
 use crate::identity::AppIdentity;
@@ -213,9 +213,9 @@ fn count(n: usize, one: &str, many: &str) -> String {
 /// task, so responses can come back out of order (matched by id). When a
 /// connection closes, its in-flight `actions.invoke` calls are cancelled;
 /// detached jobs keep running.
-pub async fn serve_with_config(
+pub async fn serve_with_config<B: Backend + ?Sized>(
     listener: UnixListener,
-    backend: Arc<dyn Backend>,
+    backend: Arc<B>,
     shutdown: CancellationToken,
     config: ServerConfig,
 ) -> io::Result<()> {
@@ -248,14 +248,14 @@ pub async fn serve_with_config(
     Ok(())
 }
 
-struct Shared {
-    backend: Arc<dyn Backend>,
+struct Shared<B: ?Sized> {
+    backend: Arc<B>,
     config: ServerConfig,
     started: Instant,
     shutdown: CancellationToken,
 }
 
-impl Shared {
+impl<B: Backend + ?Sized> Shared<B> {
     fn server_info(&self) -> ServerInfo {
         ServerInfo {
             name: self.config.server_name.clone(),
@@ -299,8 +299,8 @@ impl Shared {
 }
 
 /// Per-connection state shared with request tasks.
-struct Conn {
-    shared: Arc<Shared>,
+struct Conn<B: ?Sized> {
+    shared: Arc<Shared<B>>,
     /// This connection in [`ServerStats`].
     id: u64,
     flags: Arc<ConnFlags>,
@@ -311,7 +311,7 @@ struct Conn {
     subscription: Mutex<Option<AbortHandle>>,
 }
 
-impl Conn {
+impl<B: ?Sized> Conn<B> {
     /// Queues a message, replacing a response that is too large with an
     /// error so the client isn't left waiting.
     async fn send(&self, msg: Value) {
@@ -359,7 +359,7 @@ impl Conn {
     }
 }
 
-async fn connection(stream: UnixStream, shared: Arc<Shared>) {
+async fn connection<B: Backend + ?Sized>(stream: UnixStream, shared: Arc<Shared<B>>) {
     let (id, flags) = shared.config.stats.register();
     let (read, write) = stream.into_split();
     let (out, out_rx) = mpsc::channel(shared.config.write_queue.max(1));
@@ -458,12 +458,12 @@ async fn connection(stream: UnixStream, shared: Arc<Shared>) {
         // Counted before the task starts, so a busy check can't miss it.
         conn.flags.active.fetch_add(1, Ordering::SeqCst);
         requests.spawn(async move {
-            let result = dispatch(&conn, caller, &method, params, token).await;
+            let result = handle(&conn, caller, &method, params, token).await;
             conn.take_inflight(&key);
             conn.flags.active.fetch_sub(1, Ordering::SeqCst);
             match result {
-                Dispatched::Reply(result) => conn.respond(&id, result).await,
-                Dispatched::Shutdown(reply) => {
+                Handled::Reply(result) => conn.respond(&id, result).await,
+                Handled::Shutdown(reply) => {
                     conn.respond(&id, Ok(reply)).await;
                     conn.shared.shutdown.cancel();
                 }
@@ -506,8 +506,8 @@ async fn write_loop(mut write: OwnedWriteHalf, mut rx: mpsc::Receiver<Vec<u8>>) 
     let _ = write.shutdown().await;
 }
 
-fn initialize(
-    shared: &Shared,
+fn initialize<B: Backend + ?Sized>(
+    shared: &Shared<B>,
     caller: &mut Option<Caller>,
     flags: &ConnFlags,
     params: Option<Value>,
@@ -547,19 +547,19 @@ fn initialize(
     })
 }
 
-enum Dispatched {
+enum Handled {
     Reply(Result<Value, RpcError>),
     /// Reply with this, then stop the server.
     Shutdown(Value),
 }
 
-async fn dispatch(
-    conn: &Arc<Conn>,
+async fn handle<B: Backend + ?Sized>(
+    conn: &Arc<Conn<B>>,
     caller: Caller,
     method: &str,
     params: Option<Value>,
     cancel: CancellationToken,
-) -> Dispatched {
+) -> Handled {
     let backend = &conn.shared.backend;
     let result = match method {
         methods::ACTIONS_LIST => backend.specs().await.map_err(action).and_then(to_value),
@@ -639,7 +639,7 @@ async fn dispatch(
                 })
             }
         },
-        methods::DAEMON_SHUTDOWN => return Dispatched::Shutdown(json!({})),
+        methods::DAEMON_SHUTDOWN => return Handled::Shutdown(json!({})),
         // Decided and acted on without yielding to other requests on this
         // connection; a client that connects in between sees the daemon go
         // away, as with `daemon.shutdown`.
@@ -650,8 +650,8 @@ async fn dispatch(
                     shutdown: true,
                     busy,
                 }) {
-                    Ok(reply) => Dispatched::Shutdown(reply),
-                    Err(e) => Dispatched::Reply(Err(e)),
+                    Ok(reply) => Handled::Shutdown(reply),
+                    Err(e) => Handled::Reply(Err(e)),
                 };
             }
             Ok(busy) => to_value(IdleShutdown {
@@ -664,11 +664,11 @@ async fn dispatch(
             format!("unknown method {other:?}"),
         )),
     };
-    Dispatched::Reply(result)
+    Handled::Reply(result)
 }
 
-async fn forward_events(
-    mut stream: EventStream,
+async fn forward_events<E: WireEvent>(
+    mut stream: EventStream<E>,
     filter: Option<HashSet<String>>,
     out: mpsc::Sender<Vec<u8>>,
 ) {

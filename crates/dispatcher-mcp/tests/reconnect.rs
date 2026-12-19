@@ -45,7 +45,7 @@ fn serve_daemon_with(socket: &Path, stats: ServerStats) -> JoinHandle<()> {
         let backend: Arc<dyn Backend> = Arc::new(host);
         let config = ServerConfig {
             stats,
-            ..ServerConfig::default()
+            ..ServerConfig::new(&dispatcher_protocol::DISPATCHER)
         };
         serve_with_config(listener, backend, CancellationToken::new(), config)
             .await

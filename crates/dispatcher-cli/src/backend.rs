@@ -294,7 +294,9 @@ impl<B> ForwardSecretEnv<B> {
     }
 }
 
-impl<B: Backend> Backend for ForwardSecretEnv<B> {
+impl<B: Backend> windlass_protocol::Backend for ForwardSecretEnv<B> {
+    type Event = dispatcher_core::events::Event;
+
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
         self.inner.specs()
     }

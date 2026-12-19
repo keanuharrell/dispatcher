@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::{Arc, Weak};
 
 use dispatcher_core::action::{ActionError, ActionSpec, Invocation, Job, JobId, Registry, Spawner};
-use dispatcher_protocol::{Backend, EventStream, event_stream};
+use dispatcher_protocol::{EventStream, event_stream};
 use futures::future::{self, BoxFuture, FutureExt};
 use serde_json::Value;
 
@@ -40,7 +40,9 @@ impl WeakRegistryBackend {
     }
 }
 
-impl Backend for WeakRegistryBackend {
+impl windlass_protocol::Backend for WeakRegistryBackend {
+    type Event = dispatcher_core::events::Event;
+
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
         let specs = self.get().map(|r| r.specs());
         future::ready(specs).boxed()

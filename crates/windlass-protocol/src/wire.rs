@@ -4,10 +4,10 @@
 //! These types are platform independent; only the socket transport is
 //! `cfg(unix)`.
 
-use dispatcher_core::CallerSecretEnv;
-use dispatcher_core::action::{ActionError, Caller, JobId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use windlass_core::action::{ActionError, Caller, JobId};
+use windlass_core::secrets::CallerSecretEnv;
 
 /// The `jsonrpc` member of every message.
 pub const JSONRPC_VERSION: &str = "2.0";
@@ -24,7 +24,7 @@ pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Request method names.
 pub mod methods {
     /// Must be the first request on a connection. Fixes the connection's
-    /// [`Caller`](dispatcher_core::action::Caller).
+    /// [`Caller`](windlass_core::action::Caller).
     pub const INITIALIZE: &str = "initialize";
     pub const ACTIONS_LIST: &str = "actions.list";
     pub const ACTIONS_INVOKE: &str = "actions.invoke";
@@ -46,7 +46,7 @@ pub mod methods {
 
 /// Server-to-client notification method names.
 pub mod notifications {
-    /// `params` is a serialized [`Event`](dispatcher_core::events::Event).
+    /// `params` is a serialized event (the backend's [`Backend::Event`](crate::Backend::Event)).
     pub const EVENT: &str = "event";
     /// `params` is [`Lagged`](super::Lagged): the subscriber fell behind and
     /// `missed` events were dropped. Resynchronize from the source of truth.
@@ -54,14 +54,14 @@ pub mod notifications {
 }
 
 /// JSON-RPC error codes. The `-327xx`/`-326xx` ones are the standard codes;
-/// the `-320xx` ones are Dispatcher's.
+/// the `-320xx` ones are the protocol's own.
 pub mod error_codes {
     pub const PARSE_ERROR: i64 = -32700;
     pub const INVALID_REQUEST: i64 = -32600;
     pub const METHOD_NOT_FOUND: i64 = -32601;
     pub const INVALID_PARAMS: i64 = -32602;
     pub const INTERNAL_ERROR: i64 = -32603;
-    /// The action failed; `data` is the [`ActionError`](dispatcher_core::action::ActionError).
+    /// The action failed; `data` is the [`ActionError`](windlass_core::action::ActionError).
     pub const ACTION_ERROR: i64 = -32000;
     /// A request other than `initialize` arrived before `initialize`.
     pub const NOT_INITIALIZED: i64 = -32001;
@@ -85,7 +85,7 @@ pub const DAEMON_RESTARTING: &str = "restarting";
 /// restarting, so a client that [reconnects](crate::ClientInfo::reconnects)
 /// may retry it on a new connection.
 pub fn is_retryable(error: &ActionError) -> bool {
-    error.code == dispatcher_core::action::ErrorCode::Transport
+    error.code == windlass_core::action::ErrorCode::Transport
         && error
             .details
             .as_ref()

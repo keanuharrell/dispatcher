@@ -7,14 +7,15 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::backend::WireEvent;
 use crate::build_info::{BuildInfo, Freshness, freshness};
 use crate::client::{Client, ClientError, connect_or_spawn_with};
 use crate::wire::{ClientInfo, InitializeResult, ServerInfo};
 
 /// A connection after [`replace_if_outdated`].
 #[derive(Debug)]
-pub struct Checked {
-    pub client: Client,
+pub struct Checked<E> {
+    pub client: Client<E>,
     pub init: InitializeResult,
     pub outcome: Outcome,
 }
@@ -40,15 +41,15 @@ pub enum Outcome {
 /// `daemon.shutdown_if_idle`, wait until it has let go of `socket`, `spawn`
 /// the local build, connect and initialize as `info`. Each wait is bounded by
 /// `timeout`.
-pub async fn replace_if_outdated(
-    client: Client,
+pub async fn replace_if_outdated<E: WireEvent>(
+    client: Client<E>,
     init: InitializeResult,
     socket: &Path,
     local: &BuildInfo,
     info: ClientInfo,
     spawn: impl FnOnce() -> io::Result<()>,
     timeout: Duration,
-) -> Result<Checked, ClientError> {
+) -> Result<Checked<E>, ClientError> {
     let unchanged = |client, init, outcome| {
         Ok(Checked {
             client,
@@ -69,7 +70,7 @@ pub async fn replace_if_outdated(
         return unchanged(client, init, Outcome::Busy { busy });
     }
     drop(client);
-    wait_released(socket, timeout).await?;
+    wait_released::<E>(socket, timeout).await?;
     let client = connect_or_spawn_with(socket, spawn, timeout).await?;
     let new_init = client.initialize(info).await?;
     Ok(Checked {
@@ -82,13 +83,13 @@ pub async fn replace_if_outdated(
 /// Waits until no daemon serves `socket`: the file is gone (a daemon removes
 /// it as its last step before releasing its lock), or nothing listens on it
 /// any more (a daemon that died).
-async fn wait_released(socket: &Path, timeout: Duration) -> Result<(), ClientError> {
+async fn wait_released<E: WireEvent>(socket: &Path, timeout: Duration) -> Result<(), ClientError> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         if std::fs::symlink_metadata(socket).is_err() {
             return Ok(());
         }
-        if let Err(ClientError::Connect { source, .. }) = Client::connect(socket).await
+        if let Err(ClientError::Connect { source, .. }) = Client::<E>::connect(socket).await
             && source.kind() == io::ErrorKind::ConnectionRefused
         {
             return Ok(());

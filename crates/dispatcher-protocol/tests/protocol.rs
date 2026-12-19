@@ -16,8 +16,8 @@ use dispatcher_core::events::Event;
 use dispatcher_protocol::wire::{self, error_codes, methods};
 use dispatcher_protocol::{
     Backend, BuildInfo, BusyProbe, Client, ClientConfig, ClientError, ClientInfo, ClientKind,
-    EventStream, Freshness, Outcome, PROTOCOL_VERSION, RegistryBackend, ServerConfig, ServerInfo,
-    event_stream, replace_if_outdated, serve_with_config,
+    DISPATCHER, EventStream, Freshness, Outcome, PROTOCOL_VERSION, RegistryBackend, ServerConfig,
+    ServerInfo, event_stream, replace_if_outdated, serve_with_config,
 };
 use futures::StreamExt;
 use futures::future::{BoxFuture, FutureExt};
@@ -195,7 +195,7 @@ struct Harness {
 }
 
 async fn start() -> Harness {
-    start_with(ServerConfig::default(), |b| Arc::new(b)).await
+    start_with(ServerConfig::new(&DISPATCHER), |b| Arc::new(b)).await
 }
 
 async fn start_with(
@@ -499,7 +499,7 @@ async fn cancel_job_and_cancel_request() {
         },
     )
     .with_cancel(token.clone());
-    let call = Backend::invoke(&client, invocation);
+    let call = windlass_protocol::Backend::invoke(&client, invocation);
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;
         token.cancel();
@@ -577,7 +577,9 @@ struct TinyBus {
     tx: broadcast::Sender<Event>,
 }
 
-impl Backend for TinyBus {
+impl windlass_protocol::Backend for TinyBus {
+    type Event = dispatcher_core::events::Event;
+
     fn specs(
         &self,
     ) -> BoxFuture<'static, Result<Vec<dispatcher_core::action::ActionSpec>, ActionError>> {
@@ -612,7 +614,7 @@ async fn slow_subscriber_gets_lagged_notice() {
     let bus = tx.clone();
     let config = ServerConfig {
         write_queue: 1,
-        ..ServerConfig::default()
+        ..ServerConfig::new(&DISPATCHER)
     };
     let h = start_with(config, move |inner| Arc::new(TinyBus { inner, tx })).await;
     let mut raw = h.raw().await;
@@ -757,7 +759,7 @@ async fn disconnect_cancels_inflight_but_not_jobs() {
 async fn oversized_messages_are_rejected() {
     let config = ServerConfig {
         max_message_bytes: 1024,
-        ..ServerConfig::default()
+        ..ServerConfig::new(&DISPATCHER)
     };
     let h = start_with(config, |b| Arc::new(b)).await;
     let mut raw = h.raw().await;
@@ -946,7 +948,7 @@ fn build_config(version: &str, build_id: Option<&str>) -> ServerConfig {
         server_version: version.into(),
         build_id: build_id.map(str::to_owned),
         exe: None,
-        ..ServerConfig::default()
+        ..ServerConfig::new(&DISPATCHER)
     }
 }
 

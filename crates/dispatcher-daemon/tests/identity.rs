@@ -146,12 +146,12 @@ fn temp_fallback() {
 #[test]
 fn test_build_overrides_and_server_name() {
     if case().as_deref() == Some("build") {
-        let build = BuildInfo::current();
+        let build = BuildInfo::current_for(&DISPATCHER);
         if cfg!(debug_assertions) {
             assert_eq!(build.build_id, "pinned-build");
             assert_eq!(build.version, "9.8.7");
         }
-        let config = ServerConfig::default();
+        let config = ServerConfig::new(&DISPATCHER);
         assert_eq!(config.server_name, "dispatcher");
         let explicit = ServerConfig::new(&DISPATCHER);
         assert_eq!(explicit.server_name, "dispatcher");

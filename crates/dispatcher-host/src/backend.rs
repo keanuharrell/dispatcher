@@ -3,13 +3,15 @@
 
 use dispatcher_core::action::{ActionError, ActionSpec, Invocation, Job, JobId};
 use dispatcher_core::state::Workspaces;
-use dispatcher_protocol::{Backend, EventStream, event_stream};
+use dispatcher_protocol::{EventStream, event_stream};
 use futures::future::{self, BoxFuture, FutureExt};
 use serde_json::Value;
 
 use crate::Host;
 
-impl Backend for Host {
+impl windlass_protocol::Backend for Host {
+    type Event = dispatcher_core::events::Event;
+
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
         future::ready(Ok(Host::specs(self))).boxed()
     }
@@ -61,7 +63,7 @@ mod tests {
             .memory_secrets()
             .build()
             .expect("host builds");
-        let backend: Arc<dyn Backend> = Arc::new(host);
+        let backend: Arc<dyn dispatcher_protocol::Backend> = Arc::new(host);
         let specs = futures::executor::block_on(backend.specs()).expect("specs");
         assert!(specs.iter().any(|s| s.id.as_str() == "request.send"));
         let listed = futures::executor::block_on(backend.invoke(Invocation::new(

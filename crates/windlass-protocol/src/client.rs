@@ -9,9 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use dispatcher_core::CallerSecretEnv;
-use dispatcher_core::action::{ActionError, ActionSpec, Caller, Invocation, Job, JobId};
-use dispatcher_core::events::Event;
 use futures::future::{BoxFuture, Either, FutureExt, select};
 use futures::stream::{self, BoxStream, StreamExt};
 use serde::Serialize;
@@ -22,8 +19,10 @@ use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::AbortHandle;
+use windlass_core::action::{ActionError, ActionSpec, Caller, Invocation, Job, JobId};
+use windlass_core::secrets::CallerSecretEnv;
 
-use crate::backend::{Backend, EventStream};
+use crate::backend::{Backend, EventStream, WireEvent};
 use crate::frame::{Frame, read_frame};
 use crate::wire::{
     self, CancelJobResult, CancelRequestParams, ClientInfo, DaemonStatus, DetachedResult, Empty,
@@ -110,18 +109,18 @@ impl Default for ClientConfig {
 type Reply = Result<Value, RpcError>;
 
 /// State shared between the client handle and its reader task.
-struct Shared {
-    state: Mutex<State>,
+struct Shared<E> {
+    state: Mutex<State<E>>,
 }
 
-struct State {
+struct State<E> {
     pending: HashMap<u64, oneshot::Sender<Reply>>,
     /// `None` once the connection closed, which also ends event streams.
-    events: Option<broadcast::Sender<Result<Event, Lagged>>>,
+    events: Option<broadcast::Sender<Result<E, Lagged>>>,
 }
 
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, State> {
+impl<E> Shared<E> {
+    fn lock(&self) -> MutexGuard<'_, State<E>> {
         // Every mutation is a single insert/remove, so a poisoned state is
         // still consistent.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -135,32 +134,40 @@ impl Shared {
     }
 }
 
-struct Inner {
+struct Inner<E> {
     out: mpsc::Sender<Vec<u8>>,
-    shared: Arc<Shared>,
+    shared: Arc<Shared<E>>,
     next_id: AtomicU64,
     max: usize,
     reader: AbortHandle,
     initialized: Mutex<Option<InitializeResult>>,
 }
 
-impl Drop for Inner {
+impl<E> Drop for Inner<E> {
     fn drop(&mut self) {
         self.reader.abort();
     }
 }
 
-/// A connection to the daemon. Cheap to clone; clones share the connection,
-/// which closes when the last clone is dropped.
+/// A connection to the daemon, whose events are `E` (the product's event
+/// type). Cheap to clone; clones share the connection, which closes when the
+/// last clone is dropped.
 ///
 /// Call [`initialize`](Self::initialize) first. Requests may be issued
 /// concurrently from many tasks; responses are matched by id.
-#[derive(Clone)]
-pub struct Client {
-    inner: Arc<Inner>,
+pub struct Client<E> {
+    inner: Arc<Inner<E>>,
 }
 
-impl fmt::Debug for Client {
+impl<E> Clone for Client<E> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<E> fmt::Debug for Client<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
             .field("caller", &self.caller())
@@ -168,7 +175,23 @@ impl fmt::Debug for Client {
     }
 }
 
-impl Client {
+impl<E> Client<E> {
+    /// The result of a successful [`initialize`](Self::initialize).
+    pub fn server(&self) -> Option<InitializeResult> {
+        self.inner
+            .initialized
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The caller this connection runs as, once initialized.
+    pub fn caller(&self) -> Option<Caller> {
+        self.server().map(|s| s.caller)
+    }
+}
+
+impl<E: WireEvent> Client<E> {
     /// Connects to the socket at `path`. Must be called inside a tokio
     /// runtime (it spawns the connection's reader and writer tasks).
     pub async fn connect(path: impl AsRef<Path>) -> Result<Self, ClientError> {
@@ -233,20 +256,6 @@ impl Client {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(result.clone());
         Ok(result)
-    }
-
-    /// The result of a successful [`initialize`](Self::initialize).
-    pub fn server(&self) -> Option<InitializeResult> {
-        self.inner
-            .initialized
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// The caller this connection runs as, once initialized.
-    pub fn caller(&self) -> Option<Caller> {
-        self.server().map(|s| s.caller)
     }
 
     /// `actions.list`.
@@ -331,7 +340,7 @@ impl Client {
     /// [`subscribe_events`](Self::subscribe_events)). Ends when the
     /// connection closes. Lag notices are skipped; use
     /// [`event_items`](Self::event_items) to see them.
-    pub fn events(&self) -> BoxStream<'static, Event> {
+    pub fn events(&self) -> BoxStream<'static, E> {
         self.event_items()
             .filter_map(|item| futures::future::ready(item.ok()))
             .boxed()
@@ -340,7 +349,7 @@ impl Client {
     /// Like [`events`](Self::events), but with `Err(Lagged)` items where
     /// events were dropped, by the daemon (`events.lagged`) or because this
     /// stream wasn't polled fast enough.
-    pub fn event_items(&self) -> EventStream {
+    pub fn event_items(&self) -> EventStream<E> {
         let Some(rx) = self
             .inner
             .shared
@@ -435,7 +444,7 @@ impl Client {
         &self,
         method: &str,
         params: Value,
-        cancel: Option<dispatcher_core::action::CancellationToken>,
+        cancel: Option<windlass_core::action::CancellationToken>,
     ) -> Result<Value, ClientError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let line = serde_json::to_vec(&wire::request(&json!(id), method, params))
@@ -487,13 +496,13 @@ impl Client {
 
 /// Forgets a pending request whose future was dropped or cancelled, and
 /// tells the daemon to stop working on it.
-struct PendingGuard<'a> {
-    inner: &'a Inner,
+struct PendingGuard<'a, E> {
+    inner: &'a Inner<E>,
     id: u64,
     armed: bool,
 }
 
-impl Drop for PendingGuard<'_> {
+impl<E> Drop for PendingGuard<'_, E> {
     fn drop(&mut self) {
         if !self.armed {
             return;
@@ -523,7 +532,7 @@ async fn write_loop(mut write: OwnedWriteHalf, mut rx: mpsc::Receiver<Vec<u8>>) 
     let _ = write.shutdown().await;
 }
 
-async fn read_loop(read: OwnedReadHalf, shared: Arc<Shared>, max: usize) {
+async fn read_loop<E: WireEvent>(read: OwnedReadHalf, shared: Arc<Shared<E>>, max: usize) {
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
     // An oversized message can't be matched to its request, so it ends the
@@ -536,7 +545,7 @@ async fn read_loop(read: OwnedReadHalf, shared: Arc<Shared>, max: usize) {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
             let item = match method {
                 // Unknown event types (from a newer daemon) are skipped.
-                notifications::EVENT => match serde_json::from_value::<Event>(params) {
+                notifications::EVENT => match serde_json::from_value::<E>(params) {
                     Ok(event) => Ok(event),
                     Err(_) => continue,
                 },
@@ -572,7 +581,9 @@ async fn read_loop(read: OwnedReadHalf, shared: Arc<Shared>, max: usize) {
     shared.close();
 }
 
-impl Backend for Client {
+impl<E: WireEvent> Backend for Client<E> {
+    type Event = E;
+
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
         let this = self.clone();
         async move { this.actions().await.map_err(ClientError::into_action_error) }.boxed()
@@ -641,7 +652,7 @@ impl Backend for Client {
 
     /// Subscribes this connection to every event type (replacing any filter
     /// set with [`Client::subscribe_events`]).
-    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream, ActionError>> {
+    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream<E>, ActionError>> {
         let this = self.clone();
         let stream = self.event_items();
         async move {
@@ -660,19 +671,19 @@ impl Backend for Client {
 ///
 /// Spawning the actual binary is the caller's business (the CLI and the app
 /// know where it lives).
-pub async fn connect_or_spawn(
+pub async fn connect_or_spawn<E: WireEvent>(
     path: impl AsRef<Path>,
     spawn: impl FnOnce() -> io::Result<()>,
-) -> Result<Client, ClientError> {
+) -> Result<Client<E>, ClientError> {
     connect_or_spawn_with(path, spawn, Duration::from_secs(5)).await
 }
 
 /// [`connect_or_spawn`] with an explicit retry budget.
-pub async fn connect_or_spawn_with(
+pub async fn connect_or_spawn_with<E: WireEvent>(
     path: impl AsRef<Path>,
     spawn: impl FnOnce() -> io::Result<()>,
     timeout: Duration,
-) -> Result<Client, ClientError> {
+) -> Result<Client<E>, ClientError> {
     let path = path.as_ref();
     if let Ok(client) = Client::connect(path).await {
         return Ok(client);

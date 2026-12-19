@@ -1969,6 +1969,7 @@ dependencies = [
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "uuid",
+ "windlass-protocol",
  "wiremock",
 ]
 
@@ -2056,6 +2057,7 @@ dependencies = [
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "uuid",
+ "windlass-protocol",
  "wiremock",
  "zeroize",
 ]
@@ -2131,6 +2133,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "windlass-protocol",
  "windows-native-keyring-store",
  "wiremock",
  "zbus-secret-service-keyring-store",
@@ -2205,8 +2208,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
+ "windlass-protocol",
 ]
 
 [[package]]
@@ -9729,6 +9732,19 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",
+]
+
+[[package]]
+name = "windlass-protocol"
+version = "0.1.2"
+dependencies = [
+ "futures",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "windlass-core",
 ]
 
 [[package]]
