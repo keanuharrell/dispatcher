@@ -16,7 +16,8 @@
 //! - [`daemon`]: `daemon start|stop|restart|status`;
 //! - [`approvals`] and [`console`]: `approvals list|watch|allow|deny|grants|revoke`
 //!   and the terminal approval prompt;
-//! - [`harness`]: the coding harnesses on this machine;
+//! - [`harness`] and [`mcp_config`]: the coding harnesses on this machine
+//!   and their MCP client configs (print a snippet, or merge it with a diff);
 //! - [`refuse_for_agent`] and [`user_only`]: commands only the user may run
 //!   (storing secrets, answering approvals) are refused for agents.
 
@@ -27,8 +28,10 @@ pub mod approvals;
 pub mod backend;
 pub mod console;
 pub mod daemon;
+pub mod edit;
 pub mod exit;
 pub mod harness;
+pub mod mcp_config;
 pub mod spawn;
 
 pub use agent::{AgentDetector, Detection};

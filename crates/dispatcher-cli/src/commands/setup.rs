@@ -123,26 +123,6 @@ fn steps(in_workspace: bool, detected: &[Detected]) -> Vec<Step> {
     steps
 }
 
-fn found_line(detected: &[Detected]) -> String {
-    if detected.is_empty() {
-        return "Coding agents: none found (looked for claude, codex and grok on PATH, and \
-                ~/.claude, ~/.codex, ~/.grok, ~/.cursor)"
-            .to_owned();
-    }
-    let names: Vec<String> = detected
-        .iter()
-        .map(|d| {
-            let how = match (&d.program, &d.config_dir) {
-                (Some(p), _) => p.display().to_string(),
-                (None, Some(dir)) => dir.display().to_string(),
-                (None, None) => String::new(),
-            };
-            format!("{} ({how})", d.harness.label())
-        })
-        .collect();
-    format!("Coding agents found: {}", names.join(", "))
-}
-
 /// The approvals tip: inside Rex, a pane beside the agent.
 fn approvals_tip(in_rex: bool) -> &'static str {
     if in_rex {
@@ -171,7 +151,7 @@ pub fn run(global: &GlobalArgs, args: &SetupArgs) -> anyhow::Result<Code> {
     }
     if !interactive {
         println!("Dispatcher setup: run any of these (each is optional):\n");
-        println!("  # {}", found_line(&detected));
+        println!("  # {}", harness::found_line(&detected));
         if let Some(root) = &in_workspace {
             println!("  # workspace: already in {}", root.display());
         }
@@ -184,7 +164,7 @@ pub fn run(global: &GlobalArgs, args: &SetupArgs) -> anyhow::Result<Code> {
     }
 
     eprintln!("Dispatcher setup. Every step is optional: Enter accepts, n skips, q quits.");
-    eprintln!("{}\n", found_line(&detected));
+    eprintln!("{}\n", harness::found_line(&detected));
     if let Some(root) = &in_workspace {
         eprintln!("workspace: already in {}\n", root.display());
     }
@@ -240,7 +220,7 @@ fn run_yes(
     detected: &[Detected],
     in_rex: bool,
 ) -> anyhow::Result<Code> {
-    eprintln!("{}", found_line(detected));
+    eprintln!("{}", harness::found_line(detected));
     let mut result = Code::OK;
     for step in steps.iter().filter(|s| s.auto) {
         eprintln!("\n> {}", step.display());

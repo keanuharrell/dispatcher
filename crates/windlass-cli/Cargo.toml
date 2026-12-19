@@ -1,6 +1,6 @@
 [package]
 name = "windlass-cli"
-description = "Windlass kernel: CLI conventions for agent-ready apps (coding-agent caller detection, exit codes, daemon wiring, approvals)"
+description = "Windlass kernel: CLI conventions for agent-ready apps (coding-agent caller detection, exit codes, daemon wiring, approvals, MCP client configs)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,14 +20,14 @@ dirs.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+similar.workspace = true
+tempfile.workspace = true
+toml_edit.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "signal", "sync", "time"] }
 tracing.workspace = true
 windlass-core = { path = "../windlass-core" }
 windlass-daemon = { path = "../windlass-daemon" }
 windlass-protocol = { path = "../windlass-protocol" }
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

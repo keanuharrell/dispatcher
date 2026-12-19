@@ -233,6 +233,27 @@ pub fn detect(env: &HarnessEnv) -> Vec<Detected> {
         .collect()
 }
 
+/// One line naming the harnesses found and how, for a setup screen.
+pub fn found_line(detected: &[Detected]) -> String {
+    if detected.is_empty() {
+        return "Coding agents: none found (looked for claude, codex and grok on PATH, and \
+                ~/.claude, ~/.codex, ~/.grok, ~/.cursor)"
+            .to_owned();
+    }
+    let names: Vec<String> = detected
+        .iter()
+        .map(|d| {
+            let how = match (&d.program, &d.config_dir) {
+                (Some(p), _) => p.display().to_string(),
+                (None, Some(dir)) => dir.display().to_string(),
+                (None, None) => String::new(),
+            };
+            format!("{} ({how})", d.harness.label())
+        })
+        .collect();
+    format!("Coding agents found: {}", names.join(", "))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     #![allow(clippy::unwrap_used)]
