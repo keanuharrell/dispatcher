@@ -62,7 +62,7 @@ crates/
   dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport, core's BrowserSession service (per-domain consent, synced cookies; M4), CDP sessions for agent browsing (M4). Depends on core only.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app on windlass-ui. Thin client over Host.
-  quarry-core/          spike (docs/plans/windlass.md): Quarry (codename), a database client (SQLite, Postgres via sqlx) as actions on the windlass-core registry, with its own `Product`, policy and audit. Depends only on windlass-core. Not released.
+  quarry-core/          spike (docs/plans/windlass.md): Quarry, a database client (SQLite, Postgres via sqlx) as actions on the windlass-core registry, with its own `Product`, policy and audit. Depends only on windlass-core. Not released.
   quarry-daemon/        spike: Quarry's AppIdentity (`QUARRY`, socket quarry.sock), its daemon on windlass-daemon (interactive approvals), its McpProduct, and `CallDefaults` (a call's workspace). Not released.
   quarry-cli/           spike (docs/plans/windlass.md): the `quarry` binary: the daemon when one runs, else embedded; `daemon`, `approvals`, `mcp`. Not released.
   # later
@@ -4812,7 +4812,7 @@ Reasons for the shape:
 **Decision (December 2026):** the product-neutral machinery of Dispatcher is
 extracted into a kernel, **Windlass** (crates `windlass-*`), so more
 local-first, agent-ready apps can be built on it. The first is a database
-client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
+client, Quarry. Plan and waves: `docs/plans/windlass.md`.
 
 - **What the kernel is:** the action registry with approvals, audit, jobs,
   redaction and events; secrets; entitlements; comment-preserving TOML

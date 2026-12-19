@@ -19,13 +19,16 @@ the same path:
 
 Little open source does this. Pulled out into a kernel, it lets us build more
 native, open-source alternatives to slow or Electron/JVM tools, each one
-agent-ready from day one. The first is a database client (codename
-**Quarry**, a TablePlus / DataGrip / DBeaver alternative).
+agent-ready from day one. The first is a database client, **Quarry** (a
+TablePlus / DataGrip / DBeaver alternative).
 
 **Names.** The kernel is **Windlass**, crates `windlass-*`. (A windlass is the
 winch that raises a ship's anchor: the machinery underneath. `windlass` and
-`windlass-*` were free on crates.io in December 2026.) **Quarry** is only a
-codename; pick a real name before any public release. Nothing new is named
+`windlass-*` were free on crates.io in December 2026.) **Quarry** is the
+database client's name, decided: crates `quarry-*`, binary `quarry`. The bare
+`quarry` crate on crates.io is taken by an unrelated library, so nothing is
+published under it. The GitHub repository will be `windlass-rs/quarry`; the
+domain is to be decided (quarry.rs to check). Nothing new is named
 `dispatcher-*`.
 
 ## Principles
@@ -117,7 +120,7 @@ What goes where. "Seam" marks coupling to cut before or during the move.
   config dir name, env prefix, keychain service prefix, socket file name,
   MCP server name). Dispatcher's identity reproduces today's values exactly.
 
-## Quarry v0.1 (codename): the database client
+## Quarry v0.1: the database client
 
 **Goal:** the database tool your coding agent can use safely. The pitch is
 the same as Dispatcher's, for databases.

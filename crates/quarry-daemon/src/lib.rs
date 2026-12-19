@@ -1,4 +1,4 @@
-//! Quarry (codename) on the Windlass kernel: what makes the generic
+//! Quarry on the Windlass kernel: what makes the generic
 //! protocol, daemon and MCP crates Quarry's.
 //!
 //! - [`QUARRY`]: the [`AppIdentity`] (socket `quarry.sock` in the `quarry`

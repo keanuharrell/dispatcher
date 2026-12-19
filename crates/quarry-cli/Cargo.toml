@@ -1,6 +1,6 @@
 [package]
 name = "quarry-cli"
-description = "`quarry`: the command line of Quarry (codename), a database client on the Windlass kernel (CLI, daemon, MCP, approvals). Spike, see docs/plans/windlass.md"
+description = "`quarry`: the command line of Quarry, a database client on the Windlass kernel (CLI, daemon, MCP, approvals). Spike, see docs/plans/windlass.md"
 version = "0.0.1"
 edition.workspace = true
 rust-version.workspace = true

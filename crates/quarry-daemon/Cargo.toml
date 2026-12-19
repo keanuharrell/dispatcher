@@ -1,6 +1,6 @@
 [package]
 name = "quarry-daemon"
-description = "Quarry (codename) on the Windlass kernel: its AppIdentity, the per-user daemon, and its MCP preset. Spike, see docs/plans/windlass.md"
+description = "Quarry on the Windlass kernel: its AppIdentity, the per-user daemon, and its MCP preset. Spike, see docs/plans/windlass.md"
 version = "0.0.1"
 edition.workspace = true
 rust-version.workspace = true
