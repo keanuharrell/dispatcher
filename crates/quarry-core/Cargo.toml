@@ -1,0 +1,31 @@
+[package]
+name = "quarry-core"
+description = "Quarry (codename): a database client built on the action kernel. Spike, see docs/plans/windlass.md"
+# Its own version: Quarry never moves with Dispatcher's releases.
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+windlass-core = { path = "../windlass-core" }
+futures.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlparser.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["time"] }
+toml.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+url.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

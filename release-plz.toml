@@ -97,6 +97,16 @@ version_group = "dispatcher"
 name = "windlass-ui"
 version_group = "dispatcher"
 
+# Quarry (codename, docs/plans/windlass.md): its own versions, never
+# released with Dispatcher.
+[[package]]
+name = "quarry-core"
+release = false
+
+[[package]]
+name = "quarry-cli"
+release = false
+
 [changelog]
 # release.yml takes the release notes from the section whose heading starts
 # with `## [<version>]`. The leading blank line separates it from

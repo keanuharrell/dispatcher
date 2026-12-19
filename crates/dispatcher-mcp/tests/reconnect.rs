@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use dispatcher_core::action::{ActionError, CancellationToken};
 use dispatcher_host::Host;
-use dispatcher_mcp::{Connect, DispatcherMcpServer, PerClientBackend};
+use dispatcher_mcp::dispatcher::product;
+use dispatcher_mcp::{Connect, McpServer, PerClientBackend};
 use dispatcher_protocol::{
     Backend, Client, ClientInfo, ClientKind, ServerConfig, ServerStats, serve_with_config,
 };
@@ -82,7 +83,7 @@ struct Proxy {
 /// connections it opened so far.
 type BeforeConnect = Arc<dyn Fn(usize) + Send + Sync>;
 
-/// An MCP client talking to a [`DispatcherMcpServer`] whose backend is a
+/// An MCP client talking to a [`McpServer`] whose backend is a
 /// reconnecting daemon connection per MCP client, as `dispatch mcp` does.
 async fn proxy(socket: &Path) -> Proxy {
     proxy_with(socket, Arc::new(|_| {})).await
@@ -110,7 +111,7 @@ async fn proxy_with(socket: &Path, before_connect: BeforeConnect) -> Proxy {
         }
         .boxed()
     });
-    let server = DispatcherMcpServer::new(PerClientBackend::new(connect));
+    let server = McpServer::new(product(), PerClientBackend::new(connect));
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();

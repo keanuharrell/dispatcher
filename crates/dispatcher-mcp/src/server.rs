@@ -1,4 +1,4 @@
-//! [`DispatcherMcpServer`]: the rmcp `ServerHandler` that exposes a
+//! [`McpServer`]: the rmcp `ServerHandler` that exposes a
 //! [`Backend`]'s actions as MCP tools.
 //!
 //! One server value serves one MCP connection (stdio) or session (HTTP).
@@ -37,17 +37,22 @@
 //!
 //! # Tool groups
 //!
-//! Only the [`ToolGroups`] the server was built with are offered (default
-//! `core`; see [`crate::tools`]). Over HTTP, a `tools` query parameter on
+//! Only the tool groups the server was built with are offered (default: the
+//! product's [`ToolCatalog::default`]; see [`crate::tools`]). Over HTTP, a `tools` query parameter on
 //! the endpoint URL (`/mcp?tools=core,browser`) chooses them per client.
 //!
 //! # MCP client tools
 //!
-//! The `mcp.<server>.<tool>` actions (tools Dispatcher imports from external
-//! MCP servers, see [`crate::client`]) are not offered unless
-//! [`DispatcherMcpServer::expose_mcp_client_tools`] is set, so a client
-//! connected to Dispatcher doesn't get a proxy of servers it likely runs
-//! itself.
+//! The `mcp.<server>.<tool>` actions (tools the product imports from
+//! external MCP servers, see [`crate::client`]) are not offered unless
+//! [`McpServer::expose_mcp_client_tools`] is set, so a client connected to
+//! the product doesn't get a proxy of servers it likely runs itself.
+//!
+//! # Product
+//!
+//! Server name, version, title, instructions, tool groups and hidden
+//! actions come from the [`McpProduct`] the server is built with
+//! (Dispatcher's: [`crate::dispatcher::product`]).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -64,16 +69,18 @@ use dispatcher_protocol::{Backend, is_retryable};
 use futures::StreamExt;
 use futures::future::{BoxFuture, FutureExt};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult,
-    PaginatedRequestParams, ProgressNotificationParam, ProgressToken, ServerCapabilities,
-    ServerConfig,
+    CallToolRequestParams, CallToolResponse, ListToolsResult, PaginatedRequestParams,
+    ProgressNotificationParam, ProgressToken, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::{ErrorData, Peer, RoleServer, ServerHandler};
 use serde_json::Value;
 
 use crate::client::is_client_tool;
-use crate::tools::{ToolGroups, action_id, error_result, success_result, tool_for};
+use crate::product::McpProduct;
+#[cfg(doc)]
+use crate::tools::ToolCatalog;
+use crate::tools::{GroupSet, action_id, error_result, success_result};
 
 /// The client name used when an MCP client sent none.
 pub const UNKNOWN_CLIENT: &str = "unknown";
@@ -203,26 +210,28 @@ impl BackendProvider for Arc<PerClientBackend> {
 
 /// The MCP server over a [`BackendProvider`]. Cheap to clone.
 #[derive(Clone)]
-pub struct DispatcherMcpServer {
+pub struct McpServer {
+    product: Arc<McpProduct>,
     backends: Arc<dyn BackendProvider>,
     /// The connection's peer, once initialized; for list-changed pushes.
     peer: Arc<Mutex<Option<Peer<RoleServer>>>>,
     /// A list-changed watcher is running (see "Reconnecting").
     watching: Arc<AtomicBool>,
-    /// Offer `mcp.<server>.<tool>` actions (tools of Dispatcher's own MCP
+    /// Offer `mcp.<server>.<tool>` actions (tools of the product's own MCP
     /// clients) as tools. Off by default; see
     /// [`expose_mcp_client_tools`](Self::expose_mcp_client_tools).
     expose_mcp_client_tools: bool,
     /// The tool groups offered: the configured ones, or the last ones an
     /// HTTP request named in its `tools` query parameter.
-    groups: Arc<Mutex<ToolGroups>>,
+    groups: Arc<Mutex<GroupSet>>,
 }
 
-impl fmt::Debug for DispatcherMcpServer {
+impl fmt::Debug for McpServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DispatcherMcpServer")
+        f.debug_struct("McpServer")
+            .field("product", &self.product.identity.name)
             .field("expose_mcp_client_tools", &self.expose_mcp_client_tools)
-            .field("groups", &self.groups())
+            .field("groups", &self.product.tools.format(self.groups()))
             .finish_non_exhaustive()
     }
 }
@@ -231,25 +240,34 @@ impl fmt::Debug for DispatcherMcpServer {
 /// connected.
 const PEER_CHECK: Duration = Duration::from_secs(2);
 
-impl DispatcherMcpServer {
-    pub fn new(backends: impl BackendProvider) -> Self {
+impl McpServer {
+    /// A server for `product` over `backends`.
+    pub fn new(product: Arc<McpProduct>, backends: impl BackendProvider) -> Self {
+        let groups = product.tools.default;
         Self {
+            product,
             backends: Arc::new(backends),
             peer: Arc::default(),
             watching: Arc::default(),
             expose_mcp_client_tools: false,
-            groups: Arc::default(),
+            groups: Arc::new(Mutex::new(groups)),
         }
     }
 
-    /// The tool groups to offer (default [`ToolGroups::CORE`]).
+    /// The product this server is for.
+    pub fn product(&self) -> &Arc<McpProduct> {
+        &self.product
+    }
+
+    /// The tool groups to offer (default: the product's
+    /// [`ToolCatalog::default`]).
     #[must_use]
-    pub fn tools(self, groups: ToolGroups) -> Self {
-        *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = groups;
+    pub fn tools(self, groups: impl Into<GroupSet>) -> Self {
+        *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = groups.into();
         self
     }
 
-    fn groups(&self) -> ToolGroups {
+    fn groups(&self) -> GroupSet {
         *self.groups.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -266,21 +284,23 @@ impl DispatcherMcpServer {
         let Some(value) = query_param(query, "tools") else {
             return Ok(());
         };
-        let groups = value
-            .parse::<ToolGroups>()
+        let groups = self
+            .product
+            .tools
+            .parse(&value)
             .map_err(|e| ErrorData::invalid_params(format!("?tools=: {e}"), None))?;
         *self.groups.lock().unwrap_or_else(PoisonError::into_inner) = groups;
         Ok(())
     }
 
     /// A server over one in-process backend ([`SharedBackend`]).
-    pub fn in_process(backend: Arc<dyn Backend>) -> Self {
-        Self::new(SharedBackend(backend))
+    pub fn in_process(product: Arc<McpProduct>, backend: Arc<dyn Backend>) -> Self {
+        Self::new(product, SharedBackend(backend))
     }
 
-    /// Whether to offer the tools Dispatcher itself imports from external
+    /// Whether to offer the tools the product itself imports from external
     /// MCP servers (`mcp.<server>.<tool>`). Default `false`: an MCP client
-    /// connected to Dispatcher (say Claude Code) usually has those servers
+    /// connected to the product (say Claude Code) usually has those servers
     /// configured itself, and a proxy of its own tools would only confuse
     /// it. The built-in agent always sees them; `mcp.servers` and the other
     /// management actions are offered either way.
@@ -292,7 +312,8 @@ impl DispatcherMcpServer {
 
     /// Whether the action `id` is offered as a tool.
     fn offers(&self, id: &str) -> bool {
-        self.groups().offers(id) && (self.expose_mcp_client_tools || !is_client_tool(id))
+        self.product.tools.offers(self.groups(), id)
+            && (self.expose_mcp_client_tools || !is_client_tool(id))
     }
 
     /// Sends `notifications/tools/list_changed` to the client, if it has
@@ -312,10 +333,10 @@ impl DispatcherMcpServer {
     }
 
     async fn backend(&self, client: &str) -> Result<Arc<dyn Backend>, ErrorData> {
-        self.backends
-            .backend(client)
-            .await
-            .map_err(|e| ErrorData::internal_error(format!("Dispatcher is unavailable: {e}"), None))
+        self.backends.backend(client).await.map_err(|e| {
+            let title = &self.product.identity.title;
+            ErrorData::internal_error(format!("{title} is unavailable: {e}"), None)
+        })
     }
 
     async fn exposed_specs(&self, backend: &dyn Backend) -> Result<Vec<ActionSpec>, ActionError> {
@@ -450,18 +471,6 @@ fn query_param(query: &str, name: &str) -> Option<String> {
     })
 }
 
-/// The server instructions: the workflow, which tool descriptions leave out
-/// to stay short.
-pub const INSTRUCTIONS: &str = "Dispatcher sends HTTP requests for you and keeps saved ones as TOML files in a \
-workspace (a directory with dispatcher.toml). To test an API, call request.send once per request: with `request` \
-({method, url, headers?, body?}, sent without saving) or with `id` (a saved request; workspace.open returns the \
-tree of ids). It returns status, headers and the body (first 32 KiB; when `body_truncated`, page with \
-response.get and `offset`). {{variables}} in requests come from `vars`, the environment (`env`) and keychain \
-secrets, whose values you never see. Save requests with request.from_curl, or request.create (name, method, \
-url) then request.update (headers, query, body); request.create picks the id, so use the one it returns. Writes and sends wait for the user's approval in the Dispatcher app or `dispatch approvals \
-watch`; a denied or unanswered approval is a tool error, so ask the user. More tools (imports, browser bridge, \
-MCP servers) are opt-in: `dispatch mcp --tools core,extra,browser,mcp-servers` or `--tools all`.";
-
 /// The MCP client's name for this request.
 fn client_name(context: &RequestContext<RoleServer>) -> String {
     context
@@ -471,7 +480,7 @@ fn client_name(context: &RequestContext<RoleServer>) -> String {
         .unwrap_or_else(|| UNKNOWN_CLIENT.to_owned())
 }
 
-impl ServerHandler for DispatcherMcpServer {
+impl ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
             ServerCapabilities::builder()
@@ -479,10 +488,8 @@ impl ServerHandler for DispatcherMcpServer {
                 .enable_tool_list_changed()
                 .build(),
         )
-        .with_server_info(
-            Implementation::new("dispatcher", env!("CARGO_PKG_VERSION")).with_title("Dispatcher"),
-        )
-        .with_instructions(INSTRUCTIONS)
+        .with_server_info(self.product.identity.implementation())
+        .with_instructions(self.product.instructions.as_ref())
     }
 
     async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
@@ -505,7 +512,10 @@ impl ServerHandler for DispatcherMcpServer {
         self.read_groups(&context)?;
         let (_, specs) = self.backend_and_specs(&client_name(&context)).await?;
         Ok(ListToolsResult::with_all_items(
-            specs.iter().map(tool_for).collect(),
+            specs
+                .iter()
+                .map(|s| self.product.tools.tool_for(s))
+                .collect(),
         ))
     }
 

@@ -1,7 +1,7 @@
 //! The streamable HTTP transport, served by the daemon on a loopback
 //! address (ARCHITECTURE.md §8b).
 //!
-//! rmcp's `StreamableHttpService` (one [`DispatcherMcpServer`] per session,
+//! rmcp's `StreamableHttpService` (one [`McpServer`] per session,
 //! over the in-process backend) is mounted at [`MCP_PATH`] behind a guard
 //! that:
 //! 1. rejects a request whose `Origin` header is present and not a loopback
@@ -27,14 +27,11 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio::net::TcpListener;
 
-use crate::server::DispatcherMcpServer;
+use crate::product::McpProduct;
+use crate::server::McpServer;
 
 /// The endpoint path.
 pub const MCP_PATH: &str = "/mcp";
-
-/// The default address: `127.0.0.1:7377`.
-pub const DEFAULT_ADDR: SocketAddr =
-    SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 7377);
 
 /// Refuses non-loopback addresses: the endpoint is for local clients only.
 pub fn check_loopback(addr: SocketAddr) -> Result<(), String> {
@@ -53,14 +50,34 @@ pub fn url(addr: SocketAddr) -> String {
 }
 
 /// The router: the MCP service at [`MCP_PATH`], behind the origin and token
-/// guard. Every session's calls go to `backend` in-process.
-pub fn router(backend: Arc<dyn Backend>, token: impl Into<String>) -> Router {
-    app(backend, token.into(), StreamableHttpServerConfig::default())
+/// guard. Every session is an [`McpServer`] for `product` whose calls go to
+/// `backend` in-process.
+pub fn router(
+    product: Arc<McpProduct>,
+    backend: Arc<dyn Backend>,
+    token: impl Into<String>,
+) -> Router {
+    app(
+        product,
+        backend,
+        token.into(),
+        StreamableHttpServerConfig::default(),
+    )
 }
 
-fn app(backend: Arc<dyn Backend>, token: String, config: StreamableHttpServerConfig) -> Router {
+fn app(
+    product: Arc<McpProduct>,
+    backend: Arc<dyn Backend>,
+    token: String,
+    config: StreamableHttpServerConfig,
+) -> Router {
     let service = StreamableHttpService::new(
-        move || Ok(DispatcherMcpServer::in_process(Arc::clone(&backend))),
+        move || {
+            Ok(McpServer::in_process(
+                Arc::clone(&product),
+                Arc::clone(&backend),
+            ))
+        },
         Arc::new(LocalSessionManager::default()),
         config,
     );
@@ -73,6 +90,7 @@ fn app(backend: Arc<dyn Backend>, token: String, config: StreamableHttpServerCon
 /// Serves the endpoint on `listener` until `shutdown` resolves; open
 /// sessions and streams are then closed.
 pub async fn serve(
+    product: Arc<McpProduct>,
     listener: TcpListener,
     backend: Arc<dyn Backend>,
     token: impl Into<String>,
@@ -80,7 +98,7 @@ pub async fn serve(
 ) -> io::Result<()> {
     let config = StreamableHttpServerConfig::default();
     let sessions = config.cancellation_token.clone();
-    let app = app(backend, token.into(), config);
+    let app = app(product, backend, token.into(), config);
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown.await;

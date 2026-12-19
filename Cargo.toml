@@ -116,6 +116,11 @@ apple-native-keyring-store = { version = "1.0", default-features = false }
 zbus-secret-service-keyring-store = { version = "1.0", default-features = false }
 windows-native-keyring-store = { version = "1.1", default-features = false }
 
+# Quarry spike (docs/plans/windlass.md): database engines and statement
+# classification. sqlx without default features (no macros, no `any`).
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "sqlite-bundled", "postgres", "json"] }
+sqlparser = "0.64"
+
 # GPUI is pre-1.0 and breaks between minors, so it is pinned exactly
 # (ARCHITECTURE.md §7).
 gpui = "=0.3.0"

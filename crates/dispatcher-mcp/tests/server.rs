@@ -1,4 +1,4 @@
-//! An rmcp client talking to [`DispatcherMcpServer`] over an in-memory
+//! An rmcp client talking to [`McpServer`] over an in-memory
 //! duplex pipe, against an embedded host on a temp copy of the fixture
 //! workspace.
 
@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 use dispatcher_core::action::{ActionSpec, ApprovalPolicy, Caller, Decision, SideEffect};
 use dispatcher_host::Host;
-use dispatcher_mcp::{DispatcherMcpServer, ToolGroups};
+use dispatcher_mcp::McpServer;
+use dispatcher_mcp::dispatcher::{ToolGroups, product};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, Implementation,
 };
@@ -63,7 +64,7 @@ async fn connect_with(
         .policy(ReadOnlyWithoutResponder)
         .build()
         .unwrap();
-    let server = DispatcherMcpServer::in_process(Arc::new(host)).tools(groups);
+    let server = McpServer::in_process(product(), Arc::new(host)).tools(groups);
     let (server_io, client_io) = tokio::io::duplex(64 * 1024);
     tokio::spawn(async move {
         let running = server.serve(server_io).await.unwrap();

@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-pub use dispatcher_mcp::http::DEFAULT_ADDR as DEFAULT_MCP_HTTP_ADDR;
+pub use dispatcher_mcp::dispatcher::HTTP_ADDR as DEFAULT_MCP_HTTP_ADDR;
 
 /// The token file's name, next to the socket.
 pub const MCP_TOKEN_FILE: &str = "mcp-token";

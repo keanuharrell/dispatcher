@@ -362,7 +362,11 @@ impl HostBuilder {
     /// the host never waits for them.
     #[must_use]
     pub fn mcp_clients(mut self, enabled: bool) -> Self {
-        self.mcp_clients = enabled.then(|| self.mcp_clients.take().unwrap_or_default());
+        self.mcp_clients = enabled.then(|| {
+            self.mcp_clients
+                .take()
+                .unwrap_or_else(|| McpClientOptions::new(&dispatcher_mcp::dispatcher::product()))
+        });
         self
     }
 

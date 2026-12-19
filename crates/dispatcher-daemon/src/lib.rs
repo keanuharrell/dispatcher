@@ -323,7 +323,10 @@ pub async fn run(config: DaemonConfig, host: Host) -> Result<(), DaemonError> {
         let stop = stop_tasks.clone();
         tasks.spawn(async move {
             let shutdown = async move { stop.cancelled().await };
-            if let Err(e) = dispatcher_mcp::http::serve(listener, backend, token, shutdown).await {
+            let product = dispatcher_mcp::dispatcher::product();
+            if let Err(e) =
+                dispatcher_mcp::http::serve(product, listener, backend, token, shutdown).await
+            {
                 tracing::error!(error = %e, "the MCP HTTP server failed");
             }
         });

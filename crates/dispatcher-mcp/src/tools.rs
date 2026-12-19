@@ -17,193 +17,288 @@
 //! Every tool definition costs the client's model context on every turn,
 //! so the list is kept small (ARCHITECTURE.md §8b, "Slim tool list"):
 //!
-//! - Only the [`ToolGroup::Core`] tools are offered by default; the other
-//!   groups are opt-in ([`ToolGroups`], `dispatch mcp --tools ...`).
+//! - A product sorts its actions into named groups ([`ToolCatalog`]); only
+//!   its default groups are offered unless more are chosen (`--tools`).
 //! - Tools no MCP client can ever succeed with are never listed
-//!   ([`never_offered`]).
+//!   ([`HiddenActions`]).
 //! - A definition carries the first sentence of the action's description,
 //!   a compacted input schema ([`compact_schema`]) and no `outputSchema`;
 //!   the workflow lives in the server instructions.
 //! - A result is the output as compact JSON text, once.
 
-use std::fmt;
-use std::str::FromStr;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use dispatcher_core::action::{APPROVAL_HINT, ActionError, ActionSpec, ErrorCode, SideEffect};
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
 use serde_json::Value;
 
-/// Action id prefixes never offered as tools: `approval.*` (no MCP client
-/// may answer its own approval) and `agent.*` (the built-in agent is for the
-/// app; an MCP client is already an agent) and `secret.*` (writing or
+/// Text a product passes in: usually a `&'static str`, owned when built at
+/// run time.
+pub type Text = Cow<'static, str>;
+
+/// The actions never offered as tools, because no MCP client can ever
+/// succeed with them. An action is hidden if its id starts with one of
+/// [`prefixes`](Self::prefixes), ends with one of
+/// [`suffixes`](Self::suffixes) or is one of [`ids`](Self::ids).
+///
+/// The [`Default`] hides what the kernel's own actions require: `approval.*`
+/// (no MCP client may answer its own approval) and `secret.*` (writing or
 /// deleting keychain secrets is hard-denied to MCP callers, so they aren't
-/// listed either).
-pub const EXCLUDED_PREFIXES: &[&str] = &["approval.", "agent.", "secret."];
-
-/// Actions denied to every agent and MCP client by the policy (the browser
-/// module's user-only consent actions and raw captures, and changing the approval rules), so
-/// never listed. Besides these, every `*.allow` action is a consent only the
-/// user may give. `policy.rules` and `policy.test` are reads, in `extra`.
-pub const USER_ONLY_ACTIONS: &[&str] = &[
-    "browser.captures",
-    "browser.host.install",
-    "browser.host.uninstall",
-    "policy.add",
-    "policy.remove",
-];
-
-/// Whether an action can never succeed for an MCP client, so is never
-/// offered: [`EXCLUDED_PREFIXES`], [`USER_ONLY_ACTIONS`] and `*.allow`.
-pub fn never_offered(id: &str) -> bool {
-    EXCLUDED_PREFIXES.iter().any(|p| id.starts_with(p))
-        || USER_ONLY_ACTIONS.contains(&id)
-        || id.ends_with(".allow")
+/// listed either). A product adds its own rules on top.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenActions {
+    pub prefixes: Vec<Text>,
+    pub suffixes: Vec<Text>,
+    pub ids: Vec<Text>,
 }
 
-/// Whether an action may be offered as an MCP tool (in some group).
-pub fn is_exposed(id: &str) -> bool {
-    !never_offered(id)
-}
+/// Prefixes [`HiddenActions::default`] hides.
+pub const KERNEL_HIDDEN_PREFIXES: &[&str] = &["approval.", "secret."];
 
-/// The default tools: enough to find, write and send requests, one call
-/// per request.
-pub const CORE_TOOLS: &[&str] = &[
-    "workspace.list",
-    "workspace.open",
-    "request.get",
-    "request.create",
-    "request.update",
-    "request.from_curl",
-    "request.send",
-    "response.get",
-];
-
-/// A set of related tools, chosen with `--tools`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ToolGroup {
-    /// [`CORE_TOOLS`] (the default).
-    Core,
-    /// Every other workspace action: workspace.create, request.delete,
-    /// imports and exports, transport.list, ... (and actions of modules
-    /// that name no group).
-    Extra,
-    /// `browser.*`: the browser bridge (captures, cookies, in-page sends).
-    Browser,
-    /// `mcp.*`: Dispatcher's own external MCP servers.
-    McpServers,
-}
-
-impl ToolGroup {
-    /// Every group, in display order.
-    pub const ALL: [Self; 4] = [Self::Core, Self::Extra, Self::Browser, Self::McpServers];
-
-    /// The name used in `--tools`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Core => "core",
-            Self::Extra => "extra",
-            Self::Browser => "browser",
-            Self::McpServers => "mcp-servers",
-        }
-    }
-
-    /// The group an action belongs to.
-    pub fn of(id: &str) -> Self {
-        if CORE_TOOLS.contains(&id) {
-            Self::Core
-        } else if id.starts_with("browser.") {
-            Self::Browser
-        } else if id.starts_with("mcp.") {
-            Self::McpServers
-        } else {
-            Self::Extra
-        }
-    }
-
-    fn bit(self) -> u8 {
-        match self {
-            Self::Core => 1,
-            Self::Extra => 2,
-            Self::Browser => 4,
-            Self::McpServers => 8,
-        }
-    }
-}
-
-/// The tool groups an MCP server offers. Parsed from a comma-separated
-/// list of group names, or `all`; the default is `core`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ToolGroups(u8);
-
-impl Default for ToolGroups {
+impl Default for HiddenActions {
     fn default() -> Self {
-        Self::CORE
-    }
-}
-
-impl ToolGroups {
-    /// Only [`ToolGroup::Core`].
-    pub const CORE: Self = Self(1);
-    /// Every group.
-    pub const ALL: Self = Self(15);
-
-    /// Whether `group` is in the set.
-    pub fn contains(self, group: ToolGroup) -> bool {
-        self.0 & group.bit() != 0
-    }
-
-    /// Whether the action `id` is offered: not [`never_offered`], and in
-    /// one of the groups.
-    pub fn offers(self, id: &str) -> bool {
-        !never_offered(id) && self.contains(ToolGroup::of(id))
-    }
-
-    /// The set with `group` added.
-    #[must_use]
-    pub fn with(self, group: ToolGroup) -> Self {
-        Self(self.0 | group.bit())
-    }
-}
-
-impl fmt::Display for ToolGroups {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if *self == Self::ALL {
-            return f.write_str("all");
+        Self {
+            prefixes: KERNEL_HIDDEN_PREFIXES
+                .iter()
+                .map(|p| Text::Borrowed(p))
+                .collect(),
+            suffixes: Vec::new(),
+            ids: Vec::new(),
         }
-        let names: Vec<&str> = ToolGroup::ALL
-            .into_iter()
-            .filter(|g| self.contains(*g))
-            .map(ToolGroup::name)
-            .collect();
-        f.write_str(&names.join(","))
     }
 }
 
-impl FromStr for ToolGroups {
-    type Err = String;
+impl HiddenActions {
+    /// Whether the action `id` is never offered.
+    pub fn hides(&self, id: &str) -> bool {
+        self.prefixes.iter().any(|p| id.starts_with(p.as_ref()))
+            || self.ids.iter().any(|i| i == id)
+            || self.suffixes.iter().any(|s| id.ends_with(s.as_ref()))
+    }
+}
 
-    fn from_str(s: &str) -> Result<Self, String> {
-        let mut groups = Self(0);
+/// One tool group, chosen by name with `--tools` (or `?tools=`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolGroupDef {
+    /// The name used in `--tools`, e.g. `core`.
+    pub name: Text,
+    /// Actions in this group by id. Ids win over every group's prefixes.
+    pub ids: Vec<Text>,
+    /// Actions in this group by id prefix, e.g. `browser.`.
+    pub prefixes: Vec<Text>,
+}
+
+impl ToolGroupDef {
+    /// A group with no members of its own (a fallback, or one filled with
+    /// [`ids`](Self::ids) and [`prefixes`](Self::prefixes) later).
+    pub fn new(name: impl Into<Text>) -> Self {
+        Self {
+            name: name.into(),
+            ids: Vec::new(),
+            prefixes: Vec::new(),
+        }
+    }
+
+    /// The group with these member ids.
+    #[must_use]
+    pub fn ids(mut self, ids: impl IntoIterator<Item = impl Into<Text>>) -> Self {
+        self.ids.extend(ids.into_iter().map(Into::into));
+        self
+    }
+
+    /// The group with these member id prefixes.
+    #[must_use]
+    pub fn prefixes(mut self, prefixes: impl IntoIterator<Item = impl Into<Text>>) -> Self {
+        self.prefixes.extend(prefixes.into_iter().map(Into::into));
+        self
+    }
+}
+
+/// A set of a [`ToolCatalog`]'s groups, by their index in
+/// [`ToolCatalog::groups`] (at most 64 groups).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct GroupSet(u64);
+
+impl GroupSet {
+    /// No group.
+    pub const EMPTY: Self = Self(0);
+
+    /// The set of only the group at `index`.
+    pub const fn of(index: usize) -> Self {
+        Self::EMPTY.with(index)
+    }
+
+    /// The set with the group at `index` added.
+    #[must_use]
+    pub const fn with(self, index: usize) -> Self {
+        if index < 64 {
+            Self(self.0 | (1 << index))
+        } else {
+            self
+        }
+    }
+
+    /// Whether the group at `index` is in the set.
+    pub const fn contains(self, index: usize) -> bool {
+        index < 64 && self.0 & (1 << index) != 0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// A product's tools: which groups exist, which actions belong to each,
+/// which actions are never offered, and per-tool schema tweaks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCatalog {
+    /// Every group, in display order.
+    pub groups: Vec<ToolGroupDef>,
+    /// The index of the group an action belongs to when no group's ids or
+    /// prefixes claim it.
+    pub fallback: usize,
+    /// The groups offered when none are chosen.
+    pub default: GroupSet,
+    /// An example list for the error when `--tools` names no group, e.g.
+    /// `core,browser`.
+    pub example: Text,
+    /// Actions never offered, in any group.
+    pub hidden: HiddenActions,
+    /// `(tool, argument)` pairs left out of the tool's schema: arguments
+    /// only the user's own clients may use.
+    pub hidden_arguments: Vec<(Text, Text)>,
+    /// `(tool, argument)` pairs whose description names another tool's
+    /// argument with the same shape ("Same shape as request.update's
+    /// `patch`"): only that description is listed, not the shape a second
+    /// time.
+    pub shape_by_reference: Vec<(Text, Text)>,
+}
+
+impl ToolCatalog {
+    /// Every group.
+    pub fn all(&self) -> GroupSet {
+        (0..self.groups.len()).fold(GroupSet::EMPTY, GroupSet::with)
+    }
+
+    /// The index of the group the action `id` belongs to: the first group
+    /// listing it in its ids, else the first whose prefix it has, else
+    /// [`fallback`](Self::fallback).
+    pub fn group_of(&self, id: &str) -> usize {
+        self.groups
+            .iter()
+            .position(|g| g.ids.iter().any(|i| i == id))
+            .or_else(|| {
+                self.groups
+                    .iter()
+                    .position(|g| g.prefixes.iter().any(|p| id.starts_with(p.as_ref())))
+            })
+            .unwrap_or(self.fallback)
+    }
+
+    /// Whether the action `id` is offered with `groups`: not
+    /// [`hidden`](Self::hidden), and in one of the groups.
+    pub fn offers(&self, groups: GroupSet, id: &str) -> bool {
+        !self.hidden.hides(id) && groups.contains(self.group_of(id))
+    }
+
+    /// Parses a comma-separated list of group names, or `all`.
+    pub fn parse(&self, s: &str) -> Result<GroupSet, String> {
+        let mut groups = GroupSet::EMPTY;
         for name in s.split(',').map(str::trim).filter(|n| !n.is_empty()) {
             if name == "all" {
-                groups = Self::ALL;
+                groups = self.all();
                 continue;
             }
-            let group = ToolGroup::ALL
-                .into_iter()
-                .find(|g| g.name() == name)
+            let index = self
+                .groups
+                .iter()
+                .position(|g| g.name == name)
                 .ok_or_else(|| {
+                    let names: Vec<&str> = self.groups.iter().map(|g| g.name.as_ref()).collect();
                     format!(
-                        "unknown tool group {name:?}; expected a comma-separated list of core, extra, browser, mcp-servers, or all"
+                        "unknown tool group {name:?}; expected a comma-separated list of {}, or all",
+                        names.join(", ")
                     )
                 })?;
-            groups = groups.with(group);
+            groups = groups.with(index);
         }
-        if groups.0 == 0 {
-            return Err("no tool group given; expected e.g. core,browser or all".into());
+        if groups.is_empty() {
+            return Err(format!(
+                "no tool group given; expected e.g. {} or all",
+                self.example
+            ));
         }
         Ok(groups)
+    }
+
+    /// `groups` as [`parse`](Self::parse) reads them: `all`, or the names
+    /// in display order, comma-separated.
+    pub fn format(&self, groups: GroupSet) -> String {
+        if groups == self.all() {
+            return "all".to_owned();
+        }
+        let names: Vec<&str> = self
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| groups.contains(*i))
+            .map(|(_, g)| g.name.as_ref())
+            .collect();
+        names.join(",")
+    }
+
+    /// The tool for an action spec.
+    ///
+    /// - Description: the first sentence of the action's description (its
+    ///   title if it has none), plus "Needs the user's approval." for writes
+    ///   and sends.
+    /// - `inputSchema`: the action's input schema, compacted
+    ///   ([`compact_schema`]), without [`hidden_arguments`](Self::hidden_arguments);
+    ///   an argument in [`shape_by_reference`](Self::shape_by_reference)
+    ///   keeps only its description.
+    /// - No `outputSchema`: results are JSON text (see [`success_result`]).
+    /// - Annotations: `read` is read-only; `write` is not destructive
+    ///   (edits) except for `*.delete`; `external` is open-world.
+    pub fn tool_for(&self, spec: &ActionSpec) -> Tool {
+        let id = spec.id.as_str();
+        let mut description = first_sentence(&spec.description);
+        if description.is_empty() {
+            description = format!("{}.", spec.title.trim_end_matches('.'));
+        }
+        if spec.side_effect != SideEffect::Read {
+            description.push_str(" Needs the user's approval.");
+        }
+
+        let annotations = ToolAnnotations::default();
+        let annotations = match spec.side_effect {
+            SideEffect::Read => annotations.read_only(true).open_world(false),
+            SideEffect::Write => annotations
+                .read_only(false)
+                .destructive(id.ends_with(".delete"))
+                .open_world(false),
+            SideEffect::External => annotations.read_only(false).open_world(true),
+        };
+
+        let mut schema = compact_schema(&spec.input_schema);
+        for (tool, property) in &self.hidden_arguments {
+            if tool == id
+                && let Some(Value::Object(properties)) = schema.get_mut("properties")
+            {
+                properties.remove(property.as_ref());
+            }
+        }
+        for (tool, property) in &self.shape_by_reference {
+            if tool == id
+                && let Some(Value::Object(properties)) = schema.get_mut("properties")
+                && let Some(Value::Object(field)) = properties.get_mut(property.as_ref())
+            {
+                field.retain(|key, _| key == "description");
+                field.insert("type".into(), Value::from("object"));
+            }
+        }
+        Tool::new(tool_name(id).to_owned(), description, Arc::new(schema))
+            .with_annotations(annotations)
     }
 }
 
@@ -216,67 +311,6 @@ pub fn tool_name(action_id: &str) -> &str {
 pub fn action_id(tool_name: &str) -> &str {
     tool_name
 }
-
-/// The tool for an action spec.
-///
-/// - Description: the first sentence of the action's description (its
-///   title if it has none), plus "Needs the user's approval." for writes and
-///   sends.
-/// - `inputSchema`: the action's input schema, compacted
-///   ([`compact_schema`]), without [`HIDDEN_ARGUMENTS`]; an argument in
-///   [`SHAPE_BY_REFERENCE`] keeps only its description.
-/// - No `outputSchema`: results are JSON text (see [`success_result`]).
-/// - Annotations: `read` is read-only; `write` is not destructive (edits)
-///   except for `*.delete`; `external` is open-world.
-pub fn tool_for(spec: &ActionSpec) -> Tool {
-    let id = spec.id.as_str();
-    let mut description = first_sentence(&spec.description);
-    if description.is_empty() {
-        description = format!("{}.", spec.title.trim_end_matches('.'));
-    }
-    if spec.side_effect != SideEffect::Read {
-        description.push_str(" Needs the user's approval.");
-    }
-
-    let annotations = ToolAnnotations::default();
-    let annotations = match spec.side_effect {
-        SideEffect::Read => annotations.read_only(true).open_world(false),
-        SideEffect::Write => annotations
-            .read_only(false)
-            .destructive(id.ends_with(".delete"))
-            .open_world(false),
-        SideEffect::External => annotations.read_only(false).open_world(true),
-    };
-
-    let mut schema = compact_schema(&spec.input_schema);
-    for (tool, property) in HIDDEN_ARGUMENTS {
-        if *tool == id
-            && let Some(Value::Object(properties)) = schema.get_mut("properties")
-        {
-            properties.remove(*property);
-        }
-    }
-    for (tool, property) in SHAPE_BY_REFERENCE {
-        if *tool == id
-            && let Some(Value::Object(properties)) = schema.get_mut("properties")
-            && let Some(Value::Object(field)) = properties.get_mut(*property)
-        {
-            field.retain(|key, _| key == "description");
-            field.insert("type".into(), Value::from("object"));
-        }
-    }
-    Tool::new(tool_name(id).to_owned(), description, Arc::new(schema)).with_annotations(annotations)
-}
-
-/// Arguments only the user's own clients may use, left out of the tool's
-/// schema: `response.get`'s `reveal_secrets` (honoured for `Ui` callers
-/// only).
-pub const HIDDEN_ARGUMENTS: &[(&str, &str)] = &[("response.get", "reveal_secrets")];
-
-/// Arguments whose description names another tool's argument with the
-/// same shape ("Same shape as request.update's `patch`"): only that
-/// description is listed, not the shape a second time.
-const SHAPE_BY_REFERENCE: &[(&str, &str)] = &[("request.send", "overrides")];
 
 /// The first sentence of `text` (up to the first `.` followed by a space or
 /// a line break, not counting "e.g." and "i.e."), with whitespace runs
@@ -454,6 +488,11 @@ mod tests {
 
     use super::*;
 
+    /// Dispatcher's catalog: the one these tests were written against.
+    fn tool_for(spec: &ActionSpec) -> Tool {
+        crate::dispatcher::catalog().tool_for(spec)
+    }
+
     fn spec(id: &str, side_effect: SideEffect) -> ActionSpec {
         ActionSpec {
             id: ActionId::new(id).unwrap(),
@@ -485,66 +524,60 @@ mod tests {
         }
     }
 
+    /// Another product's catalog: its own groups, defaults and hidden
+    /// actions, plus the kernel's.
     #[test]
-    fn never_offers_what_mcp_clients_cannot_use() {
-        assert!(never_offered("approval.respond"));
-        assert!(never_offered("agent.run"));
-        assert!(never_offered("secret.set"));
-        assert!(never_offered("secret.delete"));
-        // Changing the approval rules is the user's; reading and testing
-        // them is an extra.
-        assert!(never_offered("policy.add"));
-        assert!(never_offered("policy.remove"));
-        assert!(!never_offered("policy.rules"));
-        assert!(!never_offered("policy.test"));
-        assert_eq!(ToolGroup::of("policy.rules"), ToolGroup::Extra);
-        assert_eq!(ToolGroup::of("policy.test"), ToolGroup::Extra);
-        assert!(never_offered("browser.cookies.allow"));
-        assert!(never_offered("browser.agents.allow"));
-        assert!(never_offered("browser.host.install"));
+    fn a_catalog_for_another_product() {
+        let mut hidden = HiddenActions::default();
+        hidden.ids.push("db.drop_everything".into());
+        let catalog = ToolCatalog {
+            groups: vec![
+                ToolGroupDef::new("core").ids(["query.run", "schema.get"]),
+                ToolGroupDef::new("admin"),
+                ToolGroupDef::new("schema").prefixes(["schema."]),
+            ],
+            fallback: 1,
+            default: GroupSet::of(0),
+            example: "core,schema".into(),
+            hidden,
+            hidden_arguments: vec![("query.run".into(), "unsafe".into())],
+            shape_by_reference: Vec::new(),
+        };
+        assert_eq!(catalog.group_of("schema.get"), 0, "ids win over prefixes");
+        assert_eq!(catalog.group_of("schema.diff"), 2);
+        assert_eq!(catalog.group_of("user.create"), 1);
+        assert!(catalog.offers(catalog.default, "query.run"));
+        assert!(!catalog.offers(catalog.default, "schema.diff"));
+        assert!(!catalog.offers(catalog.all(), "secret.set"), "kernel rule");
         assert!(
-            !never_offered("secrets.list"),
-            "prefix match is per segment"
+            !catalog.offers(catalog.all(), "approval.respond"),
+            "kernel rule"
         );
-        assert!(!never_offered("request.send"));
-        assert!(!never_offered("agents.list"));
-        assert!(!never_offered("browser.cookies.revoke"));
-        assert!(!ToolGroups::ALL.offers("browser.cookies.allow"));
-    }
-
-    #[test]
-    fn groups_parse_and_partition_actions() {
-        assert_eq!(ToolGroups::default(), ToolGroups::CORE);
-        assert_eq!("all".parse::<ToolGroups>().unwrap(), ToolGroups::ALL);
-        let some: ToolGroups = "core, browser".parse().unwrap();
-        assert_eq!(some.to_string(), "core,browser");
-        assert_eq!(ToolGroups::ALL.to_string(), "all");
-        assert_eq!(
-            "core,extra,browser,mcp-servers"
-                .parse::<ToolGroups>()
-                .unwrap(),
-            ToolGroups::ALL
-        );
+        assert!(!catalog.offers(catalog.all(), "db.drop_everything"));
         assert!(
-            "nope"
-                .parse::<ToolGroups>()
-                .unwrap_err()
-                .contains("core, extra")
+            catalog.offers(catalog.all(), "agent.run"),
+            "Dispatcher's rule only"
         );
-        assert!("".parse::<ToolGroups>().is_err());
 
-        assert!(ToolGroups::CORE.offers("request.send"));
-        assert!(!ToolGroups::CORE.offers("request.delete"));
-        assert!(!ToolGroups::CORE.offers("browser.status"));
-        assert!(some.offers("browser.status"));
-        assert!(!some.offers("mcp.servers"));
-        assert_eq!(ToolGroup::of("import.har"), ToolGroup::Extra);
+        let set = catalog.parse("schema, core").unwrap();
+        assert_eq!(catalog.format(set), "core,schema");
+        assert_eq!(catalog.format(catalog.parse("all").unwrap()), "all");
         assert_eq!(
-            ToolGroup::of("jobs.list"),
-            ToolGroup::Extra,
-            "unknown: extra, never core"
+            catalog.parse("extra").unwrap_err(),
+            "unknown tool group \"extra\"; expected a comma-separated list of core, admin, schema, or all"
         );
-        assert_eq!(ToolGroup::of("mcp.github.search"), ToolGroup::McpServers);
+        assert_eq!(
+            catalog.parse("").unwrap_err(),
+            "no tool group given; expected e.g. core,schema or all"
+        );
+
+        let mut s = spec("query.run", SideEffect::Read);
+        s.input_schema = json!({ "type": "object", "properties": {
+            "sql": { "type": "string" }, "unsafe": { "type": "boolean" }
+        } });
+        let tool = catalog.tool_for(&s);
+        assert!(tool.input_schema["properties"].get("unsafe").is_none());
+        assert!(tool.input_schema["properties"].get("sql").is_some());
     }
 
     #[test]
