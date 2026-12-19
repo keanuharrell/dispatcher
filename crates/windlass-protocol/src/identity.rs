@@ -2,6 +2,8 @@
 //! and the MCP layer need. Kernel code takes one and never spells a product
 //! name itself; each product defines its own value as a `const`.
 
+use std::path::PathBuf;
+
 /// The default [`AppIdentity::socket_file`].
 pub const SOCKET_FILE: &str = "daemon.sock";
 
@@ -144,6 +146,27 @@ impl AppIdentity {
     pub fn daemon_thread_name(&self) -> String {
         format!("{}-daemon", self.name)
     }
+
+    /// Variable that marks the product's CLI as run by a coding agent
+    /// (`agent` or `agent:<name>`): `<prefix>_CALLER`.
+    pub fn caller_env(&self) -> String {
+        self.env_var("CALLER")
+    }
+
+    /// The per-user state directory: the OS state directory (else the local
+    /// data directory) plus [`config_dir`](Self::config_dir). `None` when
+    /// the OS has neither.
+    pub fn state_dir(&self) -> Option<PathBuf> {
+        dirs::state_dir()
+            .or_else(dirs::data_local_dir)
+            .map(|d| d.join(self.config_dir))
+    }
+
+    /// The audit log: `<state dir>/audit.jsonl`
+    /// ([`state_dir`](Self::state_dir)).
+    pub fn audit_path(&self) -> Option<PathBuf> {
+        self.state_dir().map(|d| d.join("audit.jsonl"))
+    }
 }
 
 #[cfg(test)]
@@ -165,6 +188,11 @@ mod tests {
         assert_eq!(OTHER.keychain_service, "other");
         assert_eq!(OTHER.mcp_server_name, "other");
         assert_eq!(OTHER.socket_file, "o.sock");
+        assert_eq!(OTHER.caller_env(), "OTHER_CALLER");
+        if let Some(dir) = OTHER.state_dir() {
+            assert!(dir.ends_with("other-app"), "{}", dir.display());
+            assert_eq!(OTHER.audit_path(), Some(dir.join("audit.jsonl")));
+        }
         const { assert!(!OTHER.release_build) };
     }
 

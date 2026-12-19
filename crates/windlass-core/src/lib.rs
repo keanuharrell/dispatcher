@@ -7,6 +7,7 @@
 //!   (validation, approval policy, approvals, audit, jobs);
 //! - [`events`]: the event bus clients refresh from;
 //! - [`secrets`]: secret values and the stores that hold them;
+//! - [`file_audit`]: the JSON Lines audit log, with rotation;
 //! - [`toml_merge`]: comment-preserving TOML writes;
 //! - [`entitlements`]: the open-core seam.
 //!
@@ -16,6 +17,7 @@
 pub mod action;
 pub mod entitlements;
 pub mod events;
+pub mod file_audit;
 pub mod secrets;
 pub mod text;
 pub mod toml_merge;
