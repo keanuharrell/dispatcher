@@ -17,6 +17,12 @@
 //! match wins there too) and can only make the result stricter: the final
 //! decision is the stricter of the two (`deny` > `ask` > `allow`).
 //!
+//! The engine (rule files, first match wins, sources, stricter-of merging,
+//! explanations) is the kernel's ([`windlass_core::policy`]); Dispatcher
+//! supplies the rule format ([`PolicyRule`] with its `host`, `env` and
+//! `method` conditions over a [`RequestTarget`]), the fixed and built-in
+//! rules, and target resolution.
+//!
 //! [`PolicyService`] holds the rules, reloads the files when they change,
 //! and is what [`InteractivePolicy`](crate::action::InteractivePolicy), the
 //! `policy.*` actions and (later) agent-driven CLI calls evaluate against:
@@ -29,14 +35,11 @@ mod known;
 mod rule;
 mod target;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::SystemTime;
+use std::sync::{Arc, LazyLock, OnceLock};
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use windlass_core::policy::PolicyEngine;
 
 pub use file::{
     PolicyFile, PolicyFileError, PolicySettings, add_rule, compile_all, parse_duration, remove_rule,
@@ -51,6 +54,7 @@ pub use target::{
     REQUEST_TARGET_KEY, RequestTarget, ResolvedSend, TargetCheck, TargetCheckExt, resolve_request,
     resolve_send, sanitize, test_target,
 };
+pub use windlass_core::policy::{Evaluation, Explanation, TraceStep};
 
 use crate::action::{ActionSpec, Caller};
 use crate::state::{CaptureStore, Workspaces};
@@ -58,39 +62,6 @@ use crate::state::{CaptureStore, Workspaces};
 /// The workspace policy file, relative to the workspace root: committed and
 /// shared with the team, and only able to make decisions stricter.
 pub const WORKSPACE_POLICY_FILE: &str = "dispatcher.policy.toml";
-
-/// What the policy decided, and why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Evaluation {
-    pub decision: RuleDecision,
-    /// The deciding rule, `<source>:<id>` (e.g. `user:prod-writes`,
-    /// `builtin:ask`).
-    pub rule: String,
-    pub source: RuleSource,
-    /// Why, in words: the rule's `note`, or its conditions.
-    pub reason: String,
-    /// For `ask`: whether "Allow for session" is offered.
-    pub allow_session: bool,
-}
-
-/// One rule considered by [`PolicyService::explain`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct TraceStep {
-    /// `<source>:<id>`.
-    pub rule: String,
-    pub decision: RuleDecision,
-    pub matched: bool,
-    /// Why it didn't match; empty when it did.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub why_not: String,
-}
-
-/// [`Evaluation`] plus every rule that was checked, in order.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Explanation {
-    pub evaluation: Evaluation,
-    pub trace: Vec<TraceStep>,
-}
 
 fn fixed(id: &str, action: &str, note: &str) -> CompiledRule {
     let mut rule = PolicyRule::new(RuleDecision::Deny);
@@ -195,41 +166,42 @@ static BUILTIN: LazyLock<Vec<CompiledRule>> = LazyLock::new(|| {
     ]
 });
 
-/// A loaded file and how to tell it changed.
-#[derive(Debug, Default)]
-struct Loaded {
-    /// Whether `stamp` was taken (a missing file has no stamp).
-    checked: bool,
-    stamp: Option<(SystemTime, u64)>,
-    file: PolicyFile,
-    error: Option<String>,
-}
-
-fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
-}
-
 /// The rules, from the user's file (reloaded when it changes), the fixed
-/// and built-in rules, and workspace files. Install it as a registry service
-/// (`Arc<PolicyService>`); [`InteractivePolicy`](crate::action::InteractivePolicy)
-/// and the `policy.*` actions share it.
-#[derive(Debug, Default)]
+/// and built-in rules, and workspace files: the kernel's
+/// [`PolicyEngine`] for [`PolicyRule`]s, plus what resolves Dispatcher's
+/// targets (open workspaces, a run's captures, known workspace roots).
+/// Install it as a registry service (`Arc<PolicyService>`);
+/// [`InteractivePolicy`](crate::action::InteractivePolicy) and the
+/// `policy.*` actions share it.
+#[derive(Debug)]
 pub struct PolicyService {
-    user_path: Option<PathBuf>,
-    user: Mutex<Loaded>,
-    workspace: Mutex<HashMap<PathBuf, Loaded>>,
+    engine: PolicyEngine<PolicyRule>,
     workspaces: OnceLock<Arc<Workspaces>>,
     known: OnceLock<Arc<KnownWorkspaces>>,
     captures: OnceLock<Arc<CaptureStore>>,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    // Every critical section is a load or a lookup; nothing is left half-done.
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+impl Default for PolicyService {
+    fn default() -> Self {
+        Self::of(engine())
+    }
+}
+
+/// An engine with the fixed and built-in rules only.
+fn engine() -> PolicyEngine<PolicyRule> {
+    PolicyEngine::new(FIXED.as_slice(), BUILTIN.as_slice())
 }
 
 impl PolicyService {
+    fn of(engine: PolicyEngine<PolicyRule>) -> Self {
+        Self {
+            engine,
+            workspaces: OnceLock::new(),
+            known: OnceLock::new(),
+            captures: OnceLock::new(),
+        }
+    }
+
     /// The fixed and built-in rules only.
     pub fn new() -> Self {
         Self::default()
@@ -237,29 +209,12 @@ impl PolicyService {
 
     /// `rules` (checked before the built-in ones), with no file.
     pub fn with_rules(rules: Vec<PolicyRule>) -> Result<Self, PolicyFileError> {
-        let file = PolicyFile {
-            settings: PolicySettings::default(),
-            rules: compile_all(rules, RuleSource::User)?,
-        };
-        Ok(Self {
-            user: Mutex::new(Loaded {
-                file,
-                ..Loaded::default()
-            }),
-            ..Self::default()
-        })
+        Ok(Self::of(engine().with_rules(rules)?))
     }
 
     /// The rules and settings of a policy file's text, with no file.
     pub fn from_toml(text: &str) -> Result<Self, PolicyFileError> {
-        let file = PolicyFile::parse(text, RuleSource::User)?;
-        Ok(Self {
-            user: Mutex::new(Loaded {
-                file,
-                ..Loaded::default()
-            }),
-            ..Self::default()
-        })
+        Ok(Self::of(engine().with_toml(text)?))
     }
 
     /// The user's policy file at `path`, read now and again whenever it
@@ -267,29 +222,18 @@ impl PolicyService {
     /// parse keeps the last good rules (none at first) and reports the
     /// error in [`load_error`](Self::load_error).
     pub fn with_file(path: impl Into<PathBuf>) -> Self {
-        let this = Self {
-            user_path: Some(path.into()),
-            ..Self::default()
-        };
-        this.refresh_user();
-        this
+        Self::of(engine().with_file(path))
     }
 
     /// Like [`with_file`](Self::with_file), but fails on a file that can't
     /// be read or parsed.
     pub fn load(path: impl Into<PathBuf>) -> Result<Self, PolicyFileError> {
-        let path = path.into();
-        let file = PolicyFile::load(&path, RuleSource::User)?;
-        Ok(Self {
-            user: Mutex::new(Loaded {
-                checked: true,
-                stamp: stamp(&path),
-                file,
-                error: None,
-            }),
-            user_path: Some(path),
-            ..Self::default()
-        })
+        Ok(Self::of(engine().with_loaded_file(path)?))
+    }
+
+    /// The kernel engine holding the rules.
+    pub fn engine(&self) -> &PolicyEngine<PolicyRule> {
+        &self.engine
     }
 
     /// Lets the policy look up saved requests and workspace policy files.
@@ -356,46 +300,23 @@ impl PolicyService {
 
     /// The user's policy file, if this policy has one.
     pub fn path(&self) -> Option<&Path> {
-        self.user_path.as_deref()
-    }
-
-    fn refresh_user(&self) {
-        let Some(path) = &self.user_path else {
-            return;
-        };
-        let now = stamp(path);
-        let mut user = lock(&self.user);
-        if user.checked && user.stamp == now {
-            return;
-        }
-        user.checked = true;
-        match PolicyFile::load(path, RuleSource::User) {
-            Ok(file) => {
-                user.file = file;
-                user.error = None;
-            }
-            Err(e) => user.error = Some(e.to_string()),
-        }
-        user.stamp = now;
+        self.engine.path()
     }
 
     /// Why the user's file was last refused, if it was (its previous rules
     /// still apply).
     pub fn load_error(&self) -> Option<String> {
-        self.refresh_user();
-        lock(&self.user).error.clone()
+        self.engine.load_error()
     }
 
     /// `[approvals]` of the user's file.
     pub fn settings(&self) -> PolicySettings {
-        self.refresh_user();
-        lock(&self.user).file.settings
+        self.engine.settings()
     }
 
     /// The user's rules, in order.
     pub fn user_rules(&self) -> Vec<CompiledRule> {
-        self.refresh_user();
-        lock(&self.user).file.rules.clone()
+        self.engine.user_rules()
     }
 
     /// The rules checked before everything else.
@@ -408,50 +329,18 @@ impl PolicyService {
         &BUILTIN
     }
 
-    /// The rules of the workspace at `root` (`.dispatcher/policy.toml`).
+    /// The rules of the workspace at `root` (`dispatcher.policy.toml`).
     /// A file that doesn't parse becomes one rule asking for everything,
     /// since the workspace meant to tighten something.
     pub fn workspace_rules(&self, root: &Path) -> Vec<CompiledRule> {
-        let path = root.join(WORKSPACE_POLICY_FILE);
-        let now = stamp(&path);
-        let mut cache = lock(&self.workspace);
-        let entry = cache.entry(path.clone()).or_default();
-        if !entry.checked || entry.stamp != now {
-            *entry = match PolicyFile::load(&path, RuleSource::Workspace) {
-                Ok(file) => Loaded {
-                    checked: true,
-                    stamp: now,
-                    file,
-                    error: None,
-                },
-                Err(e) => {
-                    let mut rule = PolicyRule::new(RuleDecision::Ask);
-                    rule.id = Some("invalid-file".into());
-                    rule.note = Some(format!("the workspace policy file is invalid ({e})"));
-                    let rules = CompiledRule::compile(rule, RuleSource::Workspace, 1)
-                        .map(|r| vec![r])
-                        .unwrap_or_default();
-                    Loaded {
-                        checked: true,
-                        stamp: now,
-                        file: PolicyFile {
-                            settings: PolicySettings::default(),
-                            rules,
-                        },
-                        error: Some(e.to_string()),
-                    }
-                }
-            };
-        }
-        entry.file.rules.clone()
+        self.engine
+            .workspace_rules(&root.join(WORKSPACE_POLICY_FILE))
     }
 
     /// Why a workspace's policy file is refused, if it is.
     pub fn workspace_error(&self, root: &Path) -> Option<String> {
-        self.workspace_rules(root);
-        lock(&self.workspace)
-            .get(&root.join(WORKSPACE_POLICY_FILE))
-            .and_then(|l| l.error.clone())
+        self.engine
+            .workspace_error(&root.join(WORKSPACE_POLICY_FILE))
     }
 
     /// Decides `subject`, with the workspace at `workspace_root`'s rules.
@@ -461,57 +350,8 @@ impl PolicyService {
 
     /// [`evaluate`](Self::evaluate), with every rule checked on the way.
     pub fn explain(&self, s: &Subject<'_>, workspace_root: Option<&Path>) -> Explanation {
-        let mut trace = Vec::new();
-        if matches!(s.caller, Caller::Ui { .. } | Caller::Cli { .. }) {
-            return Explanation {
-                evaluation: Evaluation {
-                    decision: RuleDecision::Allow,
-                    rule: "fixed:your-clients".into(),
-                    source: RuleSource::Fixed,
-                    reason: "the Dispatcher app and the CLI act for you".into(),
-                    allow_session: true,
-                },
-                trace,
-            };
-        }
-        let first_match = |rules: &mut dyn Iterator<Item = &CompiledRule>,
-                           trace: &mut Vec<TraceStep>|
-         -> Option<Evaluation> {
-            for rule in rules {
-                let check = rule.check(s);
-                trace.push(TraceStep {
-                    rule: rule.reference(),
-                    decision: rule.rule.decision,
-                    matched: check.is_ok(),
-                    why_not: check.clone().err().unwrap_or_default(),
-                });
-                if check.is_ok() {
-                    return Some(evaluation_of(rule));
-                }
-            }
-            None
-        };
-        if let Some(evaluation) = first_match(&mut FIXED.iter(), &mut trace) {
-            return Explanation { evaluation, trace };
-        }
-        let user = self.user_rules();
-        let mut chain = user.iter().chain(BUILTIN.iter());
-        let user_eval = first_match(&mut chain, &mut trace).unwrap_or_else(|| {
-            // Unreachable: builtin:ask matches everything.
-            evaluation_of(&BUILTIN[BUILTIN.len() - 1])
-        });
-        let ws_eval = workspace_root.and_then(|root| {
-            let rules = self.workspace_rules(root);
-            first_match(&mut rules.iter(), &mut trace)
-        });
-        let evaluation = match ws_eval {
-            Some(ws) if ws.decision > user_eval.decision => ws,
-            // Equally strict: the stricter session permission wins too (the
-            // workspace rule that forbids "Allow for session" decides).
-            Some(ws) if ws.decision == user_eval.decision && !ws.allow_session => ws,
-            _ => user_eval,
-        };
-        Explanation { evaluation, trace }
+        let file = workspace_root.map(|root| root.join(WORKSPACE_POLICY_FILE));
+        self.engine.explain(s, file.as_deref())
     }
 
     /// What `spec` with `input` targets: the resolved request for
@@ -543,7 +383,7 @@ impl PolicyService {
                 caller,
                 action: spec.id.as_str(),
                 effect: spec.side_effect,
-                request: None,
+                target: None,
             };
             return (self.evaluate(&s, None), None);
         }
@@ -552,7 +392,7 @@ impl PolicyService {
             caller,
             action: spec.id.as_str(),
             effect: spec.side_effect,
-            request: resolved.target.as_ref(),
+            target: resolved.target.as_ref(),
         };
         let evaluation = self.evaluate(&s, resolved.workspace_root.as_deref());
         (evaluation, resolved.target)
@@ -560,37 +400,12 @@ impl PolicyService {
 
     /// Adds a rule to the user's file (see [`add_rule`]).
     pub fn add_rule(&self, rule: PolicyRule, first: bool) -> Result<PolicyRule, PolicyFileError> {
-        let path = self.user_path.as_deref().ok_or(PolicyFileError::NoFile)?;
-        let rule = add_rule(path, rule, first)?;
-        self.force_reload();
-        Ok(rule)
+        self.engine.add_rule(rule, first)
     }
 
     /// Removes a rule from the user's file (see [`remove_rule`]).
     pub fn remove_rule(&self, id: &str) -> Result<PolicyRule, PolicyFileError> {
-        let path = self.user_path.as_deref().ok_or(PolicyFileError::NoFile)?;
-        let rule = remove_rule(path, id)?;
-        self.force_reload();
-        Ok(rule)
-    }
-
-    fn force_reload(&self) {
-        lock(&self.user).checked = false;
-        self.refresh_user();
-    }
-}
-
-fn evaluation_of(rule: &CompiledRule) -> Evaluation {
-    let reason = match &rule.rule.note {
-        Some(note) => note.clone(),
-        None => format!("{} → {}", rule.rule.conditions(), rule.rule.decision),
-    };
-    Evaluation {
-        decision: rule.rule.decision,
-        rule: rule.reference(),
-        source: rule.source,
-        reason,
-        allow_session: rule.rule.allow_session,
+        self.engine.remove_rule(id)
     }
 }
 

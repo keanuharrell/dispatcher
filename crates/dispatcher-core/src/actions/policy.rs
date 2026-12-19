@@ -408,7 +408,7 @@ checked on the way. Changes nothing.";
                 caller: &caller,
                 action: &action,
                 effect,
-                request: resolved.target.as_ref(),
+                target: resolved.target.as_ref(),
             };
             let explanation = service.explain(&subject, resolved.workspace_root.as_deref());
             let e = explanation.evaluation;

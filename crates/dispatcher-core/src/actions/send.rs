@@ -689,7 +689,7 @@ fn allowed(
         caller,
         action: SendRequest::ID,
         effect: SideEffect::External,
-        request: Some(target),
+        target: Some(target),
     };
     policy.evaluate(&subject, root).decision == RuleDecision::Allow
         || broker.is_some_and(|b| {
