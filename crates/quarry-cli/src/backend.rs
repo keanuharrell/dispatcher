@@ -20,21 +20,21 @@ use std::io;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
-use quarry_core::audit::JsonlAudit;
 use quarry_core::{Options, Registry, WorkspaceHandle};
 use quarry_daemon::{CallDefaults, QUARRY, QuarryBackend};
+use windlass_cli::{AgentDetector, Detection};
 use windlass_core::action::AuditSink;
+use windlass_core::file_audit::FileAudit;
 use windlass_protocol::{
     BuildInfo, Client, ClientError, ClientInfo, ClientKind, InitializeResult, Outcome,
     RegistryBackend, connect_or_spawn_with, prepare_socket_dir, replace_if_outdated,
 };
 
-use crate::agent_caller;
-use crate::keychain;
+use crate::secrets;
 
 /// Where the audit log goes, instead of `<state dir>/quarry/audit.jsonl`.
 pub const AUDIT_ENV: &str = "QUARRY_AUDIT_LOG";
@@ -71,18 +71,44 @@ pub struct Opened {
     pub daemon: Option<u32>,
 }
 
-/// The audit log: `$QUARRY_AUDIT_LOG`, else `<state dir>/quarry/audit.jsonl`.
-pub fn audit_path() -> Option<PathBuf> {
-    std::env::var_os(AUDIT_ENV).map(PathBuf::from).or_else(|| {
-        dirs::state_dir()
-            .or_else(dirs::data_local_dir)
-            .map(|d| d.join(QUARRY.config_dir).join("audit.jsonl"))
-    })
+/// The coding agent running `quarry`, if any (`QUARRY_CALLER` or a
+/// harness's own variables).
+pub fn detected_agent() -> Option<Detection> {
+    AgentDetector::for_identity(&QUARRY).detect_process()
 }
 
-/// The audit sink both the CLI and the daemon use.
+/// The audit log: `$QUARRY_AUDIT_LOG`, else `<state dir>/quarry/audit.jsonl`.
+pub fn audit_path() -> Option<PathBuf> {
+    std::env::var_os(AUDIT_ENV)
+        .map(PathBuf::from)
+        .or_else(|| QUARRY.audit_path())
+}
+
+/// This process's audit log, opened on first use.
+static AUDIT: OnceLock<Option<Arc<FileAudit>>> = OnceLock::new();
+
+/// The audit sink both the CLI and the daemon use (`None` without a state
+/// directory, or when the log can't be opened).
 pub fn audit_sink() -> Option<Arc<dyn AuditSink>> {
-    audit_path().map(|p| Arc::new(JsonlAudit::new(p)) as _)
+    let audit = AUDIT.get_or_init(|| {
+        let path = audit_path()?;
+        match quarry_core::audit::file_audit(&path) {
+            Ok(audit) => Some(Arc::new(audit)),
+            Err(e) => {
+                eprintln!("quarry: cannot open the audit log {}: {e}", path.display());
+                None
+            }
+        }
+    });
+    audit.clone().map(|a| a as Arc<dyn AuditSink>)
+}
+
+/// Waits until every audit record is written: the log is written on a
+/// background thread that exiting the process would cut short.
+pub fn flush_audit() {
+    if let Some(Some(audit)) = AUDIT.get() {
+        audit.flush();
+    }
 }
 
 /// The in-process registry, on the workspace `root` (if one was found).
@@ -90,7 +116,7 @@ pub fn audit_sink() -> Option<Arc<dyn AuditSink>> {
 pub fn embedded_registry(root: Option<&Path>) -> anyhow::Result<Arc<Registry>> {
     quarry_core::build(Options {
         workspace: root.map_or_else(WorkspaceHandle::none, WorkspaceHandle::new),
-        secrets: keychain::secret_store(),
+        secrets: secrets::secret_store(),
         known: quarry_daemon::known_workspaces(),
         audit: audit_sink(),
         approvals: None,
@@ -124,7 +150,7 @@ pub async fn open(
         Mode::Embedded => return embedded(),
         // Cursor's agent terminals set `CI=1`: an agent still prefers the
         // user's daemon, where its approvals can be answered.
-        Mode::Auto if ci() && agent_caller::detected().is_none() => return embedded(),
+        Mode::Auto if ci() && detected_agent().is_none() => return embedded(),
         Mode::Auto => {
             let Some((client, init)) = connect(socket).await? else {
                 return embedded();
@@ -174,7 +200,7 @@ pub struct SpawnOptions {
 /// approval policy.
 pub fn client_info() -> ClientInfo {
     let version = env!("CARGO_PKG_VERSION");
-    match agent_caller::detected() {
+    match detected_agent() {
         Some(agent) => ClientInfo::new(agent.harness, ClientKind::AgentCli, version),
         None => ClientInfo::new("quarry-cli", ClientKind::Cli, version),
     }

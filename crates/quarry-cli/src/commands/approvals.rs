@@ -27,8 +27,8 @@ use windlass_protocol::{Backend, Client, kernel_event};
 
 use crate::backend::{connect, local_build};
 use crate::cli::GlobalArgs;
-use crate::exit::{Code, code_for};
 use crate::output;
+use windlass_cli::Code;
 
 #[derive(Debug, Args)]
 pub struct ApprovalsArgs {
@@ -146,7 +146,7 @@ fn fail(e: &ActionError) -> Code {
     } else {
         eprintln!("error: {}", e.message);
     }
-    code_for(e.code)
+    super::code_for_error(e)
 }
 
 async fn pending(client: &Client<QuarryEvent>) -> Result<Vec<PendingApproval>, ActionError> {

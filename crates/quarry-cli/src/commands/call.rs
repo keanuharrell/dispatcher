@@ -6,8 +6,8 @@ use clap::Args;
 use serde_json::{Value, json};
 
 use super::Ctx;
-use crate::exit::{Code, Exit};
 use crate::output;
+use windlass_cli::{Code, Exit};
 
 #[derive(Debug, Args)]
 #[command(after_help = "Examples:
@@ -49,7 +49,7 @@ pub async fn run(ctx: &Ctx, args: &CallArgs) -> anyhow::Result<Code> {
             Ok(Code::OK)
         }
         Err(error) => {
-            let code = crate::exit::code_for_error(&error);
+            let code = super::code_for_error(&error);
             eprintln!("{}", output::json(&ctx.explain(error))?);
             Ok(code)
         }

@@ -22,7 +22,7 @@ impl Product for Quarry {
     const NO_RESPONDER_REASON: &'static str = "no `quarry approvals watch` is connected";
     const NO_RESPONDER_ADVICE: &'static str = "Ask the user to run `quarry approvals watch` in a \
         terminal of their own, then retry.";
-    const SECRET_ENV_PREFIX: &'static str = crate::secrets::EnvPasswords::PREFIX;
+    const SECRET_ENV_PREFIX: &'static str = "QUARRY_SECRET_";
 
     fn caller_label(caller: &Caller) -> String {
         windlass_core::text::caller_label(caller)

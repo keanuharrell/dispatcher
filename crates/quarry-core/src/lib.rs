@@ -24,7 +24,7 @@ pub mod workspace;
 
 use std::sync::Arc;
 
-use windlass_core::action::{AuditRecord, AuditSink, RegistryError};
+use windlass_core::action::{AuditSink, RegistryError};
 use windlass_core::secrets::SecretStore;
 
 pub use classify::{Classification, StatementKind, classify};
@@ -87,7 +87,7 @@ pub fn build(options: Options) -> Result<Arc<Registry>, RegistryError> {
     let mut builder =
         Registry::builder().policy(QuarryPolicy::new(handle, Arc::clone(&options.known)));
     if let Some(audit) = options.audit {
-        builder = builder.audit(SharedAudit(audit));
+        builder = builder.shared_audit(audit);
     }
     if let Some(broker) = options.approvals {
         builder = builder.approvals(broker);
@@ -110,14 +110,5 @@ impl std::fmt::Debug for Options {
             .field("audit", &self.audit.is_some())
             .field("approvals", &self.approvals.is_some())
             .finish()
-    }
-}
-
-/// `RegistryBuilder::audit` takes the sink by value; this shares one.
-struct SharedAudit(Arc<dyn AuditSink>);
-
-impl AuditSink for SharedAudit {
-    fn record(&self, record: &AuditRecord) {
-        self.0.record(record);
     }
 }

@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::StreamExt;
+use quarry_core::Quarry;
 use quarry_core::workspace::find_root;
 use quarry_daemon::QuarryBackend;
 use serde_json::Value;
@@ -24,10 +25,11 @@ use windlass_core::action::{ActionError, Caller, ErrorCode, Invocation};
 use windlass_core::events::Event;
 use windlass_protocol::{EventStream, kernel_event};
 
-use crate::agent_caller::{self, Detection};
+use windlass_cli::agent::is_unanswerable;
+use windlass_cli::{Code, Detection, code_for};
+
 use crate::backend;
 use crate::cli::{Cli, Command, GlobalArgs};
-use crate::exit::{Code, Exit, code_for_error};
 use crate::output;
 
 pub fn run(cli: &Cli) -> anyhow::Result<Code> {
@@ -87,7 +89,7 @@ pub struct Ctx {
 
 impl Ctx {
     async fn open(global: &GlobalArgs) -> anyhow::Result<Self> {
-        let detection = agent_caller::detected();
+        let detection = backend::detected_agent();
         let caller = detection.as_ref().map_or_else(
             || Caller::Cli {
                 client: format!("quarry:{}", std::process::id()),
@@ -183,20 +185,20 @@ impl Ctx {
 
     /// Refuses a command only the user may run when an agent runs it.
     pub fn user_only(&self, command: &str) -> anyhow::Result<()> {
-        if let Some(d) = &self.detection {
-            return Err(Exit::new(
-                Code::FAILED,
-                format!(
-                    "`{command}` is for the user only, and this looks like {} running quarry \
-                     (${} is set). Ask the user to run it in their own terminal; never ask them \
-                     to paste a password into this conversation.",
-                    d.name(),
-                    d.variable
-                ),
-            )
-            .into());
-        }
+        windlass_cli::user_only(self.detection.as_ref(), "quarry", command)?;
         Ok(())
+    }
+}
+
+/// The exit code of an action error: 3 for an approval nobody could
+/// answer (in-process there is no one to ask; through the daemon nobody
+/// was watching), else the kernel's mapping (2 for `invalid_input` and
+/// `not_found`, 1 for the rest).
+pub fn code_for_error(error: &ActionError) -> Code {
+    if error.code == ErrorCode::ApprovalRequired || is_unanswerable::<Quarry>(error) {
+        Code::APPROVAL_NEEDED
+    } else {
+        code_for(error.code)
     }
 }
 

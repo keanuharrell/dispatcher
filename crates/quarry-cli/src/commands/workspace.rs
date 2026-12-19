@@ -9,7 +9,7 @@ use quarry_core::workspace::find_root;
 use serde_json::json;
 
 use super::{Ctx, invoke_and_print};
-use crate::exit::{Code, Exit};
+use windlass_cli::{Code, Exit};
 
 #[derive(Debug, Args)]
 pub struct WorkspaceArgs {

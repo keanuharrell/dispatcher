@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(QUARRY.socket_env(), "QUARRY_SOCKET");
         assert_eq!(
             QUARRY.secret_env_prefix(),
-            quarry_core::secrets::EnvPasswords::PREFIX
+            quarry_core::secrets::EnvSecretStore::PREFIX
         );
         let path = QUARRY
             .socket_path_from(None, None, Some("/Users/me".into()), "/tmp".into())

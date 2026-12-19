@@ -6397,7 +6397,6 @@ name = "quarry-cli"
 version = "0.0.1"
 dependencies = [
  "anyhow",
- "apple-native-keyring-store",
  "assert_cmd",
  "clap",
  "dirs",
@@ -6412,11 +6411,11 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "windlass-cli",
  "windlass-core",
+ "windlass-keychain",
  "windlass-mcp",
  "windlass-protocol",
- "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
