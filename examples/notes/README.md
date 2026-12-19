@@ -64,21 +64,21 @@ agent gets five tools (`note.list`, `note.get`, `note.search`,
 | # | File | Lines (code) | What it is |
 |---|---|---|---|
 | 1 | `src/workspace.rs` | 232 | `notes.toml`, `notes/*.md`, TOML front matter. Plain Rust: no kernel. |
-| 2 | `src/lib.rs` | 97 | `NOTES: AppIdentity`, the `Notes` product, `registry()`: everything assembled. |
-| 3 | `src/actions.rs` | 350 | Eight actions: `workspace.init`, `note.list/get/create/update/delete/search/publish`. |
-| 4 | `src/policy/fixed.toml`, `builtin.toml` | 42 | The rules, as data. |
-| 5 | `src/policy/rule.rs` | 143 | `NoteRule`: the kernel's rule fields plus `tags` and `workspace` conditions. |
-| 6 | `src/policy/mod.rs` | 203 | The resolver (what a call touches), the `ApprovalPolicy`, the prompts, `visible()`. |
+| 2 | `src/lib.rs` | 95 | `NOTES: AppIdentity`, the `Notes` product, `registry()`: everything assembled. |
+| 3 | `src/actions.rs` | 352 | Eight actions: `workspace.init`, `note.list/get/create/update/delete/search/publish`. |
+| 4 | `src/policy/fixed.toml`, `builtin.toml` | 47 | The rules, as data. |
+| 5 | `src/policy/rule.rs` | 74 | `NoteRule` (`policy_rule!`): the `workspace` and `tags` conditions. |
+| 6 | `src/policy/mod.rs` | 97 | The target and its resolver, the engine and `EnginePolicy`, the prompt. |
 | 7 | `src/daemon.rs` | 40 | What the daemon serves. |
 | 8 | `src/mcp.rs` | 39 | Tool groups, hidden actions, instructions. |
 | 9 | `src/backend.rs` | 60 | Fills each call's `workspace` in from the client's directory. |
 | 10 | `src/main.rs` | 433 | The clap CLI: commands, output, daemon/approvals/MCP wiring. |
 | | `Cargo.toml` | 38 | |
-| | **Total** | **1,677** | (2,086 with comments and blank lines; tests are another ~840) |
+| | **Total** | **1,507** | (1,899 with comments and blank lines; tests are another ~840) |
 
 Code lines exclude blank lines, comments and `#[cfg(test)]` modules.
-Roughly: 580 lines are the app itself (workspace + action bodies), 390
-policy, and 700 surface glue (CLI arguments, output, daemon, MCP, the
+Roughly: 580 lines are the app itself (workspace + action bodies), 220
+policy (its domain only: the target, the conditions, the rules), and 700 surface glue (CLI arguments, output, daemon, MCP, the
 workspace filler).
 
 ### 1. The workspace (`workspace.rs`)
@@ -138,6 +138,7 @@ the user's `policy.toml` (`$NOTES_POLICY_FILE`), then the built-in ones.
 | rule | what | decision |
 |---|---|---|
 | `fixed:workspace-init` | `workspace.init` | deny |
+| `fixed:policy` | `policy.rules`, `policy.test` | deny |
 | `fixed:known-roots` | a workspace the user didn't approve | deny |
 | `fixed:private` | any `note.*` on a note tagged `private` | deny |
 | `builtin:delete` | `note.delete` | ask, every time |
@@ -154,14 +155,17 @@ rules. Three pieces make that work:
   (`notes init` adds one; a copy of the workspace elsewhere is refused),
   and reads the note's tags from its front matter. That is the target the
   `tags` and `workspace` conditions match.
-- **`NoteRule`** adds those two conditions to the kernel's rule fields.
-- **`NotesPolicy`** asks the engine and turns its answer into a decision
-  with the app's prompt ("Claude Code wants to run note.create on
-  "Plan"") and grant scope.
+- **`NoteRule`** is `windlass_core::policy_rule!` with those two
+  conditions; each condition matches, describes itself and, for an
+  unapproved workspace, explains which one and how to approve it.
+- **`policy()`** is the kernel's `EnginePolicy` over the engine, with the
+  resolver and one hook, the app's prompt ("Claude Code wants to run
+  note.create on "Plan""). `policy.rules` and `policy.test` are the
+  kernel's (`register_policy_actions`), for the user only.
 
 `note.list` and `note.search` touch many notes at once, so no per-call
 rule can hide one of them. Their handlers drop every note the rules would
-deny `note.get` on (`policy::visible`): the one `fixed:private` rule hides
+deny `note.get` on (`PolicyEngine::visible`): the one `fixed:private` rule hides
 the diary everywhere.
 
 ### 7–9. Daemon, MCP, workspace filler

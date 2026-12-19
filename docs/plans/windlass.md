@@ -301,7 +301,15 @@ C, then D, merging main into each branch in between.
     `policy rules|test`, `completions`, `setup`. An app adds only its
     domain subcommands.
   - **Standard actions:** `policy.rules` and `policy.test` (generic over the
-    product's rule type) next to the `approval.*` actions.
+    product's rule type) next to the `approval.*` actions. **Done**
+    (policy ergonomics, below).
+  - **Policy ergonomics (done):** example-friction E1–E6. A rule type is
+    `policy_rule!` plus its conditions; each condition matches, describes
+    and (when it knows more than the note) explains itself; `EnginePolicy`
+    with `PolicyHooks` replaces each app's `ApprovalPolicy`;
+    `PolicyEngine::visible` filters listings; `ResolveContext::service`
+    returns a `Result`. Non-test policy code: notes 346 → 171 lines,
+    Quarry 971 → 541 (ARCHITECTURE.md §15).
   - **Daemon serving:** MCP over HTTP and the token/origin guard wired in by
     `windlass-daemon`, so a product turns it on with one flag.
   - **App shell:** the settings frame (daemon, MCP clients, approvals,

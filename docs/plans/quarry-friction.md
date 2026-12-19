@@ -50,7 +50,7 @@ the kernel's shape.
 | F25 MCP over HTTP | **Resolved** (W2-G, migrated in `quarry/round-2`): `quarry daemon run --mcp-http` (127.0.0.1:7378), `quarry mcp config --http` |
 | F26 named workspaces are unchecked | **Fixed** (fixed rule `known-workspaces`); the list is the kernel's `KnownRoots` since `quarry/round-2` (same file, Quarry's words) |
 | F27 resolver errors fail the call | Open, small (`quarry/on-kernel`) |
-| F28 a handler can't read the registry's specs | Open, small (`quarry/on-kernel`) |
+| F28 a handler can't read the registry's specs | **Resolved** (wave 3, policy ergonomics): every built registry has an `ActionCatalog` service; the kernel's `policy.test` reads it. `ACTIONS` stays only as the table a test pins |
 | F29 `FileAudit` loses records at exit | Open, small (`quarry/on-kernel`) |
 | F30 `open_backend` can't send a client root | Open, small (`quarry/round-2`) |
 | F31 MCP over HTTP has no client root | Open, small (`quarry/round-2`) |
@@ -126,13 +126,15 @@ reports it), so its resolver never fails: it returns `Resolved` with a
 `TargetCheck::Unresolved`. Workable; a resolver returning `Unresolved`
 with a reason the rules can match would be more direct.
 
-### F28. A handler can't read the registry's specs (open, small)
+### F28. A handler can't read the registry's specs (resolved in wave 3)
 
 `policy.test` explains a hypothetical call, so it needs the tested
 action's title and declared side effect. `ActionContext` doesn't expose the
 registry's specs, so Quarry keeps a table built from its action types
 (`policy::actions::ACTIONS`, tested against `registry.specs()`). Dispatcher
 has the same need. A `cx.spec(id)` (or the specs as a service) would do.
+**Resolved:** `RegistryBuilder::build` installs an `ActionCatalog` (the
+built actions' specs) as a service; the kernel's `policy.test` reads it.
 
 ### F29. `FileAudit` can lose its last records at exit (open, small)
 

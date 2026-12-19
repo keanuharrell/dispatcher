@@ -4999,4 +4999,55 @@ client, Quarry. Plan and waves: `docs/plans/windlass.md`.
     (user clients pass, agents need location and id to match). Dispatcher's
     `KnownWorkspaces` is a `cached_file` over its own
     `known-workspaces.json`, byte-identical.
+- **Wave 3, policy ergonomics: app policies are declarative
+  (example-friction E1–E6, as built).** An app's policy is its domain only:
+  its rule conditions, its target and resolver, its rules as TOML, and the
+  words it says differently.
+  - *Rule types:* `windlass_core::policy_rule!` declares the struct with
+    the kernel's fields (`id`, `note`, `caller`, `action`, `effect`, the
+    app's fields, `decision`, `allow_session`), their serde defaults, its
+    schema and `RuleFields` (`new`, `head`, `set_id`, `set_note`, split
+    out of `Rule`). A declarative macro rather than `#[serde(flatten)]` or
+    a generic `Rule<C>`: the rule needs `deny_unknown_fields`, which
+    flatten breaks, and a hand-written deserializer would lose the TOML
+    error positions and the "expected one of" list. Dispatcher keeps its
+    hand-written `PolicyRule` (and `RuleFields` impl) because its kernel
+    fields carry Dispatcher's own docs, which `actions.json` publishes.
+  - *Conditions, declared once:* `Condition` gained `describe` (the words
+    rule listings show) and `explain` (an optional "why it matched" that
+    becomes the evaluation's reason, ahead of the rule's note: which
+    workspace isn't approved and how to approve it). `Rule::describe_conditions`
+    defaults to the conditions' `describe`, and `Rule::write_conditions` to
+    every non-kernel key the rule serializes to (`KERNEL_KEYS`), in field
+    order. Dispatcher uses both defaults; its snapshot is unchanged.
+    `OneOrMany` (a string or a list) is the kernel's; Dispatcher keeps its
+    own copy for its schema docs.
+  - *The adapter:* `EnginePolicy<R>` is the engine as an `ApprovalPolicy`:
+    the subject from the call and its resolved target, deny as "<caller>
+    cannot run <action>: <reason>", ask with a sanitized prompt (900
+    chars), "Allow for session" covering the action (`allow_session =
+    false`: never), the `ApprovalContext` (rule, sanitized reason, the
+    handed-off target), resolvers installed per action (the user's own
+    clients' calls aren't resolved) and the engine plus the policy shared
+    as services. `PolicyHooks<R>` carries the app's words: `prompt`,
+    `reason`, `grant_key` (a session grant per key) and `hand_off` (what
+    the handler gets and approvals show). `PolicyEngine::from_rule_files`
+    loads the shipped fixed and built-in TOML.
+  - *Per-item visibility:* `PolicyEngine::allows` and `visible(caller,
+    action, effect, items, target)`: a listing keeps the items the rules
+    wouldn't deny the read action on (notes' `note.list` and
+    `note.search` filter with `note.get`).
+  - *Standard actions:* `windlass_core::policy::actions` holds
+    `policy.rules` and `policy.test`, generic over the rule type, added by
+    `register_policy_actions::<P, R>`. `policy.test` resolves the call with
+    the policy's own resolver and decides with `EnginePolicy::verdict`, so
+    it explains exactly what an agent would get; it reads titles and side
+    effects from `ActionCatalog`, a service every built registry now has.
+    Apps deny `policy.*` to agents in their fixed rules. Dispatcher keeps
+    its own `policy.*` actions (their output is pinned and has more
+    fields).
+  - *Services in resolvers:* `ResolveContext::service` returns
+    `Result<Arc<T>, ActionError>` like `ActionContext::service` (an
+    `internal` error naming the type); `ResolveContext::new` is public for
+    actions that resolve on someone else's behalf.
 app ─> windlass-ui ─> windlass-core
