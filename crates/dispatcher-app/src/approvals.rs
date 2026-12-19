@@ -2,600 +2,66 @@
 //! at the bottom right, one per pending approval, from any caller (agent
 //! sessions, MCP clients).
 //!
-//! Cards come from `ApprovalRequested` events and from `approval.list`
-//! (startup and re-sync) and leave on `ApprovalResolved`, whoever answered.
-//! The buttons call `approval.respond` as this window's `Ui` caller.
+//! The stack is the Windlass shell's ([`windlass_ui::approvals`]); this
+//! module is Dispatcher's [`ApprovalPresenter`] for it. Cards come from
+//! `ApprovalRequested` events and from `approval.list` (startup and re-sync)
+//! and leave on `ApprovalResolved`, whoever answered. The buttons call
+//! `approval.respond` as this window's `Ui` caller.
 //!
 //! A consent change from the browser extension's popup
 //! ([`PendingApproval::is_consent`], ARCHITECTURE.md §8c) is a confirmation:
 //! "Confirm" / "Decline", no session grant, and a reminder to confirm only
 //! what the user just asked for in the popup.
 
-use std::{
-    collections::HashMap,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{collections::HashMap, rc::Rc};
 
-use dispatcher_core::{
-    action::{ApprovalDecision, BROWSER_EXTENSION_CLIENT, Caller, ErrorCode, PendingApproval},
-    actions::ListApprovalsOutput,
-};
-use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    Window, div, prelude::FluentBuilder as _, px,
-};
-use serde_json::json;
+use dispatcher_core::action::{ActionError, BROWSER_EXTENSION_CLIENT, Caller, PendingApproval};
+pub use windlass_ui::approvals::{ApprovalEvent, ApprovalStack};
+use windlass_ui::approvals::{ApprovalPresenter, Confirmation};
 
-use crate::{
-    actions::{APPROVAL_CONTEXT, AllowOnce, DenyApproval},
-    api::Api,
-    present,
-    ui::{
-        self, ActiveTheme as _, Button, ButtonVariants as _, Disableable as _, Input, InputState,
-        Sizable as _, StyledExt as _,
-    },
-};
+use crate::{api::Api, present};
 
-/// Unix milliseconds now.
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
+/// Dispatcher's words on approval cards.
+pub struct DispatcherPresenter;
 
-/// `9:59`, `0:05`, or `expired`.
-pub fn countdown(expires_ms: u64, now_ms: u64) -> String {
-    if expires_ms <= now_ms {
-        return "expired".to_owned();
+impl ApprovalPresenter for DispatcherPresenter {
+    fn caller_label(&self, caller: &Caller, session_titles: &HashMap<String, String>) -> String {
+        caller_label(caller, session_titles)
     }
-    let secs = (expires_ms - now_ms).div_ceil(1000);
-    format!("{}:{:02}", secs / 60, secs % 60)
+
+    fn confirmation(&self, approval: &PendingApproval) -> Option<Confirmation> {
+        approval.is_consent().then(|| Confirmation {
+            title: "Confirm a browser consent".to_owned(),
+            note: "Confirm only if you just asked for this in the extension's popup. \
+                   Turning it off later needs no confirmation."
+                .to_owned(),
+        })
+    }
+
+    fn error_summary(&self, error: &ActionError) -> String {
+        present::error_summary(error)
+    }
 }
 
-/// Who is asking, for the card's header.
+/// The approval stack of a window using `api`.
+pub fn stack(api: Api) -> ApprovalStack {
+    ApprovalStack::new(Rc::new(api), Rc::new(DispatcherPresenter))
+}
+
+/// Who is asking, for the card's header: the shell's labels, and the
+/// browser extension's popup by name.
 pub fn caller_label(caller: &Caller, session_titles: &HashMap<String, String>) -> String {
     match caller {
-        Caller::Agent { session } => match session_titles.get(session) {
-            Some(title) => format!("Agent · {title}"),
-            None => format!("Agent · session {}", short(session)),
-        },
-        Caller::Mcp { client } => format!("MCP client · {client}"),
         Caller::Ui { client } if client.starts_with(BROWSER_EXTENSION_CLIENT) => {
             "Chrome extension".to_owned()
         }
-        Caller::Ui { client } => format!("App · {client}"),
-        Caller::Cli { client } => format!("CLI · {client}"),
-        Caller::AgentCli { harness } => format!(
-            "{} · via the CLI",
-            dispatcher_core::policy::harness_name(harness)
-        ),
-    }
-}
-
-fn short(id: &str) -> &str {
-    id.get(..8).unwrap_or(id)
-}
-
-/// The pending approvals, oldest first. Pure; the view wraps it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Pending {
-    pub items: Vec<PendingApproval>,
-}
-
-impl Pending {
-    /// Adds `approval` unless it is already known. Returns whether it was
-    /// added.
-    pub fn add(&mut self, approval: PendingApproval) -> bool {
-        if self
-            .items
-            .iter()
-            .any(|a| a.approval_id == approval.approval_id)
-        {
-            return false;
-        }
-        self.items.push(approval);
-        true
-    }
-
-    pub fn remove(&mut self, approval_id: &str) -> Option<PendingApproval> {
-        let ix = self
-            .items
-            .iter()
-            .position(|a| a.approval_id == approval_id)?;
-        Some(self.items.remove(ix))
-    }
-
-    /// Replaces everything with `approval.list`'s answer. Returns the ids
-    /// that went away and the approvals that are new.
-    pub fn sync(&mut self, list: Vec<PendingApproval>) -> (Vec<String>, Vec<PendingApproval>) {
-        let gone: Vec<String> = self
-            .items
-            .iter()
-            .filter(|a| !list.iter().any(|b| b.approval_id == a.approval_id))
-            .map(|a| a.approval_id.clone())
-            .collect();
-        let new: Vec<PendingApproval> = list
-            .iter()
-            .filter(|b| !self.items.iter().any(|a| a.approval_id == b.approval_id))
-            .cloned()
-            .collect();
-        self.items = list;
-        self.items.sort_by_key(|a| a.created_ms);
-        (gone, new)
-    }
-}
-
-/// Tells the app about approvals coming and going (the agent panel marks
-/// its tool cards) and about errors to show.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ApprovalEvent {
-    Added(Box<PendingApproval>),
-    Removed(String),
-    Error(String),
-}
-
-struct Card {
-    focus: FocusHandle,
-    reason: Entity<InputState>,
-    show_input: bool,
-    /// The input, pretty-printed once.
-    pretty: SharedString,
-    /// A response is in flight; the buttons are disabled.
-    answering: bool,
-}
-
-pub struct ApprovalStack {
-    api: Api,
-    pending: Pending,
-    cards: HashMap<String, Card>,
-    /// Action titles from the specs, by id.
-    titles: HashMap<String, String>,
-    /// Agent session titles, by id.
-    session_titles: HashMap<String, String>,
-    /// Re-renders every second while cards show a countdown.
-    ticker: Option<Task<()>>,
-    tasks: Vec<Task<()>>,
-    /// Decisions sent, for tests: (approval id, decision, reason).
-    pub(crate) sent: Vec<(String, ApprovalDecision, Option<String>)>,
-}
-
-impl EventEmitter<ApprovalEvent> for ApprovalStack {}
-
-impl ApprovalStack {
-    pub fn new(api: Api) -> Self {
-        Self {
-            api,
-            pending: Pending::default(),
-            cards: HashMap::new(),
-            titles: HashMap::new(),
-            session_titles: HashMap::new(),
-            ticker: None,
-            tasks: Vec::new(),
-            sent: Vec::new(),
-        }
-    }
-
-    pub fn count(&self) -> usize {
-        self.pending.items.len()
-    }
-
-    pub fn pending(&self) -> &[PendingApproval] {
-        &self.pending.items
-    }
-
-    pub fn set_action_titles(&mut self, titles: HashMap<String, String>, cx: &mut Context<Self>) {
-        self.titles = titles;
-        cx.notify();
-    }
-
-    pub fn set_session_titles(&mut self, titles: HashMap<String, String>, cx: &mut Context<Self>) {
-        self.session_titles = titles;
-        cx.notify();
-    }
-
-    /// The oldest card's focus handle; focusing it makes its keybindings
-    /// apply.
-    pub fn first_focus(&self) -> Option<FocusHandle> {
-        self.pending
-            .items
-            .first()
-            .and_then(|a| self.cards.get(&a.approval_id))
-            .map(|card| card.focus.clone())
-    }
-
-    /// The focus handle of `approval_id`'s card.
-    pub fn focus_of(&self, approval_id: &str) -> Option<FocusHandle> {
-        self.cards.get(approval_id).map(|card| card.focus.clone())
-    }
-
-    /// `ApprovalRequested`.
-    pub fn requested(
-        &mut self,
-        approval: PendingApproval,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.pending.add(approval.clone()) {
-            return;
-        }
-        self.add_card(&approval, window, cx);
-        cx.emit(ApprovalEvent::Added(Box::new(approval)));
-        self.start_ticker(cx);
-        cx.notify();
-    }
-
-    /// `ApprovalResolved`, or our own answer went through.
-    pub fn resolved(&mut self, approval_id: &str, cx: &mut Context<Self>) {
-        if self.pending.remove(approval_id).is_some() {
-            self.cards.remove(approval_id);
-            cx.emit(ApprovalEvent::Removed(approval_id.to_owned()));
-            cx.notify();
-        }
-    }
-
-    /// Re-reads `approval.list` (startup, after events were dropped).
-    pub fn resync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let list = self
-            .api
-            .call::<ListApprovalsOutput>("approval.list", json!({}));
-        let task = cx.spawn_in(window, async move |this, cx| {
-            // `unsupported` when the backend has no broker: nothing to show.
-            let Ok(out) = list.await else { return };
-            this.update_in(cx, |this, window, cx| {
-                let (gone, new) = this.pending.sync(out.approvals);
-                for id in gone {
-                    this.cards.remove(&id);
-                    cx.emit(ApprovalEvent::Removed(id));
-                }
-                for approval in new {
-                    this.add_card(&approval, window, cx);
-                    cx.emit(ApprovalEvent::Added(Box::new(approval)));
-                }
-                this.start_ticker(cx);
-                cx.notify();
-            })
-            .ok();
-        });
-        self.push_task(task);
-    }
-
-    /// Answers `approval_id`. A deny takes the card's reason, if typed.
-    pub fn respond(
-        &mut self,
-        approval_id: &str,
-        decision: ApprovalDecision,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(card) = self.cards.get_mut(approval_id) else {
-            return;
-        };
-        if card.answering {
-            return;
-        }
-        card.answering = true;
-        let reason = match decision {
-            ApprovalDecision::Deny => {
-                Some(card.reason.read(cx).value().trim().to_owned()).filter(|r| !r.is_empty())
-            }
-            _ => None,
-        };
-        self.sent
-            .push((approval_id.to_owned(), decision, reason.clone()));
-        let mut input = json!({ "approval_id": approval_id, "decision": decision });
-        if let Some(reason) = reason {
-            input["reason"] = json!(reason);
-        }
-        let call = self.api.invoke("approval.respond", input);
-        let id = approval_id.to_owned();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let result = call.await;
-            this.update(cx, |this, cx| match result {
-                Ok(_) => this.resolved(&id, cx),
-                // Someone else answered first, or it expired.
-                Err(e) if e.code == ErrorCode::NotFound => this.resolved(&id, cx),
-                Err(e) => {
-                    if let Some(card) = this.cards.get_mut(&id) {
-                        card.answering = false;
-                    }
-                    cx.emit(ApprovalEvent::Error(format!(
-                        "Cannot answer the approval: {}",
-                        present::error_summary(&e)
-                    )));
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
-        self.push_task(task);
-        cx.notify();
-    }
-
-    fn add_card(
-        &mut self,
-        approval: &PendingApproval,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let reason = ui::text_input("Reason (optional)", "", window, cx);
-        let pretty = serde_json::to_string_pretty(&approval.input)
-            .unwrap_or_else(|_| approval.input.to_string());
-        self.cards.insert(
-            approval.approval_id.clone(),
-            Card {
-                focus: cx.focus_handle(),
-                reason,
-                show_input: false,
-                pretty: pretty.into(),
-                answering: false,
-            },
-        );
-    }
-
-    fn start_ticker(&mut self, cx: &mut Context<Self>) {
-        if self.ticker.is_some() || self.pending.items.is_empty() {
-            return;
-        }
-        self.ticker = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let more = this
-                    .update(cx, |this, cx| {
-                        cx.notify();
-                        let more = !this.pending.items.is_empty();
-                        if !more {
-                            this.ticker = None;
-                        }
-                        more
-                    })
-                    .unwrap_or(false);
-                if !more {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn push_task(&mut self, task: Task<()>) {
-        self.tasks.retain(|t| !t.is_ready());
-        self.tasks.push(task);
-    }
-
-    fn toggle_input(&mut self, approval_id: &str, cx: &mut Context<Self>) {
-        if let Some(card) = self.cards.get_mut(approval_id) {
-            card.show_input = !card.show_input;
-            cx.notify();
-        }
-    }
-
-    fn render_card(
-        &self,
-        approval: &PendingApproval,
-        card: &Card,
-        now: u64,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let id = approval.approval_id.clone();
-        let consent = approval.is_consent();
-        let title = if consent {
-            "Confirm a browser consent".to_owned()
-        } else {
-            self.titles
-                .get(&approval.action)
-                .cloned()
-                .unwrap_or_else(|| approval.action.clone())
-        };
-        let caller = caller_label(&approval.caller, &self.session_titles);
-        let left = countdown(approval.expires_ms, now);
-        let urgent = approval.expires_ms.saturating_sub(now) < 60_000;
-        let (allow_id, session_id, deny_id) = (id.clone(), id.clone(), id.clone());
-        let (once_key, deny_key, toggle_id) = (id.clone(), id.clone(), id.clone());
-        let busy = card.answering;
-        ui::v_flex()
-            .id(SharedString::from(format!("approval-{id}")))
-            .key_context(APPROVAL_CONTEXT)
-            .track_focus(&card.focus)
-            .on_action(cx.listener(move |this, _: &AllowOnce, window, cx| {
-                this.respond(&once_key, ApprovalDecision::AllowOnce, window, cx);
-            }))
-            .on_action(cx.listener(move |this, _: &DenyApproval, window, cx| {
-                this.respond(&deny_key, ApprovalDecision::Deny, window, cx);
-            }))
-            .w(px(380.))
-            .p_3()
-            .gap_2()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.warning)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .shadow_lg()
-            .child(
-                ui::h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(div().flex_1().truncate().child(caller))
-                    .child(
-                        div()
-                            .text_color(if urgent {
-                                theme.danger
-                            } else {
-                                theme.muted_foreground
-                            })
-                            .child(left),
-                    ),
-            )
-            .child(
-                ui::h_flex()
-                    .gap_2()
-                    .child(div().text_sm().font_semibold().child(title))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(approval.action.clone()),
-                    ),
-            )
-            .child(div().text_sm().child(approval.summary.clone()))
-            .when(consent, |el| {
-                el.child(div().text_xs().text_color(theme.muted_foreground).child(
-                    "Confirm only if you just asked for this in the extension's popup. \
-                             Turning it off later needs no confirmation.",
-                ))
-            })
-            .when_some(
-                approval
-                    .grant_scope
-                    .clone()
-                    .filter(|s| s.contains(' ') && approval.grantable),
-                |el, scope| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Allow for session covers {scope}")),
-                    )
-                },
-            )
-            .child(
-                Button::new(SharedString::from(format!("toggle-{id}")))
-                    .ghost()
-                    .xsmall()
-                    .label(if card.show_input {
-                        "Hide input"
-                    } else {
-                        "Show input"
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_input(&toggle_id, cx))),
-            )
-            .when(card.show_input, |el| {
-                el.child(
-                    div()
-                        .id(SharedString::from(format!("input-{id}")))
-                        .max_h(px(180.))
-                        .overflow_y_scroll()
-                        .p_2()
-                        .rounded(theme.radius)
-                        .bg(theme.muted)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_xs()
-                        .child(card.pretty.clone()),
-                )
-            })
-            .child(Input::new(&card.reason).xsmall())
-            .child(
-                ui::h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new(SharedString::from(format!("deny-{id}")))
-                            .small()
-                            .danger()
-                            .label(if consent { "Decline" } else { "Deny" })
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.respond(&deny_id, ApprovalDecision::Deny, window, cx);
-                            })),
-                    )
-                    .when(approval.grantable, |el| {
-                        el.child(
-                            Button::new(SharedString::from(format!("session-{id}")))
-                                .small()
-                                .label(session_label(approval.grant_scope.as_deref()))
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.respond(
-                                        &session_id,
-                                        ApprovalDecision::AllowSession,
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new(SharedString::from(format!("once-{id}")))
-                            .small()
-                            .primary()
-                            .label(if consent { "Confirm" } else { "Allow once" })
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.respond(&allow_id, ApprovalDecision::AllowOnce, window, cx);
-                            })),
-                    ),
-            )
-    }
-}
-
-impl Render for ApprovalStack {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = now_ms();
-        let cards: Vec<_> = self
-            .pending
-            .items
-            .iter()
-            .filter_map(|a| {
-                let card = self.cards.get(&a.approval_id)?;
-                Some(self.render_card(a, card, now, cx).into_any_element())
-            })
-            .collect();
-        ui::v_flex().gap_2().items_end().children(cards)
-    }
-}
-
-/// The "allow for session" button's label: what the grant covers.
-/// `Allow docs.rs for session` for a short scope (a host); a long one (a
-/// request scope) is spelled out under the summary instead.
-fn session_label(scope: Option<&str>) -> SharedString {
-    match scope {
-        Some(scope) if !scope.contains(' ') => format!("Allow {scope} for session").into(),
-        _ => "Allow for session".into(),
+        _ => windlass_ui::approvals::caller_label(caller, session_titles),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
-    fn approval(id: &str, created_ms: u64) -> PendingApproval {
-        PendingApproval {
-            approval_id: id.into(),
-            caller: Caller::Mcp {
-                client: "claude-code".into(),
-            },
-            action: "request.send".into(),
-            summary: "Send GET /users".into(),
-            input: json!({}),
-            created_ms,
-            expires_ms: created_ms + 600_000,
-            grantable: true,
-            grant_scope: None,
-            context: None,
-        }
-    }
-
-    #[test]
-    fn session_button_names_its_scope() {
-        assert_eq!(session_label(None), "Allow for session");
-        assert_eq!(session_label(Some("docs.rs")), "Allow docs.rs for session");
-        assert_eq!(
-            session_label(Some("write requests to api.example.com in prod")),
-            "Allow for session"
-        );
-    }
-
-    #[test]
-    fn countdown_formats_minutes_and_seconds() {
-        assert_eq!(countdown(600_000, 0), "10:00");
-        assert_eq!(countdown(5_500, 0), "0:06");
-        assert_eq!(countdown(1_000, 1_000), "expired");
-    }
 
     #[test]
     fn caller_labels_name_the_session_or_client() {
@@ -616,21 +82,5 @@ mod tests {
             client: "browser-extension:abc".into(),
         };
         assert_eq!(caller_label(&popup, &titles), "Chrome extension");
-    }
-
-    #[test]
-    fn pending_dedups_and_syncs() {
-        let mut p = Pending::default();
-        assert!(p.add(approval("a", 1)));
-        assert!(!p.add(approval("a", 1)));
-        assert!(p.add(approval("b", 2)));
-        let (gone, new) = p.sync(vec![approval("c", 3), approval("b", 2)]);
-        assert_eq!(gone, ["a"]);
-        assert_eq!(new.len(), 1);
-        assert_eq!(new[0].approval_id, "c");
-        let ids: Vec<_> = p.items.iter().map(|a| a.approval_id.as_str()).collect();
-        assert_eq!(ids, ["b", "c"]);
-        assert!(p.remove("b").is_some());
-        assert!(p.remove("b").is_none());
     }
 }

@@ -9,12 +9,11 @@ use gpui::{Action, App, KeyBinding, actions};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
+/// The approval cards' actions and key context are the Windlass shell's.
+pub use windlass_ui::approvals::{APPROVAL_CONTEXT, AllowOnce, DenyApproval};
 
 /// The key context set by `DispatcherApp`'s root element.
 pub const APP_CONTEXT: &str = "DispatcherApp";
-
-/// The key context of a focused approval card.
-pub const APPROVAL_CONTEXT: &str = "ApprovalCard";
 
 /// The key context of the agent panel.
 pub const AGENT_CONTEXT: &str = "AgentPanel";
@@ -69,10 +68,6 @@ actions!(
         SetApiKey,
         /// Focuses the oldest approval card.
         FocusApprovals,
-        /// Answers the focused approval card with "allow once".
-        AllowOnce,
-        /// Denies the focused approval card.
-        DenyApproval,
         /// Sends the agent panel's prompt.
         SendPrompt,
         /// Opens the Settings window (or focuses it).
