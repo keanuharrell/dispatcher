@@ -16,6 +16,7 @@ categories = ["development-tools"]
 dirs.workspace = true
 dispatcher-core = { path = "../dispatcher-core" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }
+windlass-protocol = { path = "../windlass-protocol" }
 futures.workspace = true
 reqwest.workspace = true
 schemars.workspace = true

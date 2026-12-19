@@ -10,11 +10,10 @@ use std::sync::Arc;
 use dispatcher_core::action::{ActionError, ActionSpec, Invocation, Job, JobId};
 use dispatcher_core::{CallerSecretEnv, EnvSecretStore};
 use dispatcher_host::{ApprovalMode, Host, SecretStoreChoice};
-use dispatcher_protocol::{
-    Backend, BuildInfo, EventStream, Freshness, InitializeResult, Outcome, ServerInfo,
-};
+use dispatcher_protocol::{Backend, EventStream};
 use futures::future::BoxFuture;
 use serde_json::Value;
+use windlass_protocol::{BuildInfo, Freshness, InitializeResult, Outcome, ServerInfo};
 
 use crate::daemon_spawn::{
     Connected, SpawnOptions, check_build, cli_client_info, connect, connect_or_start, local_build,
@@ -294,7 +293,9 @@ impl<B> ForwardSecretEnv<B> {
     }
 }
 
-impl<B: Backend> Backend for ForwardSecretEnv<B> {
+impl<B: Backend> windlass_protocol::Backend for ForwardSecretEnv<B> {
+    type Event = dispatcher_core::events::Event;
+
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
         self.inner.specs()
     }

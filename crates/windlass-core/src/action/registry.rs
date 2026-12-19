@@ -209,6 +209,21 @@ impl<P: Product> RegistryBuilder<P> {
         self.insert(spec, handler, Some(TypeId::of::<A>()))
     }
 
+    /// [`register`](Self::register), with the spec passed through `adjust`
+    /// first: for an action shared between products whose schema texts
+    /// name something product-specific (a path, say). The checks run on
+    /// the adjusted spec.
+    pub fn register_adjusted<A: Action>(
+        &mut self,
+        action: A,
+        adjust: impl FnOnce(&mut ActionSpec),
+    ) -> Result<&mut Self, RegistryError> {
+        let mut spec = ActionSpec::of::<A>()?;
+        adjust(&mut spec);
+        let handler = Arc::new(TypedHandler(Arc::new(action)));
+        self.insert(spec, handler, Some(TypeId::of::<A>()))
+    }
+
     /// Registers an action whose schemas are only known at runtime (MCP
     /// client tools, WASM plugins). Same checks as [`register`](Self::register).
     pub fn register_dynamic(

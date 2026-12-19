@@ -4,32 +4,57 @@
 use std::fmt;
 use std::sync::Arc;
 
-use dispatcher_core::action::{
-    ActionError, ActionSpec, Invocation, Job, JobId, JobState, Registry, Spawner,
-};
-use dispatcher_core::events::Event;
-use dispatcher_core::state::Workspaces;
 use futures::future::{self, BoxFuture, FutureExt};
 use futures::stream::{self, BoxStream, StreamExt};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::broadcast;
+use windlass_core::Product;
+use windlass_core::action::{
+    ActionError, ActionSpec, Invocation, Job, JobId, JobState, Registry, Spawner,
+};
 
 use crate::wire::Lagged;
 
+/// What a [`Backend`]'s events must be to cross the wire: a product's event
+/// type ([`Product::Event`]), serialized as `{ "type": "...", ... }`.
+/// Implemented for every type that fits.
+pub trait WireEvent:
+    Serialize + DeserializeOwned + Clone + Send + Sync + fmt::Debug + 'static
+{
+}
+
+impl<T> WireEvent for T where
+    T: Serialize + DeserializeOwned + Clone + Send + Sync + fmt::Debug + 'static
+{
+}
+
+/// `event` as one of the kernel's own events
+/// ([`windlass_core::events::Event`]: actions, jobs, approvals), or `None`
+/// for a product event. A product's event type repeats the kernel's
+/// variants with the same wire format, so the JSON decides.
+pub fn kernel_event(event: &impl Serialize) -> Option<windlass_core::events::Event> {
+    serde_json::to_value(event)
+        .ok()
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
 /// A stream of events. An `Err(Lagged)` item means the subscriber fell
 /// behind and events were dropped; the stream continues after it.
-pub type EventStream = BoxStream<'static, Result<Event, Lagged>>;
+pub type EventStream<E> = BoxStream<'static, Result<E, Lagged>>;
 
 /// Everything a client can ask of the daemon: list and invoke actions, run
 /// and manage jobs, watch events.
 ///
 /// Two kinds of implementation exist:
-/// - in-process: [`RegistryBackend`] here, and the host's `Host` later;
+/// - in-process: [`RegistryBackend`] here, or a product's own host;
 /// - remote: [`Client`](crate::Client), which forwards each call to the
 ///   daemon over the socket.
 ///
-/// The daemon's server ([`serve`](crate::serve)) is itself generic over a
-/// `Backend`, so the wire protocol is exactly this trait.
+/// The daemon's server ([`serve_with_config`](crate::serve_with_config)) is
+/// itself generic over a `Backend`, so the wire protocol is exactly this
+/// trait.
 ///
 /// # Why every method is async
 ///
@@ -38,7 +63,7 @@ pub type EventStream = BoxStream<'static, Result<Event, Lagged>>;
 /// thread (fatal on GPUI's foreground executor) or to cache stale state. So
 /// every method returns a `'static` boxed future; in-process implementations
 /// return ready futures. The `'static` bound lets callers spawn the futures
-/// or hand them to another executor, matching `Host::invoke` (ARCHITECTURE.md
+/// or hand them to another executor, matching a host's `invoke` (ARCHITECTURE.md
 /// §3).
 ///
 /// Every method can fail with an [`ActionError`]: in-process only actions
@@ -51,6 +76,10 @@ pub type EventStream = BoxStream<'static, Result<Event, Lagged>>;
 /// connection's caller, fixed by `initialize`, always wins: a client can't
 /// claim to be someone else.
 pub trait Backend: Send + Sync + 'static {
+    /// The events [`subscribe`](Self::subscribe) delivers: the product's
+    /// event type.
+    type Event: WireEvent;
+
     /// Every action's spec, sorted by id.
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>>;
 
@@ -73,7 +102,7 @@ pub trait Backend: Send + Sync + 'static {
     fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>>;
 
     /// Every event emitted from now on.
-    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream, ActionError>>;
+    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream<Self::Event>, ActionError>>;
 
     /// Number of open workspaces, for `daemon.status`; `None` if unknown.
     fn open_workspaces(&self) -> Option<usize> {
@@ -83,7 +112,7 @@ pub trait Backend: Send + Sync + 'static {
 
 /// Turns a broadcast receiver (such as `EventBus::subscribe`) into an
 /// [`EventStream`], reporting lag as `Err(Lagged)` instead of ending.
-pub fn event_stream(receiver: broadcast::Receiver<Event>) -> EventStream {
+pub fn event_stream<E: Clone + Send + 'static>(receiver: broadcast::Receiver<E>) -> EventStream<E> {
     stream::unfold(receiver, |mut rx| async move {
         match rx.recv().await {
             Ok(event) => Some((Ok(event), rx)),
@@ -97,16 +126,25 @@ pub fn event_stream(receiver: broadcast::Receiver<Event>) -> EventStream {
 /// An in-process [`Backend`] over a [`Registry`], running jobs on a
 /// [`Spawner`].
 ///
-/// This is enough to serve the protocol from tests or a minimal daemon. The
-/// host will provide its own `Backend` (its tokio runtime as the spawner,
-/// plus whatever else it owns).
-#[derive(Clone)]
-pub struct RegistryBackend {
-    registry: Arc<Registry>,
+/// This is enough to serve the protocol from tests or a minimal daemon. A
+/// product's host usually provides its own `Backend` (its tokio runtime as
+/// the spawner, plus whatever else it owns, such as
+/// [`open_workspaces`](Backend::open_workspaces)).
+pub struct RegistryBackend<P: Product> {
+    registry: Arc<Registry<P>>,
     spawner: Arc<dyn Spawner>,
 }
 
-impl fmt::Debug for RegistryBackend {
+impl<P: Product> Clone for RegistryBackend<P> {
+    fn clone(&self) -> Self {
+        Self {
+            registry: Arc::clone(&self.registry),
+            spawner: Arc::clone(&self.spawner),
+        }
+    }
+}
+
+impl<P: Product> fmt::Debug for RegistryBackend<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegistryBackend")
             .field("registry", &self.registry)
@@ -114,8 +152,8 @@ impl fmt::Debug for RegistryBackend {
     }
 }
 
-impl RegistryBackend {
-    pub fn new(registry: Arc<Registry>, spawner: Arc<dyn Spawner>) -> Self {
+impl<P: Product> RegistryBackend<P> {
+    pub fn new(registry: Arc<Registry<P>>, spawner: Arc<dyn Spawner>) -> Self {
         Self { registry, spawner }
     }
 
@@ -124,7 +162,7 @@ impl RegistryBackend {
     /// # Panics
     ///
     /// Outside a tokio runtime (`Handle::current`).
-    pub fn tokio(registry: Arc<Registry>) -> Self {
+    pub fn tokio(registry: Arc<Registry<P>>) -> Self {
         let handle = tokio::runtime::Handle::current();
         let spawner = move |job: BoxFuture<'static, ()>| {
             handle.spawn(job);
@@ -132,12 +170,17 @@ impl RegistryBackend {
         Self::new(registry, Arc::new(spawner))
     }
 
-    pub fn registry(&self) -> &Arc<Registry> {
+    pub fn registry(&self) -> &Arc<Registry<P>> {
         &self.registry
     }
 }
 
-impl Backend for RegistryBackend {
+impl<P: Product> Backend for RegistryBackend<P>
+where
+    P::Event: WireEvent,
+{
+    type Event = P::Event;
+
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
         let specs = self.registry.specs();
         future::ready(Ok(specs)).boxed()
@@ -165,18 +208,11 @@ impl Backend for RegistryBackend {
         future::ready(Ok(self.registry.job_manager().cancel(&id))).boxed()
     }
 
-    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream, ActionError>> {
+    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream<P::Event>, ActionError>> {
         // Subscribe now, not when the future is polled, so nothing emitted
         // after this call is missed.
         let stream = event_stream(self.registry.events().subscribe());
         future::ready(Ok(stream)).boxed()
-    }
-
-    fn open_workspaces(&self) -> Option<usize> {
-        self.registry
-            .services()
-            .get::<Workspaces>()
-            .map(|w| w.list().len())
     }
 }
 

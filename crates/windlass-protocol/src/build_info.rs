@@ -4,8 +4,9 @@
 //! "Upgrades").
 //!
 //! A build id is, in order of preference:
-//! - `<commit>`: a release build (see `build.rs` for how the release
-//!   workflow marks one) from a clean checkout (12 hex digits);
+//! - `<commit>`: a release build (the identity's
+//!   [`release_build`](AppIdentity::release_build), which the product sets)
+//!   from a clean checkout (12 hex digits);
 //! - `<commit>-dirty-<fp>` or `<commit>-dev-<fp>`: any other build from a
 //!   checkout. The commit alone can't tell two local builds apart (the dirty
 //!   flag can be stale), so the executable's fingerprint is appended;
@@ -25,7 +26,6 @@ use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-pub use crate::dispatcher_identity::{TEST_BUILD_ID_ENV, TEST_VERSION_ENV};
 use crate::identity::AppIdentity;
 use crate::wire::ServerInfo;
 
@@ -33,8 +33,6 @@ use crate::wire::ServerInfo;
 const GIT_COMMIT: &str = env!("BUILD_GIT_COMMIT");
 /// `1` if the tree had uncommitted changes when `build.rs` last ran.
 const GIT_DIRTY: &str = env!("BUILD_GIT_DIRTY");
-/// `1` for builds made by the release workflow.
-const RELEASE: &str = env!("BUILD_RELEASE");
 
 /// One build of a product: its version, its build id and the executable it
 /// runs from (or would start the daemon from).
@@ -119,7 +117,7 @@ pub fn build_id(identity: &AppIdentity, exe: Option<&Path>) -> String {
     }
     if GIT_DIRTY == "1" {
         format!("{GIT_COMMIT}-dirty-{}", fp())
-    } else if RELEASE != "1" || cfg!(debug_assertions) {
+    } else if !identity.release_build || cfg!(debug_assertions) {
         format!("{GIT_COMMIT}-dev-{}", fp())
     } else {
         GIT_COMMIT.to_owned()
@@ -279,7 +277,7 @@ mod tests {
 
     fn server(version: &str, build_id: Option<&str>, exe: Option<&Path>) -> ServerInfo {
         ServerInfo {
-            name: "dispatcher".into(),
+            name: "app".into(),
             version: version.into(),
             pid: 1,
             build_id: build_id.map(str::to_owned),

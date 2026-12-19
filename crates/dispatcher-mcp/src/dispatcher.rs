@@ -1,12 +1,11 @@
-//! **Dispatcher's preset**: the [`McpProduct`] that makes this crate
+//! **Dispatcher's preset**: the [`McpProduct`] that makes `windlass-mcp`
 //! Dispatcher's MCP server and client, exactly as `dispatch mcp` has always
-//! been. Everything Dispatcher-specific in the crate is here; the rest is
-//! product-neutral. When the crate becomes `windlass-mcp`
-//! (docs/plans/windlass.md, wave 2) this module moves to Dispatcher's side.
+//! been.
 //!
-//! - [`product`]: server name, version, title and [`INSTRUCTIONS`]; the
-//!   tool groups `core`, `extra`, `browser` and `mcp-servers`; the hidden
-//!   actions; `mcp.toml`'s location.
+//! - [`product`]: Dispatcher's [`AppIdentity`] ([`DISPATCHER`]: server
+//!   name, version, title, `mcp.toml`'s location, secret naming),
+//!   [`INSTRUCTIONS`], the approval hint; the tool groups `core`, `extra`,
+//!   `browser` and `mcp-servers`; the hidden actions.
 //! - [`ToolGroup`] / [`ToolGroups`]: the groups as types, for `--tools`.
 //! - [`default_config_path`], [`HTTP_ADDR`].
 
@@ -16,8 +15,11 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 
-use crate::product::{ClientConfigLocation, McpIdentity, McpProduct};
-use crate::tools::{GroupSet, HiddenActions, Text, ToolCatalog, ToolGroupDef};
+use dispatcher_core::action::APPROVAL_HINT;
+#[cfg(doc)]
+use dispatcher_protocol::AppIdentity;
+use dispatcher_protocol::DISPATCHER;
+use windlass_mcp::{GroupSet, HiddenActions, McpProduct, Text, ToolCatalog, ToolGroupDef};
 
 /// The default tools: enough to find, write and send requests, one call
 /// per request.
@@ -33,7 +35,7 @@ pub const CORE_TOOLS: &[&str] = &[
 ];
 
 /// Action id prefixes never offered as tools, besides the kernel's
-/// ([`KERNEL_HIDDEN_PREFIXES`](crate::tools::KERNEL_HIDDEN_PREFIXES): `approval.*`, `secret.*`): `agent.*` (the
+/// ([`KERNEL_HIDDEN_PREFIXES`](windlass_mcp::tools::KERNEL_HIDDEN_PREFIXES): `approval.*`, `secret.*`): `agent.*` (the
 /// built-in agent is for the app; an MCP client is already an agent).
 pub const EXCLUDED_PREFIXES: &[&str] = &["agent."];
 
@@ -70,7 +72,8 @@ url) then request.update (headers, query, body); request.create picks the id, so
 watch`; a denied or unanswered approval is a tool error, so ask the user. More tools (imports, browser bridge, \
 MCP servers) are opt-in: `dispatch mcp --tools core,extra,browser,mcp-servers` or `--tools all`.";
 
-/// Overrides `mcp.toml`'s location (tests, scripts).
+/// Overrides `mcp.toml`'s location (tests, scripts): [`DISPATCHER`]'s
+/// [`config_env`](windlass_mcp::config_env).
 pub const CONFIG_PATH_ENV: &str = "DISPATCHER_MCP_CONFIG";
 
 /// The daemon's MCP HTTP endpoint address: `127.0.0.1:7377`.
@@ -105,11 +108,7 @@ static PRODUCT: LazyLock<Arc<McpProduct>> = LazyLock::new(|| {
         })
         .collect();
     Arc::new(McpProduct {
-        identity: McpIdentity {
-            name: "dispatcher".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-            title: "Dispatcher".into(),
-        },
+        identity: DISPATCHER,
         instructions: INSTRUCTIONS.into(),
         tools: ToolCatalog {
             groups,
@@ -120,11 +119,7 @@ static PRODUCT: LazyLock<Arc<McpProduct>> = LazyLock::new(|| {
             hidden_arguments: pairs(HIDDEN_ARGUMENTS),
             shape_by_reference: pairs(SHAPE_BY_REFERENCE),
         },
-        client_config: ClientConfigLocation {
-            env: CONFIG_PATH_ENV.into(),
-            dir: "dispatcher".into(),
-            file: "mcp.toml".into(),
-        },
+        approval_hint: APPROVAL_HINT.into(),
     })
 });
 
@@ -142,7 +137,7 @@ pub fn catalog() -> &'static ToolCatalog {
 /// (`~/Library/Application Support/dispatcher/mcp.toml` on macOS,
 /// `~/.config/dispatcher/mcp.toml` on Linux). `None` without a config dir.
 pub fn default_config_path() -> Option<PathBuf> {
-    PRODUCT.client_config.resolve()
+    PRODUCT.config_path()
 }
 
 /// A set of related tools, chosen with `--tools`.
@@ -252,6 +247,9 @@ impl FromStr for ToolGroups {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+    use dispatcher_core::action::{ActionError, ActionId, ActionSpec, SideEffect};
+    use serde_json::json;
+
     use super::*;
 
     fn never_offered(id: &str) -> bool {
@@ -261,23 +259,144 @@ mod tests {
     #[test]
     fn identity_and_client_config() {
         let product = product();
-        assert_eq!(product.identity.name, "dispatcher");
-        assert_eq!(product.identity.title, "Dispatcher");
-        assert_eq!(product.identity.version, env!("CARGO_PKG_VERSION"));
+        let info = product.implementation();
+        assert_eq!(info.name, "dispatcher");
+        assert_eq!(info.title.as_deref(), Some("Dispatcher"));
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(product.instructions, INSTRUCTIONS);
+        assert_eq!(product.approval_hint, APPROVAL_HINT);
+        assert_eq!(windlass_mcp::config_env(&product.identity), CONFIG_PATH_ENV);
         assert_eq!(
-            product
-                .client_config
-                .resolve_with(|_| None, Some(PathBuf::from("/c"))),
+            windlass_mcp::config_path_with(&product.identity, |_| None, Some(PathBuf::from("/c"))),
             Some(PathBuf::from("/c/dispatcher/mcp.toml"))
         );
         assert_eq!(
-            product.client_config.resolve_with(
+            windlass_mcp::config_path_with(
+                &product.identity,
                 |name| (name == "DISPATCHER_MCP_CONFIG").then(|| "/m.toml".into()),
                 Some(PathBuf::from("/c"))
             ),
             Some(PathBuf::from("/m.toml"))
         );
+    }
+
+    /// The `clientInfo` external servers see in `initialize`.
+    #[test]
+    fn the_client_introduces_itself_as_dispatcher() {
+        let options = windlass_mcp::client::McpClientOptions::new(&product());
+        assert_eq!(options.client_info, DISPATCHER);
+        let info = windlass_mcp::product::implementation(&options.client_info);
+        assert_eq!(info.name, "dispatcher");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(info.title.as_deref(), Some("Dispatcher"));
+    }
+
+    /// Secrets in `mcp.toml` are Dispatcher's keychain entries and
+    /// `DISPATCHER_SECRET_*` variables.
+    #[test]
+    fn mcp_secrets_are_named_for_dispatcher() {
+        use dispatcher_core::secrets::{MemorySecretStore, SecretKeyExt};
+        use windlass_mcp::client::{ServerConfig, secret_key};
+
+        assert_eq!(secret_key("docs").service(), "dispatcher:mcp");
+        assert_eq!(secret_key("docs").account(), "secrets/docs");
+        let mut server = ServerConfig::stdio("x", Vec::new());
+        server
+            .env
+            .insert("GITHUB_TOKEN".into(), "{{secret:github_token}}".into());
+        let err = server
+            .resolve(Some(&MemorySecretStore::new()), &DISPATCHER)
+            .unwrap_err();
+        assert!(err.contains("dispatcher:mcp"), "{err}");
+        assert!(err.contains("secrets/github_token"), "{err}");
+        assert!(err.contains("DISPATCHER_SECRET_GITHUB_TOKEN"), "{err}");
+    }
+
+    /// `mcp.servers` and `mcp.reload` describe Dispatcher's config path.
+    #[test]
+    fn mcp_server_outputs_name_dispatchers_config_dir() {
+        let mut builder = dispatcher_core::action::Registry::builder();
+        windlass_mcp::client::register(
+            &mut builder,
+            windlass_mcp::client::McpClientOptions::new(&product()),
+        )
+        .unwrap();
+        let registry = builder.build();
+        for id in ["mcp.servers", "mcp.reload"] {
+            let spec = registry.spec(id).unwrap();
+            assert_eq!(
+                spec.output_schema["properties"]["config_path"]["description"],
+                "The config file, `<config dir>/dispatcher/mcp.toml` by default.",
+                "{id}"
+            );
+        }
+    }
+
+    fn tool_for(spec: &ActionSpec) -> rmcp::model::Tool {
+        catalog().tool_for(spec)
+    }
+
+    fn spec(id: &str, side_effect: SideEffect) -> ActionSpec {
+        ActionSpec {
+            id: ActionId::new(id).unwrap(),
+            title: "Do It".into(),
+            description: "Does it.".into(),
+            side_effect,
+            long_running: false,
+            input_schema: json!({ "type": "object", "properties": { "x": { "type": "string" } } }),
+            output_schema: json!({ "type": "object" }),
+        }
+    }
+
+    #[test]
+    fn annotates_by_side_effect() {
+        let read = tool_for(&spec("request.get", SideEffect::Read));
+        let a = read.annotations.unwrap();
+        assert_eq!(a.read_only_hint, Some(true));
+        assert_eq!(read.description.as_deref(), Some("Does it."));
+        assert!(read.output_schema.is_none());
+
+        let write = tool_for(&spec("request.update", SideEffect::Write));
+        let a = write.annotations.unwrap();
+        assert_eq!(a.read_only_hint, Some(false));
+        assert_eq!(a.destructive_hint, Some(false));
+        assert_eq!(
+            write.description.as_deref(),
+            Some("Does it. Needs the user's approval.")
+        );
+
+        let delete = tool_for(&spec("request.delete", SideEffect::Write));
+        assert_eq!(delete.annotations.unwrap().destructive_hint, Some(true));
+
+        let send = tool_for(&spec("request.send", SideEffect::External));
+        assert_eq!(send.annotations.unwrap().open_world_hint, Some(true));
+    }
+
+    #[test]
+    fn hides_ui_only_arguments() {
+        let mut s = spec("response.get", SideEffect::Read);
+        s.input_schema = json!({ "type": "object", "properties": {
+            "response_id": { "type": "string" },
+            "reveal_secrets": { "type": "boolean" }
+        } });
+        let tool = tool_for(&s);
+        assert!(
+            tool.input_schema["properties"]
+                .get("reveal_secrets")
+                .is_none()
+        );
+        assert!(tool.input_schema["properties"].get("response_id").is_some());
+    }
+
+    #[test]
+    fn approval_errors_say_how_to_approve() {
+        let result = windlass_mcp::tools::error_result(
+            &ActionError::approval_required("send it?"),
+            &product().approval_hint,
+        );
+        let text = serde_json::to_value(&result.content[0]).unwrap();
+        let text = text["text"].as_str().unwrap();
+        assert!(text.contains("dispatch approvals watch"), "{text}");
     }
 
     #[test]

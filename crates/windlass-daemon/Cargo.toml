@@ -1,0 +1,27 @@
+[package]
+name = "windlass-daemon"
+description = "Windlass daemon lifecycle: single-instance lock, socket lifecycle, idle exit, job cleanup and upgrades around a product's backend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+readme.workspace = true
+keywords = ["daemon", "json-rpc", "ipc", "local-first"]
+categories = ["development-tools"]
+
+[dependencies]
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+windlass-core = { path = "../windlass-core" }
+windlass-protocol = { path = "../windlass-protocol" }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

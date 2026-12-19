@@ -50,9 +50,12 @@ crates/
   dispatcher-core/      model, workspace I/O, interpolation, Dispatcher's product on the kernel (re-exported at the old paths), policy rules, events, cURL/HAR/.http conversion. No UI, no HTTP client.
   dispatcher-http/      transports (Direct on reqwest; Impersonated on wreq behind the `impersonate` feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
-  dispatcher-protocol/  daemon wire protocol (JSON-RPC over a Unix socket): Backend trait, server loop, client. Depends only on core.
-  dispatcher-daemon/    the daemon process: single-instance lock, socket lifecycle, file watcher, job GC, idle exit. Built on host.
-  dispatcher-mcp/       M2: rmcp server (any Backend's actions as MCP tools; stdio helper, the daemon's HTTP router) and MCP client (external servers' tools as mcp.<server>.<tool> runtime actions; installed by host). Depends on core + protocol.
+  windlass-protocol/    the Windlass daemon protocol (§2b): wire types (JSON-RPC over a Unix socket), the `Backend` trait over a product's event type, server loop, client, `AppIdentity`, build identity and upgrades. Depends only on windlass-core.
+  windlass-daemon/      the Windlass daemon lifecycle (§2b): single-instance lock, socket lifecycle, idle exit, job cleanup, executable watch, signals, logging, around a product's `DaemonApp`. Depends on windlass-core + windlass-protocol.
+  windlass-mcp/         the Windlass MCP layer (§8b): rmcp server (any Backend's actions as MCP tools; stdio helper, the HTTP router) and MCP client (external servers' tools as mcp.<server>.<tool> runtime actions), configured by an `McpProduct`. Depends on windlass-core + windlass-protocol.
+  dispatcher-protocol/  Dispatcher's identity (`DISPATCHER`) on windlass-protocol; re-exports the rest at the old paths, with `Backend`, `Client`, `EventStream`, `RegistryBackend` and `Checked` fixed to Dispatcher's `Event`. Depends on core + windlass-protocol.
+  dispatcher-daemon/    the Dispatcher daemon on windlass-daemon: its `DaemonConfig`, the `.dispatcher/` file watcher, browser bridge, MCP clients' shutdown and MCP HTTP wiring, `daemon_host_builder`. Built on host.
+  dispatcher-mcp/       Dispatcher's MCP preset on windlass-mcp (`dispatcher::product()`, tool groups, `mcp.toml`'s location, `HTTP_ADDR`) and aliases fixing the server types to Dispatcher's `Event`; holds Dispatcher's MCP tests (tool list snapshot, server, reconnect).
   dispatcher-agent/     M2: LLM providers, tool loop over the registry (`agent.*`). Depends on core + protocol.
   dispatcher-browser/   M3: browser bridge (bridge socket, native-messaging host, install), `browser.*` actions, in-page transport, core's BrowserSession service (per-domain consent, synced cookies; M4), CDP sessions for agent browsing (M4). Depends on core only.
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
@@ -77,12 +80,16 @@ Dependency direction (arrows point at dependencies):
 cli ─┐
 app ─┼─> host ─> http ─> core
      │        └─> agent, mcp (client), browser ─> core
-cli ───> daemon ─> host, protocol, mcp, browser
-cli ───> mcp ─> protocol, core
+cli ───> daemon ─> host, protocol, mcp, browser, windlass-daemon
+cli ───> mcp ─> protocol, core, windlass-mcp
 cli ───> browser ─> core
-cli, app ─> protocol ─> core
+cli, app ─> protocol ─> core, windlass-protocol
 app ─> windlass-ui ─> windlass-core
 core ─> windlass-core
+
+windlass-daemon ─> windlass-protocol, windlass-core
+windlass-mcp ───> windlass-protocol, windlass-core
+windlass-protocol ─> windlass-core
 ```
 
 - `windlass-core` depends on no other workspace crate, has no UI or network
@@ -92,6 +99,14 @@ core ─> windlass-core
   input redaction. Dispatcher is `dispatcher_core::action::Dispatcher`;
   `Registry`, `RegistryBuilder`, `ApprovalBroker` and `EventBus` in
   `dispatcher-core` are aliases of the kernel's types for it.
+- `windlass-protocol`, `windlass-daemon` and `windlass-mcp` depend only on
+  other `windlass-*` crates and external crates, and name no product either.
+  What differs per app comes in through an `AppIdentity` (names, paths, env
+  prefix, version, release flag), the event type (`Backend::Event`, any
+  `WireEvent`), a `DaemonApp` and an `McpProduct`. The `dispatcher-*` crate
+  of each keeps Dispatcher's values and re-exports the rest, so old paths
+  keep compiling; Dispatcher's own code imports generic items from the
+  `windlass-*` crates directly.
 - `core` depends only on `windlass-core`. It re-exports the kernel's modules
   at their old paths (`dispatcher_core::action`, `::secrets`, `::events`,
   `::toml_merge`, `::entitlements`), adding Dispatcher's pieces: the flat
@@ -160,7 +175,8 @@ Every interface is a client of the daemon:
   - Clients program against one `Backend` trait with two implementations,
     `InProcess(Host)` and `Remote(Client)`. Behavior is identical either way,
     because both go through `Registry::invoke`.
-- **Protocol** (`dispatcher-protocol` crate):
+- **Protocol** (`windlass-protocol` crate; Dispatcher's identity in
+  `dispatcher-protocol`):
   - JSON-RPC 2.0 framed as newline-delimited JSON, over a Unix domain socket
     in a user-only directory (mode 0700). Windows will use a named pipe in a
     later milestone; until then the transport is `cfg(unix)`.
@@ -180,8 +196,12 @@ Every interface is a client of the daemon:
     (DNS-rebinding protection).
 
 Crates added by this model:
-- `dispatcher-protocol`: wire types, plus a client with an auto-spawn helper.
-- `dispatcher-daemon`: socket server, lifecycle and file watching, built on
+- `windlass-protocol`: wire types, the `Backend` trait, server loop, a client
+  with an auto-spawn helper, build identity and upgrades.
+  `dispatcher-protocol` adds Dispatcher's identity.
+- `windlass-daemon`: lock, socket lifecycle, idle exit, job cleanup and
+  upgrades around a `DaemonApp`. `dispatcher-daemon` is Dispatcher's app on
+  it (file watching, browser bridge, MCP wiring), built on
   `dispatcher-host`.
 
 The CLI and the app depend on `protocol` (remote) and `host` (embedded).
@@ -191,34 +211,50 @@ The CLI also depends on `daemon`, because the daemon process is
 ### Product identity (`AppIdentity`)
 
 The protocol and the daemon name no product themselves. Every
-product-specific value comes from one `dispatcher_protocol::AppIdentity`
+product-specific value comes from one `windlass_protocol::AppIdentity`
 (`const`-constructible; §15): `name` (the server name in the handshake and
 `daemon.status`, and the `<name>-daemon` runtime threads), `display_name`,
 `config_dir` (the per-user socket directory name), `env_prefix`
 (`<PREFIX>_SOCKET`, `<PREFIX>_TEST_BUILD_ID`, `<PREFIX>_TEST_VERSION`),
 `keychain_service`, `socket_file` (`daemon.sock`; the lock, log and token
-files are named after the socket), `mcp_server_name` and `version`.
+files are named after the socket), `mcp_server_name`, `version` and
+`release_build`. The MCP layer reads it too: `serverInfo`/`clientInfo`
+(`mcp_server_name`, `version`, `display_name` as the title), `mcp.toml`'s
+location (`$<PREFIX>_MCP_CONFIG`, else `<config dir>/<config_dir>/mcp.toml`)
+and where `{{secret:NAME}}` in it lives (`<keychain_service>:mcp`,
+`<PREFIX>_SECRET_<NAME>`).
 
 Dispatcher's is `dispatcher_protocol::DISPATCHER` (`dispatcher`,
 `Dispatcher`, `DISPATCHER`, `daemon.sock`, the workspace version), so every
 path and variable below is the same as before identities. The one module
 that defines it also keeps the API from before identities working for
 Dispatcher callers: `default_socket_path()`, `SOCKET_PATH_ENV`,
-`build_info::TEST_BUILD_ID_ENV`/`TEST_VERSION_ENV`, `BuildInfo::current()`,
-`ServerConfig::default()`, `serve(...)` and `DaemonConfig::new`/`from_env`.
-Generic callers use `AppIdentity::default_socket_path`,
-`BuildInfo::current_for`, `ServerConfig::new(&identity)` and
-`DaemonConfig::for_identity`/`from_env_for`.
-`crates/dispatcher-daemon/tests/identity.rs` pins Dispatcher's socket, lock,
-log, token and bridge paths and its variable names. Not yet in the identity:
-the build-time `DISPATCHER_RELEASE_BUILD` input of `dispatcher-protocol`'s
-`build.rs` (it moves to the product with the crate, wave 2).
+`build_info::TEST_BUILD_ID_ENV`/`TEST_VERSION_ENV`, `serve(...)` and
+`DaemonConfig::new`/`from_env`. Everyone else uses
+`AppIdentity::default_socket_path`, `BuildInfo::current_for(&DISPATCHER)`,
+`ServerConfig::new(&DISPATCHER)` and `DaemonConfig::for_identity`/`from_env_for`
+(`BuildInfo::current()` and `ServerConfig::default()` went with the move to
+`windlass-protocol`: inherent and trait impls can't live in the product's
+crate). `crates/dispatcher-daemon/tests/identity.rs` pins Dispatcher's
+socket, lock, log, token and bridge paths and its variable names;
+`dispatcher-protocol`'s unit tests pin its computed socket paths.
+
+The release flag is the product's: `DISPATCHER` is built with
+`.with_release_build_env(option_env!("DISPATCHER_RELEASE_BUILD"))`, so the
+variable the release workflow sets is read when `dispatcher-protocol`
+compiles (cargo tracks `option_env!`, so changing it rebuilds the crate).
+`windlass-protocol`'s `build.rs` only records the commit and the dirty flag.
 
 ### Daemon lifecycle (as built, M1)
 
 `dispatcher_daemon::run(DaemonConfig, Host)` (or `run_blocking(config)`,
 which builds a multi-threaded runtime and a default `Host` on it with
-`HostBuilder::with_handle`):
+`HostBuilder::with_handle`). The steps are `windlass_daemon::run(config,
+app)`'s; Dispatcher's `DaemonApp` adds what is marked (app) below: it binds
+the MCP HTTP endpoint and serves the browser bridge in `start`, spawns the
+file watcher and the MCP HTTP server in `spawn_tasks`, reports browser work
+as `busy`, is `pinned` while serving MCP over HTTP, and closes the MCP
+clients, the bridge and its browsers in `stop`:
 
 1. **Socket directory.** `prepare_socket_dir` (mode 0700, owned by us).
 2. **Single instance.** An advisory lock (std `File::try_lock`, i.e. `flock`)
@@ -299,13 +335,13 @@ daemon started by the old binary keeps running, and new clients would talk to
 it. The version alone can't tell: two builds of `0.1.0` both say `0.1.0`, and
 `PROTOCOL_VERSION` doesn't move for additive changes.
 
-**Build identity** (`dispatcher_protocol::build_info`). `dispatcher-protocol`'s
+**Build identity** (`windlass_protocol::build_info`). `windlass-protocol`'s
 `build.rs` records the git commit (12 hex digits) and a dirty flag; it reruns
 when `HEAD`, the reflog or the branch ref moves, not on every edit. The build
 id is:
-- `<commit>` for a release build: the release workflow sets
-  `DISPATCHER_RELEASE_BUILD=1`, which `build.rs` passes through, and the tree
-  is clean;
+- `<commit>` for a release build: the identity's `release_build` (the
+  release workflow sets `DISPATCHER_RELEASE_BUILD=1`, which `DISPATCHER`
+  reads at compile time), and the tree is clean;
 - `<commit>-dirty-<fp>` or `<commit>-dev-<fp>` for every other build from a
   checkout (two local builds of one commit can't be told apart by the commit,
   and the dirty flag can be stale: say a clean build, an edit, then
@@ -372,8 +408,8 @@ counts all, and the idle timer still waits for every connection to close).
 
 `dispatch mcp` proxies declare it, so an MCP client such as Claude Code that
 keeps a proxy open no longer blocks an upgrade. `McpServer`
-(`dispatcher-mcp`) retries a call once on a new connection when it failed
-with `dispatcher_protocol::is_retryable`. That holds when the error's
+(`windlass-mcp`) retries a call once on a new connection when it failed
+with `windlass_protocol::is_retryable`. That holds when the error's
 `details.daemon` is `unreachable` (the protocol client never sent it:
 `ClientError::Closed` or `Connect`) or `restarting` (refused while
 draining; retried after 300 ms). A connection lost after sending
@@ -392,7 +428,7 @@ or with `--idle-timeout`/`--mcp-http` is replaced by a default one too. That
 is a one-time cost of leaving 0.1.0, accepted because the common case (a
 detached 0.1.0 daemon from an earlier install) is exactly what this fixes.
 
-**Replacing** (`dispatcher_protocol::replace_if_outdated`, shared by the CLI
+**Replacing** (`windlass_protocol::replace_if_outdated`, shared by the CLI
 and the app). After the handshake: compare; if outdated, `shutdown_if_idle`;
 if it exits, wait until its socket file is gone (or nothing listens), start
 the client's own build through the caller's spawn function, reconnect and
@@ -427,7 +463,12 @@ path with a `.log` extension (`daemon.log`), truncated once it passes
 
 ### Wire protocol
 
-`dispatcher-protocol` depends only on `dispatcher-core`.
+`windlass-protocol` depends only on `windlass-core`. The `Backend` trait
+carries the product's event type (`type Event: WireEvent`); the server
+forwards events as their JSON, and kernel code that needs the kernel's own
+events among them (the MCP server) reads them with `kernel_event`, since a
+product's event type repeats the kernel's variants with the same wire
+format.
 
 - **Framing.** One JSON-RPC 2.0 message per line. A message is capped at
   64 MiB on both sides. An oversized request gets a `-32004` error with
@@ -3061,7 +3102,7 @@ Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative
   - `agent.credential_status` (read) `{check_ant?}` → `{provider, providers: [{provider, model, configured, source: keychain|environment|ant_cli|none, verified, env_var, secret: {workspace_id, environment, name}, ready}]}`: where each provider's credential would come from in the process running the agent, in the resolver's order but presence only: `SecretStore::contains` (the keychain store finds the item without reading its password), the env var's presence, and `ant` on PATH. `ant auth print-credentials` runs only with `check_ant` (`verified: true`). Never a value; `secret` is the `secret.set` location for a key.
 - **Events.** `AgentDelta {session, text}`, `AgentThinking {session, text}`, `AgentToolCall {session, call_id, action, input}` (redacted), `AgentToolResult {session, call_id, ok, summary}` and `AgentFinished {session, stop_reason}` (also emitted when the job is cancelled).
 
-### MCP (`dispatcher-mcp`, rmcp 3.x)
+### MCP (`windlass-mcp`, rmcp 3.x; Dispatcher's preset in `dispatcher-mcp`)
 
 - **Server.** It exposes `Backend::specs()` as MCP tools: read actions are annotated read-only, write actions as non-destructive edits (`*.delete` destructive), external ones open-world. Each MCP client is `Caller::Mcp { client }`.
   - Transports:
@@ -3074,7 +3115,8 @@ Anthropic's Managed Agents (hosted loop and sandbox) could become an alternative
 
 ### MCP server as built (M2)
 
-`dispatcher-mcp` depends on core and protocol only. rmcp 3.13 with
+`windlass-mcp` depends on `windlass-core` and `windlass-protocol` only;
+`dispatcher-mcp` is Dispatcher's preset on it. rmcp 3.13 with
 `default-features = false` (no `chrono`, which has an advisory); features
 `server`, `macros`, `base64`, `transport-io`, plus
 `transport-streamable-http-server` in this crate. rmcp speaks MCP up to
@@ -3083,20 +3125,27 @@ each request's `_meta`). We read the client name with
 `RequestContext::client_info()`, which covers both.
 
 - **Per product.** The server, the HTTP endpoint and the client hard-code no
-  Dispatcher values: the product passes an `McpProduct`
-  (`dispatcher_mcp::product`) with its `serverInfo`/`clientInfo` identity (name, version,
-  title), the server `instructions`, its `ToolCatalog` (named groups with
-  member ids and id prefixes, a fallback group, the default groups, hidden
-  actions, hidden arguments and shape-by-reference arguments) and where
-  `mcp.toml` lives (`ClientConfigLocation`: an override env var, else
-  `<config dir>/<dir>/<file>`). `HiddenActions::default()` hides the
-  kernel's `approval.*` and `secret.*`; a product adds its own. Dispatcher's
-  preset is `dispatcher_mcp::dispatcher` (`product()`, the `ToolGroup`/
-  `ToolGroups` types `--tools` parses, `default_config_path()`,
-  `HTTP_ADDR`), the values below; it moves to Dispatcher's side when the
-  crate becomes `windlass-mcp` (docs/plans/windlass.md, W1-C). Snapshot
-  tests (`tests/snapshot.rs`, `tests/snapshots/tools-all.json`) pin what
-  `dispatch mcp` offers.
+  product values: the product passes an `McpProduct`
+  (`windlass_mcp::product`) with its `AppIdentity` (`serverInfo`/`clientInfo`
+  name, version and title; where `mcp.toml` lives: `$<PREFIX>_MCP_CONFIG`,
+  else `<config dir>/<config_dir>/mcp.toml`; the keychain service and
+  variable prefix named in missing-secret errors), the server
+  `instructions`, its `ToolCatalog` (named groups with member ids and id
+  prefixes, a fallback group, the default groups, hidden actions, hidden
+  arguments and shape-by-reference arguments) and the approval hint added
+  to `approval_required` tool errors. `HiddenActions::default()` hides the
+  kernel's `approval.*` and `secret.*`; a product adds its own. The server
+  types are generic over the backend's event type (`McpServer<E>`); the
+  client over the registry's product. Dispatcher's preset is
+  `dispatcher_mcp::dispatcher` (`product()`, the `ToolGroup`/`ToolGroups`
+  types `--tools` parses, `default_config_path()`, `HTTP_ADDR`), the values
+  below, in the thin `dispatcher-mcp` crate, which also aliases the server
+  types to Dispatcher's `Event`. The preset stays a crate of its own rather
+  than moving into host or cli: host (MCP client options), cli (`dispatch
+  mcp`) and daemon (the HTTP endpoint) all need it, and Dispatcher's MCP
+  tests (they need Dispatcher's host) live next to it. Snapshot tests
+  (`dispatcher-mcp/tests/snapshot.rs`, `tests/snapshots/tools-all.json`)
+  pin what `dispatch mcp` offers.
 - **`McpServer`** implements rmcp's `ServerHandler` by hand
   (dynamic tools, no macros). One value per stdio connection or HTTP session.
   - **Tool names are action ids, unchanged** (`request.send`). The MCP tool
@@ -3217,13 +3266,14 @@ each request's `_meta`). We read the client name with
 
 ### MCP client as built (M2)
 
-`dispatcher_mcp::client` (rmcp features `client`,
-`transport-child-process`, `transport-streamable-http-client-reqwest`). It
-depends on core only; the host installs it.
+`windlass_mcp::client` (rmcp features `client`,
+`transport-child-process`, `transport-streamable-http-client-reqwest`),
+generic over the registry's product (`register`, `bind` and `shutdown` take
+any `Registry<P>`). The host installs it.
 
 - **Config** `<config dir>/dispatcher/mcp.toml` (`$DISPATCHER_MCP_CONFIG`
-  overrides the path; both come from the product's `ClientConfigLocation`,
-  and `McpClientOptions::new(&product)` also takes the `clientInfo` sent to
+  overrides the path; both come from the product's `AppIdentity`, and
+  `McpClientOptions::new(&product)` also takes the `clientInfo` sent to
   every server from it):
 
   ```toml
@@ -3309,13 +3359,17 @@ depends on core only; the host installs it.
   daemon), `dispatch mcp add NAME [--env K=V]... -- CMD [ARGS...]` or
   `dispatch mcp add NAME --url URL [--header K=V]...` (`--disabled`,
   `--config PATH`), written through `toml_edit`.
-- **Tests.** `dispatcher-mcp` has a `test-server` feature: an rmcp server
+- **Tests.** `windlass-mcp` has a `test-server` feature: an rmcp server
   (`test_server::TestServer`: `echo`, `add`, `fail`, `slow`, `env`,
   `toggle`, `crash`, plus odd names and schemas) and the
-  `dispatcher-mcp-test-server` binary serving it on stdio. The crate's
+  `windlass-mcp-test-server` binary serving it on stdio. The crate's
   dev-dependency on itself turns the feature on for tests, so
-  `CARGO_BIN_EXE_dispatcher-mcp-test-server` is set; normal builds skip the
+  `CARGO_BIN_EXE_windlass-mcp-test-server` is set; normal builds skip the
   binary. HTTP tests serve the same handler in-process on `127.0.0.1:0`.
+  The client tests (`windlass-mcp/tests/client.rs`) run on a bare kernel
+  registry with a test product; Dispatcher's composition (its host, its
+  secret naming, its `mcp.servers` schema text) is tested in
+  `dispatcher-mcp`.
 
 ## 8c. Browser bridge (M3)
 
@@ -4726,10 +4780,29 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
   - Left in `dispatcher-core`: `store.rs` (its layout is Dispatcher's
     workspace: `dispatcher.toml`, `requests/`), `mask.rs` (HTTP headers),
     `policy/` (wave 2, S5).
-- **`windlass-ui` (W2-C, as built).** The GPUI shell (§7): the
-  gpui-component wrapper, the palette, the approval cards and status-bar
-  pieces, moved out of `dispatcher-app` with no visual or behavioral
-  change. Products plug in through `ActionClient` (invoking actions) and
-  `ApprovalPresenter` (caller labels, confirmation cards, error wording).
-  Deferred: a Settings frame and brand theme tokens, until Quarry's window
-  needs them.
+- **`windlass-protocol`, `windlass-daemon`, `windlass-mcp` (W2-A, as
+  built).** Each `dispatcher-*` crate became thin: Dispatcher's values plus
+  re-exports at the old paths.
+  - *Protocol:* `Backend` has an associated `Event` (any `WireEvent`:
+    serde, `Clone`, `Send`, `Sync`); `Client<E>`, `Checked<E>`,
+    `EventStream<E>` and `RegistryBackend<P>` follow it.
+    `dispatcher_protocol::Backend` is a trait alias
+    (`windlass_protocol::Backend<Event = Event>`, blanket-implemented), so
+    `dyn Backend` keeps compiling; implementations write
+    `impl windlass_protocol::Backend for X { type Event = Event; .. }`.
+    `AppIdentity` gained `release_build`; `socket_path_from` exposes the
+    path computation for tests.
+  - *Daemon:* `windlass_daemon::run(config, app)` drives the lifecycle;
+    the product's `DaemonApp` gives its registry and backend and hooks
+    `start` (before the socket binds), `spawn_tasks`, `busy`, `pinned` and
+    `stop`. Dispatcher's watcher stays in `dispatcher-daemon`: it reloads
+    Dispatcher's workspace files, nothing generic. The MCP HTTP token file
+    helpers stay there too for now.
+  - *MCP:* `McpServer<E>` and the backend providers are generic over the
+    event type and read kernel events with `windlass_protocol::kernel_event`
+    (the JSON decides: product event types repeat the kernel's variants).
+    `McpIdentity` and `ClientConfigLocation` folded into `AppIdentity`; the
+    approval hint is an `McpProduct` field. A shared action whose schema
+    text names something product-specific registers with
+    `RegistryBuilder::register_adjusted` (`mcp.servers`' config path).
+app ─> windlass-ui ─> windlass-core

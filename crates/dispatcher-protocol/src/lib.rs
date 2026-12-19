@@ -1,61 +1,97 @@
-//! The daemon protocol (ARCHITECTURE.md §2b): wire types, the server loop
-//! and the client.
+//! Dispatcher's daemon protocol: the Windlass protocol
+//! ([`windlass_protocol`], ARCHITECTURE.md §2b, §15) for Dispatcher.
 //!
-//! - **Framing.** JSON-RPC 2.0, one message per line (newline-delimited
-//!   JSON), at most [`DEFAULT_MAX_MESSAGE_BYTES`] per message by default.
-//!   Batches are not supported.
-//! - **Identity.** Every product-specific name (socket directory, env
-//!   prefix, server name, version) comes from an [`AppIdentity`]; nothing
-//!   else in the crate names a product. Dispatcher's is [`DISPATCHER`], in
-//!   the one module that also keeps the pre-identity API (`default_socket_path`,
-//!   [`SOCKET_PATH_ENV`], `ServerConfig::default`, [`serve`], ...).
-//! - **Transport.** A Unix domain socket in a user-only (0700) directory; see
-//!   [`AppIdentity::default_socket_path`]. The transport is `cfg(unix)`: Windows will use
-//!   a named pipe in a later milestone, while the wire types and [`Backend`]
-//!   already build everywhere.
-//! - **Handshake.** `initialize` must come first. It checks the protocol
-//!   version and fixes the connection's [`Caller`](dispatcher_core::action::Caller)
-//!   from the client's kind and name ([`ClientInfo::caller`]).
-//! - **Interface.** [`Backend`] is what clients program against.
-//!   [`RegistryBackend`] (in-process) and [`Client`] (remote) implement it,
-//!   and [`serve`] exposes any `Backend` on a socket.
-//!
-//! The method table lives in ARCHITECTURE.md §2b ("Wire protocol") and in
-//! [`wire::methods`].
+//! The protocol itself (wire types, server loop, client, build identity,
+//! upgrades) lives in `windlass-protocol`. This crate adds Dispatcher's
+//! [`AppIdentity`] ([`DISPATCHER`]) and re-exports the rest at the paths
+//! Dispatcher's crates have always used, with the generic types fixed to
+//! Dispatcher's event type ([`Event`]): [`Backend`], [`Client`],
+//! [`EventStream`], [`RegistryBackend`], [`Checked`] and the functions that
+//! return them.
 
-mod backend;
-pub mod build_info;
 mod dispatcher_identity;
-#[cfg(unix)]
-mod frame;
-mod identity;
-pub mod wire;
 
+use dispatcher_core::events::Event;
 #[cfg(unix)]
-mod client;
+use std::io;
 #[cfg(unix)]
-mod paths;
+use std::path::Path;
 #[cfg(unix)]
-mod server;
-#[cfg(unix)]
-mod upgrade;
+use std::time::Duration;
 
-pub use backend::{Backend, EventStream, RegistryBackend, event_stream};
-pub use build_info::{BuildInfo, Freshness};
 pub use dispatcher_identity::{DISPATCHER, SOCKET_PATH_ENV};
 #[cfg(unix)]
 pub use dispatcher_identity::{default_socket_path, serve};
-pub use identity::{AppIdentity, SOCKET_FILE};
-pub use wire::{
-    Capabilities, ClientInfo, ClientKind, DEFAULT_MAX_MESSAGE_BYTES, DaemonStatus, IdleShutdown,
-    InitializeResult, Lagged, PROTOCOL_VERSION, RpcError, ServerInfo, is_retryable,
+pub use windlass_protocol::wire;
+pub use windlass_protocol::{
+    AppIdentity, BuildInfo, Capabilities, ClientInfo, ClientKind, DEFAULT_MAX_MESSAGE_BYTES,
+    DaemonStatus, Freshness, IdleShutdown, InitializeResult, Lagged, PROTOCOL_VERSION, RpcError,
+    SOCKET_FILE, ServerInfo, WireEvent, event_stream, is_retryable, kernel_event,
+};
+#[cfg(unix)]
+pub use windlass_protocol::{
+    BusyProbe, ClientConfig, ClientError, MAX_SOCKET_PATH_BYTES, Outcome, ServerConfig,
+    ServerStats, prepare_socket_dir, serve_with_config,
 };
 
+/// Build identities ([`windlass_protocol::build_info`]), plus Dispatcher's
+/// test variables.
+pub mod build_info {
+    pub use crate::dispatcher_identity::{TEST_BUILD_ID_ENV, TEST_VERSION_ENV};
+    pub use windlass_protocol::build_info::*;
+}
+
+/// A [`windlass_protocol::Backend`] of Dispatcher's events: what
+/// Dispatcher's clients program against. Implemented for every such
+/// backend, so implement [`windlass_protocol::Backend`] (with
+/// `type Event = Event`) and use `dyn Backend` / `B: Backend` here.
+pub trait Backend: windlass_protocol::Backend<Event = Event> {}
+
+impl<T: windlass_protocol::Backend<Event = Event> + ?Sized> Backend for T {}
+
+/// A stream of Dispatcher's events ([`windlass_protocol::EventStream`]).
+pub type EventStream = windlass_protocol::EventStream<Event>;
+
+/// The in-process [`Backend`] over Dispatcher's registry.
+pub type RegistryBackend = windlass_protocol::RegistryBackend<dispatcher_core::action::Dispatcher>;
+
+/// A connection to Dispatcher's daemon ([`windlass_protocol::Client`]).
 #[cfg(unix)]
-pub use client::{Client, ClientConfig, ClientError, connect_or_spawn, connect_or_spawn_with};
+pub type Client = windlass_protocol::Client<Event>;
+
+/// A connection after [`replace_if_outdated`].
 #[cfg(unix)]
-pub use paths::{MAX_SOCKET_PATH_BYTES, prepare_socket_dir};
+pub type Checked = windlass_protocol::Checked<Event>;
+
+/// [`windlass_protocol::connect_or_spawn`] for Dispatcher's daemon.
 #[cfg(unix)]
-pub use server::{BusyProbe, ServerConfig, ServerStats, serve_with_config};
+pub async fn connect_or_spawn(
+    path: impl AsRef<Path>,
+    spawn: impl FnOnce() -> io::Result<()>,
+) -> Result<Client, ClientError> {
+    windlass_protocol::connect_or_spawn(path, spawn).await
+}
+
+/// [`windlass_protocol::connect_or_spawn_with`] for Dispatcher's daemon.
 #[cfg(unix)]
-pub use upgrade::{Checked, Outcome, replace_if_outdated};
+pub async fn connect_or_spawn_with(
+    path: impl AsRef<Path>,
+    spawn: impl FnOnce() -> io::Result<()>,
+    timeout: Duration,
+) -> Result<Client, ClientError> {
+    windlass_protocol::connect_or_spawn_with(path, spawn, timeout).await
+}
+
+/// [`windlass_protocol::replace_if_outdated`] for Dispatcher's daemon.
+#[cfg(unix)]
+pub async fn replace_if_outdated(
+    client: Client,
+    init: InitializeResult,
+    socket: &Path,
+    local: &BuildInfo,
+    info: ClientInfo,
+    spawn: impl FnOnce() -> io::Result<()>,
+    timeout: Duration,
+) -> Result<Checked, ClientError> {
+    windlass_protocol::replace_if_outdated(client, init, socket, local, info, spawn, timeout).await
+}

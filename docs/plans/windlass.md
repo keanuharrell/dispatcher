@@ -69,9 +69,9 @@ What goes where. "Seam" marks coupling to cut before or during the move.
 | `mask.rs` | split: generic masking → kernel, HTTP headers stay | |
 | `policy/` | split in wave 2: rule engine → kernel, host targets stay | Seam S5 |
 | `model`, `workspace`, `id`, `interpolate`, `expect`, `convert`, `transport`, `network`, `session`, `state`, `actions/` | stay in `dispatcher-core` | `interpolate` may become `windlass-vars` once Quarry needs it |
-| `dispatcher-protocol` | `windlass-protocol` | identity-parameterized in wave 1, moved in wave 2 |
-| `dispatcher-daemon` (lifecycle parts) | `windlass-daemon` | same |
-| `dispatcher-mcp` | `windlass-mcp` | same |
+| `dispatcher-protocol` | `windlass-protocol` | done (W2-A); `dispatcher-protocol` keeps `DISPATCHER` and re-exports |
+| `dispatcher-daemon` (lifecycle parts) | `windlass-daemon` | done (W2-A); the file watcher, browser bridge and MCP HTTP wiring stay |
+| `dispatcher-mcp` | `windlass-mcp` | done (W2-A); `dispatcher-mcp` keeps the preset and Dispatcher's MCP tests |
 | `dispatcher-host` | stays per product | kernel may offer a small `HostBuilder` base |
 | `dispatcher-agent` | stays (parked, §14) | |
 | GPUI shell (window, palette, approvals panel, settings, theme tokens) | `windlass-ui` (wave 2) | the gpui-component rule moves with it |
@@ -202,9 +202,19 @@ C, then D, merging main into each branch in between.
 
 ### Wave 2: kernel crates and Quarry on the kernel
 
-- **W2-A:** move protocol/daemon/mcp into `windlass-protocol`,
+- **W2-A (done):** move protocol/daemon/mcp into `windlass-protocol`,
   `windlass-daemon` and `windlass-mcp` (mechanical; old crates re-export or
   become thin), then migrate Dispatcher's imports off the re-exports.
+  As built (ARCHITECTURE.md §15): the protocol is generic over the
+  product's event type (`Backend::Event`), the daemon over a `DaemonApp`,
+  the MCP server over the event type and the MCP client over the
+  registry's product; `McpIdentity`/`ClientConfigLocation` folded into
+  `AppIdentity`, which also carries the release flag. Imports of generic
+  items in the CLI, host and daemon now name `windlass-*`; `dispatcher-app`
+  and the tests still use the re-exports (the app waits for W2-C). Left
+  for later: the MCP HTTP token-file helpers (still in `dispatcher-daemon`),
+  a generic file watcher, and dropping the re-export shims once no caller
+  uses them.
 - **W2-B:** S5, the policy engine split. Kernel rule engine with pluggable
   conditions; Dispatcher's host conditions and Quarry's
   connection/statement-kind conditions as the two implementations.

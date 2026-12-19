@@ -31,22 +31,40 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use dispatcher_core::action::SideEffect;
-use dispatcher_core::secrets::{EnvSecretStore, SecretKey, SecretKeyExt, SecretStore};
 use serde::Deserialize;
+use windlass_core::action::SideEffect;
+use windlass_core::secrets::{SecretKey, SecretStore};
+use windlass_protocol::AppIdentity;
 
 /// The `SecretKey` workspace id for MCP secrets: keychain service
-/// `dispatcher:mcp`.
+/// `<keychain service>:mcp`.
 pub const SECRET_WORKSPACE: &str = "mcp";
 /// The `SecretKey` environment for MCP secrets: keychain account
 /// `secrets/<name>`.
 pub const SECRET_ENVIRONMENT: &str = "secrets";
 
 /// The secret store key for `{{secret:<name>}}`: keychain service
-/// `dispatcher:mcp`, account `secrets/<name>`; with the host's env fallback,
-/// also `DISPATCHER_SECRET_<NAME>`.
+/// `<keychain service>:mcp`, account `secrets/<name>`; with a host's env
+/// fallback, also [`secret_var_name`].
 pub fn secret_key(name: &str) -> SecretKey {
     SecretKey::new(SECRET_WORKSPACE, SECRET_ENVIRONMENT, name)
+}
+
+/// The environment variable a product's env secret store reads for the
+/// secret `name`: `<PREFIX>_SECRET_<NAME>`, with `NAME` uppercased and
+/// every character other than a letter or digit replaced by `_`.
+pub fn secret_var_name(identity: &AppIdentity, name: &str) -> String {
+    let suffix: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{}{suffix}", identity.secret_env_prefix())
 }
 
 /// Errors reading `mcp.toml`.
@@ -249,10 +267,15 @@ impl ServerConfig {
     }
 
     /// Replaces every `{{secret:NAME}}` from `store`. The result's `Debug`
-    /// and [`ResolvedServer::redact`] hide the values.
-    pub fn resolve(&self, store: Option<&dyn SecretStore>) -> Result<ResolvedServer, String> {
+    /// and [`ResolvedServer::redact`] hide the values. A missing secret's
+    /// error names where `identity` keeps it.
+    pub fn resolve(
+        &self,
+        store: Option<&dyn SecretStore>,
+        identity: &AppIdentity,
+    ) -> Result<ResolvedServer, String> {
         let mut secrets = Vec::new();
-        let mut sub = |text: &str| substitute(text, store, &mut secrets);
+        let mut sub = |text: &str| substitute(text, store, identity, &mut secrets);
         let args = self
             .args
             .iter()
@@ -311,7 +334,7 @@ impl ResolvedServer {
         let mut text = text.to_owned();
         for secret in &self.secrets {
             if !secret.is_empty() {
-                text = text.replace(secret.as_str(), dispatcher_core::action::REDACTED);
+                text = text.replace(secret.as_str(), windlass_core::action::REDACTED);
             }
         }
         text
@@ -325,6 +348,7 @@ const SECRET_OPEN: &str = "{{secret:";
 fn substitute(
     text: &str,
     store: Option<&dyn SecretStore>,
+    identity: &AppIdentity,
     used: &mut Vec<String>,
 ) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
@@ -345,7 +369,7 @@ fn substitute(
                 "invalid secret name {name:?}: use letters, digits, `_`, `-` or `.`"
             ));
         }
-        let value = lookup(store, name)?;
+        let value = lookup(store, identity, name)?;
         out.push_str(&value);
         used.push(value);
         rest = &after[end + 2..];
@@ -354,15 +378,19 @@ fn substitute(
     Ok(out)
 }
 
-fn lookup(store: Option<&dyn SecretStore>, name: &str) -> Result<String, String> {
+fn lookup(
+    store: Option<&dyn SecretStore>,
+    identity: &AppIdentity,
+    name: &str,
+) -> Result<String, String> {
     let key = secret_key(name);
     let missing = || {
         format!(
             "secret `{name}` is not set: store it in the keychain (service `{}`, account `{}`) \
              or set {}",
-            key.service(),
+            key.service_in(identity.keychain_service),
             key.account(),
-            EnvSecretStore::var_name(name)
+            secret_var_name(identity, name)
         )
     };
     let Some(store) = store else {
@@ -474,7 +502,10 @@ fn server_table(server: &ServerConfig) -> toml_edit::Table {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use dispatcher_core::secrets::MemorySecretStore;
+    use windlass_core::secrets::MemorySecretStore;
+
+    const APP: AppIdentity =
+        AppIdentity::new("app", "App", "APP", "1.0.0").with_keychain_service("app-keys");
 
     use super::*;
 
@@ -548,18 +579,18 @@ comand = "x"
         let store = MemorySecretStore::new()
             .with(secret_key("github_token"), "ghp_123")
             .with(secret_key("docs"), "d0cs");
-        assert_eq!(secret_key("docs").service(), "dispatcher:mcp");
+        assert_eq!(secret_key("docs").service_in("app-keys"), "app-keys:mcp");
         assert_eq!(secret_key("docs").account(), "secrets/docs");
 
         let github = config.servers["github"].as_ref().unwrap();
-        let resolved = github.resolve(Some(&store)).unwrap();
+        let resolved = github.resolve(Some(&store), &APP).unwrap();
         assert_eq!(resolved.env["GITHUB_TOKEN"], "ghp_123");
         assert_eq!(resolved.args, ["-y", "@modelcontextprotocol/server-github"]);
         assert!(!format!("{resolved:?}").contains("ghp_123"));
         assert!(!format!("{github:?}").contains("secret"));
 
         let docs = config.servers["docs"].as_ref().unwrap();
-        let resolved = docs.resolve(Some(&store)).unwrap();
+        let resolved = docs.resolve(Some(&store), &APP).unwrap();
         assert_eq!(resolved.headers["Authorization"], "Bearer d0cs");
         assert_eq!(
             resolved.url.as_deref(),
@@ -571,21 +602,26 @@ comand = "x"
         );
 
         // Missing secrets name the keychain entry and the env var.
-        let err = github.resolve(Some(&MemorySecretStore::new())).unwrap_err();
-        assert!(err.contains("dispatcher:mcp"), "{err}");
+        let err = github
+            .resolve(Some(&MemorySecretStore::new()), &APP)
+            .unwrap_err();
+        assert!(err.contains("app-keys:mcp"), "{err}");
         assert!(err.contains("secrets/github_token"), "{err}");
-        assert!(err.contains("DISPATCHER_SECRET_GITHUB_TOKEN"), "{err}");
-        assert!(github.resolve(None).is_err());
+        assert!(err.contains("APP_SECRET_GITHUB_TOKEN"), "{err}");
+        assert!(github.resolve(None, &APP).is_err());
 
         // Other braces are left alone; malformed references are errors.
         let mut plain = ServerConfig::stdio("x", vec!["{{not_a_secret}}".into()]);
-        assert_eq!(plain.resolve(None).unwrap().args, ["{{not_a_secret}}"]);
+        assert_eq!(
+            plain.resolve(None, &APP).unwrap().args,
+            ["{{not_a_secret}}"]
+        );
         plain.args = vec!["{{secret:".into()];
-        assert!(plain.resolve(None).unwrap_err().contains("unclosed"));
+        assert!(plain.resolve(None, &APP).unwrap_err().contains("unclosed"));
         plain.args = vec!["{{secret:a b}}".into()];
         assert!(
             plain
-                .resolve(None)
+                .resolve(None, &APP)
                 .unwrap_err()
                 .contains("invalid secret name")
         );

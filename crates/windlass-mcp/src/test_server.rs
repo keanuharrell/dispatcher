@@ -1,5 +1,5 @@
 //! A tiny MCP server for the client tests (feature `test-server`). The
-//! `dispatcher-mcp-test-server` binary serves it over stdio; HTTP tests serve
+//! `windlass-mcp-test-server` binary serves it over stdio; HTTP tests serve
 //! it in-process.
 //!
 //! Tools:
@@ -123,7 +123,7 @@ impl ServerHandler for TestServer {
                 .enable_tool_list_changed()
                 .build(),
         )
-        .with_server_info(Implementation::new("dispatcher-test-server", "0.0.1"))
+        .with_server_info(Implementation::new("windlass-test-server", "0.0.1"))
     }
 
     async fn list_tools(

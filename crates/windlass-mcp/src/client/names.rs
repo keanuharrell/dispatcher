@@ -106,7 +106,7 @@ impl ToolNames {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use dispatcher_core::action::ActionId;
+    use windlass_core::action::ActionId;
 
     use super::*;
 

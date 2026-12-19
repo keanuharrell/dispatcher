@@ -359,7 +359,9 @@ async fn print_waits(mut stream: EventStream, caller: Caller, action: String) {
     }
 }
 
-impl Backend for AgentCliBackend {
+impl windlass_protocol::Backend for AgentCliBackend {
+    type Event = dispatcher_core::events::Event;
+
     fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
         self.inner.specs()
     }

@@ -18,10 +18,11 @@ use dispatcher_core::events::Event;
 use dispatcher_core::expect::{CheckKind, CheckResult, ExpectReport};
 use dispatcher_core::transport::Timing;
 use dispatcher_core::{Method, RequestId, TreeNode};
-use dispatcher_protocol::{Backend, Lagged};
+use dispatcher_protocol::Backend;
 use futures::StreamExt;
 use serde::Serialize;
 use serde_json::{Value, json};
+use windlass_protocol::Lagged;
 
 use crate::backend::{BackendMode, OpenedBackend, open_backend};
 use crate::cli::GlobalArgs;

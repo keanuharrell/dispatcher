@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use dispatcher_core::action::{Action, ActionContext, ActionError, SideEffect};
 use futures::future::{BoxFuture, FutureExt};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use windlass_core::action::{Action, ActionContext, ActionError, SideEffect};
 
 use super::{McpClients, ServerStatus, ToolInfo};
 
@@ -23,7 +23,7 @@ pub struct McpServersInput {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct McpServersOutput {
-    /// The config file, `<config dir>/dispatcher/mcp.toml` by default.
+    /// The config file, `<config dir>/<app>/mcp.toml` by default.
     pub config_path: Option<String>,
     pub servers: Vec<ServerStatus>,
 }

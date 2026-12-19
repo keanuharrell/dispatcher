@@ -1,11 +1,10 @@
 //! Records the git commit this crate is built from, for the daemon's build
 //! identity (`build_info.rs`, ARCHITECTURE.md §2b "Upgrades").
 //!
-//! Sets `BUILD_GIT_COMMIT` (12 hex digits, empty without git),
-//! `BUILD_GIT_DIRTY` (`1` if tracked files differed from the commit) and
-//! `BUILD_RELEASE` (`1` when `$DISPATCHER_RELEASE_BUILD` is `1`, which only
-//! Dispatcher's release workflow sets; the input moves to the product when
-//! this crate becomes `windlass-protocol`).
+//! Sets `BUILD_GIT_COMMIT` (12 hex digits, empty without git) and
+//! `BUILD_GIT_DIRTY` (`1` if tracked files differed from the commit).
+//! Whether a build is a release build is the product's to say
+//! (`AppIdentity::release_build`), not this script's.
 //!
 //! The commit is used only if this file is tracked by the repository git
 //! finds: a source tarball unpacked inside some unrelated repository must not
@@ -36,12 +35,6 @@ fn git(dir: &Path, args: &[&str]) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed=DISPATCHER_RELEASE_BUILD");
-    let release = std::env::var("DISPATCHER_RELEASE_BUILD").is_ok_and(|v| v == "1");
-    println!(
-        "cargo:rustc-env=BUILD_RELEASE={}",
-        if release { "1" } else { "0" }
-    );
     let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let ours = git(&dir, &["ls-files", "--error-unmatch", "build.rs"]).is_some();
     let commit = if ours {

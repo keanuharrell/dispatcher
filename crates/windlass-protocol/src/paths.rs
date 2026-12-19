@@ -29,13 +29,27 @@ impl AppIdentity {
     /// This only computes the path. The daemon calls [`prepare_socket_dir`]
     /// before binding.
     pub fn default_socket_path(&self) -> io::Result<PathBuf> {
-        socket_path_from(
-            self,
+        self.socket_path_from(
             env::var_os(self.socket_env()),
             env::var_os("XDG_RUNTIME_DIR"),
             env::home_dir(),
             env::temp_dir(),
         )
+    }
+
+    /// [`default_socket_path`](Self::default_socket_path) from the given
+    /// values instead of the process environment: `explicit` (the
+    /// [`socket_env`](Self::socket_env) variable), `$XDG_RUNTIME_DIR`, the
+    /// home directory and the temp directory. Lets a product pin its paths
+    /// in tests.
+    pub fn socket_path_from(
+        &self,
+        explicit: Option<OsString>,
+        runtime_dir: Option<OsString>,
+        home: Option<PathBuf>,
+        temp: PathBuf,
+    ) -> io::Result<PathBuf> {
+        socket_path_from(self, explicit, runtime_dir, home, temp)
     }
 }
 
@@ -131,26 +145,21 @@ pub fn prepare_socket_dir(socket: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::DISPATCHER;
     use crate::identity::SOCKET_FILE;
+
+    const APP: AppIdentity = AppIdentity::new("app", "App", "APP", "1.0.0");
 
     #[test]
     fn explicit_path_wins() {
-        let path = socket_path_from(
-            &DISPATCHER,
-            Some("/x/d.sock".into()),
-            None,
-            None,
-            "/tmp".into(),
-        )
-        .unwrap();
+        let path =
+            socket_path_from(&APP, Some("/x/d.sock".into()), None, None, "/tmp".into()).unwrap();
         assert_eq!(path, PathBuf::from("/x/d.sock"));
     }
 
     #[test]
     fn platform_default() {
         let path = socket_path_from(
-            &DISPATCHER,
+            &APP,
             None,
             Some("/run/user/1000".into()),
             Some("/Users/me".into()),
@@ -158,9 +167,9 @@ mod tests {
         )
         .unwrap();
         let expected = if cfg!(target_os = "macos") {
-            "/Users/me/Library/Application Support/dispatcher/daemon.sock"
+            "/Users/me/Library/Application Support/app/daemon.sock"
         } else {
-            "/run/user/1000/dispatcher/daemon.sock"
+            "/run/user/1000/app/daemon.sock"
         };
         assert_eq!(path, PathBuf::from(expected));
     }
@@ -169,7 +178,7 @@ mod tests {
     fn long_paths_fall_back_to_temp() {
         let long = format!("/{}", "a".repeat(120));
         let path = socket_path_from(
-            &DISPATCHER,
+            &APP,
             None,
             Some(long.clone().into()),
             Some(long.into()),
@@ -184,9 +193,7 @@ mod tests {
     #[test]
     fn rejects_overlong_explicit_path() {
         let long = format!("/{}", "a".repeat(200));
-        assert!(
-            socket_path_from(&DISPATCHER, Some(long.into()), None, None, "/tmp".into()).is_err()
-        );
+        assert!(socket_path_from(&APP, Some(long.into()), None, None, "/tmp".into()).is_err());
     }
 
     #[test]

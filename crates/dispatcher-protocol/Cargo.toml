@@ -1,6 +1,6 @@
 [package]
 name = "dispatcher-protocol"
-description = "Daemon wire protocol (JSON-RPC 2.0 over a local socket), server loop and client"
+description = "Dispatcher's daemon protocol: its identity on the Windlass protocol, re-exported at Dispatcher's paths"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,14 +14,14 @@ categories = ["network-programming", "development-tools"]
 
 [dependencies]
 dispatcher-core = { path = "../dispatcher-core" }
-futures.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["net"] }
+windlass-protocol = { path = "../windlass-protocol" }
 
 [dev-dependencies]
+futures.workspace = true
 schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 

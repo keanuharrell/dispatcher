@@ -18,7 +18,7 @@ pub const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 /// Where log lines go.
 #[derive(Debug, Clone, Copy)]
 pub enum LogTarget<'a> {
-    /// Standard error (foreground `dispatch daemon run`).
+    /// Standard error (a daemon run in the foreground).
     Stderr,
     /// A file, truncated past [`MAX_LOG_BYTES`] (detached daemons; their
     /// stderr is redirected to the same file so panics land there too).

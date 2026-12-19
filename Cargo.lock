@@ -1969,6 +1969,7 @@ dependencies = [
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "uuid",
+ "windlass-protocol",
  "wiremock",
 ]
 
@@ -2057,6 +2058,8 @@ dependencies = [
  "toml_edit 0.25.21+spec-1.1.0",
  "tracing",
  "uuid",
+ "windlass-mcp",
+ "windlass-protocol",
  "wiremock",
  "zeroize",
 ]
@@ -2106,7 +2109,9 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
- "tracing-subscriber",
+ "windlass-daemon",
+ "windlass-mcp",
+ "windlass-protocol",
 ]
 
 [[package]]
@@ -2132,6 +2137,8 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "windlass-mcp",
+ "windlass-protocol",
  "windows-native-keyring-store",
  "wiremock",
  "zbus-secret-service-keyring-store",
@@ -2174,26 +2181,16 @@ dependencies = [
 name = "dispatcher-mcp"
 version = "0.1.2"
 dependencies = [
- "axum",
  "dirs",
  "dispatcher-core",
  "dispatcher-host",
- "dispatcher-mcp",
  "dispatcher-protocol",
  "futures",
- "nix",
- "process-wrap",
- "reqwest 0.13.5",
  "rmcp",
- "schemars",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
- "toml 1.2.3+spec-1.1.0",
- "toml_edit 0.25.21+spec-1.1.0",
- "tracing",
+ "windlass-mcp",
 ]
 
 [[package]]
@@ -2206,8 +2203,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
+ "windlass-protocol",
 ]
 
 [[package]]
@@ -9742,6 +9739,57 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",
+]
+
+[[package]]
+name = "windlass-daemon"
+version = "0.1.2"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "windlass-core",
+ "windlass-protocol",
+]
+
+[[package]]
+name = "windlass-mcp"
+version = "0.1.2"
+dependencies = [
+ "axum",
+ "dirs",
+ "futures",
+ "nix",
+ "process-wrap",
+ "reqwest 0.13.5",
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "tracing",
+ "windlass-core",
+ "windlass-mcp",
+ "windlass-protocol",
+]
+
+[[package]]
+name = "windlass-protocol"
+version = "0.1.2"
+dependencies = [
+ "futures",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "windlass-core",
 ]
 
 [[package]]

@@ -22,10 +22,10 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use dispatcher_protocol::Backend;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use tokio::net::TcpListener;
+use windlass_protocol::{Backend, WireEvent};
 
 use crate::product::McpProduct;
 use crate::server::McpServer;
@@ -52,9 +52,9 @@ pub fn url(addr: SocketAddr) -> String {
 /// The router: the MCP service at [`MCP_PATH`], behind the origin and token
 /// guard. Every session is an [`McpServer`] for `product` whose calls go to
 /// `backend` in-process.
-pub fn router(
+pub fn router<E: WireEvent>(
     product: Arc<McpProduct>,
-    backend: Arc<dyn Backend>,
+    backend: Arc<dyn Backend<Event = E>>,
     token: impl Into<String>,
 ) -> Router {
     app(
@@ -65,9 +65,9 @@ pub fn router(
     )
 }
 
-fn app(
+fn app<E: WireEvent>(
     product: Arc<McpProduct>,
-    backend: Arc<dyn Backend>,
+    backend: Arc<dyn Backend<Event = E>>,
     token: String,
     config: StreamableHttpServerConfig,
 ) -> Router {
@@ -89,10 +89,10 @@ fn app(
 
 /// Serves the endpoint on `listener` until `shutdown` resolves; open
 /// sessions and streams are then closed.
-pub async fn serve(
+pub async fn serve<E: WireEvent>(
     product: Arc<McpProduct>,
     listener: TcpListener,
-    backend: Arc<dyn Backend>,
+    backend: Arc<dyn Backend<Event = E>>,
     token: impl Into<String>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {

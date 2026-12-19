@@ -41,6 +41,8 @@ dispatcher-daemon = { path = "../dispatcher-daemon" }
 dispatcher-host = { path = "../dispatcher-host" }
 dispatcher-mcp = { path = "../dispatcher-mcp" }
 dispatcher-protocol = { path = "../dispatcher-protocol" }
+windlass-mcp = { path = "../windlass-mcp" }
+windlass-protocol = { path = "../windlass-protocol" }
 futures.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }

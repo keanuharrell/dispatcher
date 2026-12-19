@@ -1,8 +1,8 @@
 //! The MCP test server over stdio, for the client tests (feature
-//! `test-server`). See `dispatcher_mcp::test_server`.
+//! `test-server`). See `windlass_mcp::test_server`.
 
-use dispatcher_mcp::test_server::TestServer;
 use rmcp::ServiceExt;
+use windlass_mcp::test_server::TestServer;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {

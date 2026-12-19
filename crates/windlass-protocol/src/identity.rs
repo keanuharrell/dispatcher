@@ -1,8 +1,6 @@
-//! [`AppIdentity`]: every product-specific name the protocol and the daemon
-//! need (the plan's "Identity" seam, `docs/plans/windlass.md`). The kernel
-//! code paths take one and never spell a product name themselves; each
-//! product defines its own value (Dispatcher's is
-//! [`DISPATCHER`](crate::DISPATCHER)).
+//! [`AppIdentity`]: every product-specific name the protocol, the daemon
+//! and the MCP layer need. Kernel code takes one and never spells a product
+//! name itself; each product defines its own value as a `const`.
 
 /// The default [`AppIdentity::socket_file`].
 pub const SOCKET_FILE: &str = "daemon.sock";
@@ -12,11 +10,12 @@ pub const SOCKET_FILE: &str = "daemon.sock";
 /// `const`:
 ///
 /// ```
-/// use dispatcher_protocol::AppIdentity;
+/// use windlass_protocol::AppIdentity;
 ///
-/// const QUARRY: AppIdentity =
-///     AppIdentity::new("quarry", "Quarry", "QUARRY", env!("CARGO_PKG_VERSION"));
-/// assert_eq!(QUARRY.socket_env(), "QUARRY_SOCKET");
+/// const NOTES: AppIdentity =
+///     AppIdentity::new("notes", "Notes", "NOTES", env!("CARGO_PKG_VERSION"))
+///         .with_release_build_env(option_env!("NOTES_RELEASE_BUILD"));
+/// assert_eq!(NOTES.socket_env(), "NOTES_SOCKET");
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -24,14 +23,16 @@ pub struct AppIdentity {
     /// Lowercase machine name: the server name reported in `initialize` and
     /// `daemon.status`, and the daemon's thread names (`<name>-daemon`).
     pub name: &'static str,
-    /// The name people read in messages and window titles.
+    /// The name people read in messages and window titles; also the title
+    /// the product's MCP server reports.
     pub display_name: &'static str,
     /// The per-user directory name: under `~/Library/Application Support`
     /// on macOS and `$XDG_RUNTIME_DIR` elsewhere for the socket, and
-    /// `<temp dir>/<config_dir>-<uid>` as the fallback.
+    /// `<temp dir>/<config_dir>-<uid>` as the fallback. Config files (the
+    /// MCP client's server list) live in `<user config dir>/<config_dir>`.
     pub config_dir: &'static str,
     /// Prefix of every environment variable: `<prefix>_SOCKET`,
-    /// `<prefix>_TEST_BUILD_ID`, ...
+    /// `<prefix>_TEST_BUILD_ID`, `<prefix>_MCP_CONFIG`, ...
     pub env_prefix: &'static str,
     /// Prefix of the OS keychain services the product's secrets live in.
     pub keychain_service: &'static str,
@@ -40,9 +41,16 @@ pub struct AppIdentity {
     pub socket_file: &'static str,
     /// The name the product's MCP server reports to MCP clients.
     pub mcp_server_name: &'static str,
-    /// The product's version, reported in the handshake and compared on
-    /// upgrades (ARCHITECTURE.md §2b, "Upgrades").
+    /// The product's version, reported in the handshake and to MCP
+    /// clients, and compared on upgrades (ARCHITECTURE.md §2b, "Upgrades").
     pub version: &'static str,
+    /// Whether this is a release build of the product: a release build
+    /// from a clean checkout has the bare commit as its build id
+    /// ([`build_info`](crate::build_info)). The product decides, usually
+    /// from a variable its release workflow sets at compile time
+    /// ([`with_release_build_env`](Self::with_release_build_env)). Default
+    /// `false`.
+    pub release_build: bool,
 }
 
 impl AppIdentity {
@@ -64,6 +72,7 @@ impl AppIdentity {
             socket_file: SOCKET_FILE,
             mcp_server_name: name,
             version,
+            release_build: false,
         }
     }
 
@@ -85,6 +94,23 @@ impl AppIdentity {
     pub const fn with_mcp_server_name(mut self, mcp_server_name: &'static str) -> Self {
         self.mcp_server_name = mcp_server_name;
         self
+    }
+
+    pub const fn with_release_build(mut self, release_build: bool) -> Self {
+        self.release_build = release_build;
+        self
+    }
+
+    /// Marks a release build when `value` is `Some("1")`: pass
+    /// `option_env!("<PREFIX>_RELEASE_BUILD")`, so the variable is read when
+    /// the product's crate compiles (cargo rebuilds it when the variable
+    /// changes).
+    pub const fn with_release_build_env(self, value: Option<&'static str>) -> Self {
+        let release = match value {
+            Some(v) => matches!(v.as_bytes(), [b'1']),
+            None => false,
+        };
+        self.with_release_build(release)
     }
 
     /// The environment variable `<prefix>_<suffix>`.
@@ -139,5 +165,19 @@ mod tests {
         assert_eq!(OTHER.keychain_service, "other");
         assert_eq!(OTHER.mcp_server_name, "other");
         assert_eq!(OTHER.socket_file, "o.sock");
+        const { assert!(!OTHER.release_build) };
+    }
+
+    #[test]
+    fn release_flag_from_the_environment() {
+        const fn with(value: Option<&'static str>) -> bool {
+            OTHER.with_release_build_env(value).release_build
+        }
+        assert!(with(Some("1")));
+        assert!(!with(Some("0")));
+        assert!(!with(Some("")));
+        assert!(!with(Some("11")));
+        assert!(!with(Some("true")));
+        assert!(!with(None));
     }
 }

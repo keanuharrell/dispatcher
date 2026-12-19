@@ -1,8 +1,6 @@
 //! Dispatcher's [`AppIdentity`], and the shims that keep the API from before
 //! identities working for Dispatcher callers (`docs/plans/windlass.md`,
-//! principle 3). This is the only place in the crate that names the
-//! product; when the generic code moves to `windlass-protocol` (wave 2),
-//! this module stays with Dispatcher.
+//! principle 3).
 
 #[cfg(unix)]
 use std::io;
@@ -14,21 +12,23 @@ use std::sync::Arc;
 use dispatcher_core::action::CancellationToken;
 #[cfg(unix)]
 use tokio::net::UnixListener;
+use windlass_protocol::AppIdentity;
+#[cfg(unix)]
+use windlass_protocol::{ServerConfig, serve_with_config};
 
 #[cfg(unix)]
 use crate::Backend;
-use crate::build_info::BuildInfo;
-use crate::identity::AppIdentity;
-#[cfg(unix)]
-use crate::server::{ServerConfig, serve_with_config};
 
-/// Dispatcher's identity: the names and paths it has always used.
+/// Dispatcher's identity: the names and paths it has always used. A release
+/// build is one compiled with `DISPATCHER_RELEASE_BUILD=1`, which only the
+/// release workflow sets (ARCHITECTURE.md §2b, "Upgrades").
 pub const DISPATCHER: AppIdentity = AppIdentity::new(
     "dispatcher",
     "Dispatcher",
     "DISPATCHER",
     env!("CARGO_PKG_VERSION"),
-);
+)
+.with_release_build_env(option_env!("DISPATCHER_RELEASE_BUILD"));
 
 /// [`DISPATCHER`]'s [`AppIdentity::socket_env`], as a constant (clap's `env`
 /// attribute wants one).
@@ -47,37 +47,15 @@ pub fn default_socket_path() -> io::Result<PathBuf> {
     DISPATCHER.default_socket_path()
 }
 
-impl BuildInfo {
-    /// Dispatcher's build of this process: [`BuildInfo::current_for`]
-    /// [`DISPATCHER`].
-    pub fn current() -> Self {
-        Self::current_for(&DISPATCHER)
-    }
-
-    /// Dispatcher's build at `exe`: [`BuildInfo::for_exe_with`]
-    /// [`DISPATCHER`].
-    pub fn for_exe(exe: Option<PathBuf>) -> Self {
-        Self::for_exe_with(&DISPATCHER, exe)
-    }
-}
-
-/// [`ServerConfig::new`] for [`DISPATCHER`].
-#[cfg(unix)]
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self::new(&DISPATCHER)
-    }
-}
-
 /// [`serve_with_config`] with Dispatcher's defaults
-/// ([`ServerConfig::default`]).
+/// ([`ServerConfig::new`] for [`DISPATCHER`]).
 #[cfg(unix)]
 pub async fn serve(
     listener: UnixListener,
     backend: Arc<dyn Backend>,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
-    serve_with_config(listener, backend, shutdown, ServerConfig::default()).await
+    serve_with_config(listener, backend, shutdown, ServerConfig::new(&DISPATCHER)).await
 }
 
 #[cfg(test)]
@@ -100,5 +78,72 @@ mod tests {
         assert_eq!(DISPATCHER.keychain_service, "dispatcher");
         assert_eq!(DISPATCHER.mcp_server_name, "dispatcher");
         assert_eq!(DISPATCHER.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            DISPATCHER.release_build,
+            option_env!("DISPATCHER_RELEASE_BUILD") == Some("1")
+        );
+    }
+
+    /// Dispatcher's socket paths (computed from given values; the
+    /// environment-driven cases are in `dispatcher-daemon`'s
+    /// `tests/identity.rs`).
+    #[cfg(unix)]
+    mod paths {
+        #![allow(clippy::unwrap_used)]
+
+        use super::*;
+        use windlass_protocol::{MAX_SOCKET_PATH_BYTES, SOCKET_FILE};
+
+        #[test]
+        fn explicit_path_wins() {
+            let path = DISPATCHER
+                .socket_path_from(Some("/x/d.sock".into()), None, None, "/tmp".into())
+                .unwrap();
+            assert_eq!(path, PathBuf::from("/x/d.sock"));
+        }
+
+        #[test]
+        fn platform_default() {
+            let path = DISPATCHER
+                .socket_path_from(
+                    None,
+                    Some("/run/user/1000".into()),
+                    Some("/Users/me".into()),
+                    "/tmp".into(),
+                )
+                .unwrap();
+            let expected = if cfg!(target_os = "macos") {
+                "/Users/me/Library/Application Support/dispatcher/daemon.sock"
+            } else {
+                "/run/user/1000/dispatcher/daemon.sock"
+            };
+            assert_eq!(path, PathBuf::from(expected));
+        }
+
+        #[test]
+        fn long_paths_fall_back_to_temp() {
+            let long = format!("/{}", "a".repeat(120));
+            let path = DISPATCHER
+                .socket_path_from(
+                    None,
+                    Some(long.clone().into()),
+                    Some(long.into()),
+                    "/tmp".into(),
+                )
+                .unwrap();
+            assert!(path.starts_with("/tmp"), "{}", path.display());
+            assert!(path.ends_with(SOCKET_FILE));
+            assert!(path.as_os_str().len() <= MAX_SOCKET_PATH_BYTES);
+        }
+
+        #[test]
+        fn rejects_overlong_explicit_path() {
+            let long = format!("/{}", "a".repeat(200));
+            assert!(
+                DISPATCHER
+                    .socket_path_from(Some(long.into()), None, None, "/tmp".into())
+                    .is_err()
+            );
+        }
     }
 }
