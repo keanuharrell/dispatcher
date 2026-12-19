@@ -168,16 +168,46 @@ impl AppIdentity {
         self.state_dir().map(|d| d.join("audit.jsonl"))
     }
 
+    /// `$<prefix>_<env_suffix>` when set and not empty.
+    pub fn env_path(&self, env_suffix: &str) -> Option<PathBuf> {
+        std::env::var_os(self.env_var(env_suffix))
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// A per-user config file: `$<prefix>_<env_suffix>` when set and not
+    /// empty, else `<user config dir>/<config dir>/<file>`. `None` when
+    /// neither exists.
+    pub fn config_file(&self, env_suffix: &str, file: &str) -> Option<PathBuf> {
+        self.env_path(env_suffix)
+            .or_else(|| dirs::config_dir().map(|d| d.join(self.config_dir).join(file)))
+    }
+
+    /// A per-user state file: `$<prefix>_<env_suffix>` when set and not
+    /// empty, else `<state dir>/<file>` ([`state_dir`](Self::state_dir)).
+    pub fn state_file(&self, env_suffix: &str, file: &str) -> Option<PathBuf> {
+        self.env_path(env_suffix)
+            .or_else(|| self.state_dir().map(|d| d.join(file)))
+    }
+
+    /// The user's policy file (approval rules): `$<prefix>_POLICY_FILE`,
+    /// else `<user config dir>/<config dir>/policy.toml`.
+    pub fn policy_path(&self) -> Option<PathBuf> {
+        self.config_file("POLICY_FILE", "policy.toml")
+    }
+
+    /// The audit log with its override: `$<prefix>_AUDIT_LOG`, else
+    /// [`audit_path`](Self::audit_path).
+    pub fn audit_log_path(&self) -> Option<PathBuf> {
+        self.state_file("AUDIT_LOG", "audit.jsonl")
+    }
+
     /// The user's approved roots (`windlass_core::known_roots::KnownRoots`):
     /// `$<prefix>_KNOWN_ROOTS` if set, else `<user config dir>/<config
     /// dir>/known-roots.json`, outside every root. `None` when the OS has
     /// no config directory.
     pub fn known_roots_path(&self) -> Option<PathBuf> {
-        if let Some(path) = std::env::var_os(self.env_var("KNOWN_ROOTS")).filter(|p| !p.is_empty())
-        {
-            return Some(PathBuf::from(path));
-        }
-        dirs::config_dir().map(|d| d.join(self.config_dir).join("known-roots.json"))
+        self.config_file("KNOWN_ROOTS", "known-roots.json")
     }
 }
 
@@ -206,6 +236,25 @@ mod tests {
             assert_eq!(OTHER.audit_path(), Some(dir.join("audit.jsonl")));
         }
         const { assert!(!OTHER.release_build) };
+    }
+
+    #[test]
+    fn config_and_state_files() {
+        // A prefix no environment sets.
+        const UNSET: AppIdentity =
+            AppIdentity::new("unset", "Unset", "WINDLASS_TEST_UNSET_9F2", "0.0.0");
+        assert_eq!(UNSET.env_path("POLICY_FILE"), None);
+        if let Some(dir) = dirs::config_dir() {
+            assert_eq!(
+                UNSET.policy_path(),
+                Some(dir.join("unset").join("policy.toml"))
+            );
+            assert_eq!(
+                UNSET.known_roots_path(),
+                Some(dir.join("unset").join("known-roots.json"))
+            );
+        }
+        assert_eq!(UNSET.audit_log_path(), UNSET.audit_path());
     }
 
     #[test]

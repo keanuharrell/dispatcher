@@ -226,6 +226,15 @@ impl FileAudit {
     }
 }
 
+/// Flushes: a short-lived process that drops its log before exiting
+/// keeps every record. (A log in a `static` is never dropped; flush it
+/// before exiting, as `windlass_cli::run_main` does.)
+impl Drop for FileAudit {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
 impl AuditSink for FileAudit {
     fn record(&self, record: &AuditRecord) {
         if let Some(filter) = &self.filter
@@ -359,6 +368,18 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn dropping_the_log_flushes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let audit = FileAudit::open(&path).unwrap();
+        for _ in 0..50 {
+            audit.record(&record(cli(), "note.get"));
+        }
+        drop(audit);
+        assert_eq!(lines(&path).len(), 50);
     }
 
     #[test]
