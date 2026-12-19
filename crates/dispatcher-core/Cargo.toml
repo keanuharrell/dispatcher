@@ -30,6 +30,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 toml.workspace = true
 toml_edit.workspace = true
+tracing.workspace = true
 url.workspace = true
 uuid.workspace = true
 windlass-core = { path = "../windlass-core" }

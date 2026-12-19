@@ -83,11 +83,28 @@ pub trait ActionContextExt {
 
 impl ActionContextExt for ActionContext {
     fn events(&self) -> &EventBus {
-        // Every context comes from a `Registry` (`Registry<Dispatcher>`),
-        // whose bus is an `EventBus`; the detached bus is never reached.
+        // Invariant: a handler's context is made only by the registry that
+        // runs it (`ActionContext::new` is private to the kernel), and every
+        // registry in Dispatcher is a `Registry<Dispatcher>`, whose bus is
+        // an `EventBus` (`EventBus<Event>`). So the lookup can't fail. If it
+        // ever does (a context from another product's registry), events
+        // would go nowhere: fail debug builds and log loudly in release.
         static DETACHED: OnceLock<EventBus> = OnceLock::new();
-        self.event_bus::<Event>()
-            .unwrap_or_else(|| DETACHED.get_or_init(EventBus::new))
+        match self.event_bus::<Event>() {
+            Some(bus) => bus,
+            None => {
+                debug_assert!(
+                    false,
+                    "action {} runs in a registry whose events aren't Dispatcher's",
+                    self.action()
+                );
+                tracing::error!(
+                    action = %self.action(),
+                    "the registry's event bus is not Dispatcher's: this action's events are dropped"
+                );
+                DETACHED.get_or_init(EventBus::new)
+            }
+        }
     }
 
     fn policy_target(&self) -> Option<&RequestTarget> {
