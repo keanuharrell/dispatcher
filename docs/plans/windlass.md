@@ -310,8 +310,21 @@ C, then D, merging main into each branch in between.
 - Quarry GPUI app: connection tree, editor with results grid, schema
   browser, approvals.
 - Postgres CI job (service container), MySQL engine.
-- Quarry's repo (`windlass-rs/<name>`), release flow (DMG + brew), and a
-  site. It depends on windlass by git until wave 4.
+- Quarry's repo (`windlass-rs/quarry`), release flow (DMG + brew), and a
+  site at `quarry.windlass.rs`. It depends on windlass by git until wave 4.
+
+- **App sites under windlass.rs.** New apps don't get their own domain.
+  - Each app's site lives in its app's repo and deploys as its own Worker to
+    `<app>.windlass.rs` (a Cloudflare custom domain on the windlass.rs zone:
+    free, one line in `wrangler.jsonc`).
+  - Its install script is `<app>.windlass.rs/install`.
+  - windlass.rs is the hub: kernel docs and an apps page linking every app.
+  - Packages share the org's tap (`brew install windlass-rs/tap/<app>`).
+  - An app gets its own domain only once it earns one. The subdomain then
+    redirects to it.
+  - Dispatcher keeps dispatche.rs, which is already live and referenced by
+    the installer, formulas and extension; `dispatcher.windlass.rs`
+    redirects there.
 
 - **App mesh** (Windlass apps on the same computer). Each app keeps its own
   daemon, version and keychain items; there is no shared process. Windlass
