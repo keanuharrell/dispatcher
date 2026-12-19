@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use quarry_core::Registry;
 use quarry_core::engine::{self, Limits};
@@ -287,6 +287,20 @@ async fn postgres_reads_writes_and_approvals() {
         .unwrap();
     assert_eq!(limited["row_count"], 5);
     assert_eq!(limited["truncated"], true);
+    let exact = pg
+        .run(
+            agent(),
+            "query.run",
+            json!({ "connection": "pg", "sql": "SELECT generate_series(1, 5) AS n;", "limit": 5 }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(exact["row_count"], 5);
+    assert_eq!(
+        exact["truncated"], false,
+        "exactly the limit is not truncated"
+    );
+
     let slow = pg
         .run(
             user(),
@@ -296,6 +310,84 @@ async fn postgres_reads_writes_and_approvals() {
         .await
         .unwrap_err();
     assert_eq!(slow.code, ErrorCode::Failed, "{slow}");
+    pg.drop_schema().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_row_limits_stop_the_server() {
+    let Some(pg) = setup("limits").await else {
+        return;
+    };
+    // A billion rows: only a server-side limit returns in time.
+    let started = Instant::now();
+    let out = pg
+        .run(
+            agent(),
+            "query.run",
+            json!({
+                "connection": "pg",
+                "sql": "SELECT generate_series(1, 1000000000) AS n",
+                "limit": 3,
+                "timeout_ms": 60000
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(out["result_sets"][0]["rows"], json!([[1], [2], [3]]));
+    assert_eq!(out["truncated"], true);
+
+    // Several statements share the limit; each query gets its own cursor,
+    // and `SHOW` runs as is.
+    let out = pg
+        .run(
+            agent(),
+            "query.run",
+            json!({
+                "connection": "pg",
+                "sql": "SHOW search_path; SELECT 'a;b' AS s; -- note;\n SELECT generate_series(1, 1000000000) AS n",
+                "limit": 4
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["kind"], "read");
+    let sets = out["result_sets"].as_array().unwrap();
+    assert_eq!(sets.len(), 3, "{out}");
+    assert_eq!(sets[1]["rows"], json!([["a;b"]]));
+    assert_eq!(sets[2]["columns"][0]["name"], "n");
+    assert_eq!(sets[2]["rows"], json!([[1], [2]]));
+    assert_eq!(out["row_count"], 4);
+    assert_eq!(out["truncated"], true);
+
+    // Under the limit, every statement runs and nothing is truncated.
+    let out = pg
+        .run(
+            agent(),
+            "query.run",
+            json!({ "connection": "pg", "sql": "SELECT 1 AS a; VALUES (2), (3); WITH x AS (SELECT 4 AS d) SELECT * FROM x", "limit": 100 }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["result_sets"].as_array().unwrap().len(), 3, "{out}");
+    assert_eq!(out["row_count"], 4);
+    assert_eq!(out["truncated"], false);
+
+    // A statement that fails inside the cursor reports the database's error.
+    let err = pg
+        .run(
+            agent(),
+            "query.run",
+            json!({ "connection": "pg", "sql": "SELECT 1 / 0" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Failed);
+    assert!(err.message.contains("division by zero"), "{err}");
     pg.drop_schema().await;
 }
 

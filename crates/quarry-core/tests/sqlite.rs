@@ -706,6 +706,98 @@ async fn query_run_emits_query_finished() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn row_limits_stop_an_endless_query() {
+    let f = fixture().await;
+    let started = std::time::Instant::now();
+    let out = f
+        .run(
+            agent(),
+            "query.run",
+            json!({
+                "connection": "local",
+                "sql": "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r) SELECT n FROM r",
+                "limit": 3,
+                "timeout_ms": 30000
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(out["result_sets"][0]["rows"], json!([[1], [2], [3]]));
+    assert_eq!(out["truncated"], true);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn describe_and_explain_time_out_too() {
+    let f = fixture().await;
+    let mut ddl = String::new();
+    for i in 0..300 {
+        ddl.push_str(&format!(
+            "CREATE TABLE t{i} (id INTEGER PRIMARY KEY, a TEXT, u INTEGER REFERENCES users(id));
+             CREATE INDEX t{i}_a ON t{i} (a);"
+        ));
+    }
+    f.run(
+        user(),
+        "query.run",
+        json!({ "connection": "local", "sql": ddl }),
+    )
+    .await
+    .unwrap();
+    let connection = f.workspace.connection("local").unwrap();
+    let limits = Limits {
+        row_limit: 10,
+        timeout: Duration::from_millis(1),
+    };
+    let mut db = engine::connect(
+        &f.workspace,
+        &connection,
+        None,
+        true,
+        Limits {
+            timeout: Duration::from_secs(5),
+            ..limits
+        },
+    )
+    .await
+    .unwrap();
+    let err = db
+        .describe(&quarry_core::schema::Filter::default(), limits)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, engine::EngineError::Timeout(1)), "{err}");
+    db.close().await;
+
+    // With room to finish, both work on a connection with the handler armed.
+    let generous = Limits {
+        row_limit: 10,
+        timeout: Duration::from_secs(10),
+    };
+    let mut db = engine::connect(&f.workspace, &connection, None, true, generous)
+        .await
+        .unwrap();
+    let tables = db
+        .describe(&quarry_core::schema::Filter::default(), generous)
+        .await
+        .unwrap();
+    assert!(tables.len() > 300);
+    db.close().await;
+    let mut db = engine::connect(&f.workspace, &connection, None, true, generous)
+        .await
+        .unwrap();
+    let plan = db
+        .explain("SELECT * FROM t1 WHERE a = 'x'", generous)
+        .await
+        .unwrap();
+    assert!(plan.text.contains("t1_a"), "{}", plan.text);
+    db.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn side_effecting_functions_ask_agents() {
     let f = fixture().await;
     let err = f

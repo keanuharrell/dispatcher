@@ -317,14 +317,7 @@ impl Action for SchemaDescribe {
                 schema: input.schema,
                 table: input.table,
             };
-            let tables = tokio::time::timeout(limits.timeout, schema::describe(&mut db, &filter))
-                .await
-                .map_err(|_| {
-                    engine_error(EngineError::Timeout(
-                        u64::try_from(limits.timeout.as_millis()).unwrap_or(u64::MAX),
-                    ))
-                })
-                .and_then(|r| r.map_err(engine_error));
+            let tables = db.describe(&filter, limits).await.map_err(engine_error);
             db.close().await;
             Ok(SchemaDescribeOutput {
                 connection: connection.name,

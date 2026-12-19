@@ -8,6 +8,22 @@
 //! - Postgres: the session starts with `default_transaction_read_only=on`
 //!   and the script runs inside `BEGIN READ ONLY`.
 //! - SQLite: the file is opened read-only and `PRAGMA query_only = ON`.
+//!
+//! Row limits stop the server, not only the client:
+//! - Postgres reads run each statement through a cursor inside the
+//!   read-only transaction (`DECLARE ... NO SCROLL CURSOR FOR <statement>`,
+//!   then `FETCH FORWARD <rows left + 1>`), so the server produces at most
+//!   one row past the limit. Writes (`INSERT ... RETURNING`) and the rare
+//!   read script the splitter can't cut fall back to reading the stream and
+//!   closing the connection at the limit.
+//! - SQLite steps statements on a worker thread that hands rows over a
+//!   small bounded channel and stops when the stream is dropped; the
+//!   progress handler (below) interrupts it too.
+//!
+//! Timeouts: Postgres gets `statement_timeout` on the session plus a
+//! client-side deadline. SQLite has no server to time out, so a progress
+//! handler interrupts the statement at the deadline, for `run`, `explain`
+//! and `describe` alike.
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -27,6 +43,8 @@ use sqlx::{
 };
 use windlass_core::secrets::Secret;
 
+use crate::classify;
+use crate::schema::{self, TableInfo};
 use crate::workspace::{Connection, Engine, Workspace};
 
 /// Errors talking to a database. Messages never contain the password: the
@@ -188,19 +206,20 @@ impl Db {
     }
 
     /// Runs `sql` (one or more statements). With `read_only`, Postgres
-    /// wraps it in `BEGIN READ ONLY` ... `ROLLBACK`.
+    /// runs it inside `BEGIN READ ONLY` ... `ROLLBACK`, each query through
+    /// a cursor that fetches no more than the row limit (plus one, to
+    /// report `truncated`).
     pub async fn run(
         &mut self,
         sql: &str,
         read_only: bool,
         limits: Limits,
     ) -> Result<RunOutput, EngineError> {
-        let timeout_ms = millis(limits.timeout);
         let started = Instant::now();
+        let interrupt = self.arm_interrupt(limits.timeout).await?;
         let work = async {
             match self {
                 Self::Sqlite(conn) => {
-                    let _interrupt = arm_interrupt(conn, limits.timeout).await?;
                     let stream =
                         sqlx::raw_sql(AssertSqlSafe(sql.to_owned())).fetch_many(&mut *conn);
                     let mut out =
@@ -212,6 +231,9 @@ impl Db {
                     Ok(out)
                 }
                 Self::Postgres(conn) => {
+                    if read_only && let Some(pieces) = pg_read_pieces(sql) {
+                        return pg_read(conn, &pieces, limits.row_limit).await;
+                    }
                     if read_only {
                         conn.execute("BEGIN READ ONLY").await.map_err(db_error)?;
                     }
@@ -234,22 +256,40 @@ impl Db {
                 }
             }
         };
-        match tokio::time::timeout(limits.timeout, work).await {
-            Err(_) => Err(EngineError::Timeout(timeout_ms)),
-            // SQLite's progress handler stopped it at the deadline.
-            Ok(Err(EngineError::Database(m)))
-                if m.contains("interrupted") && started.elapsed() >= limits.timeout =>
-            {
-                Err(EngineError::Timeout(timeout_ms))
-            }
-            Ok(result) => result,
+        let result = tokio::time::timeout(limits.timeout, work).await;
+        drop(interrupt);
+        deadline_result(result, started, limits)
+    }
+
+    /// Describes the schema (`schema.describe`) within the timeout.
+    pub async fn describe(
+        &mut self,
+        filter: &schema::Filter,
+        limits: Limits,
+    ) -> Result<Vec<TableInfo>, EngineError> {
+        let started = Instant::now();
+        let interrupt = self.arm_interrupt(limits.timeout).await?;
+        let result = tokio::time::timeout(limits.timeout, schema::describe(self, filter)).await;
+        drop(interrupt);
+        deadline_result(result, started, limits)
+    }
+
+    /// SQLite runs statements on a worker thread that dropping the future
+    /// doesn't stop: a progress handler interrupts it at the deadline or
+    /// once the returned guard is dropped. Postgres needs none (the
+    /// session's `statement_timeout`).
+    async fn arm_interrupt(&mut self, timeout: Duration) -> Result<Option<Interrupt>, EngineError> {
+        match self {
+            Self::Sqlite(conn) => arm_sqlite_interrupt(conn, timeout).await.map(Some),
+            Self::Postgres(_) => Ok(None),
         }
     }
 
     /// The plan of one statement (already validated and re-serialized by
     /// the caller). Never executes it.
     pub async fn explain(&mut self, statement: &str, limits: Limits) -> Result<Plan, EngineError> {
-        let timeout_ms = millis(limits.timeout);
+        let started = Instant::now();
+        let interrupt = self.arm_interrupt(limits.timeout).await?;
         let work = async {
             match self {
                 Self::Sqlite(conn) => {
@@ -278,9 +318,9 @@ impl Db {
                 }
             }
         };
-        tokio::time::timeout(limits.timeout, work)
-            .await
-            .map_err(|_| EngineError::Timeout(timeout_ms))?
+        let result = tokio::time::timeout(limits.timeout, work).await;
+        drop(interrupt);
+        deadline_result(result, started, limits)
     }
 
     /// Closes the connection, ignoring errors (it may be mid-result).
@@ -306,10 +346,28 @@ impl Drop for Interrupt {
     }
 }
 
-/// SQLite runs statements on a worker thread that dropping the future
-/// doesn't stop: a progress handler interrupts it at the deadline or once
-/// the returned guard is dropped.
-async fn arm_interrupt(
+/// The result of work run under `limits.timeout`: the client-side deadline
+/// or SQLite's interrupt at the deadline are [`EngineError::Timeout`].
+fn deadline_result<T>(
+    result: Result<Result<T, EngineError>, tokio::time::error::Elapsed>,
+    started: Instant,
+    limits: Limits,
+) -> Result<T, EngineError> {
+    let timeout_ms = millis(limits.timeout);
+    match result {
+        Err(_) => Err(EngineError::Timeout(timeout_ms)),
+        // SQLite's progress handler stopped it at the deadline.
+        Ok(Err(EngineError::Database(m)))
+            if m.contains("interrupted") && started.elapsed() >= limits.timeout =>
+        {
+            Err(EngineError::Timeout(timeout_ms))
+        }
+        Ok(result) => result,
+    }
+}
+
+/// Installs the SQLite progress handler (see [`Db::arm_interrupt`]).
+async fn arm_sqlite_interrupt(
     conn: &mut SqliteConnection,
     timeout: Duration,
 ) -> Result<Interrupt, EngineError> {
@@ -323,6 +381,94 @@ async fn arm_interrupt(
             !flag.load(Ordering::Relaxed) && Instant::now() < deadline
         });
     Ok(Interrupt(stop))
+}
+
+/// One statement of a Postgres read script: its text, and whether it is a
+/// query a cursor can run (`SELECT`, `VALUES`, `TABLE`, `WITH ... SELECT`).
+struct Piece<'a> {
+    text: &'a str,
+    cursor: bool,
+}
+
+/// `sql` cut into statements, each checked to parse as exactly one; `None`
+/// if the cut disagrees with the parser (the caller then runs the script
+/// whole).
+fn pg_read_pieces(sql: &str) -> Option<Vec<Piece<'_>>> {
+    let texts = classify::split_statements(Engine::Postgres, sql)?;
+    if texts.is_empty() {
+        return None;
+    }
+    texts
+        .into_iter()
+        .map(|text| {
+            let parsed = classify::parse(Engine::Postgres, text).ok()?;
+            let [statement] = parsed.as_slice() else {
+                return None;
+            };
+            Some(Piece {
+                text,
+                cursor: matches!(statement, sqlparser::ast::Statement::Query(_)),
+            })
+        })
+        .collect()
+}
+
+/// Runs a read script statement by statement in a read-only transaction,
+/// queries through cursors, so the server stops at the row limit.
+async fn pg_read(
+    conn: &mut PgConnection,
+    pieces: &[Piece<'_>],
+    row_limit: u32,
+) -> Result<RunOutput, EngineError> {
+    conn.execute("BEGIN READ ONLY").await.map_err(db_error)?;
+    let mut out = RunOutput {
+        result_sets: Vec::new(),
+        rows_affected: 0,
+        truncated: false,
+        row_count: 0,
+    };
+    for (i, piece) in pieces.iter().enumerate() {
+        let left =
+            u32::try_from(u64::from(row_limit).saturating_sub(out.row_count)).unwrap_or(u32::MAX);
+        let part = if piece.cursor {
+            let name = format!("quarry_cursor_{i}");
+            conn.execute(sql_str(&format!(
+                "DECLARE {name} NO SCROLL CURSOR FOR {}",
+                piece.text
+            )))
+            .await
+            .map_err(db_error)?;
+            // One row past the limit tells `collect` to report truncation.
+            let fetch = format!("FETCH FORWARD {} FROM {name}", u64::from(left) + 1);
+            let stream = sqlx::raw_sql(AssertSqlSafe(fetch)).fetch_many(&mut *conn);
+            let part = collect(stream, left, pg_row, |_| 0).await?;
+            if !part.truncated {
+                conn.execute(sql_str(&format!("CLOSE {name}")))
+                    .await
+                    .map_err(db_error)?;
+            }
+            part
+        } else {
+            // `SHOW`, `EXPLAIN`: small results, read from the stream.
+            let stream = sqlx::raw_sql(AssertSqlSafe(piece.text.to_owned())).fetch_many(&mut *conn);
+            collect(stream, left, pg_row, |_| 0).await?
+        };
+        out.row_count += part.row_count;
+        out.result_sets.extend(part.result_sets);
+        if part.truncated {
+            // The rest of the script doesn't run; closing the connection
+            // rolls the transaction back.
+            out.truncated = true;
+            return Ok(out);
+        }
+    }
+    conn.execute("ROLLBACK").await.map_err(db_error)?;
+    if out.result_sets.is_empty()
+        && let [piece] = pieces
+    {
+        out.result_sets = empty_result(conn.prepare(sql_str(piece.text)).await.ok());
+    }
+    Ok(out)
 }
 
 async fn sqlite_plan_rows(
