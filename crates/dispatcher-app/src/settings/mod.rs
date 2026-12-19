@@ -176,7 +176,7 @@ impl Global for SettingsWindow {}
 /// Opens the Settings window, or brings the open one to the front.
 pub fn open(api: Api, cx: &mut App) {
     let dispatch = crate::api::find_dispatch();
-    let socket = dispatcher_protocol::default_socket_path().ok();
+    let socket = dispatcher_protocol::DISPATCHER.default_socket_path().ok();
     open_with(api, dispatch, socket, cx);
 }
 
@@ -198,7 +198,7 @@ pub fn open_for_debug(api: &Api, cx: &mut App) {
         return;
     };
     let dispatch = crate::api::find_dispatch();
-    let socket = dispatcher_protocol::default_socket_path().ok();
+    let socket = dispatcher_protocol::DISPATCHER.default_socket_path().ok();
     open_at(api.clone(), dispatch, socket, section, cx);
 }
 
@@ -1254,7 +1254,7 @@ impl Settings {
     }
 
     fn render_general(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let build = dispatcher_protocol::BuildInfo::current();
+        let build = dispatcher_protocol::BuildInfo::current_for(&dispatcher_protocol::DISPATCHER);
         let backend = match self.api.mode() {
             BackendMode::Daemon => "The daemon",
             BackendMode::Embedded => "An embedded host (in this process)",

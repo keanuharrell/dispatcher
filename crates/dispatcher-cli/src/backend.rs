@@ -428,7 +428,7 @@ pub fn embedded_host_with(approvals: ApprovalMode) -> anyhow::Result<Host> {
     }
     if let (Some(exe), Ok(socket)) = (
         native_host_exe(),
-        dispatcher_protocol::default_socket_path(),
+        dispatcher_protocol::DISPATCHER.default_socket_path(),
     ) {
         builder = builder.native_host(exe, socket);
     }

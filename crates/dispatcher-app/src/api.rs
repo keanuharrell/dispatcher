@@ -399,7 +399,10 @@ fn embedded_host_conn(client: &str, note: String) -> Result<Conn, String> {
         builder = builder.known_workspaces_file(path);
     }
     #[cfg(unix)]
-    if let (Some(exe), Ok(socket)) = (find_dispatch(), dispatcher_protocol::default_socket_path()) {
+    if let (Some(exe), Ok(socket)) = (
+        find_dispatch(),
+        dispatcher_protocol::DISPATCHER.default_socket_path(),
+    ) {
         builder = builder.native_host(exe, socket);
     }
     let host = builder
@@ -434,11 +437,12 @@ fn connect_daemon(
     start: bool,
 ) -> Result<(Conn, Option<(Notice, String)>), String> {
     use dispatcher_protocol::{
-        Client, ClientInfo, ClientKind, connect_or_spawn_with, default_socket_path,
-        replace_if_outdated,
+        Client, ClientInfo, ClientKind, DISPATCHER, connect_or_spawn_with, replace_if_outdated,
     };
 
-    let path = default_socket_path().map_err(|e| format!("no daemon socket path: {e}"))?;
+    let path = DISPATCHER
+        .default_socket_path()
+        .map_err(|e| format!("no daemon socket path: {e}"))?;
     let dispatch = if start {
         Some(find_dispatch().ok_or("cannot start the daemon: no `dispatch` binary found")?)
     } else {

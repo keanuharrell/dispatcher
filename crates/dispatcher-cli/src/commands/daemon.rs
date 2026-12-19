@@ -10,7 +10,9 @@ use anyhow::Context;
 use clap::{Args, Subcommand};
 use dispatcher_daemon::{DaemonConfig, LogTarget, McpHttpConfig, init_logging};
 use dispatcher_protocol::build_info::freshness;
-use dispatcher_protocol::{BuildInfo, DaemonStatus, Freshness, Outcome, prepare_socket_dir};
+use dispatcher_protocol::{
+    BuildInfo, DISPATCHER, DaemonStatus, Freshness, Outcome, prepare_socket_dir,
+};
 use tracing::level_filters::LevelFilter;
 
 use crate::backend::{native_host_exe, outcome_message, secrets_from_env};
@@ -126,7 +128,7 @@ pub fn run(global: &GlobalArgs, args: &DaemonArgs) -> anyhow::Result<Code> {
 }
 
 fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow::Result<Code> {
-    let mut config = DaemonConfig::new(socket);
+    let mut config = DaemonConfig::for_identity(DISPATCHER, socket);
     if let Some(bind) = args.mcp_http {
         config.mcp_http = Some(McpHttpConfig::new(bind, socket));
         // HTTP clients don't hold a connection, so the idle timer can't see
@@ -248,7 +250,7 @@ async fn show_status(socket: &Path, args: &StatusArgs) -> anyhow::Result<Code> {
     let local = local_build();
     let paths = serde_json::json!({
         "socket": socket,
-        "log": DaemonConfig::new(socket).log_path(),
+        "log": DaemonConfig::for_identity(DISPATCHER, socket).log_path(),
     });
     let Some((client, _)) = connect(socket).await? else {
         if args.json {

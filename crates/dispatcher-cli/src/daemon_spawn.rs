@@ -70,7 +70,7 @@ pub fn cli_client_info() -> ClientInfo {
 
 /// This build, as the daemon it would start sees itself.
 pub fn local_build() -> BuildInfo {
-    BuildInfo::current()
+    BuildInfo::current_for(&dispatcher_protocol::DISPATCHER)
 }
 
 /// Starts `dispatch daemon run --detached --socket <socket>` in the
