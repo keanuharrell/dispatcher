@@ -80,6 +80,7 @@ async fn fixture() -> Fixture {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: Arc::new(MemorySecretStore::new()),
         audit: Some(Arc::new(JsonlAudit::new(&audit))),
+        approvals: None,
     })
     .unwrap();
     let f = Fixture {
@@ -571,6 +572,7 @@ async fn passwords_are_user_only_and_never_leak() {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: store.clone(),
         audit: Some(Arc::new(JsonlAudit::new(&audit))),
+        approvals: None,
     })
     .unwrap();
     let password = "hunter2-very-secret";
@@ -945,4 +947,75 @@ async fn connection_add_never_takes_a_password_and_always_asks_agents() {
         .await
         .unwrap();
     assert_eq!(ran["result_sets"][0]["rows"][0][0], 1);
+}
+
+/// A daemon's registry has no workspace of its own: each call names one
+/// (an absolute path), and the policy resolves the target in that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_name_their_workspace() {
+    let f = fixture().await;
+    let registry = quarry_core::build(Options {
+        workspace: WorkspaceHandle::named_only(),
+        secrets: Arc::new(MemorySecretStore::new()),
+        audit: None,
+        approvals: None,
+    })
+    .unwrap();
+    let invoke = |caller: Caller, action: &str, input: Value| {
+        registry.invoke(Invocation::new(action, input, caller))
+    };
+    let root = f.dir.path().display().to_string();
+
+    let err = invoke(user(), "connection.list", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    assert!(err.message.contains("no workspace given"), "{err}");
+    let err = invoke(user(), "connection.list", json!({ "workspace": "ws" }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidInput, "{err}");
+
+    let list = invoke(user(), "connection.list", json!({ "workspace": root }))
+        .await
+        .unwrap();
+    assert_eq!(list["connections"].as_array().unwrap().len(), 3);
+    let read = invoke(
+        agent(),
+        "query.run",
+        json!({ "workspace": root, "connection": "local", "sql": "SELECT count(*) FROM users" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["kind"], "read");
+    // The prod tag is read from the named workspace.
+    let err = invoke(
+        agent(),
+        "query.run",
+        json!({ "workspace": root, "connection": "live", "sql": "SELECT 1" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::ApprovalRequired, "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_never_answer_approvals() {
+    let f = fixture().await;
+    for (action, input) in [
+        ("approval.list", json!({})),
+        (
+            "approval.respond",
+            json!({ "approval_id": "a", "decision": "allow_once" }),
+        ),
+        ("approval.grants", json!({})),
+        ("approval.revoke", json!({ "grant_id": "g" })),
+    ] {
+        let err = f.run(agent(), action, input).await.unwrap_err();
+        assert_eq!(err.code, ErrorCode::Denied, "{action}: {err}");
+    }
+    // Without a broker (embedded), the user is told where approvals live.
+    let err = f.run(user(), "approval.list", json!({})).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unsupported, "{err}");
+    assert!(err.message.contains("quarry daemon start"), "{err}");
 }

@@ -6401,15 +6401,20 @@ dependencies = [
  "assert_cmd",
  "clap",
  "dirs",
+ "futures",
  "keyring-core",
  "predicates",
  "quarry-core",
+ "quarry-daemon",
  "rpassword",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tracing",
  "windlass-core",
+ "windlass-mcp",
+ "windlass-protocol",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]
@@ -6431,6 +6436,22 @@ dependencies = [
  "url",
  "uuid",
  "windlass-core",
+]
+
+[[package]]
+name = "quarry-daemon"
+version = "0.0.1"
+dependencies = [
+ "futures",
+ "quarry-core",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "windlass-core",
+ "windlass-daemon",
+ "windlass-mcp",
+ "windlass-protocol",
 ]
 
 [[package]]

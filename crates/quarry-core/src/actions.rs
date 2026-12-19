@@ -26,11 +26,12 @@ use crate::workspace::{
 fn workspace_error(e: WorkspaceError) -> ActionError {
     match e {
         WorkspaceError::NotFound(_)
+        | WorkspaceError::NoneGiven
         | WorkspaceError::NoConnection(_)
         | WorkspaceError::NoQuery(_) => ActionError::not_found(e.to_string()),
-        WorkspaceError::InvalidName(_) | WorkspaceError::Parse { .. } => {
-            ActionError::invalid_input(e.to_string())
-        }
+        WorkspaceError::InvalidName(_)
+        | WorkspaceError::NotAbsolute(_)
+        | WorkspaceError::Parse { .. } => ActionError::invalid_input(e.to_string()),
         WorkspaceError::Exists(_)
         | WorkspaceError::ConnectionExists(_)
         | WorkspaceError::QueryExists(_) => ActionError::new(ErrorCode::Conflict, e.to_string()),
@@ -51,14 +52,18 @@ fn engine_error(e: EngineError) -> ActionError {
     }
 }
 
-fn open(cx: &ActionContext) -> Result<Workspace, ActionError> {
+/// The call's workspace: the one its input names, else the registry's
+/// default ([`WorkspaceHandle`]).
+fn open(cx: &ActionContext, named: Option<&str>) -> Result<Workspace, ActionError> {
     cx.service::<WorkspaceHandle>()?
-        .open()
+        .open_named(named)
         .map_err(workspace_error)
 }
 
+/// The secret store as this call sees it: `QUARRY_SECRET_*` variables the
+/// client forwarded (through a daemon) win over the daemon's own.
 fn store(cx: &ActionContext) -> Result<Arc<dyn SecretStore>, ActionError> {
-    Ok(Arc::clone(&*cx.service::<Arc<dyn SecretStore>>()?))
+    cx.secret_store()
 }
 
 /// The password of `connection`, if one is stored. SQLite needs none.
@@ -127,7 +132,12 @@ async fn connect(
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ConnectionListInput {}
+pub struct ConnectionListInput {
+    /// The workspace: the absolute path of the directory holding
+    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ConnectionSummary {
@@ -172,10 +182,10 @@ impl Action for ConnectionList {
     fn run(
         &self,
         cx: ActionContext,
-        _input: ConnectionListInput,
+        input: ConnectionListInput,
     ) -> BoxFuture<'static, Result<ConnectionListOutput, ActionError>> {
         async move {
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             let store = store(&cx)?;
             let connections = workspace
                 .connections()
@@ -214,6 +224,10 @@ impl Action for ConnectionList {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionInput {
+    /// The workspace: the absolute path of the directory holding
+    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// The connection name (`connections/<name>.toml`).
     pub connection: String,
 }
@@ -245,7 +259,7 @@ impl Action for ConnectionTest {
     ) -> BoxFuture<'static, Result<ConnectionTestOutput, ActionError>> {
         async move {
             let started = Instant::now();
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             check_target(
                 &cx,
                 &workspace,
@@ -274,6 +288,10 @@ impl Action for ConnectionTest {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SchemaDescribeInput {
+    /// The workspace: the absolute path of the directory holding
+    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub connection: String,
     /// Only this schema (Postgres).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,7 +327,7 @@ impl Action for SchemaDescribe {
         input: SchemaDescribeInput,
     ) -> BoxFuture<'static, Result<SchemaDescribeOutput, ActionError>> {
         async move {
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             let raw = serde_json::to_value(&input).unwrap_or_default();
             check_target(&cx, &workspace, &raw)?;
             let connection = workspace
@@ -338,6 +356,10 @@ impl Action for SchemaDescribe {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryRunInput {
+    /// The workspace: the absolute path of the directory holding
+    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub connection: String,
     /// The SQL to run (one or more statements). Give this or `query`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -392,7 +414,7 @@ impl Action for QueryRun {
     ) -> BoxFuture<'static, Result<QueryRunOutput, ActionError>> {
         async move {
             let started = Instant::now();
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             let raw = serde_json::to_value(&input).unwrap_or_default();
             check_target(&cx, &workspace, &raw)?;
             let connection = workspace
@@ -443,6 +465,10 @@ impl Action for QueryRun {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryExplainInput {
+    /// The workspace: the absolute path of the directory holding
+    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub connection: String,
     /// One statement. Give this or `query`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -480,7 +506,7 @@ impl Action for QueryExplain {
         input: QueryExplainInput,
     ) -> BoxFuture<'static, Result<QueryExplainOutput, ActionError>> {
         async move {
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             let raw = serde_json::to_value(&input).unwrap_or_default();
             check_target(&cx, &workspace, &raw)?;
             let connection = workspace
@@ -528,6 +554,10 @@ impl Action for QueryExplain {
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QueryListInput {
+    /// The workspace: the absolute path of the directory holding
+    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// Only queries under `queries/<folder>/`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -557,7 +587,7 @@ impl Action for QueryList {
         input: QueryListInput,
     ) -> BoxFuture<'static, Result<QueryListOutput, ActionError>> {
         async move {
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             let queries = workspace
                 .saved_queries(input.folder.as_deref())
                 .map_err(workspace_error)?;
@@ -572,6 +602,10 @@ impl Action for QueryList {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QuerySaveInput {
+    /// The workspace: the absolute path of the directory holding
+    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// The query's name: `queries/<name>.sql` (letters, digits, `-`, `_`,
     /// and `/` for folders).
     pub name: String,
@@ -611,7 +645,7 @@ impl Action for QuerySave {
             if input.sql.trim().is_empty() {
                 return Err(ActionError::invalid_input("the SQL is empty"));
             }
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             let path = workspace
                 .save_query(&input.name, &input.sql, input.overwrite)
                 .map_err(workspace_error)?;
@@ -641,6 +675,10 @@ fn relative(workspace: &Workspace, path: &std::path::Path) -> String {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionAddInput {
+    /// The workspace: the absolute path of the directory holding
+    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// The connection name: `connections/<name>.toml`.
     pub name: String,
     pub engine: Engine,
@@ -750,7 +788,7 @@ impl Action for ConnectionAdd {
                     }
                 }
             }
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             let path = workspace
                 .add_connection(&input.name, &file)
                 .map_err(workspace_error)?;
@@ -769,6 +807,10 @@ impl Action for ConnectionAdd {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SecretSetInput {
+    /// The workspace: the absolute path of the directory holding
+    /// quarry.toml. The CLI and `quarry mcp` fill it in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     pub connection: String,
     /// The password. Stored in the secret store only, never echoed.
     pub value: String,
@@ -800,7 +842,7 @@ impl Action for SecretSet {
         input: SecretSetInput,
     ) -> BoxFuture<'static, Result<SecretOutput, ActionError>> {
         async move {
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             let connection = workspace
                 .connection(&input.connection)
                 .map_err(workspace_error)?;
@@ -839,7 +881,7 @@ impl Action for SecretDelete {
         input: ConnectionInput,
     ) -> BoxFuture<'static, Result<SecretOutput, ActionError>> {
         async move {
-            let workspace = open(&cx)?;
+            let workspace = open(&cx, input.workspace.as_deref())?;
             let store = store(&cx)?;
             store
                 .delete(&workspace.password_key(&input.connection))

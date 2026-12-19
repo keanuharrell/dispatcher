@@ -78,3 +78,29 @@ Every call is appended to `<state dir>/quarry/audit.jsonl` (or
 `$QUARRY_AUDIT_LOG`), inputs masked (`secret.*` entirely). At 10 MB the file
 rotates to `audit.jsonl.1`, `.1` to `.2` and so on; three old files are
 kept.
+
+## Daemon, approvals and MCP
+
+`quarry-daemon` puts Quarry on the Windlass kernel's daemon and MCP crates
+(identity `QUARRY`: socket `quarry.sock` in the `quarry` directory, its own
+lock and log, `QUARRY_*` variables). One daemon serves every workspace of
+the user, so workspace-scoped actions take an optional `workspace` (the
+absolute path of the directory holding `quarry.toml`); the CLI and
+`quarry mcp` fill it in from their current directory.
+
+```sh
+quarry daemon start              # or: quarry daemon run -v (foreground)
+quarry approvals watch           # answer agents' writes as they come
+quarry approvals allow <id>      # or one at a time (list, deny, grants, revoke)
+quarry mcp                       # MCP over stdio (proxies to the daemon; --no-daemon embeds)
+quarry mcp config --client claude-code
+```
+
+Commands use a running daemon, else run in-process (`--daemon` starts
+one, `--no-daemon` forces in-process, `$CI` means in-process). In the
+daemon an agent's write waits for `quarry approvals`; with nobody watching
+it is denied after a few seconds and `quarry` exits 3, as it does
+in-process. `approval.*` and `secret.*` are never offered to agents or MCP
+clients. MCP tools: `core` (`connection.list`, `schema.describe`,
+`query.run`, `query.explain`, `query.list`, the default) and `extra`
+(`--tools all`).

@@ -15,11 +15,13 @@ pub enum Quarry {}
 impl Product for Quarry {
     type Event = QuarryEvent;
     const NO_RESPONDER_MESSAGE: &'static str = "this action needs your approval, but nobody can \
-        answer approvals here: Quarry has no daemon or app yet, so run the command yourself";
-    const APPROVAL_HINT: &'static str = "run the same `quarry` command in your own terminal";
-    const NO_RESPONDER_REASON: &'static str = "Quarry has no daemon or app to ask";
-    const NO_RESPONDER_ADVICE: &'static str =
-        "Ask the user to run the same command in their own terminal.";
+        answer approvals here: run `quarry daemon start` and `quarry approvals watch`, or run the \
+        command yourself";
+    const APPROVAL_HINT: &'static str = "answer it with `quarry approvals watch` (or `quarry \
+        approvals allow <id>`) in your own terminal";
+    const NO_RESPONDER_REASON: &'static str = "no `quarry approvals watch` is connected";
+    const NO_RESPONDER_ADVICE: &'static str = "Ask the user to run `quarry approvals watch` in a \
+        terminal of their own, then retry.";
     const SECRET_ENV_PREFIX: &'static str = crate::secrets::EnvPasswords::PREFIX;
 
     fn caller_label(caller: &Caller) -> String {

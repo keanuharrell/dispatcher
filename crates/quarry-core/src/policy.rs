@@ -5,7 +5,7 @@
 //!
 //! | what | decision |
 //! |---|---|
-//! | `secret.*` | deny, always |
+//! | `secret.*`, `approval.*` | deny, always |
 //! | any call on a connection tagged `prod` | ask, every time (no session grant) |
 //! | a read (`connection.test`, `schema.describe`, `query.explain`, a `query.run` that only reads) | allow |
 //! | a `query.run` that writes or changes the schema | ask; a session grant covers that connection and kind |
@@ -198,6 +198,15 @@ impl ApprovalPolicy for QuarryPolicy {
                 TargetCheck::NotApplicable,
             );
         }
+        // Or an agent could approve its own call.
+        if id.starts_with("approval.") {
+            return (
+                Decision::Deny(format!(
+                    "{who} cannot run {id}: approvals are answered by the user only"
+                )),
+                TargetCheck::NotApplicable,
+            );
+        }
         // Writes to the workspace: show what would be written.
         match id {
             "query.save" => {
@@ -261,7 +270,7 @@ impl ApprovalPolicy for QuarryPolicy {
             }
             _ => {}
         }
-        let target = match self.workspace.open() {
+        let target = match self.workspace.open_for(input) {
             Ok(workspace) => resolve(&workspace, id, input),
             Err(e) => Err(e.to_string()),
         };

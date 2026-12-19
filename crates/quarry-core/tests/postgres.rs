@@ -105,6 +105,7 @@ async fn setup(name: &str) -> Option<Pg> {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: store.clone(),
         audit: None,
+        approvals: None,
     })
     .unwrap();
     let schema = format!("quarry_test_{name}_{}", std::process::id());
