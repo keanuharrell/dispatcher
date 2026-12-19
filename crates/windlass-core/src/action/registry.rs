@@ -16,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::approval::{ApprovalBroker, AskFor};
+use super::approval_actions::is_approval_action;
 use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
@@ -713,6 +714,18 @@ impl<P: Product> Registry<P> {
         };
         let (mut decision, policy_check) =
             self.policy.decide(&inv.caller, &spec, &inv.input, target);
+        // Whatever the policy says, only the user answers approvals, or an
+        // agent could approve its own call.
+        if inv.caller.is_agent()
+            && is_approval_action(&inv.action)
+            && !matches!(decision, Decision::Deny(_))
+        {
+            decision = Decision::Deny(format!(
+                "{} cannot run {}: approvals are answered by the user only",
+                P::caller_label(&inv.caller),
+                inv.action
+            ));
+        }
         meta.effect = Some(policy_check.effective(effective));
         if !matches!(decision, Decision::Deny(_))
             && inv.caller.is_agent()

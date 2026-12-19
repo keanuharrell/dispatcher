@@ -79,6 +79,10 @@ pub trait Product: Send + Sync + 'static {
     /// handler: the registry drops the rest.
     const SECRET_ENV_PREFIX: &'static str;
 
+    /// The error of the `approval.*` actions in a registry without an
+    /// [`ApprovalBroker`](action::ApprovalBroker) service.
+    const NO_BROKER_MESSAGE: &'static str = "approvals are disabled in this host: actions that need approval fail with approval_required";
+
     /// How prompts name `caller` ([`text::caller_label`] by default).
     fn caller_label(caller: &Caller) -> String {
         text::caller_label(caller)

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::Product;
 use crate::events::Event;
 use crate::test_product::TestApp;
 
@@ -548,4 +549,79 @@ fn every_way_to_ask_becomes_one_ask() {
     assert_eq!(Decision::from(full.clone()).into_ask(), Some(full));
     assert_eq!(Decision::Allow.into_ask(), None);
     assert_eq!(Decision::Deny("no".into()).into_ask(), None);
+}
+
+fn approvals_registry() -> Arc<Registry<TestApp>> {
+    let mut builder = Registry::<TestApp>::builder()
+        .policy(AllowAll)
+        .approvals(ApprovalBroker::interactive());
+    register_approval_actions(&mut builder).unwrap();
+    builder.build()
+}
+
+#[test]
+fn the_approval_actions_answer_the_broker() {
+    let reg = approvals_registry();
+    let user = Caller::Cli { client: "c".into() };
+    let out = futures::executor::block_on(reg.invoke(Invocation::new(
+        "approval.list",
+        json!({}),
+        user.clone(),
+    )))
+    .unwrap();
+    assert_eq!(out, json!({"approvals": []}));
+    let err = futures::executor::block_on(reg.invoke(Invocation::new(
+        "approval.revoke",
+        json!({"grant_id": "g1"}),
+        user,
+    )))
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::NotFound);
+    assert_eq!(err.message, "no session grant \"g1\"");
+}
+
+#[test]
+fn agents_never_run_approval_actions_whatever_the_policy() {
+    let reg = approvals_registry();
+    for id in approval_actions::APPROVAL_ACTION_IDS {
+        let err = futures::executor::block_on(reg.invoke(Invocation::new(
+            id,
+            json!({"approval_id": "a", "decision": "allow_once", "grant_id": "g"}),
+            agent(),
+        )))
+        .unwrap_err();
+        // Validation may reject the extra fields first; never success.
+        assert!(
+            matches!(err.code, ErrorCode::Denied | ErrorCode::InvalidInput),
+            "{id}: {err:?}"
+        );
+    }
+    let err = futures::executor::block_on(reg.invoke(Invocation::new(
+        "approval.list",
+        json!({}),
+        agent(),
+    )))
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Denied);
+    assert!(
+        err.message
+            .ends_with("cannot run approval.list: approvals are answered by the user only"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn without_a_broker_the_approval_actions_say_so() {
+    let mut builder = Registry::<TestApp>::builder().policy(AllowAll);
+    register_approval_actions(&mut builder).unwrap();
+    let reg = builder.build();
+    let err = futures::executor::block_on(reg.invoke(Invocation::new(
+        "approval.grants",
+        json!({}),
+        Caller::Cli { client: "c".into() },
+    )))
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unsupported);
+    assert_eq!(err.message, TestApp::NO_BROKER_MESSAGE);
 }

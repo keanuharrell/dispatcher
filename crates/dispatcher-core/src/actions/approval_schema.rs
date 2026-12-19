@@ -117,3 +117,36 @@ pub struct SessionGrantSchema {
     /// Unix milliseconds.
     pub granted_ms: u64,
 }
+
+/// Output of `approval.list`.
+#[derive(JsonSchema)]
+pub struct ListApprovalsOutput {
+    /// Pending approvals, oldest first.
+    pub approvals: Vec<PendingApprovalSchema>,
+}
+
+/// Output of `approval.respond`.
+#[derive(JsonSchema)]
+pub struct RespondApprovalOutput {
+    /// The approval that was answered.
+    pub approval_id: String,
+    pub decision: windlass_core::action::ApprovalDecision,
+    /// Who was waiting.
+    pub caller: CallerSchema,
+    /// The action that was waiting.
+    pub action: String,
+}
+
+/// Output of `approval.grants`.
+#[derive(JsonSchema)]
+pub struct ListGrantsOutput {
+    /// Session grants, oldest first.
+    pub grants: Vec<SessionGrantSchema>,
+}
+
+/// Output of `approval.revoke`.
+#[derive(JsonSchema)]
+pub struct RevokeGrantOutput {
+    /// The grant that was removed.
+    pub grant: SessionGrantSchema,
+}
