@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -120,10 +121,32 @@ fn write_file(path: &Path, roots: &BTreeMap<PathBuf, String>) -> io::Result<()> 
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // Write then rename, so a reader never sees half a file.
-    let tmp = path.with_extension("json.tmp");
+    // Write then rename, so a reader never sees half a file. The
+    // temporary name is this writer's own: two writers sharing one would
+    // rename each other's file away (ENOENT).
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Holds `<path>.lock` (an OS file lock) for one read-modify-write of the
+/// file, so concurrent writers (the daemon, several CLI processes) don't
+/// lose each other's entries.
+fn lock_file(path: &Path) -> io::Result<std::fs::File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("json.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
 impl KnownRoots {
@@ -190,6 +213,8 @@ impl KnownRoots {
     pub fn record(&self, root: &Path, id: &str) -> io::Result<bool> {
         match (self.mode, &self.path) {
             (Mode::Reread, Some(path)) => {
+                // Released when dropped, after the rename.
+                let _lock = lock_file(path)?;
                 let mut roots = read_file(path);
                 if roots.insert(root.to_owned(), id.to_owned()).as_deref() == Some(id) {
                     return Ok(false);
@@ -286,6 +311,33 @@ mod tests {
 
     fn user() -> Caller {
         Caller::Cli { client: "c".into() }
+    }
+
+    /// Several writers at once (the daemon and CLI processes share the
+    /// file), in a directory that doesn't exist yet: every add lands.
+    #[test]
+    fn concurrent_adds_under_a_missing_directory_all_land() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("missing/dir/known-roots.json");
+        let roots: Vec<PathBuf> = (0..16)
+            .map(|i| {
+                let root = tmp.path().join(format!("r{i}"));
+                std::fs::create_dir_all(&root).unwrap();
+                root
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for (i, root) in roots.iter().enumerate() {
+                let file = file.clone();
+                scope.spawn(move || {
+                    // One list per writer, as in separate processes.
+                    KnownRoots::file(file)
+                        .add(&user(), root, &format!("id{i}"))
+                        .unwrap();
+                });
+            }
+        });
+        assert_eq!(KnownRoots::file(&file).list().len(), roots.len());
     }
 
     fn agent() -> Caller {
