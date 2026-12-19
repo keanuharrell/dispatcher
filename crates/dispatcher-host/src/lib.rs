@@ -53,4 +53,4 @@ pub use host::{
     ApprovalMode, Host, HostBuilder, HostError, SecretStoreChoice, TokioSpawner,
     known_workspaces_path, load_policy, policy_file_path,
 };
-pub use keychain::{KeychainSecretStore, default_secret_store};
+pub use keychain::{KeychainSecretStore, default_secret_store, keychain_unavailable};

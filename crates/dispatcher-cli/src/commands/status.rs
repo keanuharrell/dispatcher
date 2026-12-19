@@ -16,7 +16,7 @@ use dispatcher_core::find_root;
 use dispatcher_protocol::Backend;
 use serde_json::{Value, json};
 
-use crate::backend::{embedded_host, forward_secret_env};
+use crate::backend::{embedded_host, forward_secret_env, secrets_from_env};
 use crate::cli::GlobalArgs;
 use crate::commands::{agent, block_on, invoke, open_workspace, stdout_is_tty, to_json};
 use crate::daemon_spawn::connect;
@@ -32,6 +32,16 @@ pub struct StatusArgs {
     #[arg(long)]
     pub json: bool,
 }
+
+/// The status line when the OS keychain can't be opened (the reason is
+/// logged at debug level, `-v`).
+const NO_KEYCHAIN: &str = if cfg!(target_os = "linux") {
+    "secrets come from DISPATCHER_SECRET_<NAME> environment variables and can't be saved; \
+     start a Secret Service such as gnome-keyring to save them (DISPATCHER_SECRETS=env hides this)"
+} else {
+    "secrets come from DISPATCHER_SECRET_<NAME> environment variables and can't be saved \
+     (`dispatch -v` shows why; DISPATCHER_SECRETS=env hides this)"
+};
 
 const GREEN: Style = AnsiColor::Green.on_default();
 const YELLOW: Style = AnsiColor::Yellow.on_default();
@@ -92,8 +102,16 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
         _ => None,
     };
 
+    // Whether secrets can be saved: only asked when the keychain is in use
+    // (`DISPATCHER_SECRETS=env` or `memory` chose to do without it).
+    let keychain = match secrets_from_env() {
+        Ok(None) => Some(dispatcher_host::keychain_unavailable().is_none()),
+        _ => None,
+    };
+
     let mut next = suggestions(workspace.as_ref());
     if let Some(secrets) = &secrets
+        && keychain != Some(false)
         && let Some(first) = secrets.unset.first()
     {
         next.insert(
@@ -118,6 +136,7 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
                 "checked": daemon_pid.is_some(),
             },
             "secrets": secrets.as_ref().map(SecretsStatus::to_json),
+            "keychain": { "available": keychain },
             "agent": { "provider": provider, "credential": credential },
             "next": next.iter().map(|(cmd, what)| json!({ "command": cmd, "description": what })).collect::<Vec<_>>(),
         });
@@ -182,6 +201,9 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
                 secrets.env_flag(),
             );
         }
+    }
+    if keychain == Some(false) {
+        println!("  keychain   {YELLOW}none available{YELLOW:#}{DIM}: {NO_KEYCHAIN}{DIM:#}");
     }
     match daemon_pid {
         Some(pid) => println!("  daemon     {GREEN}running{GREEN:#} {DIM}(pid {pid}){DIM:#}"),

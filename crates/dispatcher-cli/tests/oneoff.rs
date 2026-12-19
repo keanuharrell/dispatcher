@@ -175,6 +175,23 @@ fn get_prints_the_body_pretty_and_a_summary() {
 }
 
 #[test]
+fn fetch_is_a_hidden_alias_of_get() {
+    let env = Env::new();
+    env.mock(
+        Mock::given(method("GET"))
+            .and(path("/users"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([]))),
+    );
+    let out = env
+        .dispatch(&["fetch", &env.url("/users"), "-s"])
+        .assert()
+        .success();
+    assert_eq!(stdout(&out), "[]\n");
+    let help = stdout(&env.dispatch(&["--help"]).assert().success());
+    assert!(!help.contains("fetch"), "{help}");
+}
+
+#[test]
 fn trace_prints_a_waterfall_and_json_has_the_phases() {
     let env = Env::new();
     env.mock(
@@ -773,7 +790,13 @@ fn bare_dispatch_prints_a_status_screen() {
     assert!(text.contains("dispatch secret set password"), "{text}");
     assert!(!text.contains("t0ken"), "{text}");
 
+    // DISPATCHER_SECRETS=env does without the keychain: no keychain line,
+    // and nothing on stderr (a missing keychain is never a warning).
+    assert!(!text.contains("keychain   "), "{text}");
+    assert_eq!(stderr(&out), "");
+
     let doc = json_out(&env.dispatch_in(&env.ws(), &["--json"]).assert().success());
+    assert_eq!(doc["keychain"]["available"], Value::Null);
     assert_eq!(doc["secrets"]["unset"], json!(["password"]));
     assert_eq!(doc["secrets"]["declared"], 2);
     assert_eq!(doc["workspace"]["name"], "Basic API");

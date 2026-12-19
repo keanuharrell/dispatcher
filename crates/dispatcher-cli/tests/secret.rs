@@ -256,7 +256,19 @@ fn without_a_keychain_set_says_what_to_do() {
         .code(2);
     let err = stderr(&out);
     assert!(err.starts_with("error: cannot store token"), "{err}");
-    assert!(err.contains("DISPATCHER_SECRET_TOKEN"), "{err}");
+    assert!(err.contains("No OS keychain is available here"), "{err}");
+    assert!(err.contains("set DISPATCHER_SECRET_TOKEN instead"), "{err}");
+    // One error line, no log lines before it.
+    assert!(!err.contains("WARN"), "{err}");
+
+    let out = sb
+        .dispatch(&["--no-daemon", "secret", "rm", "token"])
+        .env("DISPATCHER_SECRETS", "env")
+        .assert()
+        .code(2);
+    let err = stderr(&out);
+    assert!(err.contains("cannot remove token"), "{err}");
+    assert!(err.contains("set DISPATCHER_SECRET_TOKEN instead"), "{err}");
 }
 
 #[test]

@@ -112,11 +112,18 @@ impl SecretStore for KeychainSecretStore {
     }
 }
 
-/// `[keychain, env]`, or `[env]` with a warning if `keychain` is an error:
-/// the usual store of a product, with the pieces injectable for tests.
-/// `env` is the product's environment store
+/// `[keychain, env]`, or `[env]` if `keychain` is an error: the usual store
+/// of a product, with the pieces injectable for tests. `env` is the
+/// product's environment store
 /// ([`EnvSecretStore`](windlass_core::secrets::EnvSecretStore)), whose
-/// variables start with `env_prefix` (named in the warning).
+/// variables start with `env_prefix`.
+///
+/// A missing keychain is normal on a headless machine (no D-Bus Secret
+/// Service, a container), so it is logged at debug level only, with the
+/// platform's error; it is not a warning on every command. Products tell the
+/// user where it matters: a status screen (check the keychain result
+/// themselves), and the error of a write, which fails with
+/// [`SecretError::NoWritableStore`].
 ///
 /// Never fails or panics: without a keychain, secrets are read-only.
 pub fn secret_chain(
@@ -130,7 +137,7 @@ pub fn secret_chain(
             ChainSecretStore::new(vec![Arc::new(keychain), env])
         }
         Err(error) => {
-            tracing::warn!(
+            tracing::debug!(
                 %error,
                 "OS keychain unavailable; secrets come only from {env_prefix}* \
                  environment variables and cannot be saved"

@@ -279,10 +279,7 @@ async fn set_secret(
     drop(value);
     if let Err(e) = invoke(backend, "secret.set", input).await {
         let hint = match e.code {
-            dispatcher_core::action::ErrorCode::Unsupported => format!(
-                "; no keychain is available here. In CI, set {} in the environment instead",
-                dispatcher_core::EnvSecretStore::var_name(&args.name)
-            ),
+            dispatcher_core::action::ErrorCode::Unsupported => no_keychain_hint(&args.name),
             _ => String::new(),
         };
         return Err(Exit::new(
@@ -328,6 +325,22 @@ async fn set_secret(
         args.name, args.name
     );
     Ok(Code::OK)
+}
+
+/// What to do when no OS keychain can store `name`: the variable to set
+/// instead, and on Linux what provides a keychain. `-v` logs why the
+/// keychain could not be opened.
+fn no_keychain_hint(name: &str) -> String {
+    let fix = if cfg!(target_os = "linux") {
+        ", or start a Secret Service (such as gnome-keyring) to save secrets"
+    } else {
+        ""
+    };
+    format!(
+        ". No OS keychain is available here, so secrets come from environment variables: \
+         set {} instead{fix} (`-v` shows why the keychain could not be opened)",
+        dispatcher_core::EnvSecretStore::var_name(name)
+    )
 }
 
 /// A missing keychain is a setup problem, not a failed operation (exit 2).
@@ -409,9 +422,13 @@ async fn remove_secret(
     )
     .await
     .map_err(|e| {
+        let hint = match e.code {
+            dispatcher_core::action::ErrorCode::Unsupported => no_keychain_hint(&args.name),
+            _ => String::new(),
+        };
         Exit::new(
             unsupported_is_usage(e.code),
-            format!("cannot remove {}: {}", args.name, e.message),
+            format!("cannot remove {}: {}{hint}", args.name, e.message),
         )
     })?;
     if args.undeclare && declared {

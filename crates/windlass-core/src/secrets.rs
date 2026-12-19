@@ -108,8 +108,8 @@ pub enum SecretError {
         /// Which store.
         store: &'static str,
     },
-    /// A chain has no writable store.
-    #[error("no writable secret store is configured")]
+    /// A chain has no writable store (in practice: no OS keychain).
+    #[error("no writable secret store (such as an OS keychain) is available")]
     NoWritableStore,
     /// The backing store failed (keychain locked, access denied, ...). The
     /// message never contains a secret value.

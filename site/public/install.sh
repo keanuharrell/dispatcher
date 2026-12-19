@@ -244,29 +244,52 @@ pretty_dir() {
   esac
 }
 
+# The user's shell: $SHELL, else their login shell from the passwd database
+# (containers and `sudo -u` often leave SHELL unset), else nothing.
+user_shell() {
+  shell="${SHELL:-}"
+  if [ -z "$shell" ] && command -v getent >/dev/null 2>&1; then
+    shell=$(getent passwd "$(id -un 2>/dev/null)" 2>/dev/null | cut -d: -f7) || shell=""
+  fi
+  if [ -n "$shell" ]; then
+    basename "$shell"
+  fi
+}
+
+# Advice only: the script never edits shell startup files.
 path_hint() {
   shown=$(pretty_dir "$1")
+  line="export PATH=\"$shown:\$PATH\""
   say ""
-  warn "$shown is not on your PATH. Add it, then open a new terminal:"
-  case "$(basename "${SHELL:-sh}")" in
+  case "$(user_shell)" in
     zsh)
-      say "  echo 'export PATH=\"$shown:\$PATH\"' >> ~/.zshrc"
+      warn "$shown is not on your PATH. Add it, then open a new terminal:"
+      say "  echo '$line' >> ~/.zshrc"
       ;;
     bash)
+      # macOS terminals start login shells (~/.bash_profile); Linux desktop
+      # terminals start non-login shells, which read ~/.bashrc.
       if [ "$OS" = Darwin ]; then
         rc="~/.bash_profile"
       else
         rc="~/.bashrc"
       fi
-      say "  echo 'export PATH=\"$shown:\$PATH\"' >> $rc"
+      warn "$shown is not on your PATH. Add it, then open a new terminal:"
+      say "  echo '$line' >> $rc"
       ;;
     fish)
+      warn "$shown is not on your PATH. Add it (for this and new shells):"
       say "  fish_add_path $shown"
+      return
       ;;
     *)
-      say "  echo 'export PATH=\"$shown:\$PATH\"' >> ~/.profile"
+      # ~/.profile is read by login shells only: it applies at the next login.
+      warn "$shown is not on your PATH. Add it to your shell's startup file, for example:"
+      say "  echo '$line' >> ~/.profile"
+      note "(~/.profile takes effect at your next login.)"
       ;;
   esac
+  note "For this terminal only, run: $line"
 }
 
 main() {
