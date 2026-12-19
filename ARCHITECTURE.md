@@ -45,7 +45,9 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 
 ```
 crates/
-  windlass-core/        the Windlass kernel (§15): action registry, approvals broker, audit, jobs, event bus, secret stores, comment-preserving TOML writes. Product-neutral; depends on no workspace crate.
+  windlass-core/        the Windlass kernel (§15): action registry, approvals broker, audit (and the JSONL file sink with rotation), jobs, event bus, secret stores (memory, chain, the product's env variables), comment-preserving TOML writes. Product-neutral; depends on no workspace crate.
+  windlass-keychain/    the OS keychain as a secret store (§5, Secrets): keyring-core and the per-OS stores, service prefix from the product. Depends only on windlass-core.
+  windlass-cli/         CLI conventions (§8, §8b): coding-agent detection, exit codes, user-only refusals. Plain functions, no clap. Depends on windlass-core + windlass-protocol.
   windlass-ui/          the Windlass app shell (§7, §15): the gpui-component wrapper (`ui/`), command palette, approval cards, status-bar pieces. Product-neutral; depends on windlass-core only.
   dispatcher-core/      model, workspace I/O, interpolation, Dispatcher's product on the kernel (re-exported at the old paths), policy rules, events, cURL/HAR/.http conversion. No UI, no HTTP client.
   dispatcher-http/      transports (Direct on reqwest; Impersonated on wreq behind the `impersonate` feature), installed into core's Transports service
@@ -79,7 +81,9 @@ Dependency direction (arrows point at dependencies):
 ```
 cli ─┐
 app ─┼─> host ─> http ─> core
-     │        └─> agent, mcp (client), browser ─> core
+     │        ├─> agent, mcp (client), browser ─> core
+     │        └─> windlass-keychain ─> windlass-core
+cli ───> windlass-cli ─> windlass-protocol, windlass-core
 cli ───> daemon ─> host, protocol, mcp, browser, windlass-daemon
 cli ───> mcp ─> protocol, core, windlass-mcp
 cli ───> browser ─> core
@@ -89,6 +93,8 @@ core ─> windlass-core
 
 windlass-daemon ─> windlass-protocol, windlass-core
 windlass-mcp ───> windlass-protocol, windlass-core
+windlass-cli ───> windlass-protocol, windlass-core
+windlass-keychain ─> windlass-core
 windlass-protocol ─> windlass-core
 ```
 
@@ -99,8 +105,10 @@ windlass-protocol ─> windlass-core
   input redaction. Dispatcher is `dispatcher_core::action::Dispatcher`;
   `Registry`, `RegistryBuilder`, `ApprovalBroker` and `EventBus` in
   `dispatcher-core` are aliases of the kernel's types for it.
-- `windlass-protocol`, `windlass-daemon` and `windlass-mcp` depend only on
-  other `windlass-*` crates and external crates, and name no product either.
+- `windlass-protocol`, `windlass-daemon`, `windlass-mcp`, `windlass-keychain`
+  and `windlass-cli` depend only on other `windlass-*` crates and external
+  crates, and name no product either. `windlass-keychain` is its own crate
+  so `windlass-core` stays free of OS-specific dependencies.
   What differs per app comes in through an `AppIdentity` (names, paths, env
   prefix, version, release flag), the event type (`Backend::Event`, any
   `WireEvent`), a `DaemonApp` and an `McpProduct`. The `dispatcher-*` crate
@@ -113,7 +121,8 @@ windlass-protocol ─> windlass-core
   `Event` enum (kernel variants plus Dispatcher's, same JSON), the
   `InteractivePolicy`, the approval texts, `RequestTarget` as the approval
   target (`"request"` key), `redact_action_input` with cURL/HAR/.http, the
-  `DISPATCHER_SECRET_*` env store and keychain naming, and extension traits
+  `DISPATCHER_SECRET_*` env store (an alias of the kernel's
+  `EnvSecretStore<Dispatcher>`) and keychain naming, and extension traits
   (`ActionContextExt::events`, `ApprovalPolicyExt::policy_service`,
   `SecretKeyExt::service`, `CallerSecretEnvExt`, `TargetCheckExt::request`).
 - `windlass-ui` depends on `windlass-core`, gpui and gpui-component (the
@@ -222,7 +231,11 @@ files are named after the socket), `mcp_server_name`, `version` and
 (`mcp_server_name`, `version`, `display_name` as the title), `mcp.toml`'s
 location (`$<PREFIX>_MCP_CONFIG`, else `<config dir>/<config_dir>/mcp.toml`)
 and where `{{secret:NAME}}` in it lives (`<keychain_service>:mcp`,
-`<PREFIX>_SECRET_<NAME>`).
+`<PREFIX>_SECRET_<NAME>`). The kernel's batteries read it as well:
+`state_dir()` (the OS state directory, else the local data directory, plus
+`config_dir`) and `audit_path()` (`<state dir>/audit.jsonl`) for the file
+audit, `keychain_service` for `windlass-keychain`, and `caller_env()`
+(`<PREFIX>_CALLER`) for `windlass-cli`'s agent detection.
 
 Dispatcher's is `dispatcher_protocol::DISPATCHER` (`dispatcher`,
 `Dispatcher`, `DISPATCHER`, `daemon.sock`, the workspace version), so every
@@ -1363,8 +1376,11 @@ their own, since core has no runtime) and stores the result
 ### Secrets
 
 Core defines `trait SecretStore { get, set, delete }` (plus `is_writable`),
-keyed by `SecretKey { workspace_id, environment, name }`. Core ships
-`MemorySecretStore`, `EnvSecretStore` (read-only; `DISPATCHER_SECRET_<NAME>`
+keyed by `SecretKey { workspace_id, scope, name }` (the kernel's; `scope` is
+a segment the product gives meaning to: Dispatcher's is the environment,
+or `secrets`, `api-key`, `cookies` for its fixed namespaces). Core ships
+`MemorySecretStore`, `EnvSecretStore` (the kernel's `EnvSecretStore<P>`,
+reading `P::SECRET_ENV_PREFIX`; read-only; `DISPATCHER_SECRET_<NAME>`
 with the name uppercased and non-alphanumerics replaced by `_`; a variable
 that is set but empty counts as unset, so an unconfigured CI secret is
 reported as a missing variable instead of sent as an empty credential) and
@@ -1414,7 +1430,10 @@ none). `secret list [--env] [--json]` prints `ENV  NAME  SOURCE` from
 the only one. No keychain (an env-only store) is exit 2 with the
 `DISPATCHER_SECRET_<NAME>` alternative.
 
-How the host does it (`dispatcher-host`, `keychain.rs`):
+How the keychain store works (`windlass-keychain`; Dispatcher's wiring is
+`dispatcher-host`'s `keychain.rs`, which passes `DISPATCHER`'s
+`keychain_service`, `dispatcher`; `tests/keychain.rs` pins the service and
+account of every kind of item Dispatcher saves):
 - `KeychainSecretStore` holds an explicit `Arc<keyring_core::CredentialStore>`
   and creates entries with `Entry::new_in_store`. It never sets keyring-core's
   process-wide default store, so tests pass `mock::Store` to
@@ -2477,6 +2496,9 @@ dispatch browser uninstall [--browser B]...
     CLI calls"). Wins over `1` and `2`.
   - `130`: cancelled with Ctrl-C (`agent`, `approvals watch`). `run --watch`
     exits with its last run's code instead.
+  - The codes and the action-error mapping (`code_for`), `Exit` and the
+    user-only refusal are the kernel's (`windlass_cli`), shared by every
+    Windlass CLI.
   - `dispatch agent`: `0` for `end_turn`; `1` for `refusal`, `max_tokens`,
     `max_iterations` or a failed run; `2` for usage errors and
     `no_credentials`; `130` for Ctrl-C.
@@ -2723,7 +2745,12 @@ user didn't allow.
   `Agent`/`Mcp` invocation and per `approval.respond` call (`{ ts, caller,
   action, input, outcome, duration_ms }`), written by a background thread,
   mode 0600. At 20 MiB the file is renamed to `audit.jsonl.1` (replacing the
-  previous one).
+  previous one). It is the kernel's `windlass_core::file_audit::FileAudit`
+  configured by Dispatcher: the filter above, `redact_action_input` as the
+  redactor, 20 MiB and one rotated file, path `DISPATCHER.audit_path()`.
+  The kernel's defaults are 10 MB and three files (`.1` to `.3`); a product
+  can also mask one action's input (`FileAuditBuilder::redact_action`, for
+  SQL literals say). `audit::tests::lines_are_pinned` pins a line's bytes.
 
 #### Policy file
 
@@ -2960,9 +2987,11 @@ Goal: one policy whether a coding agent uses Dispatcher over MCP or runs
 `dispatch get …` through its shell tool. Before this, approvals only gated
 MCP, and the agents guide told agents to use the CLI.
 
-**Detection** (`dispatcher_cli::agent_caller`, once per process, from the
-environment the harness sets in the shells it spawns; checked December
-2026):
+**Detection** (`dispatcher_cli::agent_caller` over the kernel's
+`windlass_cli::AgentDetector`, once per process, from the environment the
+harness sets in the shells it spawns; checked December 2026). The
+harnesses' variables are the kernel's (`windlass_cli::agent::HARNESS_VARS`);
+the product adds `<PREFIX>_CALLER` from its identity:
 
 | Variable | Harness id |
 |---|---|
@@ -4805,4 +4834,28 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
     approval hint is an `McpProduct` field. A shared action whose schema
     text names something product-specific registers with
     `RegistryBuilder::register_adjusted` (`mcp.servers`' config path).
+- **Batteries: secret stores, file audit, CLI helpers (quarry-friction
+  F12–F14, F16, as built).** What every app needed and Quarry had copied:
+  - *Secrets:* `SecretKey.environment` became `scope`;
+    `windlass_core::secrets::EnvSecretStore<P>` reads
+    `P::SECRET_ENV_PREFIX` (`secret_var_name` is the naming rule);
+    `windlass-keychain` holds the OS keychain store, given the service
+    prefix (`AppIdentity::keychain_service`), and `secret_chain`.
+    Dispatcher's `EnvSecretStore` is an alias, its keychain store the
+    kernel's with `dispatcher`: item names and variables are unchanged
+    (pinned in `dispatcher-host/tests/keychain.rs`).
+  - *Audit:* `windlass_core::file_audit::FileAudit` (builder: size limit,
+    kept files, filter, redactor for every action and per action, thread
+    name), the path from `AppIdentity::audit_path`. Rotation shifts `.1` to
+    `.keep`. Dispatcher's `FileAudit` wraps it with its own filter and
+    settings; lines are byte-identical (`lines_are_pinned`).
+  - *CLI:* `windlass-cli` (no clap): `AgentDetector` (harness variables
+    plus `<PREFIX>_CALLER`), `Code`/`Exit`/`code_of`/`code_for`,
+    `is_unanswerable::<P>` and the unanswerable flag, `refuse_for_agent` /
+    `user_only`. `dispatcher-cli` keeps `DISPATCHER_CALLER`,
+    `DETECTION_VARS` and its messages (a test checks they equal the
+    kernel's for `DISPATCHER`).
+  - *Shared sinks:* `RegistryBuilder::shared_policy` / `shared_audit` take
+    an `Arc<dyn …>`; the host's `SharedPolicy`/`SharedAudit` newtypes are
+    gone.
 app ─> windlass-ui ─> windlass-core

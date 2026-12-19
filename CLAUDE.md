@@ -48,17 +48,21 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 
 ## Crate boundaries (enforced in review)
 
-- **`windlass-core`** is the Windlass kernel (ARCHITECTURE.md §15, `docs/plans/windlass.md`): action registry, approval broker, audit, jobs, event bus, secret stores, `toml_merge`, entitlements.
+- **`windlass-core`** is the Windlass kernel (ARCHITECTURE.md §15, `docs/plans/windlass.md`): action registry, approval broker, audit (including the JSONL `file_audit::FileAudit` with rotation, a product filter and per-action redaction), jobs, event bus, secret stores (memory, chain, and `EnvSecretStore<P>` reading `P::SECRET_ENV_PREFIX`), `toml_merge`, entitlements.
   - It depends on no workspace crate, has no UI, HTTP client or tokio runtime (only `tokio::sync`), and names no product: no HTTP, requests, hosts, URLs, browser, Dispatcher or Quarry in its API or docs.
   - Product values come in through its `Product` trait (event type, approval texts, caller labels, input redaction); Dispatcher's is `dispatcher_core::action::Dispatcher`.
   - `dispatcher-core` re-exports it at the old paths (`Registry`, `ApprovalBroker`, `EventBus` are aliases for Dispatcher). Dispatcher-only methods are extension traits: `ActionContextExt` (`events`, `policy_target`), `ApprovalPolicyExt`, `SecretKeyExt`, `CallerSecretEnvExt`, `TargetCheckExt`.
   - The JSON of every event is pinned by `crates/dispatcher-core/tests/event_json.rs`; the `approval.*` schemas keep Dispatcher's descriptions through `actions/approval_schema.rs`.
+  - `RegistryBuilder::shared_policy`/`shared_audit` take an `Arc<dyn …>`, so a product shares one sink or policy without a newtype.
+- **`windlass-keychain`** is the OS keychain as a `SecretStore` (keyring-core 1.x and the per-OS stores; ARCHITECTURE.md §5, Secrets). It depends only on `windlass-core`; entries are `<keychain_service>:<workspace_id>` / `<scope>/<name>`, the service prefix passed in by the product (`AppIdentity::keychain_service`). Tests use `keyring_core::mock::Store`, never the real keychain. Dispatcher's wiring (`dispatcher_host::keychain`) and `crates/dispatcher-host/tests/keychain.rs` pin its item and variable names.
+- **`windlass-cli`** is the CLI conventions every product shares, as plain functions (no clap): coding-agent detection (`AgentDetector`: the harnesses' variables plus `<PREFIX>_CALLER`), exit codes (`Code`, `Exit`, `code_of`, `code_for`), `is_unanswerable` and the user-only refusal (`refuse_for_agent`, `user_only`). It depends on `windlass-core` and `windlass-protocol` (for `AppIdentity`). `dispatcher-cli`'s `agent_caller` and `exit` are thin over it and keep `DISPATCHER_CALLER`, `DETECTION_VARS` and every message.
 - **`dispatcher-core`** is the workspace model, TOML I/O, interpolation, action registry, events, and the `SecretStore`, `Transport` and `Entitlements` traits.
   - No UI dependencies, no HTTP client, no tokio runtime (only `tokio::sync`).
   - It depends only on `windlass-core` (whose modules it re-exports).
 - **`dispatcher-http`** holds the transports and installs them into core's `Transports` service: direct (reqwest) and impersonated (wreq, feature `impersonate`) share one engine (`engine.rs`) and one test suite (`tests/suite`). It depends only on core. `request.send` itself is a core action (ARCHITECTURE.md §4).
 - **`dispatcher-host`** is the composition root: it builds the registry with every first-party module and owns the tokio runtime.
   - The CLI and the app create a `Host`. Neither assembles modules itself.
+  - Its `keychain` (the kernel's keychain store with `DISPATCHER`'s service) and `audit` (`FileAudit`: the kernel's with Dispatcher's filter, masking, 20 MiB and one rotated file; `<state dir>/dispatcher/audit.jsonl` from `AppIdentity::audit_path`) are thin; the audit lines are pinned by `audit::tests::lines_are_pinned`.
 - **`windlass-protocol`** is the daemon wire protocol, `Backend` trait (its `Event` is the product's event type, any `WireEvent`), server loop and client. It depends only on `windlass-core`, and like every `windlass-*` crate it names no product (no HTTP, requests, browser, Dispatcher, dispatch or Quarry in its API or docs; existing wire names a test pins are fine).
   - Product names and paths come from an `AppIdentity` (ARCHITECTURE.md §2b, "Product identity"): socket dir, `<PREFIX>_*` env vars, server name, version, release flag. `dispatcher-protocol` holds Dispatcher's (`DISPATCHER`, in `dispatcher_identity.rs`, plus shims for the pre-identity API: `default_socket_path()`, `SOCKET_PATH_ENV`, `serve`) and re-exports the rest, with `Backend` (a trait alias: implement `windlass_protocol::Backend` with `type Event = Event`), `Client`, `EventStream`, `RegistryBackend` and `Checked` fixed to Dispatcher's `Event`. Use `ServerConfig::new(&DISPATCHER)` and `BuildInfo::current_for(&DISPATCHER)`. `crates/dispatcher-daemon/tests/identity.rs` pins Dispatcher's paths and variable names.
   - It also owns the build identity (`build_info`, from its `build.rs`: commit and dirty flag only) and `replace_if_outdated`, which the CLI and the app use to replace an outdated, idle daemon (ARCHITECTURE.md §2b, "Upgrades"). A release build is the identity's `release_build`: `DISPATCHER` reads `DISPATCHER_RELEASE_BUILD` at compile time. Tests fake two builds with `DISPATCHER_TEST_BUILD_ID` / `DISPATCHER_TEST_VERSION` (the identity's `<PREFIX>_TEST_*`), honoured only in debug builds.
@@ -116,7 +120,7 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.100.0). GPUI tracks the
 ## Layout
 
 ```
-crates/windlass-{core,protocol,daemon,mcp}/  the Windlass kernel
+crates/windlass-{core,keychain,cli,protocol,daemon,mcp}/  the Windlass kernel
 crates/windlass-ui/         the Windlass app shell (GPUI)
 crates/dispatcher-{core,http,host,protocol,daemon,mcp,agent,browser,cli,app}/
 extension/                 Chrome MV3 extension (TypeScript)
