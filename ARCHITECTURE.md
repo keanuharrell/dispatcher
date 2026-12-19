@@ -47,13 +47,13 @@ The brief named the crates `dispatch-*`. On crates.io, `dispatch` and
 crates/
   windlass-core/        the Windlass kernel (§15): action registry, approvals broker, audit (and the JSONL file sink with rotation), jobs, event bus, secret stores (memory, chain, the product's env variables), comment-preserving TOML writes. Product-neutral; depends on no workspace crate.
   windlass-keychain/    the OS keychain as a secret store (§5, Secrets): keyring-core and the per-OS stores, service prefix from the product. Depends only on windlass-core.
-  windlass-cli/         CLI conventions (§8, §8b): coding-agent detection, exit codes, user-only refusals, daemon wiring (spawn, connect, build checks, backend choice), `daemon start|stop|status`, the approvals console, harness detection and MCP client configs. Plain functions, no clap. Depends on windlass-core, windlass-protocol and windlass-daemon (log and lock paths).
+  windlass-cli/         CLI conventions (§8, §8b, §15 "App runtime"): coding-agent detection, exit codes and `run_main`, user-only refusals, daemon wiring (spawn, connect, build checks, backend choice, client roots), `daemon start|stop|status` and a standard `daemon run`, the approvals console, harness detection and MCP client configs. Plain functions; opt-in features `mcp` (the stdio proxy, MCP over HTTP in `daemon run`) and `clap` (the standard subcommands as clap types). Depends on windlass-core, windlass-protocol and windlass-daemon (and windlass-mcp with `mcp`).
   windlass-ui/          the Windlass app shell (§7, §15): the gpui-component wrapper (`ui/`), command palette, approval cards, status-bar pieces. Product-neutral; depends on windlass-core only.
   dispatcher-core/      model, workspace I/O, interpolation, Dispatcher's product on the kernel (re-exported at the old paths), policy rules, events, cURL/HAR/.http conversion. No UI, no HTTP client.
   dispatcher-http/      transports (Direct on reqwest; Impersonated on wreq behind the `impersonate` feature), installed into core's Transports service
   dispatcher-host/      composition root: builds a Host = core + all first-party modules + a tokio runtime
   windlass-protocol/    the Windlass daemon protocol (§2b): wire types (JSON-RPC over a Unix socket), the `Backend` trait over a product's event type, server loop, client, `AppIdentity`, build identity and upgrades. Depends only on windlass-core.
-  windlass-daemon/      the Windlass daemon lifecycle (§2b): single-instance lock, socket lifecycle, idle exit, job cleanup, executable watch, signals, logging, around a product's `DaemonApp`. Depends on windlass-core + windlass-protocol.
+  windlass-daemon/      the Windlass daemon lifecycle (§2b): single-instance lock, socket lifecycle, idle exit, job cleanup, executable watch, signals, logging, around a product's `DaemonApp` (or the ready `RegistryApp`). Depends on windlass-core + windlass-protocol (and windlass-mcp with `mcp-http`).
   windlass-mcp/         the Windlass MCP layer (§8b): rmcp server (any Backend's actions as MCP tools; stdio helper, the HTTP router) and MCP client (external servers' tools as mcp.<server>.<tool> runtime actions), configured by an `McpProduct`. Depends on windlass-core + windlass-protocol.
   dispatcher-protocol/  Dispatcher's identity (`DISPATCHER`) on windlass-protocol; re-exports the rest at the old paths, with `Backend`, `Client`, `EventStream`, `RegistryBackend` and `Checked` fixed to Dispatcher's `Event`. Depends on core + windlass-protocol.
   dispatcher-daemon/    the Dispatcher daemon on windlass-daemon: its `DaemonConfig`, the `.dispatcher/` file watcher, browser bridge, MCP clients' shutdown and MCP HTTP wiring, `daemon_host_builder`. Built on host.
@@ -63,8 +63,8 @@ crates/
   dispatcher-cli/       `dispatch` binary (clap). Thin client over Host.
   dispatcher-app/       GPUI desktop app on windlass-ui. Thin client over Host.
   quarry-core/          spike (docs/plans/windlass.md): Quarry, a database client (SQLite, Postgres via sqlx) as actions on the windlass-core registry, with its own `Product`, policy and audit. Depends only on windlass-core. Not released.
-  quarry-daemon/        spike: Quarry's AppIdentity (`QUARRY`, socket quarry.sock), its daemon on windlass-daemon (interactive approvals), its McpProduct, and `CallDefaults` (a call's workspace). Not released.
-  quarry-cli/           spike (docs/plans/windlass.md): the `quarry` binary: the daemon when one runs, else embedded; `daemon`, `approvals`, `mcp`. Not released.
+  quarry-daemon/        spike: Quarry's AppIdentity (`QUARRY`, socket quarry.sock), its daemon's registry (interactive approvals) and its McpProducts. Not released.
+  quarry-cli/           spike (docs/plans/windlass.md): the `quarry` binary: its domain commands plus windlass-cli's standard ones (`daemon`, `approvals`, `mcp`, `actions`, `call`, `setup`, `completions`). Not released.
   # later
   dispatcher-plugin-api M5: WIT + wasmtime host
 extension/              M3: Chrome MV3 extension (TypeScript; §8c)
@@ -92,9 +92,9 @@ cli, app ─> protocol ─> core, windlass-protocol
 app ─> windlass-ui ─> windlass-core
 core ─> windlass-core
 
-windlass-daemon ─> windlass-protocol, windlass-core
+windlass-daemon ─> windlass-protocol, windlass-core (+ windlass-mcp: feature mcp-http)
 windlass-mcp ───> windlass-protocol, windlass-core
-windlass-cli ───> windlass-daemon, windlass-protocol, windlass-core
+windlass-cli ───> windlass-daemon, windlass-protocol, windlass-core (+ windlass-mcp: features mcp, clap)
 windlass-keychain ─> windlass-core
 windlass-protocol ─> windlass-core
 ```
@@ -4999,4 +4999,59 @@ client, Quarry. Plan and waves: `docs/plans/windlass.md`.
     (user clients pass, agents need location and id to match). Dispatcher's
     `KnownWorkspaces` is a `cached_file` over its own
     `known-workspaces.json`, byte-identical.
+- **App runtime (wave 3, example-friction E7–E16, quarry-friction
+  F29–F32, as built).** An app's CLI, daemon and MCP glue is the kernel's;
+  the app writes its domain commands and one `AppRuntime`.
+  - *Client roots everywhere:* `windlass_cli::backend::open_backend_at`
+    names the command's workspace as the connection's client root
+    (`CliApp::client_info_at`); `RegistryBackend::with_client_root` gives
+    in-process invocations the same root; over MCP HTTP, `?root=` on the
+    endpoint URL (percent-encoded, absolute) is each call's root. Actions
+    read `cx.client_root()` (after an input's own field), so the
+    `workspace`-filling backend wrappers are gone. A root is only a
+    default: the app's policy checks it like any root (known roots).
+  - *No panic outside a runtime:* `RegistryBackend::try_tokio` returns
+    `NoRuntime`; `RegistryBackend::tokio` never panics (it spawns each job
+    on the runtime current then, or on a thread of its own). A daemon that
+    fails to start logs why, and `connect_or_start` adds the log's last
+    `error:` line to "the daemon exited before it was ready".
+  - *Standard daemon:* `windlass_daemon::RegistryApp` (a `DaemonApp` over a
+    registry; with `mcp-http`, `with_mcp_http` binds the endpoint before
+    the socket and pins the daemon) and `windlass_cli::daemon::run_foreground`
+    (runtime, logging, the replaceable rule, `--idle-timeout`, the exit
+    gate, MCP over HTTP turning the idle timeout off).
+  - *MCP stdio proxy:* `windlass_cli::mcp::{connect, serve_stdio}` (feature
+    `mcp`): one daemon connection per MCP client, kind `mcp`, reconnecting,
+    with the client root and forwarded secret variables. `PerClientBackend`
+    drops a connection on `windlass_protocol::is_connection_error` (every
+    protocol error but an action's carries `details.daemon`: `unreachable`,
+    `lost` or `failed`), not on a `daemon:` message prefix.
+  - *Standard commands:* feature `clap`, `windlass_cli::commands`:
+    `GlobalArgs` (`--json`, `--daemon`, `--no-daemon`, `--socket`, `-v`; no
+    argument group, so an app's own sits beside it) and `StandardCommand`
+    (`actions list`, `call`, `daemon run|start|stop|restart|status`,
+    `approvals ...`, `mcp [config]`, `setup`, `completions`), flattened
+    into the app's parser. `commands::parse` fills in the program name,
+    display name, env prefix, tool groups (`--tools` is checked against
+    them) and MCP HTTP address; `commands::open` is a domain command's
+    backend. `policy rules|test` waits for kernel `policy.*` actions.
+  - *`main`:* `windlass_cli::run_main` prints `<error_prefix><error>`,
+    maps errors to exit codes (`Exit::from(ActionError)`,
+    `code_for_error`), exits 3 after an unanswerable approval and flushes
+    the process's audit log (`windlass_cli::audit`). `FileAudit` also
+    flushes when dropped.
+  - *Paths:* `AppIdentity::config_file`, `state_file`, `policy_path`
+    (`<PREFIX>_POLICY_FILE`) and `audit_log_path` (`<PREFIX>_AUDIT_LOG`).
+  - *Wrappers:* `windlass_protocol::MapInvocation` changes invocations and
+    forwards the rest. `AgentCliBackend` treats an in-process
+    `approval_required` as unanswerable: same code (the audit log keeps
+    it), the advice added, exit 3.
+  - *Texts:* `windlass_core::cli_product_texts!` derives a CLI app's
+    `Product` texts from its program name, as `CliApp` derives its own.
+  - *Known roots:* `cached_file` writes take the same `<file>.lock` as
+    `file` and merge what other processes wrote, keeping this process's
+    view in memory.
+  - Dispatcher keeps its own CLI, daemon and MCP proxy (its output and
+    messages are pinned); it gets the kernel fixes (locking, the protocol's
+    error details) without code changes.
 app ─> windlass-ui ─> windlass-core

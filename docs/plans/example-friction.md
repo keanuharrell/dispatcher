@@ -10,6 +10,14 @@ did, and what the kernel could offer. Numbering continues Quarry's
 
 ## Size and time
 
+**After `windlass/runtime-ergonomics`** (wave 3, E7–E16): `main.rs`,
+`backend.rs`, `daemon.rs` and `mcp.rs` went from 572 to 228 non-blank,
+non-comment lines (`backend.rs` and `daemon.rs` are gone); of the 228,
+about 110 are the note commands themselves (their clap variants, inputs
+and printing), the rest the `AppRuntime` and `main`. Notes gained
+`actions`, `call`, `setup`, `completions` and `daemon run --mcp-http`.
+The numbers below are from W2-E.
+
 - **1,677 lines of code** (2,086 with comments and blank lines), tests
   excluded: `main.rs` 433, `actions.rs` 350, `workspace.rs` 232,
   `policy/mod.rs` 203, `policy/rule.rs` 143, `lib.rs` 97, `backend.rs`
@@ -88,6 +96,8 @@ same `Result` on both.
 
 ### E7. The CLI can't send a client root, so every action takes `workspace`
 
+**Done** (`windlass/runtime-ergonomics`): `windlass_cli::backend::open_backend_at` (and `commands::open`) sends the workspace as the client root, `RegistryBackend::with_client_root` does the same in-process, and `?root=` on the MCP HTTP URL over HTTP. Notes' actions and resolver read `client_root()` after the input's own `workspace`; `backend.rs` is gone.
+
 Round 2 added `ClientInfo::root` and `ActionContext::client_root`, but
 `open_backend` always handshakes with `CliApp::client_info()`, which has
 no root, and an in-process `RegistryBackend` or `McpServer::in_process`
@@ -101,6 +111,8 @@ default root for `RegistryBackend`; then actions read
 
 ### E8. `RegistryBackend::tokio` panics outside a runtime
 
+**Done** (`windlass/runtime-ergonomics`): `RegistryBackend::try_tokio` returns `NoRuntime`; `tokio` no longer panics (each job spawns on the runtime current then). `run_foreground` logs a failed start, and `connect_or_start` shows the log's last `error:` line.
+
 Building the daemon's backend before `runtime.block_on` panicked with
 "there is no reactor running"; the daemon died at start and the CLI only
 said "exited before it was ready; see <log>". Quarry never hit it because
@@ -108,6 +120,8 @@ its `run` is async. **Kernel:** take a runtime `Handle`, return an error,
 or at least say so in the doc comment.
 
 ### E9. Every app writes the same `daemon run`
+
+**Done** (`windlass/runtime-ergonomics`): `windlass_daemon::RegistryApp` (with `mcp-http`: `with_mcp_http`) and `windlass_cli::daemon::run_foreground`; with the `clap` feature, `daemon run [--mcp-http [ADDR]]` is the kernel's. `daemon.rs` is gone.
 
 A `DaemonApp` impl that only hands over the registry and a backend, the
 runtime, logging to stderr or the log file, the `replaceable` rule
@@ -119,6 +133,8 @@ socket, idle, detached, verbose, build)`.
 
 ### E10. The MCP stdio proxy is copied
 
+**Done** (`windlass/runtime-ergonomics`): `windlass_cli::mcp::{connect, serve_stdio}` (feature `mcp`); `PerClientBackend` checks `windlass_protocol::is_connection_error` (`details.daemon` on every protocol error) instead of the `daemon:` prefix.
+
 The `Connect` closure (client kind `mcp`, `with_reconnects(true)`,
 `connect_or_start_as`, errors mapped to a `transport` error whose message
 starts with `daemon:`, which `PerClientBackend` matches on) is the same
@@ -127,6 +143,8 @@ in Dispatcher, Quarry and Notes. **Kernel:**
 and an error type instead of the `daemon:` prefix.
 
 ### E11. No clap types
+
+**Done** (`windlass/runtime-ergonomics`): feature `clap`: `windlass_cli::commands` (`GlobalArgs`, `StandardCommand`, `AppRuntime`, `parse`, `run`, `open`); `McpClient` is a `ValueEnum`. `policy rules|test` waits for kernel `policy.*` actions.
 
 `daemon run|start|stop|restart|status`, `approvals
 list|watch|allow|deny|grants|revoke` and `mcp config --client` are
@@ -137,6 +155,8 @@ About 120 lines of `main.rs`. **Kernel:** an optional `clap` feature in
 
 ### E12. `main` is the same 20 lines everywhere
 
+**Done** (`windlass/runtime-ergonomics`): `windlass_cli::run_main(app, run)`, `Exit::from(ActionError)`, `code_for_error`, and the process audit log in `windlass_cli::audit` (flushed by `run_main`; `FileAudit` also flushes on drop).
+
 Map an `ActionError` to an `Exit` (`code_for`), print `error: ...`, use
 `code_of`, turn a failure into exit 3 when `approval_was_unanswerable()`,
 and flush the audit log (F29) from a `static OnceLock<FileAudit>` the CLI
@@ -144,6 +164,8 @@ keeps so it can flush it. **Kernel:** `Exit::from(ActionError)` and
 `windlass_cli::finish(result, audit) -> ExitCode`.
 
 ### E13. No config-file path on `AppIdentity`
+
+**Done** (`windlass/runtime-ergonomics`): `AppIdentity::config_file`, `state_file`, `policy_path` (`<PREFIX>_POLICY_FILE`) and `audit_log_path` (`<PREFIX>_AUDIT_LOG`). Notes and Quarry dropped `dirs`.
 
 The identity knows the state dir, the audit log and the known-roots file,
 but not the config dir, so the user's `policy.toml` needs the `dirs`
@@ -155,12 +177,16 @@ overrides built in.
 
 ### E14. Backend wrappers forward seven methods
 
+**Done** (`windlass/runtime-ergonomics`): `windlass_protocol::MapInvocation` (any `Fn(Invocation) -> Invocation`, or an `InvocationMap`). The apps' wrappers are gone altogether (E7).
+
 `WithWorkspace` changes one thing (the invocation) and forwards
 `specs`, `spawn_job`, `jobs`, `job`, `cancel_job`, `subscribe`.
 `ForwardSecretEnv`, `AgentCliBackend` and Quarry's `CallDefaults` do the
 same. **Kernel:** a `MapInvocation<B, F>` backend.
 
 ### E15. The product's texts are written twice
+
+**Done** (`windlass/runtime-ergonomics`): `windlass_core::cli_product_texts!(program: "notes", env_prefix: "NOTES")`, the same words Notes wrote by hand.
 
 `Product` wants five sentences about where to answer approvals;
 `CliApp::new` derives its own four from the program name. They say the
@@ -182,7 +208,10 @@ the read-modify-write holds an OS lock on `<file>.lock`
 now clear `XDG_*`. Quarry's tests set `QUARRY_WORKSPACES_FILE` and
 Dispatcher's set `XDG_CONFIG_HOME`, so neither hit it in CI; both use the
 same write path in real use (Dispatcher through `KnownRoots::cached_file`,
-without the lock, since its process keeps its own view).
+without the lock, since its process keeps its own view). **Since
+`windlass/runtime-ergonomics`** `cached_file` writes take the same lock and
+merge what other processes wrote
+(`cached_writers_keep_each_others_entries`).
 
 ## Repository
 

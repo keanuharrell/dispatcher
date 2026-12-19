@@ -300,15 +300,29 @@ C, then D, merging main into each branch in between.
     `daemon`, `approvals`, `mcp`, `mcp config`, `actions list`, `call`,
     `policy rules|test`, `completions`, `setup`. An app adds only its
     domain subcommands.
+    **Done** (`windlass/runtime-ergonomics`): `windlass_cli::commands`
+    behind the `clap` feature, with an app's `AppRuntime`; Notes and
+    Quarry use it. `policy rules|test` waits for the standard `policy.*`
+    actions.
   - **Standard actions:** `policy.rules` and `policy.test` (generic over the
     product's rule type) next to the `approval.*` actions.
   - **Daemon serving:** MCP over HTTP and the token/origin guard wired in by
     `windlass-daemon`, so a product turns it on with one flag.
+    **Done** (`windlass/runtime-ergonomics`): `windlass_daemon::RegistryApp`
+    (`mcp-http` feature) and `windlass_cli::daemon::run_foreground`;
+    `daemon run --mcp-http [ADDR]` for every app on the standard commands.
+    Also done there: client roots in-process and over HTTP (`?root=`),
+    `run_main`, `AppIdentity` config/state paths, `MapInvocation`,
+    `cli_product_texts!` (example-friction E7–E16, quarry-friction
+    F29–F32).
   - **App shell:** the settings frame (daemon, MCP clients, approvals,
     harness setup) and the brand theme in `windlass-ui`.
   - **Interpolation and environments** (`{{var}}` layers), if a second app
     needs them.
   - Track lines of non-domain code per app in each wave's report.
+    `windlass/runtime-ergonomics`: Notes' `main`/`backend`/`daemon`/`mcp`
+    572 → 228 lines (about 110 of them its note commands), Quarry's CLI
+    and daemon glue 1,276 → 393 (non-blank, non-comment, tests excluded).
 
 - Quarry GPUI app: connection tree, editor with results grid, schema
   browser, approvals.

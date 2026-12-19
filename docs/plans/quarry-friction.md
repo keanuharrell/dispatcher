@@ -51,10 +51,10 @@ the kernel's shape.
 | F26 named workspaces are unchecked | **Fixed** (fixed rule `known-workspaces`); the list is the kernel's `KnownRoots` since `quarry/round-2` (same file, Quarry's words) |
 | F27 resolver errors fail the call | Open, small (`quarry/on-kernel`) |
 | F28 a handler can't read the registry's specs | Open, small (`quarry/on-kernel`) |
-| F29 `FileAudit` loses records at exit | Open, small (`quarry/on-kernel`) |
-| F30 `open_backend` can't send a client root | Open, small (`quarry/round-2`) |
-| F31 MCP over HTTP has no client root | Open, small (`quarry/round-2`) |
-| F32 `CliApp` texts the embedded `approval_required` path doesn't use | Open, small (`quarry/round-2`) |
+| F29 `FileAudit` loses records at exit | **Resolved** (`windlass/runtime-ergonomics`): `FileAudit` flushes on drop; `windlass_cli::run_main` flushes the process's log (`windlass_cli::audit`) |
+| F30 `open_backend` can't send a client root | **Resolved** (`windlass/runtime-ergonomics`): `open_backend_at`, `CliApp::client_info_at`; Quarry's copy is gone |
+| F31 MCP over HTTP has no client root | **Resolved** (`windlass/runtime-ergonomics`): `?root=` on the endpoint URL; Quarry's HTTP tools still take `workspace` (unchanged) |
+| F32 `CliApp` texts the embedded `approval_required` path doesn't use | **Resolved** (`windlass/runtime-ergonomics`): `AgentCliBackend` treats an in-process `approval_required` as unanswerable (code kept, advice added, exit 3) |
 
 What fit well, for the record: the `Action` trait, `ActionSpec` schemas,
 `RegistryBuilder::register`, the `Services` type map, `ActionError` codes,
@@ -134,7 +134,9 @@ registry's specs, so Quarry keeps a table built from its action types
 (`policy::actions::ACTIONS`, tested against `registry.specs()`). Dispatcher
 has the same need. A `cx.spec(id)` (or the specs as a service) would do.
 
-### F29. `FileAudit` can lose its last records at exit (open, small)
+### F29. `FileAudit` can lose its last records at exit (resolved)
+
+**Resolved** in `windlass/runtime-ergonomics`: `impl Drop for FileAudit` flushes, and `windlass_cli::run_main` flushes the log kept in `windlass_cli::audit` (a `static` is never dropped).
 
 `FileAudit` writes on a background thread and doesn't flush when dropped,
 so a short-lived CLI that returns from `main` can exit before the last
@@ -142,7 +144,9 @@ line is written. `quarry` keeps the sink in a `OnceLock` and calls
 `flush()` before exiting. A flush in `Drop` (or a guard returned by
 `open`) would make it impossible to forget.
 
-### F30. `open_backend` can't send a client root (open, small)
+### F30. `open_backend` can't send a client root (resolved)
+
+**Resolved** in `windlass/runtime-ergonomics`: `windlass_cli::backend::open_backend_at(..., root, ...)` (and `windlass_cli::commands::open`); `quarry-cli/src/backend.rs` is now only Quarry's `AppRuntime`.
 
 `windlass_cli::backend::open_backend` (and `spawn::connect`,
 `connect_or_start`) initialize with `CliApp::client_info()`, which has no
@@ -153,7 +157,9 @@ root (F22) can't use it. `quarry-cli/src/backend.rs` repeats its steps
 `ForwardSecretEnv` and `AgentCliBackend`. A `root` on `open_backend` (or
 on `CliApp`, used by `client_info`) would remove that.
 
-### F31. MCP over HTTP has no client root (open, small)
+### F31. MCP over HTTP has no client root (resolved)
+
+**Resolved** in `windlass/runtime-ergonomics`: `?root=<percent-encoded absolute path>` on the endpoint URL is the client root of the session's calls (`windlass-mcp/tests/http_root.rs`). Quarry keeps its HTTP product, whose tools take `workspace`, so its HTTP clients are unchanged.
 
 `windlass_mcp::http` builds one `McpServer::in_process` per session over
 the daemon's backend: invocations carry no `client_root`, and nothing in
@@ -163,7 +169,9 @@ HTTP clients name the workspace in every call (still checked against the
 known workspaces). A per-session root (say `?root=` on the URL, checked
 like a client root) would let HTTP clients configure it once.
 
-### F32. The embedded `approval_required` path is the product's (open, small)
+### F32. The embedded `approval_required` path is the product's (resolved)
+
+**Resolved** in `windlass/runtime-ergonomics`: the first option. `AgentCliBackend` keeps the `approval_required` code (the audit log and `cli.rs` still say so), appends "The user must approve it, <unanswerable_embedded>." and marks the process for exit 3; Quarry's `explain` is gone.
 
 Quarry's in-process registry has no broker, so an agent's write fails
 with `approval_required` (pinned by `quarry-cli/tests/cli.rs` and the
