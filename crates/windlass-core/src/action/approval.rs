@@ -553,8 +553,9 @@ impl<P: Product> ApprovalBroker<P> {
         state.grants.remove(&key)
     }
 
-    /// Asks a human whether `caller` may run `spec` with `input`, on behalf
-    /// of the registry. Resolves `Ok(())` when allowed (by a session grant or
+    /// Asks a human whether `caller` may run `spec` with `input`, with
+    /// [`Ask::new`]`(prompt)`: a wrapper of [`ask_for`](Self::ask_for)
+    /// without an invocation id. Resolves `Ok(())` when allowed (by a session grant or
     /// an answer), `denied` when refused or expired, `cancelled` when
     /// `cancel` fires first. Emits [`Event::ApprovalRequested`] and
     /// [`Event::ApprovalResolved`] on `events`.
@@ -579,7 +580,8 @@ impl<P: Product> ApprovalBroker<P> {
         .await
     }
 
-    /// [`ask`](Self::ask) with what `allow_session` remembers.
+    /// [`ask`](Self::ask) with what `allow_session` remembers (a wrapper of
+    /// [`ask_for`](Self::ask_for)).
     #[allow(clippy::too_many_arguments)]
     pub async fn ask_scoped(
         &self,
@@ -591,17 +593,14 @@ impl<P: Product> ApprovalBroker<P> {
         scope: GrantScope,
         cancel: &CancellationToken,
     ) -> Result<(), ActionError> {
-        let ask = Ask {
-            prompt,
-            scope,
-            context: None,
-        };
+        let ask = Ask::new(prompt).with_scope(scope);
         self.ask_with(events, caller, spec, input, ask, cancel)
             .await
     }
 
     /// [`ask`](Self::ask) with a full [`Ask`]: the prompt, what
-    /// `allow_session` remembers and the context shown with it.
+    /// `allow_session` remembers and the context shown with it (a wrapper
+    /// of [`ask_for`](Self::ask_for)).
     pub async fn ask_with(
         &self,
         events: &dyn EventSink,

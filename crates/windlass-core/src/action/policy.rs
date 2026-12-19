@@ -10,30 +10,36 @@ use super::target::TargetCheck;
 use crate::text::caller_label;
 
 /// What the policy decided for one invocation.
+///
+/// There is one way to ask: an [`Ask`] (the prompt, what `allow_session`
+/// remembers, the context shown with it), in [`AskWith`](Self::AskWith).
+/// Build it with [`Decision::ask`], [`Decision::ask_scoped`] or
+/// `Ask::new(..).into()`. [`Ask`](Self::Ask) and
+/// [`AskScoped`](Self::AskScoped) are shorthands kept for compatibility;
+/// the registry turns every ask into an [`Ask`] ([`into_ask`](Self::into_ask))
+/// before the broker sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Allow,
     /// Refuse, with a reason shown to the caller (`denied` error).
     Deny(String),
-    /// A human must confirm first; the string is the prompt. With an
-    /// [`ApprovalBroker`](super::ApprovalBroker) service installed the
-    /// registry waits for an answer; without one it fails with
-    /// `approval_required`.
+    /// Shorthand for `Ask::new(prompt)`: asks, and `allow_session` covers
+    /// the whole action.
     Ask(String),
-    /// Like [`Ask`](Self::Ask), with control over what `allow_session`
-    /// remembers. `scope: Some(key)`: a grant for (caller, action, `key`)
-    /// only, e.g. one target of the action. `scope: None`: nothing is
-    /// remembered and `allow_session` counts as `allow_once`, so every call
-    /// asks.
+    /// Shorthand for `Ask::scoped(prompt, scope)`.
     AskScoped {
         prompt: String,
         scope: Option<String>,
     },
-    /// Ask, with what `allow_session` covers and what the prompt is about.
+    /// A human must confirm first. With an
+    /// [`ApprovalBroker`](super::ApprovalBroker) service installed the
+    /// registry waits for an answer; without one it fails with
+    /// `approval_required`.
     AskWith(Box<Ask>),
 }
 
-/// A [`Decision::AskWith`].
+/// How to ask a human about one call: the one shape every ask takes
+/// ([`Decision::AskWith`], [`ApprovalBroker::ask_for`](super::ApprovalBroker::ask_for)).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     /// One line for the user.
@@ -44,7 +50,68 @@ pub struct Ask {
     pub context: Option<ApprovalContext>,
 }
 
+impl Ask {
+    /// Asks with `prompt`; `allow_session` covers the whole action
+    /// ([`GrantScope::Action`]), and there is no context.
+    pub fn new(prompt: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            scope: GrantScope::Action,
+            context: None,
+        }
+    }
+
+    /// Asks with `prompt`. `scope: Some(key)`: `allow_session` grants
+    /// (caller, action, `key`) only, e.g. one target of the action.
+    /// `scope: None`: nothing is remembered and `allow_session` counts as
+    /// `allow_once`, so every call asks.
+    pub fn scoped(prompt: impl Into<String>, scope: Option<String>) -> Self {
+        Self::new(prompt).with_scope(GrantScope::from_scope(scope))
+    }
+
+    /// What an `allow_session` answer remembers.
+    #[must_use]
+    pub fn with_scope(mut self, scope: GrantScope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// The rule that asked and the resolved target, shown with the prompt.
+    #[must_use]
+    pub fn with_context(mut self, context: ApprovalContext) -> Self {
+        self.context = Some(context);
+        self
+    }
+}
+
+impl From<Ask> for Decision {
+    fn from(ask: Ask) -> Self {
+        Self::AskWith(Box::new(ask))
+    }
+}
+
 impl Decision {
+    /// Asks with `prompt` ([`Ask::new`]).
+    pub fn ask(prompt: impl Into<String>) -> Self {
+        Ask::new(prompt).into()
+    }
+
+    /// Asks with `prompt` and a grant scope ([`Ask::scoped`]).
+    pub fn ask_scoped(prompt: impl Into<String>, scope: Option<String>) -> Self {
+        Ask::scoped(prompt, scope).into()
+    }
+
+    /// The [`Ask`] of any asking decision, whichever shorthand built it;
+    /// `None` for `Allow` and `Deny`.
+    pub fn into_ask(self) -> Option<Ask> {
+        match self {
+            Self::Allow | Self::Deny(_) => None,
+            Self::Ask(prompt) => Some(Ask::new(prompt)),
+            Self::AskScoped { prompt, scope } => Some(Ask::scoped(prompt, scope)),
+            Self::AskWith(ask) => Some(*ask),
+        }
+    }
+
     /// The prompt of an `Ask`, `AskScoped` or `AskWith`.
     pub fn prompt(&self) -> Option<&str> {
         match self {

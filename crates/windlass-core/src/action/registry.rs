@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use super::approval::{ApprovalBroker, AskFor, GrantScope};
+use super::approval::{ApprovalBroker, AskFor};
 use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
@@ -715,25 +715,12 @@ impl<P: Product> Registry<P> {
                 },
                 str::to_owned,
             );
-            decision = Decision::AskScoped {
-                prompt: sanitize(&format!("{base}: {what}"), 1200),
-                scope: None,
-            };
+            // Asked every time: nothing is remembered.
+            decision = Ask::scoped(sanitize(&format!("{base}: {what}"), 1200), None).into();
         }
         let ask = match decision {
-            Decision::Allow => None,
             Decision::Deny(reason) => return Err(ActionError::denied(reason)),
-            Decision::Ask(prompt) => Some(Ask {
-                prompt,
-                scope: GrantScope::Action,
-                context: None,
-            }),
-            Decision::AskScoped { prompt, scope } => Some(Ask {
-                prompt,
-                scope: GrantScope::from_scope(scope),
-                context: None,
-            }),
-            Decision::AskWith(ask) => Some(*ask),
+            decision => decision.into_ask(),
         };
         if let Some(ask) = ask {
             match self.services.get::<ApprovalBroker<P>>() {

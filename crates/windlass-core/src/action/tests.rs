@@ -516,3 +516,36 @@ fn every_invocation_gets_its_own_id() {
     let b = Invocation::new("note.whoami", json!({}), agent());
     assert_ne!(a.id, b.id);
 }
+
+#[test]
+fn every_way_to_ask_becomes_one_ask() {
+    let scoped = |scope: Option<&str>| Ask::scoped("p", scope.map(str::to_owned));
+    assert_eq!(Decision::Ask("p".into()).into_ask(), Some(Ask::new("p")));
+    assert_eq!(Decision::ask("p").into_ask(), Some(Ask::new("p")));
+    assert_eq!(
+        Decision::AskScoped {
+            prompt: "p".into(),
+            scope: Some("k".into())
+        }
+        .into_ask(),
+        Some(scoped(Some("k")))
+    );
+    assert_eq!(scoped(Some("k")).scope, GrantScope::Key("k".into()));
+    assert_eq!(scoped(None).scope, GrantScope::Never);
+    assert_eq!(
+        Decision::ask_scoped("p", None),
+        Decision::AskWith(Box::new(scoped(None)))
+    );
+    let context = ApprovalContext {
+        rule: "r".into(),
+        reason: "why".into(),
+        target: None,
+    };
+    let full = Ask::new("p")
+        .with_scope(GrantScope::Never)
+        .with_context(context.clone());
+    assert_eq!(full.context, Some(context));
+    assert_eq!(Decision::from(full.clone()).into_ask(), Some(full));
+    assert_eq!(Decision::Allow.into_ask(), None);
+    assert_eq!(Decision::Deny("no".into()).into_ask(), None);
+}
