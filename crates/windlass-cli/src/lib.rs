@@ -1,18 +1,41 @@
 //! CLI conventions every Windlass app shares, as plain functions and types
-//! (no argument parser):
+//! (no argument parser): the product parses its own arguments and calls
+//! these with the result.
 //!
+//! - [`CliApp`]: the product's CLI (identity, binary name, message texts);
 //! - [`agent`]: is a coding agent running this CLI through its shell tool?
 //!   Then the CLI runs as [`Caller::AgentCli`](windlass_core::action::Caller::AgentCli),
 //!   so the same approval rules apply as over MCP;
+//!   [`agent_backend::AgentCliBackend`] prints the "waiting for approval"
+//!   notice and turns unanswerable approvals into exit 3;
 //! - [`exit`]: the exit codes (0 ok, 1 failed, 2 usage, 3 nobody to ask,
 //!   130 Ctrl-C) and the mapping from action errors;
+//! - [`spawn`] and [`backend`]: starting and connecting to the daemon,
+//!   build checks, and choosing between the daemon and an in-process host
+//!   (`--daemon`, `--no-daemon`, `$CI`);
+//! - [`daemon`]: `daemon start|stop|restart|status`;
+//! - [`approvals`] and [`console`]: `approvals list|watch|allow|deny|grants|revoke`
+//!   and the terminal approval prompt;
+//! - [`harness`] and [`mcp_config`]: the coding harnesses on this machine
+//!   and their MCP client configs (print a snippet, or merge it with a diff);
 //! - [`refuse_for_agent`] and [`user_only`]: commands only the user may run
 //!   (storing secrets, answering approvals) are refused for agents.
 
 pub mod agent;
+pub mod agent_backend;
+mod app;
+pub mod approvals;
+pub mod backend;
+pub mod console;
+pub mod daemon;
+pub mod edit;
 pub mod exit;
+pub mod harness;
+pub mod mcp_config;
+pub mod spawn;
 
 pub use agent::{AgentDetector, Detection};
+pub use app::CliApp;
 pub use exit::{Code, Exit, code_for, code_of};
 
 /// The refusal of a command only the user may run (`notes secret set`,

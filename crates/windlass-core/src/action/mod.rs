@@ -19,6 +19,7 @@
 //! rejects anything else.
 
 mod approval;
+pub mod approval_actions;
 mod audit;
 mod context;
 mod error;
@@ -45,6 +46,10 @@ pub use approval::{
     ApprovalBroker, ApprovalContext, ApprovalDecision, ApprovalOutcome, AskFor, BrokerMode,
     CONSENT_RULE, DEFAULT_APPROVAL_TIMEOUT, DEFAULT_NO_RESPONDER_TIMEOUT, GrantScope,
     PendingApproval, ResponderProbe, SessionGrant, ThreadTimer, Timer,
+};
+pub use approval_actions::{
+    APPROVAL_ACTIONS, is_approval_action, register_approval_actions,
+    register_approval_actions_adjusted,
 };
 pub use audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 pub use context::{ActionContext, Caller, CancellationToken, Services};

@@ -167,6 +167,18 @@ impl AppIdentity {
     pub fn audit_path(&self) -> Option<PathBuf> {
         self.state_dir().map(|d| d.join("audit.jsonl"))
     }
+
+    /// The user's approved roots (`windlass_core::known_roots::KnownRoots`):
+    /// `$<prefix>_KNOWN_ROOTS` if set, else `<user config dir>/<config
+    /// dir>/known-roots.json`, outside every root. `None` when the OS has
+    /// no config directory.
+    pub fn known_roots_path(&self) -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os(self.env_var("KNOWN_ROOTS")).filter(|p| !p.is_empty())
+        {
+            return Some(PathBuf::from(path));
+        }
+        dirs::config_dir().map(|d| d.join(self.config_dir).join("known-roots.json"))
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
@@ -16,6 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::approval::{ApprovalBroker, AskFor};
+use super::approval_actions::is_approval_action;
 use super::audit::{AuditOutcome, AuditRecord, AuditSink, NoopAudit};
 use super::context::{ActionContext, Caller, CancellationToken, Services};
 use super::error::{ActionError, RegistryError};
@@ -50,6 +52,12 @@ pub struct Invocation {
     /// ([`ActionContext::secret_store`], [`SecretStore::scoped_to_caller`](crate::secrets::SecretStore::scoped_to_caller)).
     /// Never logged or audited.
     pub secret_env: Option<CallerSecretEnv>,
+    /// The directory the client works in (its workspace root, say), if it
+    /// said: set once per daemon connection in the handshake, or by an
+    /// in-process client. Handlers read it as
+    /// [`ActionContext::client_root`], resolvers as
+    /// [`ResolveContext::client_root`](super::ResolveContext::client_root).
+    pub client_root: Option<PathBuf>,
 }
 
 impl Invocation {
@@ -61,7 +69,16 @@ impl Invocation {
             caller,
             cancel: CancellationToken::new(),
             secret_env: None,
+            client_root: None,
         }
+    }
+
+    /// Runs the call for a client working in `root`; see
+    /// [`client_root`](Self::client_root).
+    #[must_use]
+    pub fn with_client_root(mut self, root: Option<PathBuf>) -> Self {
+        self.client_root = root;
+        self
     }
 
     /// Resolves secret variables from `env` instead of this process's
@@ -686,7 +703,8 @@ impl<P: Product> Registry<P> {
         // asked every time. A deny always wins.
         let target = match self.resolvers.get(entry.spec.id.as_str()) {
             Some(resolver) => {
-                let rcx = ResolveContext::new(&inv.caller, &entry.spec, &self.services, &inv.id);
+                let rcx = ResolveContext::new(&inv.caller, &entry.spec, &self.services, &inv.id)
+                    .with_client_root(inv.client_root.as_deref());
                 let resolve = resolver.resolve(&rcx, &inv.input);
                 match select(resolve, pin!(inv.cancel.cancelled())).await {
                     Either::Left((result, _)) => result?,
@@ -713,6 +731,18 @@ impl<P: Product> Registry<P> {
         };
         let (mut decision, policy_check) =
             self.policy.decide(&inv.caller, &spec, &inv.input, target);
+        // Whatever the policy says, only the user answers approvals, or an
+        // agent could approve its own call.
+        if inv.caller.is_agent()
+            && is_approval_action(&inv.action)
+            && !matches!(decision, Decision::Deny(_))
+        {
+            decision = Decision::Deny(format!(
+                "{} cannot run {}: approvals are answered by the user only",
+                P::caller_label(&inv.caller),
+                inv.action
+            ));
+        }
         meta.effect = Some(policy_check.effective(effective));
         if !matches!(decision, Decision::Deny(_))
             && inv.caller.is_agent()
@@ -771,6 +801,7 @@ impl<P: Product> Registry<P> {
             job,
         )
         .with_invocation(inv.id)
+        .with_client_root(inv.client_root.clone())
         .with_policy_check(policy_check)
         .with_secret_env(inv.secret_env.clone().map(|mut env| {
             // Whatever the client sent, only the app's own secret variables

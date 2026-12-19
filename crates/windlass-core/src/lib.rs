@@ -10,6 +10,7 @@
 //!   explanations), with conditions the product plugs in;
 //! - [`secrets`]: secret values and the stores that hold them;
 //! - [`file_audit`]: the JSON Lines audit log, with rotation;
+//! - [`known_roots`]: the roots (workspaces) the user approved for agents;
 //! - [`toml_merge`]: comment-preserving TOML writes;
 //! - [`entitlements`]: the open-core seam.
 //!
@@ -20,6 +21,7 @@ pub mod action;
 pub mod entitlements;
 pub mod events;
 pub mod file_audit;
+pub mod known_roots;
 pub mod policy;
 pub mod secrets;
 pub mod text;
@@ -78,6 +80,10 @@ pub trait Product: Send + Sync + 'static {
     /// ([`CallerSecretEnv`](secrets::CallerSecretEnv)), only these reach a
     /// handler: the registry drops the rest.
     const SECRET_ENV_PREFIX: &'static str;
+
+    /// The error of the `approval.*` actions in a registry without an
+    /// [`ApprovalBroker`](action::ApprovalBroker) service.
+    const NO_BROKER_MESSAGE: &'static str = "approvals are disabled in this host: actions that need approval fail with approval_required";
 
     /// How prompts name `caller` ([`text::caller_label`] by default).
     fn caller_label(caller: &Caller) -> String {

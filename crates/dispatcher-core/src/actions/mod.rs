@@ -154,11 +154,8 @@ pub fn register(builder: &mut RegistryBuilder) -> Result<(), RegistryError> {
         .register(ListCaptures)?
         .register(ClearCaptures)?
         .register(DiagnoseNetwork)?
-        .register(GetResponse)?
-        .register(ListApprovals)?
-        .register(RespondApproval)?
-        .register(ListGrants)?
-        .register(RevokeGrant)?
+        .register(GetResponse)?;
+    approval::register(builder)?
         .register(SetSecret)?
         .register(DeleteSecret)?
         .register(ListSecrets)?

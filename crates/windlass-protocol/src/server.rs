@@ -375,7 +375,8 @@ async fn connection<B: Backend + ?Sized>(stream: UnixStream, shared: Arc<Shared<
 
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
-    let mut caller: Option<Caller> = None;
+    // The caller and client root `initialize` fixed for this connection.
+    let mut caller: Option<(Caller, Option<PathBuf>)> = None;
     let mut requests = JoinSet::new();
     let max = shared.config.max_message_bytes;
     loop {
@@ -440,7 +441,7 @@ async fn connection<B: Backend + ?Sized>(stream: UnixStream, shared: Arc<Shared<
             conn.respond(&id, result).await;
             continue;
         }
-        let Some(caller) = caller.clone() else {
+        let Some((caller, root)) = caller.clone() else {
             let err = RpcError::new(
                 error_codes::NOT_INITIALIZED,
                 "the first request must be initialize",
@@ -458,7 +459,7 @@ async fn connection<B: Backend + ?Sized>(stream: UnixStream, shared: Arc<Shared<
         // Counted before the task starts, so a busy check can't miss it.
         conn.flags.active.fetch_add(1, Ordering::SeqCst);
         requests.spawn(async move {
-            let result = handle(&conn, caller, &method, params, token).await;
+            let result = handle(&conn, caller, root, &method, params, token).await;
             conn.take_inflight(&key);
             conn.flags.active.fetch_sub(1, Ordering::SeqCst);
             match result {
@@ -508,7 +509,7 @@ async fn write_loop(mut write: OwnedWriteHalf, mut rx: mpsc::Receiver<Vec<u8>>) 
 
 fn initialize<B: Backend + ?Sized>(
     shared: &Shared<B>,
-    caller: &mut Option<Caller>,
+    caller: &mut Option<(Caller, Option<PathBuf>)>,
     flags: &ConnFlags,
     params: Option<Value>,
 ) -> Result<Value, RpcError> {
@@ -530,7 +531,7 @@ fn initialize<B: Backend + ?Sized>(
         .with_data(json!({ "supported": [PROTOCOL_VERSION] })));
     }
     let derived = params.client.caller();
-    *caller = Some(derived.clone());
+    *caller = Some((derived.clone(), params.client.root.clone()));
     flags
         .reconnects
         .store(params.client.reconnects, Ordering::SeqCst);
@@ -556,6 +557,7 @@ enum Handled {
 async fn handle<B: Backend + ?Sized>(
     conn: &Arc<Conn<B>>,
     caller: Caller,
+    root: Option<PathBuf>,
     method: &str,
     params: Option<Value>,
     cancel: CancellationToken,
@@ -572,7 +574,8 @@ async fn handle<B: Backend + ?Sized>(
             Ok(p) if p.detach => {
                 // A fresh token: the job outlives this connection.
                 let invocation = Invocation::new(p.action, p.input, caller)
-                    .with_secret_env(wire_env(&conn.shared.config, p.secret_env));
+                    .with_secret_env(wire_env(&conn.shared.config, p.secret_env))
+                    .with_client_root(root);
                 backend
                     .spawn_job(invocation)
                     .await
@@ -582,7 +585,8 @@ async fn handle<B: Backend + ?Sized>(
             Ok(p) => {
                 let invocation = Invocation::new(p.action, p.input, caller)
                     .with_cancel(cancel)
-                    .with_secret_env(wire_env(&conn.shared.config, p.secret_env));
+                    .with_secret_env(wire_env(&conn.shared.config, p.secret_env))
+                    .with_client_root(root);
                 backend.invoke(invocation).await.map_err(action)
             }
         },

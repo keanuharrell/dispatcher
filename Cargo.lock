@@ -2103,7 +2103,6 @@ dependencies = [
  "dispatcher-mcp",
  "dispatcher-protocol",
  "futures",
- "getrandom 0.3.4",
  "notify",
  "serde_json",
  "tempfile",
@@ -9752,9 +9751,20 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 name = "windlass-cli"
 version = "0.1.2"
 dependencies = [
+ "anstream",
+ "anstyle",
  "anyhow",
+ "dirs",
+ "futures",
+ "serde",
  "serde_json",
+ "similar",
+ "tempfile",
+ "tokio",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "tracing",
  "windlass-core",
+ "windlass-daemon",
  "windlass-protocol",
 ]
 
@@ -9808,6 +9818,7 @@ dependencies = [
  "axum",
  "dirs",
  "futures",
+ "getrandom 0.3.4",
  "nix",
  "process-wrap",
  "reqwest 0.13.5",

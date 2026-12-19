@@ -39,14 +39,14 @@ the kernel's shape.
 | F16 builder takes trait objects by value | **Resolved** (W2-F): `RegistryBuilder::shared_policy` / `shared_audit`; Quarry's `SharedAudit` is gone |
 | F17 error code docs | Partly: `Internal` is generic; `Conflict` still documents `current_revision` |
 | F18 `Caller::Cli` docs | **Resolved**: "the app's CLI" |
-| F19 `approval.*` actions | Open (W2-D): copied into `quarry_core::approvals` |
-| F20 CLI daemon plumbing | Open (W2-D): about 900 lines copied into `quarry-cli` |
-| F21 `mcp config --apply` | Open (W2-D): Quarry prints snippets only |
-| F22 workspace per call | Open (W2-D): a `workspace` input field, filled in by the client |
-| F23 hidden arguments per tool | Open (W2-D), small |
-| F24 no-responder timeout | Open (W2-D), small |
-| F25 MCP over HTTP | Open (W2-D): token helpers still in `dispatcher-daemon` |
-| F26 named workspaces are unchecked | **Fixed in Quarry** (known workspaces, now the fixed rule `known-workspaces`); the kernel should offer the mechanism |
+| F19 `approval.*` actions | **Resolved in the kernel** (W2-G): `windlass_core::action::approval_actions`; Quarry not migrated (Round 2) |
+| F20 CLI daemon plumbing | **Resolved in the kernel** (W2-G): `windlass-cli` (`CliApp`, `spawn`, `backend`, `daemon`, `approvals`, `agent_backend`); Quarry not migrated |
+| F21 `mcp config --apply` | **Resolved in the kernel** (W2-G): `windlass_cli::mcp_config`, `harness`, `edit` |
+| F22 workspace per call | **Resolved in the kernel** (W2-G): `ClientInfo::root` → `ActionContext::client_root` |
+| F23 hidden arguments per tool | **Resolved** (W2-G): tool patterns (`("*", "workspace")`) |
+| F24 no-responder timeout | **Resolved** (W2-G): `set_no_responder_timeout`, `DaemonConfig::no_responder_timeout`, `<PREFIX>_TEST_NO_RESPONDER_MS` |
+| F25 MCP over HTTP | **Resolved in the kernel** (W2-G): `windlass_mcp::http_token` |
+| F26 named workspaces are unchecked | **Fixed in Quarry** (known workspaces, now the fixed rule `known-workspaces`); the kernel mechanism is `windlass_core::known_roots` (W2-G) |
 | F27 resolver errors fail the call | Open, small (`quarry/on-kernel`) |
 | F28 a handler can't read the registry's specs | Open, small (`quarry/on-kernel`) |
 | F29 `FileAudit` loses records at exit | Open, small (`quarry/on-kernel`) |
@@ -488,7 +488,7 @@ made upgrades a few lines; `McpServer`, `PerClientBackend`, `ToolCatalog`
 and `serve_stdio` made `quarry mcp` (proxy and embedded) about 60 lines.
 No `windlass-*` code changed.
 
-### F19. The `approval.*` actions live in `dispatcher-core` (open)
+### F19. The `approval.*` actions live in `dispatcher-core` (resolved in the kernel, W2-G)
 
 - **Where:** `dispatcher-core/src/actions/approval.rs` (`approval.list`,
   `.respond`, `.grants`, `.revoke`); the broker they drive is the kernel's.
@@ -499,7 +499,7 @@ No `windlass-*` code changed.
   texts through `register_adjusted`), plus "agents never call `approval.*`"
   as a fixed kernel rule.
 
-### F20. The CLI's daemon plumbing lives in `dispatcher-cli` (open)
+### F20. The CLI's daemon plumbing lives in `dispatcher-cli` (resolved in the kernel, W2-G)
 
 - **Where:** `dispatcher-cli/src/backend.rs` (`open_backend`: Auto /
   `--daemon` / `--no-daemon` / `$CI`, the outdated-but-busy fallback,
@@ -520,7 +520,7 @@ No `windlass-*` code changed.
   connect helpers, and clap `Args`/`run` for `daemon`, `approvals` and `mcp`
   that a product flattens into its own CLI.
 
-### F21. `mcp config --apply` can't be reused (open)
+### F21. `mcp config --apply` can't be reused (resolved in the kernel, W2-G)
 
 - **Where:** `dispatcher-cli/src/commands/{mcp_config,harness,edit}.rs`:
   per-client config paths and formats, the JSON/TOML merge with a diff,
@@ -534,7 +534,7 @@ No `windlass-*` code changed.
   `windlass-cli` (F20), parameterized by the server name (the identity's
   `mcp_server_name`), the command line and the tool-group parser.
 
-### F22. A workspace per call is not a kernel concept (open)
+### F22. A workspace per call is not a kernel concept (resolved in the kernel, W2-G)
 
 - **Why it matters:** one daemon serves every workspace of the user.
   Dispatcher keeps open workspaces in daemon state (`workspace.open`, ids);
@@ -552,13 +552,13 @@ No `windlass-*` code changed.
   as `cx.client_root()`), so a product doesn't add the same field to every
   schema and every proxy doesn't rewrite inputs.
 
-### F23. Hidden MCP arguments are listed per tool (open, small)
+### F23. Hidden MCP arguments are listed per tool (resolved in the kernel, W2-G)
 
 `ToolCatalog::hidden_arguments` is `(tool, argument)` pairs; hiding
 `workspace` took ten pairs. A wildcard tool (`("*", "workspace")`) would
 do.
 
-### F24. The no-responder timeout can't be set from outside (open, small)
+### F24. The no-responder timeout can't be set from outside (resolved in the kernel, W2-G)
 
 `ApprovalBroker::with_no_responder_timeout` must be called before the
 broker is shared, and nothing reads it from the environment, so Quarry's
@@ -566,7 +566,7 @@ tests of "nobody is watching" wait the default 5 seconds. A
 `<PREFIX>_TEST_NO_RESPONDER_MS` in debug builds (like the test build id)
 would keep them fast.
 
-### F25. MCP over HTTP isn't offered (open)
+### F25. MCP over HTTP isn't offered (resolved in the kernel, W2-G)
 
 The token-file helpers (`load_or_create_token`, `mcp_token_path`) are
 still in `dispatcher-daemon`, as the plan notes for W2-A; Quarry serves MCP
@@ -621,9 +621,37 @@ Quarry's copies:
 | `Ctx::user_only` text | `windlass_cli::user_only(detection, "quarry", command)` | The refusal now says "run `<command>`" and "a secret value". |
 | `QuarryPolicy::check_with_target` | the engine, resolvers and `decide` (above) | |
 
+## Round 2: the kernel pieces for F19–F26, and the Quarry copies they replace
+
+Branch `windlass/kernel-round-2` (W2-G) added these to the kernel without
+touching `crates/quarry-*`. To migrate Quarry (one PR, in `crates/quarry-*`
+only):
+
+| Quarry copy | Replace with | Notes |
+|---|---|---|
+| `quarry_core::approvals` (the four `approval.*` actions) | `windlass_core::action::register_approval_actions(&mut builder)` | Same ids, inputs and outputs. The kernel's descriptions are Dispatcher's (generic); use `register_approval_actions_adjusted` to keep Quarry's texts. The no-broker error is `Product::NO_BROKER_MESSAGE` (override it with Quarry's "approvals live in the daemon (`quarry daemon start`) ..."). |
+| The `fixed:approvals` rule in `policy/fixed.toml` | Keep it: the registry also denies `approval.*` to every non-user caller whatever the policy says (`"<caller label> cannot run <id>: approvals are answered by the user only"`), but Quarry's fixed rule decides first, with its own note | Nothing to migrate; the kernel check is a backstop. |
+| `quarry-cli/src/backend.rs` (Auto/`--daemon`/`--no-daemon`/`$CI`, connect, spawn, build check) | A `CliApp` (`CliApp::new(QUARRY, "quarry", VERSION)` plus texts) and `windlass_cli::backend::open_backend::<Quarry>(app, mode, socket, spawn, busy, embedded)` | The daemon connection is wrapped in `ForwardSecretEnv` (`QUARRY_SECRET_*`) and, for agents, `AgentCliBackend`. `CallDefaults` stays until F22 below replaces it. `windlass_cli::spawn::{connect, connect_or_start(_as), check_build, spawn_daemon, local_build}` for the rest. |
+| `quarry-cli/src/commands/daemon.rs` (start/stop/status) | `windlass_cli::daemon::{start, stop, restart, status}::<QuarryEvent>(app, socket, ...)`, `IdleTimeout`, `test_exit_gate` | `daemon run` stays Quarry's. Output follows Dispatcher's (`started daemon (pid N) on ...`, `not running`, exit 3); update Quarry's test expectations where they pin its own wording. |
+| `quarry-cli/src/commands/approvals.rs` | `windlass_cli::approvals::run::<QuarryEvent>(app, socket, &ApprovalsCommand::...)`, `watch_in_rex` | `CliApp::approvals_not_running` is the not-running line. The table, prompt and answers are Dispatcher's format. |
+| `Ctx::invoke`'s waiting notice and `exit::code_for_error`'s unanswerable branch | `AgentCliBackend` (from `open_backend`) and `windlass_cli::agent::approval_was_unanswerable()` → `Code::APPROVAL_NEEDED` | The notice text is `CliApp::waiting_notice` plus ` (asked by <rule>: <reason>)` (Quarry's printed the approval id; its daemon test checks only `waiting for the user's approval`). |
+| `quarry-cli/src/commands/mcp.rs`'s stdio proxy `Connect` | `windlass_cli::spawn::connect_or_start_as(app, socket, spawn, ClientInfo::new(name, ClientKind::Mcp, v).with_reconnects(true).with_root(Some(cwd)))` | With the root set, `CallDefaults::workspace` isn't needed. |
+| `quarry mcp config` snippets (`snippet`, `stdio_args`) | `windlass_cli::mcp_config::{Transport::stdio_with, snippet, plan_apply}` and `windlass_cli::edit::execute` | Gives Quarry `--apply` (diff, then merge or `claude mcp add`) and `--project`. The server name is `QUARRY.mcp_server_name`. `quarry setup` can use `windlass_cli::harness::{detect, found_line}`. |
+| `quarry_daemon::CallDefaults` filling `workspace` into every input | `ClientInfo::with_root` on each connection (CLI: the `-w` dir or cwd; `quarry mcp`: its cwd), read with `ActionContext::client_root` / `ResolveContext::client_root` | Additive wire field: an old daemon ignores it, so ship the daemon side first or keep the input field as a fallback for one release. |
+| `hidden_arguments` built from `WORKSPACE_ACTIONS` (ten pairs) | `vec![("*".into(), "workspace".into())]` | Or drop the argument once F22 is migrated. |
+| Tests waiting the default 5 s for "nobody is watching" | `QUARRY_TEST_NO_RESPONDER_MS=200` on the test daemon (debug builds), or `DaemonConfig::no_responder_timeout` | |
+| (nothing yet) MCP over HTTP | `windlass_mcp::http_token::bind(&McpHttpConfig::new(addr, socket))` in `DaemonApp::start`, then `windlass_mcp::http::serve` in `spawn_tasks` | As `dispatcher-daemon` does. |
+| `quarry_core::known` (`KnownWorkspaces`: file, `add`, `check`) | `windlass_core::known_roots::KnownRoots::file(path)` (re-read on every call, like Quarry's), `add(caller, root, id)` (refuses agents), `check_caller(caller, root, id, how)` | Keep Quarry's path (`<config dir>/quarry/workspaces.json`, `$QUARRY_WORKSPACES_FILE`) by passing it, or move to `QUARRY.known_roots_path()` (`$QUARRY_KNOWN_ROOTS`, `known-roots.json`). The kernel writes `{"root", "id"}` per entry, sorted by root, without a trailing newline; it reads Quarry's `{"id", "root"}` files as they are. Its denial says "root" where Quarry's said "workspace": keep Quarry's wording by matching on `check` instead. |
+
+Not done in the kernel: Quarry's `connection.*` and `query.*` actions
+still check the known list themselves when they open a workspace; a
+registry hook that runs `check_caller` for non-user callers before a
+handler opens a root (F26's last idea) and binding `SecretKey` to the
+approved root are left for later.
+
 ## Deferred in the spike (not kernel friction)
 
-- `quarry setup` (harness detection and config writing): blocked on F21.
+- `quarry setup` (harness detection and config writing): unblocked by W2-G (`windlass_cli::harness`, `mcp_config`).
 - MySQL.
 
 Closed after the spike (`quarry/hardening`):

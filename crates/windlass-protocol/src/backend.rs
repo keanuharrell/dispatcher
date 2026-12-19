@@ -110,6 +110,44 @@ pub trait Backend: Send + Sync + 'static {
     }
 }
 
+/// A shared backend is a backend, so an `Arc<dyn Backend<Event = E>>` can
+/// be wrapped again (behind a product's own `dyn` trait, say).
+impl<B: Backend + ?Sized> Backend for Arc<B> {
+    type Event = B::Event;
+
+    fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
+        (**self).specs()
+    }
+
+    fn invoke(&self, invocation: Invocation) -> BoxFuture<'static, Result<Value, ActionError>> {
+        (**self).invoke(invocation)
+    }
+
+    fn spawn_job(&self, invocation: Invocation) -> BoxFuture<'static, Result<JobId, ActionError>> {
+        (**self).spawn_job(invocation)
+    }
+
+    fn jobs(&self) -> BoxFuture<'static, Result<Vec<Job>, ActionError>> {
+        (**self).jobs()
+    }
+
+    fn job(&self, id: JobId) -> BoxFuture<'static, Result<Option<Job>, ActionError>> {
+        (**self).job(id)
+    }
+
+    fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>> {
+        (**self).cancel_job(id)
+    }
+
+    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream<Self::Event>, ActionError>> {
+        (**self).subscribe()
+    }
+
+    fn open_workspaces(&self) -> Option<usize> {
+        (**self).open_workspaces()
+    }
+}
+
 /// Turns a broadcast receiver (such as `EventBus::subscribe`) into an
 /// [`EventStream`], reporting lag as `Err(Lagged)` instead of ending.
 pub fn event_stream<E: Clone + Send + 'static>(receiver: broadcast::Receiver<E>) -> EventStream<E> {

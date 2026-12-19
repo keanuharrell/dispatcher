@@ -166,7 +166,10 @@ pub struct ToolCatalog {
     /// Actions never offered, in any group.
     pub hidden: HiddenActions,
     /// `(tool, argument)` pairs left out of the tool's schema: arguments
-    /// only the user's own clients may use.
+    /// only the user's own clients may use, or that the connection fills
+    /// in (a workspace). The tool is an action id or a pattern: `*` for
+    /// every tool, `prefix*` for every id starting with `prefix`
+    /// ([`glob_matches`](windlass_core::action::glob_matches)).
     pub hidden_arguments: Vec<(Text, Text)>,
     /// `(tool, argument)` pairs whose description names another tool's
     /// argument with the same shape ("Same shape as request.update's
@@ -282,7 +285,7 @@ impl ToolCatalog {
 
         let mut schema = compact_schema(&spec.input_schema);
         for (tool, property) in &self.hidden_arguments {
-            if tool == id
+            if windlass_core::action::glob_matches(tool, id)
                 && let Some(Value::Object(properties)) = schema.get_mut("properties")
             {
                 properties.remove(property.as_ref());
@@ -570,6 +573,35 @@ mod tests {
         let tool = catalog.tool_for(&s);
         assert!(tool.input_schema["properties"].get("unsafe").is_none());
         assert!(tool.input_schema["properties"].get("sql").is_some());
+    }
+
+    #[test]
+    fn hidden_arguments_take_wildcards() {
+        let catalog = ToolCatalog {
+            groups: vec![ToolGroupDef::new("core")],
+            fallback: 0,
+            default: GroupSet::of(0),
+            example: "core".into(),
+            hidden: HiddenActions::default(),
+            hidden_arguments: vec![
+                ("*".into(), "workspace".into()),
+                ("query.*".into(), "unsafe".into()),
+            ],
+            shape_by_reference: Vec::new(),
+        };
+        let with = |id: &str| {
+            let mut s = spec(id, SideEffect::Read);
+            s.input_schema = json!({ "type": "object", "properties": {
+                "workspace": { "type": "string" }, "unsafe": { "type": "boolean" },
+                "name": { "type": "string" }
+            } });
+            catalog.tool_for(&s).input_schema["properties"].clone()
+        };
+        let query = with("query.run");
+        assert!(query.get("workspace").is_none() && query.get("unsafe").is_none());
+        let schema = with("schema.get");
+        assert!(schema.get("workspace").is_none());
+        assert!(schema.get("unsafe").is_some() && schema.get("name").is_some());
     }
 
     #[test]

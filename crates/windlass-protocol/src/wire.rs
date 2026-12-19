@@ -216,6 +216,13 @@ pub struct ClientInfo {
     /// MCP stdio proxies set it. Daemons from before it ignore it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reconnects: bool,
+    /// The directory this client works in (a workspace root, say), set
+    /// once for the connection: every invocation on it carries it
+    /// ([`Invocation::client_root`](windlass_core::action::Invocation::client_root)),
+    /// so a product can scope calls without an input field. Daemons from
+    /// before it ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<std::path::PathBuf>,
 }
 
 impl ClientInfo {
@@ -225,7 +232,15 @@ impl ClientInfo {
             kind,
             version: version.into(),
             reconnects: false,
+            root: None,
         }
+    }
+
+    /// Sets the connection's client root; see [`root`](Self::root).
+    #[must_use]
+    pub fn with_root(mut self, root: Option<std::path::PathBuf>) -> Self {
+        self.root = root;
+        self
     }
 
     /// Declares that this client reconnects by itself; see

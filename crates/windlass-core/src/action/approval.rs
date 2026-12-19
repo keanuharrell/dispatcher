@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::marker::PhantomData;
 use std::pin::pin;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -354,10 +355,17 @@ struct State {
 struct Inner {
     mode: BrokerMode,
     timeout: Duration,
-    no_responder_timeout: Duration,
+    /// Milliseconds; settable on a shared broker
+    /// ([`ApprovalBroker::set_no_responder_timeout`]).
+    no_responder_timeout_ms: AtomicU64,
     timer: Arc<dyn Timer>,
     responders: OnceLock<ResponderProbe>,
     state: Mutex<State>,
+}
+
+/// `d` in whole milliseconds, saturating.
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Parks invocations the policy wants confirmed and resolves them from
@@ -418,7 +426,7 @@ impl<P: Product> ApprovalBroker<P> {
             inner: Arc::new(Inner {
                 mode,
                 timeout: DEFAULT_APPROVAL_TIMEOUT,
-                no_responder_timeout: DEFAULT_NO_RESPONDER_TIMEOUT,
+                no_responder_timeout_ms: AtomicU64::new(millis(DEFAULT_NO_RESPONDER_TIMEOUT)),
                 timer: Arc::new(ThreadTimer),
                 responders: OnceLock::new(),
                 state: Mutex::new(State::default()),
@@ -456,7 +464,17 @@ impl<P: Product> ApprovalBroker<P> {
     /// broker.
     #[must_use]
     pub fn with_no_responder_timeout(self, timeout: Duration) -> Self {
-        self.rebuild(|inner| inner.no_responder_timeout = timeout)
+        self.rebuild(|inner| inner.no_responder_timeout_ms = AtomicU64::new(millis(timeout)))
+    }
+
+    /// [`with_no_responder_timeout`](Self::with_no_responder_timeout) on a
+    /// broker that is already shared (a daemon's, from its settings or a
+    /// test override): every clone sees the new value, for approvals
+    /// raised from now on.
+    pub fn set_no_responder_timeout(&self, timeout: Duration) {
+        self.inner
+            .no_responder_timeout_ms
+            .store(millis(timeout), AtomicOrdering::SeqCst);
     }
 
     /// Tells the broker how to check that someone can answer. Without a
@@ -475,7 +493,11 @@ impl<P: Product> ApprovalBroker<P> {
     }
 
     pub fn no_responder_timeout(&self) -> Duration {
-        self.inner.no_responder_timeout
+        Duration::from_millis(
+            self.inner
+                .no_responder_timeout_ms
+                .load(AtomicOrdering::SeqCst),
+        )
     }
 
     fn rebuild(self, change: impl FnOnce(&mut Inner)) -> Self {
@@ -486,7 +508,7 @@ impl<P: Product> ApprovalBroker<P> {
         let mut inner = Inner {
             mode: self.inner.mode,
             timeout: self.inner.timeout,
-            no_responder_timeout: self.inner.no_responder_timeout,
+            no_responder_timeout_ms: AtomicU64::new(millis(self.no_responder_timeout())),
             timer: Arc::clone(&self.inner.timer),
             responders,
             state: Mutex::new(State::default()),
@@ -655,7 +677,7 @@ impl<P: Product> ApprovalBroker<P> {
         let first_wait = if self.has_responder() {
             self.inner.timeout
         } else {
-            self.inner.no_responder_timeout.min(self.inner.timeout)
+            self.no_responder_timeout().min(self.inner.timeout)
         };
         let (info, rx) = self.enqueue(events, caller, action, input, invocation, ask, first_wait);
         self.wait(events, info, rx, first_wait, false, cancel).await

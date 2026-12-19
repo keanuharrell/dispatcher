@@ -169,6 +169,12 @@ pub struct DaemonConfig {
     /// replacement wait for it and then let go by removing the file.
     #[doc(hidden)]
     pub exit_gate: Option<PathBuf>,
+    /// How long an approval raised while nobody can answer waits before it
+    /// is denied. `None`: the broker's own setting (5 seconds unless the
+    /// product changed it). In debug builds
+    /// `<PREFIX>_TEST_NO_RESPONDER_MS` overrides both, so tests of "nobody
+    /// is watching" stay fast.
+    pub no_responder_timeout: Option<Duration>,
 }
 
 impl DaemonConfig {
@@ -184,6 +190,7 @@ impl DaemonConfig {
             exe: std::env::current_exe().ok(),
             exe_poll: DEFAULT_EXE_POLL,
             exit_gate: None,
+            no_responder_timeout: None,
         }
     }
 
@@ -207,6 +214,18 @@ impl DaemonConfig {
     pub fn log_path(&self) -> PathBuf {
         log_path(&self.socket)
     }
+}
+
+/// Debug builds only: `<PREFIX>_TEST_NO_RESPONDER_MS` (milliseconds), see
+/// [`DaemonConfig::no_responder_timeout`].
+fn test_no_responder_timeout(identity: &AppIdentity) -> Option<Duration> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var(identity.env_var("TEST_NO_RESPONDER_MS"))
+        .ok()
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
 }
 
 /// The lock file for a daemon on `socket`; see [`DaemonConfig::lock_path`].
@@ -328,6 +347,11 @@ pub async fn run<A: DaemonApp>(config: DaemonConfig, app: A) -> Result<(), Daemo
     if let Some(broker) = approvals(&*app) {
         let stats = stats.clone();
         broker.set_responder_probe(Arc::new(move || stats.approval_responders() > 0));
+        if let Some(timeout) =
+            test_no_responder_timeout(&config.identity).or(config.no_responder_timeout)
+        {
+            broker.set_no_responder_timeout(timeout);
+        }
     }
     let stop_tasks = CancellationToken::new();
     let mut tasks = JoinSet::new();
