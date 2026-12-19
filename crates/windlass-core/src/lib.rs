@@ -44,6 +44,7 @@ use crate::action::Caller;
 ///     const APPROVAL_HINT: &'static str = "answer approvals in the Notes app";
 ///     const NO_RESPONDER_REASON: &'static str = "no Notes window is open";
 ///     const NO_RESPONDER_ADVICE: &'static str = "Ask the user to open the Notes app, then retry.";
+///     const SECRET_ENV_PREFIX: &'static str = "NOTES_SECRET_";
 /// }
 /// ```
 pub trait Product: Send + Sync + 'static {
@@ -66,6 +67,12 @@ pub trait Product: Send + Sync + 'static {
     /// What an agent should ask its user to do when nobody could answer,
     /// one sentence.
     const NO_RESPONDER_ADVICE: &'static str;
+
+    /// The prefix of the app's secret variables (`NOTES_SECRET_`, say).
+    /// Of the variables a client forwards with a call
+    /// ([`CallerSecretEnv`](secrets::CallerSecretEnv)), only these reach a
+    /// handler: the registry drops the rest.
+    const SECRET_ENV_PREFIX: &'static str;
 
     /// How prompts name `caller` ([`text::caller_label`] by default).
     fn caller_label(caller: &Caller) -> String {
@@ -95,5 +102,6 @@ pub(crate) mod test_product {
         const APPROVAL_HINT: &'static str = "answer approvals in the test app";
         const NO_RESPONDER_REASON: &'static str = "no test window is open";
         const NO_RESPONDER_ADVICE: &'static str = "Ask the user to open the test app, then retry.";
+        const SECRET_ENV_PREFIX: &'static str = "TEST_SECRET_";
     }
 }

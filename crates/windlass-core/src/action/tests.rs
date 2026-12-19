@@ -166,3 +166,50 @@ fn pending_approvals_carry_the_target_under_its_key() {
     let (out, ()) = futures::executor::block_on(futures::future::join(call, answer));
     assert_eq!(out.unwrap(), json!({"approved": "n1"}));
 }
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct Empty {}
+
+struct ShowEnv;
+
+impl Action for ShowEnv {
+    const ID: &'static str = "env.show";
+    const TITLE: &'static str = "Show Env";
+    const DESCRIPTION: &'static str = "Lists the forwarded secret variables.";
+    const SIDE_EFFECT: SideEffect = SideEffect::Read;
+    type Input = Empty;
+    type Output = Vec<String>;
+
+    fn run(
+        &self,
+        cx: ActionContext,
+        _: Empty,
+    ) -> BoxFuture<'static, Result<Vec<String>, ActionError>> {
+        let names = cx
+            .caller_secret_env()
+            .map(|env| env.names().map(str::to_owned).collect())
+            .unwrap_or_default();
+        async move { Ok(names) }.boxed()
+    }
+}
+
+#[test]
+fn handlers_see_only_the_products_secret_variables() {
+    let mut builder = Registry::<TestApp>::builder();
+    builder.register(ShowEnv).unwrap();
+    let reg = builder.build();
+    let env: crate::secrets::CallerSecretEnv = serde_json::from_value(json!({
+        "HOME": "/home/x",
+        "AWS_SECRET_ACCESS_KEY": "aws",
+        "TEST_SECRET_X": "x",
+    }))
+    .unwrap();
+    let out = futures::executor::block_on(
+        reg.invoke(
+            Invocation::new("env.show", json!({}), Caller::Cli { client: "c".into() })
+                .with_secret_env(Some(env)),
+        ),
+    )
+    .unwrap();
+    assert_eq!(out, json!(["TEST_SECRET_X"]));
+}

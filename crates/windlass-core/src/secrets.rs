@@ -194,6 +194,13 @@ impl CallerSecretEnv {
         )
     }
 
+    /// Drops every variable whose name doesn't start with `prefix`. What
+    /// comes off the wire may hold anything a client sent; the registry
+    /// applies the product's prefix before a handler sees it.
+    pub fn retain_prefix(&mut self, prefix: &str) {
+        self.0.retain(|name, _| name.starts_with(prefix));
+    }
+
     /// Variable names, sorted.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.0.keys().map(String::as_str)
@@ -481,5 +488,18 @@ mod tests {
         assert_eq!(json, serde_json::json!({ "APP_SECRET_TOKEN": "hunter2" }));
         let back: CallerSecretEnv = serde_json::from_value(json).unwrap();
         assert_eq!(back, caller);
+    }
+
+    #[test]
+    fn retain_prefix_drops_foreign_variables() {
+        let mut env: CallerSecretEnv = serde_json::from_value(serde_json::json!({
+            "HOME": "/home/x",
+            "AWS_SECRET_ACCESS_KEY": "aws",
+            "APP_SECRET_X": "x",
+        }))
+        .unwrap();
+        assert_eq!(env.names().count(), 3);
+        env.retain_prefix("APP_SECRET_");
+        assert_eq!(env.names().collect::<Vec<_>>(), ["APP_SECRET_X"]);
     }
 }

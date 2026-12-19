@@ -679,7 +679,12 @@ impl<P: Product> Registry<P> {
             job,
         )
         .with_policy_check(policy_check)
-        .with_secret_env(inv.secret_env.clone());
+        .with_secret_env(inv.secret_env.clone().map(|mut env| {
+            // Whatever the client sent, only the app's own secret variables
+            // reach the handler.
+            env.retain_prefix(P::SECRET_ENV_PREFIX);
+            env
+        }));
         let handler = entry.handler.call(cx, inv.input.clone());
         let output = match select(handler, pin!(inv.cancel.cancelled())).await {
             Either::Left((result, _)) => result?,

@@ -252,6 +252,14 @@ impl ActionContext {
         })
     }
 
+    /// The secret variables the client forwarded with this call, already
+    /// limited to the app's prefix
+    /// ([`Product::SECRET_ENV_PREFIX`](crate::Product::SECRET_ENV_PREFIX)).
+    /// Prefer [`secret_store`](Self::secret_store).
+    pub fn caller_secret_env(&self) -> Option<&CallerSecretEnv> {
+        self.secret_env.as_ref()
+    }
+
     /// The shared service of type `T`, or an `internal` error naming the type
     /// if the app didn't install it.
     pub fn service<T: Any + Send + Sync>(&self) -> Result<Arc<T>, ActionError> {

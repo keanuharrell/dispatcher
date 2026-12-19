@@ -48,6 +48,10 @@ pub trait CallerSecretEnvExt: Sized {
 
     /// An [`EnvSecretStore`] reading these variables.
     fn store(&self) -> EnvSecretStore;
+
+    /// Only the `DISPATCHER_SECRET_*` entries. Apply it to whatever comes
+    /// off the wire (the registry applies it again before a handler).
+    fn dispatcher_only(self) -> Self;
 }
 
 impl CallerSecretEnvExt for CallerSecretEnv {
@@ -61,6 +65,11 @@ impl CallerSecretEnvExt for CallerSecretEnv {
         V: Into<String>,
     {
         Self::with_prefix(EnvSecretStore::PREFIX, vars)
+    }
+
+    fn dispatcher_only(mut self) -> Self {
+        self.retain_prefix(EnvSecretStore::PREFIX);
+        self
     }
 
     fn store(&self) -> EnvSecretStore {

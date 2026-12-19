@@ -4634,6 +4634,11 @@ client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
     the JSON of every variant.
   - *Words:* `Product` constants supply approval texts; caller labels and
     input redaction are `Product` hooks.
+  - *Forwarded secret variables:* `Product::SECRET_ENV_PREFIX`
+    (`DISPATCHER_SECRET_`) limits what a client's `CallerSecretEnv` holds:
+    the protocol server filters it off the wire
+    (`CallerSecretEnvExt::dispatcher_only`) and the registry filters it
+    again before any handler (`tests/caller_env.rs`).
   - Left in `dispatcher-core`: `store.rs` (its layout is Dispatcher's
     workspace: `dispatcher.toml`, `requests/`), `mask.rs` (HTTP headers),
     `policy/` (wave 2, S5).

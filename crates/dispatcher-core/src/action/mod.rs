@@ -38,6 +38,7 @@ impl Product for Dispatcher {
         "no Dispatcher window or `dispatch approvals watch` is connected";
     const NO_RESPONDER_ADVICE: &'static str = "Ask the user to open the Dispatcher app or run \
 `dispatch approvals watch` in a terminal, then retry.";
+    const SECRET_ENV_PREFIX: &'static str = crate::secrets::EnvSecretStore::PREFIX;
 
     fn caller_label(caller: &Caller) -> String {
         crate::policy::caller_label(caller)
