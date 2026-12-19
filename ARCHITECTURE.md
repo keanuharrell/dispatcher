@@ -4576,3 +4576,27 @@ Reasons for the shape:
 - **The built-in agent's switch is the app's own preference**, not an action:
   it changes what one app window draws, like the panel's open state, and
   agents, MCP and the CLI are unaffected.
+
+## 15. Windlass: the shared kernel
+
+**Decision (December 2026):** the product-neutral machinery of Dispatcher is
+extracted into a kernel, **Windlass** (crates `windlass-*`), so more
+local-first, agent-ready apps can be built on it. The first is a database
+client (codename Quarry). Plan and waves: `docs/plans/windlass.md`.
+
+- **What the kernel is:** the action registry with approvals, audit, jobs,
+  redaction and events; secrets; entitlements; comment-preserving TOML
+  writes; and, from wave 2 on, the daemon protocol and lifecycle, the MCP
+  server and client, the policy rule engine and a GPUI app shell.
+- **What it isn't:** anything about HTTP, requests, hosts or browsers. That
+  stays in `dispatcher-*`. No `windlass-*` crate names a product; product
+  values come in through an `AppIdentity`.
+- **Extracted from two users.** Quarry is built while the kernel is
+  extracted, so each kernel API has two callers before it's called stable.
+- **Dispatcher doesn't change for its users.** Files, paths, env vars,
+  keychain entries, action ids, CLI and MCP tool names stay the same. Moves
+  keep the old paths working through re-exports until callers migrate.
+- **Monorepo first.** The kernel lives under `crates/windlass-*` here until
+  its API settles. Then it moves to its own repository and is published to
+  crates.io.
+- **Licensing:** MIT OR Apache-2.0, like the rest. §10 is unchanged.
