@@ -2,12 +2,16 @@
 //!
 //! Files only declare secret *names*; values come from a [`SecretStore`].
 //! The kernel ships platform-free stores: [`MemorySecretStore`] (tests,
-//! embedded use) and [`ChainSecretStore`]. A product adds its OS keychain
-//! store and a store reading its own environment variables.
+//! embedded use), [`EnvSecretStore`] (the product's `<PREFIX>_SECRET_*`
+//! variables, for CI) and [`ChainSecretStore`]. The OS keychain store is in
+//! `windlass-keychain`, which brings the per-OS dependencies.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::Product;
 
 /// A secret value. `Debug` and `Display` print `••••`; call
 /// [`Secret::expose`] to get the value.
@@ -53,28 +57,32 @@ impl fmt::Display for Secret {
 /// Identifies one secret value.
 ///
 /// In an OS keychain it maps to service `<app>:<workspace_id>` and account
-/// `<environment>/<name>` (see [`SecretKey::service_in`] and
+/// `<scope>/<name>` (see [`SecretKey::service_in`] and
 /// [`SecretKey::account`]).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SecretKey {
-    /// The id of the workspace (the directory of files) that declares it.
+    /// The namespace the secret belongs to, usually the id of the workspace
+    /// (the directory of files) that declares it; also a fixed name such as
+    /// `mcp` for secrets outside any workspace.
     pub workspace_id: String,
-    /// The environment key (file stem), such as `dev`.
-    pub environment: String,
-    /// The secret's name as declared in the environment's `[secrets]`.
+    /// A segment that scopes the name inside the namespace. What it means
+    /// is the product's: an environment (`dev`), a kind (`connections`,
+    /// `cookies`), or one fixed value for a product that needs no scope.
+    pub scope: String,
+    /// The secret's name.
     pub name: String,
 }
 
 impl SecretKey {
-    /// A key for a secret of one environment of one workspace.
+    /// A key for the secret `name` in `scope` of `workspace_id`.
     pub fn new(
         workspace_id: impl Into<String>,
-        environment: impl Into<String>,
+        scope: impl Into<String>,
         name: impl Into<String>,
     ) -> Self {
         Self {
             workspace_id: workspace_id.into(),
-            environment: environment.into(),
+            scope: scope.into(),
             name: name.into(),
         }
     }
@@ -85,9 +93,9 @@ impl SecretKey {
         format!("{app}:{}", self.workspace_id)
     }
 
-    /// Keychain account: `<environment>/<name>`.
+    /// Keychain account: `<scope>/<name>`.
     pub fn account(&self) -> String {
-        format!("{}/{}", self.environment, self.name)
+        format!("{}/{}", self.scope, self.name)
     }
 }
 
@@ -293,6 +301,142 @@ impl SecretStore for MemorySecretStore {
     }
 }
 
+/// The variable an [`EnvSecretStore`] with prefix `prefix` reads for the
+/// secret `name`: `<prefix><NAME>`, with `NAME` uppercased and every
+/// character other than an ASCII letter or digit replaced by `_`
+/// (`api-key` → `<prefix>API_KEY`).
+pub fn secret_var_name(prefix: &str, name: &str) -> String {
+    let suffix: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{prefix}{suffix}")
+}
+
+/// Reads secrets from the product's environment variables, for CI where
+/// there is no keychain. Read-only.
+///
+/// The variable is [`secret_var_name`] with the product's
+/// [`SECRET_ENV_PREFIX`](Product::SECRET_ENV_PREFIX) (`NOTES_SECRET_API_KEY`
+/// for `api-key`). Only the key's name counts: the workspace and scope are
+/// not part of the variable name (CI runs one environment). An empty
+/// variable counts as missing (usually an unconfigured CI secret).
+///
+/// A product names it through an alias:
+/// `type EnvSecretStore = windlass_core::secrets::EnvSecretStore<Notes>;`.
+pub struct EnvSecretStore<P: Product> {
+    /// `None` reads the process environment.
+    fixed: Option<HashMap<String, String>>,
+    product: PhantomData<fn() -> P>,
+}
+
+impl<P: Product> EnvSecretStore<P> {
+    /// Prefix of the variables this store reads: the product's
+    /// [`SECRET_ENV_PREFIX`](Product::SECRET_ENV_PREFIX).
+    pub const PREFIX: &'static str = P::SECRET_ENV_PREFIX;
+
+    /// Reads the process environment.
+    pub fn new() -> Self {
+        Self {
+            fixed: None,
+            product: PhantomData,
+        }
+    }
+
+    /// Reads the given variables instead of the process environment (tests,
+    /// and the variables a client forwarded with a call).
+    pub fn from_vars<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>,
+    {
+        Self {
+            fixed: Some(
+                vars.into_iter()
+                    .map(|(k, v)| (k.into(), v.into()))
+                    .collect(),
+            ),
+            product: PhantomData,
+        }
+    }
+
+    /// Reads the variables a client forwarded ([`CallerSecretEnv`]).
+    pub fn from_caller(env: &CallerSecretEnv) -> Self {
+        Self::from_vars(
+            env.iter()
+                .map(|(k, v)| (k.to_owned(), v.expose().to_owned())),
+        )
+    }
+
+    /// The variable that holds the secret `name`.
+    pub fn var_name(name: &str) -> String {
+        secret_var_name(Self::PREFIX, name)
+    }
+}
+
+impl<P: Product> Default for EnvSecretStore<P> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<P: Product> fmt::Debug for EnvSecretStore<P> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Variable names only, sorted; never values.
+        let fixed = self.fixed.as_ref().map(|vars| {
+            let mut names: Vec<&String> = vars.keys().collect();
+            names.sort();
+            names
+        });
+        f.debug_struct("EnvSecretStore")
+            .field("prefix", &Self::PREFIX)
+            .field("fixed", &fixed)
+            .finish()
+    }
+}
+
+impl<P: Product> SecretStore for EnvSecretStore<P> {
+    fn get(&self, key: &SecretKey) -> Result<Option<Secret>, SecretError> {
+        let var = Self::var_name(&key.name);
+        let value = match &self.fixed {
+            Some(vars) => vars.get(&var).cloned(),
+            None => std::env::var(&var).ok(),
+        };
+        Ok(value.filter(|v| !v.is_empty()).map(Secret::from))
+    }
+
+    fn set(&self, _: &SecretKey, _: &Secret) -> Result<(), SecretError> {
+        Err(SecretError::ReadOnly {
+            store: "environment",
+        })
+    }
+
+    fn delete(&self, _: &SecretKey) -> Result<(), SecretError> {
+        Err(SecretError::ReadOnly {
+            store: "environment",
+        })
+    }
+
+    fn is_writable(&self) -> bool {
+        false
+    }
+
+    fn kind(&self) -> &'static str {
+        "environment variable"
+    }
+
+    /// The caller's forwarded variables replace the process environment.
+    fn scoped_to_caller(&self, env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
+        Some(Arc::new(Self::from_caller(env)))
+    }
+}
+
 /// Several stores in order. Reads return the first hit; writes and deletes
 /// go to the first writable store.
 #[derive(Debug, Default)]
@@ -488,6 +632,40 @@ mod tests {
         assert_eq!(json, serde_json::json!({ "APP_SECRET_TOKEN": "hunter2" }));
         let back: CallerSecretEnv = serde_json::from_value(json).unwrap();
         assert_eq!(back, caller);
+    }
+
+    type Env = EnvSecretStore<crate::test_product::TestApp>;
+
+    #[test]
+    fn env_store_maps_names_and_is_read_only() {
+        assert_eq!(Env::PREFIX, "TEST_SECRET_");
+        assert_eq!(Env::var_name("api-key.v2"), "TEST_SECRET_API_KEY_V2");
+        assert_eq!(Env::var_name("tökén"), "TEST_SECRET_T_K_N");
+        assert_eq!(secret_var_name("X_", "a b"), "X_A_B");
+        let store = Env::from_vars([("TEST_SECRET_API_KEY", "k"), ("TEST_SECRET_EMPTY", "")]);
+        assert_eq!(store.get(&key("api-key")).unwrap(), Some(Secret::new("k")));
+        assert_eq!(store.get(&key("empty")).unwrap(), None);
+        assert_eq!(store.get(&key("other")).unwrap(), None);
+        assert!(!store.is_writable());
+        assert!(matches!(
+            store.set(&key("x"), &Secret::new("v")),
+            Err(SecretError::ReadOnly { .. })
+        ));
+        assert!(store.delete(&key("x")).is_err());
+        let debug = format!("{store:?}");
+        assert!(
+            debug.contains("TEST_SECRET_API_KEY") && !debug.contains("\"k\""),
+            "{debug}"
+        );
+    }
+
+    #[test]
+    fn env_store_takes_the_callers_variables() {
+        let daemon = Env::from_vars([("TEST_SECRET_A", "daemon"), ("TEST_SECRET_B", "b")]);
+        let caller = CallerSecretEnv::with_prefix("TEST_SECRET_", [("TEST_SECRET_A", "caller")]);
+        let scoped = daemon.scoped_to_caller(&caller).unwrap();
+        assert_eq!(scoped.get(&key("a")).unwrap(), Some(Secret::new("caller")));
+        assert_eq!(scoped.get(&key("b")).unwrap(), None);
     }
 
     #[test]

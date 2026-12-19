@@ -916,7 +916,7 @@ fn key_input(provider: ProviderArg) -> Value {
     let key = secret_key(provider.key_name());
     json!({
         "workspace_id": key.workspace_id,
-        "environment": key.environment,
+        "environment": key.scope,
         "name": key.name,
     })
 }
