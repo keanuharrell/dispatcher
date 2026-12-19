@@ -303,6 +303,25 @@ C, then D, merging main into each branch in between.
   - Wave 1/2 constraint: the protocol handshake must carry the app identity
     and protocol version, so a client can tell which app it reached.
 
+- **Generated artifacts, as opt-in extensions.** A Windlass app needs nothing
+  but its registry. Everything generated from the registry's specs is an
+  extension the app opts into: a separate crate or a cargo feature, never a
+  kernel requirement.
+  - **Schema export:** `<app> actions export` in `windlass-cli` writes every
+    action's id, side effect and input/output JSON Schemas to one JSON file.
+    Anyone can then generate clients with existing tools.
+  - **Docs:** a `windlass-docs` crate generalizes Dispatcher's
+    `docs export` → `site/generated/` → Starlight reference pages. Any app
+    gets action reference pages, and its CLI tree and file schemas when it
+    provides them, plus a CI drift check like Dispatcher's. windlass.rs
+    documents the kernel's own actions (`approval.*`) this way.
+  - **Typed Rust client (maybe):** `client.call::<A>(input)` in
+    `windlass-protocol`, returning `A::Output`. Built when the app mesh's
+    cross-app calls need it.
+  - **Later, only for a real consumer** (a VS Code extension, a web UI, CI):
+    TypeScript/Python SDKs or an OpenAPI document, each its own optional
+    extension built on the schema export.
+
 ### Wave 4: Windlass on its own
 
 - Move `crates/windlass-*` to `windlass-rs/windlass`, publish to crates.io,
