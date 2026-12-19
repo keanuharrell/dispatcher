@@ -13,7 +13,8 @@ use serde_json::json;
 use super::*;
 
 /// A `dispatch` stand-in: `daemon status --json|start|stop|restart` over a
-/// state file, and `mcp config` printing a snippet with a token.
+/// state file, and `mcp config` printing a snippet with a token. While a
+/// `hold-<client>` file exists in `dir`, that client's snippet waits.
 fn fake_dispatch(dir: &Path, running: bool) -> PathBuf {
     let state = dir.join("daemon-running");
     if running {
@@ -39,12 +40,14 @@ case "$1 $2" in
       echo '# Add to your config (it contains the token):' >&2
       echo '{{"mcpServers":{{"dispatcher":{{"type":"http","headers":{{"Authorization":"Bearer sekrit-token"}}}}}}}}'
     else
+      while [ -f '{dir}/hold-'"$4" ]; do sleep 0.05; done
       echo '{{"mcpServers":{{"dispatcher":{{"command":"/opt/dispatch","args":["mcp"],"client":"'"$4"'"}}}}}}'
     fi;;
   *) echo "unexpected: $*" >&2; exit 2;;
 esac
 "#,
-        state = state.display()
+        state = state.display(),
+        dir = dir.display()
     );
     let path = dir.join("dispatch");
     std::fs::write(&path, script).unwrap();
@@ -440,6 +443,28 @@ fn every_harness_has_a_snippet(cx: &mut TestAppContext) {
         let text = h.snippet();
         assert!(text.contains(&want), "{text}");
     }
+}
+
+#[gpui::test]
+fn a_stale_snippet_never_replaces_a_newer_one(cx: &mut TestAppContext) {
+    let mut h = open(cx, false);
+    let hold = h.dir.path().join("hold-claude-code");
+    std::fs::write(&hold, "").unwrap();
+    // Claude Code's snippet is slow; the user switches to Cursor meanwhile.
+    h.update(|s, window, cx| {
+        s.harness_ix = 0;
+        s.load_snippet(window, cx);
+        s.harness_ix = 3;
+        s.load_snippet(window, cx);
+    });
+    let text = h.snippet();
+    assert!(text.contains(r#""client":"cursor""#), "{text}");
+
+    // The slow load finishes last and is dropped.
+    std::fs::remove_file(&hold).unwrap();
+    h.wait(|s| s.tasks.iter().all(|t| t.is_ready()));
+    let text = h.snippet();
+    assert!(text.contains(r#""client":"cursor""#), "{text}");
 }
 
 #[gpui::test]

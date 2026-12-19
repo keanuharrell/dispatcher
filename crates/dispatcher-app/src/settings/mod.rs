@@ -295,6 +295,9 @@ pub struct Settings {
     pub(crate) http: bool,
     /// The hint (where to paste) and the snippet, unmasked.
     pub(crate) snippet: Load<(Option<String>, String)>,
+    /// Bumped by every `load_snippet`: a load that finishes after a newer
+    /// one started (the user switched harness) is dropped.
+    snippet_gen: u64,
     pub(crate) reveal: bool,
     pub(crate) servers: Load<McpServers>,
     endpoint_listening: Option<bool>,
@@ -373,6 +376,7 @@ impl Settings {
             harness_ix: 0,
             http: false,
             snippet: Load::Loading,
+            snippet_gen: 0,
             reveal: false,
             servers: Load::Loading,
             endpoint_listening: None,
@@ -776,6 +780,8 @@ impl Settings {
     // ---- MCP ---------------------------------------------------------------
 
     pub(crate) fn load_snippet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.snippet_gen += 1;
+        let generation = self.snippet_gen;
         let Some(exe) = self.dispatch.clone() else {
             self.snippet = Load::Unavailable;
             return;
@@ -788,6 +794,9 @@ impl Settings {
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = run.await;
             this.update(cx, |this, cx| {
+                if this.snippet_gen != generation {
+                    return;
+                }
                 this.snippet = match result {
                     Ok(snippet) => Load::Ready(snippet),
                     Err(e) => Load::Failed(e),
