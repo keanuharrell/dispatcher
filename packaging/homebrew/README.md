@@ -1,12 +1,12 @@
 # Homebrew templates
 
-Templates for the `keanuharrell/homebrew-tap` repository, which serves
+Templates for the `windlass-rs/homebrew-tap` repository, which serves
 (Homebrew 7 asks you to trust a third-party tap once):
 
 ```sh
-brew trust keanuharrell/tap
-brew install --cask keanuharrell/tap/dispatcher   # Dispatcher.app, and `dispatch` on PATH
-brew install keanuharrell/tap/dispatch            # the CLI only (macOS and Linux)
+brew trust windlass-rs/tap
+brew install --cask windlass-rs/tap/dispatcher   # Dispatcher.app, and `dispatch` on PATH
+brew install windlass-rs/tap/dispatch            # the CLI only (macOS and Linux)
 ```
 
 | File | What it becomes in the tap |
@@ -26,17 +26,18 @@ completions <shell>`.
 
 ## Bootstrapping the tap (once)
 
-1. Create the public repository `keanuharrell/homebrew-tap` on GitHub (the
-   `homebrew-` prefix is what makes `brew tap keanuharrell/tap` work). Give it
+1. Create the public repository `windlass-rs/homebrew-tap` on GitHub (the
+   `homebrew-` prefix is what makes `brew tap windlass-rs/tap` work). Give it
    a README and an MIT license; leave it otherwise empty.
 2. Create the tap token: GitHub, Settings, Developer settings, Personal access
    tokens, Fine-grained tokens, "Generate new token":
-   - Resource owner: `keanuharrell`; Repository access: only
-     `keanuharrell/homebrew-tap`.
+   - Resource owner: `windlass-rs` (the organization must allow fine-grained
+     tokens: Organization settings, Personal access tokens); Repository
+     access: only `windlass-rs/homebrew-tap`.
    - Repository permissions: **Contents: Read and write** (Metadata: read is
      added automatically). Nothing else.
    - Pick an expiry and put a reminder in your calendar to rotate it.
-3. Add it to `keanuharrell/dispatcher`: Settings, Secrets and variables,
+3. Add it to `windlass-rs/dispatcher`: Settings, Secrets and variables,
    Actions, New repository secret `HOMEBREW_TAP_TOKEN`.
 4. Release (docs/releasing.md). The first stable signed release creates
    `Casks/dispatcher.rb` and `Formula/dispatch.rb` in the tap.
@@ -51,10 +52,10 @@ packaging/homebrew/render.sh 0.1.0 path/to/sha256-files path/to/homebrew-tap
 ## Checking a rendered file locally
 
 ```sh
-brew tap keanuharrell/tap
-brew trust keanuharrell/tap
-brew audit --cask --strict keanuharrell/tap/dispatcher
-brew audit --strict keanuharrell/tap/dispatch
-brew install --cask keanuharrell/tap/dispatcher && dispatch --version
-brew test keanuharrell/tap/dispatch
+brew tap windlass-rs/tap
+brew trust windlass-rs/tap
+brew audit --cask --strict windlass-rs/tap/dispatcher
+brew audit --strict windlass-rs/tap/dispatch
+brew install --cask windlass-rs/tap/dispatcher && dispatch --version
+brew test windlass-rs/tap/dispatch
 ```

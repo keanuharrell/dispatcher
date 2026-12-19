@@ -1,0 +1,2341 @@
+[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Make agents and MCP clients ask again before using the browser session on this domain (the default). Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is accepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "type": "object"
+    },
+    "name": "browser.agents.revoke"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Forget every captured browser request. Needs the user's approval.",
+    "inputSchema": {
+      "type": "object"
+    },
+    "name": "browser.capture.clear"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "The captured browser requests grouped by method and path template (ids collapsed into {id}), with counts and statuses, noise (preflights, beacons, static assets, analytics) left out.",
+    "inputSchema": {
+      "properties": {
+        "include_noise": {
+          "default": false,
+          "description": "Also list noise: CORS preflights, beacons, static assets, analytics (see `[capture]` in browser.toml).",
+          "type": "boolean"
+        },
+        "site": {
+          "description": "Only this site and its subdomains, e.g. \"app.example.com\".",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "browser.capture.groups"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Save captured browser requests as workspace requests, one per group (method + path template, see browser.capture.groups): `groups` by key, `match` by glob, or every group. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "cookies": {
+          "default": "auto",
+          "description": "\"auto\" (default): send with the browser session (cookies = \"browser\") when the capture sent cookies or the site has cookie sync on; \"browser\": always; \"none\": never. Cookies are never copied.",
+          "enum": [
+            "auto",
+            "browser",
+            "none"
+          ],
+          "type": "string"
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Report what would be saved without writing anything.",
+          "type": "boolean"
+        },
+        "environment": {
+          "description": "The environment holding {{base_url}}. Default: the one whose base_url is the site's origin, else the default environment if it has no base_url, else a new one named after the site.",
+          "type": "string"
+        },
+        "folder": {
+          "description": "Folder under requests/. Default: the site's host.",
+          "type": "string"
+        },
+        "groups": {
+          "description": "Group keys from browser.capture.groups to save. Omit `groups` and `match` to save every group.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_noise": {
+          "default": false,
+          "description": "Also consider noise (preflights, beacons, static assets, analytics).",
+          "type": "boolean"
+        },
+        "match": {
+          "description": "Save the groups matching this glob (`*` any characters), tried on the key, on \"METHOD /path\" and on the path: \"GET /api/*\", \"*users*\".",
+          "type": "string"
+        },
+        "site": {
+          "description": "Only this site and its subdomains; its origin becomes {{base_url}}.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "browser.capture.import"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Create a workspace request from one captured browser request: method, URL, useful headers and the body (decoded when the page compressed it), credential-safe like browser.capture.import: {{base_url}} for the origin, masked credentials as {{variables}} (`secrets`), never cookies (cookies = \"browser\" instead). Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "capture_id": {
+          "description": "The capture id from browser.captures, e.g. \"c12\".",
+          "minLength": 1,
+          "type": "string"
+        },
+        "cookies": {
+          "default": "auto",
+          "description": "\"auto\" (default), \"browser\" or \"none\"; see browser.capture.import.",
+          "enum": [
+            "auto",
+            "browser",
+            "none"
+          ],
+          "type": "string"
+        },
+        "environment": {
+          "description": "The environment holding {{base_url}}; see browser.capture.import.",
+          "type": "string"
+        },
+        "folder": {
+          "description": "Folder under requests/. Omit for the top level.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name; defaults to \"<METHOD> <path>\".",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capture_id"
+      ],
+      "type": "object"
+    },
+    "name": "browser.capture.save"
+  },
+  {
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Record the XHR/fetch requests the browser makes (for the given domains, or every site) so they can be listed with browser.captures and saved as workspace requests with browser.capture.save. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "domains": {
+          "description": "Capture only these domains (and their subdomains); omit for every site.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max": {
+          "description": "How many captures to keep (default 500, at most 5000); older ones are dropped.",
+          "maximum": 5000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "browser.capture.start"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Stop recording browser requests. Needs the user's approval.",
+    "inputSchema": {
+      "type": "object"
+    },
+    "name": "browser.capture.stop"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Domains whose cookies are synced into the keychain, with the last sync's count and time.",
+    "inputSchema": {
+      "type": "object"
+    },
+    "name": "browser.cookies.list"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Stop syncing this domain's cookies and delete the ones stored in the keychain. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is accepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "type": "object"
+    },
+    "name": "browser.cookies.revoke"
+  },
+  {
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Read the current cookies of an allowed domain (or every allowed domain) from the browser and store them in the OS keychain. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "domain": {
+          "description": "One allowed domain; omit to sync every allowed domain.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "browser.cookies.sync"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "The per-domain browser settings from browser.toml: cookie sync, in-page requests, impersonated requests and whether agents need approval.",
+    "inputSchema": {
+      "type": "object"
+    },
+    "name": "browser.domains"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Whether the native-messaging host the Dispatcher extension needs is installed, per browser (Chrome, Chromium, Brave, Edge), and whether an installed one needs repair.",
+    "inputSchema": {
+      "type": "object"
+    },
+    "name": "browser.host.status"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Stop allowing impersonated requests to this domain. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is accepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "type": "object"
+    },
+    "name": "browser.impersonate.revoke"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Stop allowing in-page requests to this domain. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is accepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "type": "object"
+    },
+    "name": "browser.in_page.revoke"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Stop letting in-page requests borrow the page's Authorization header on this domain, and forget any borrowed value. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "domain": {
+          "description": "A host name such as \"example.com\" (covers its subdomains). A URL is accepted and reduced to its host.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "type": "object"
+    },
+    "name": "browser.page_auth.revoke"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Whether the Dispatcher browser extension is connected, the capture state and the per-domain browser settings.",
+    "inputSchema": {
+      "type": "object"
+    },
+    "name": "browser.status"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Forget every value request.send's [capture] kept for a `run` (dispatch run clears its own run when it ends; the app clears its run when the environment changes).",
+    "inputSchema": {
+      "properties": {
+        "run": {
+          "description": "The run name given to request.send.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "name": "capture.clear"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "List the values request.send's [capture] kept for a `run`: their names, and the values of those that aren't secrets (credentials are never returned).",
+    "inputSchema": {
+      "properties": {
+        "run": {
+          "description": "The run name given to request.send.",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "name": "capture.list"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read an environment (environments/<env>.toml): its name, its vars with their values, and the names of the secrets it declares.",
+    "inputSchema": {
+      "properties": {
+        "env": {
+          "description": "Environment key (file stem under environments/, e.g. \"dev\").",
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "env"
+      ],
+      "type": "object"
+    },
+    "name": "environment.get"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Edit an environment file (environments/<env>.toml), keeping its comments: set or remove (null) `vars`, declare or undeclare (null) `secrets` by name, change its `name`. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "create": {
+          "default": false,
+          "description": "Create the environment file if it doesn't exist (default false: an unknown environment is an error).",
+          "type": "boolean"
+        },
+        "env": {
+          "description": "Environment key (file stem under environments/, e.g. \"dev\").",
+          "minLength": 1,
+          "type": "string"
+        },
+        "name": {
+          "description": "New display name; null removes it (the key is shown).",
+          "type": "string"
+        },
+        "secrets": {
+          "additionalProperties": {
+            "properties": {
+              "description": {
+                "description": "What the secret is for. Omit it to keep an existing description.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "description": "Secrets to declare (an object, `{}` or `{ \"description\": ... }`) or undeclare (null), by name. Only names are written; store values with the CLI (`dispatch secret set NAME`) or the app.",
+          "type": "object"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Vars to set (a string) or remove (null). Others are kept.",
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "env"
+      ],
+      "type": "object"
+    },
+    "name": "environment.update"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Render saved requests as one .http file (JetBrains HTTP Client, VS Code REST Client): `ids` in that order, every request under `folder`, or the whole workspace.",
+    "inputSchema": {
+      "properties": {
+        "folder": {
+          "description": "Export every request under this folder (and its subfolders), e.g. \"users\".",
+          "type": "string"
+        },
+        "ids": {
+          "description": "Request ids to export, in this order. Give this or `folder`, or neither for every request.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "export.http"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Parse a cURL command (bash syntax, e.g. a browser's \"Copy as cURL\") into a request without saving it; use request.from_curl to save one.",
+    "inputSchema": {
+      "properties": {
+        "command": {
+          "description": "The cURL command, e.g. from a browser's \"Copy as cURL (bash)\".",
+          "minLength": 1,
+          "type": "string"
+        },
+        "credentials": {
+          "default": "variable",
+          "description": "What to do with credentials (Authorization, Cookie, API-key headers and parameters): \"variable\" (default) replaces each value with a {{variable}}, \"drop\" removes it, \"keep\" leaves it as is.",
+          "enum": [
+            "variable",
+            "drop",
+            "keep"
+          ],
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name. Default: the method and path, e.g. \"POST /users\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "name": "import.curl"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Create one request per entry of a HAR file (browser devtools \"Save all as HAR\") under `folder` (default \"imported\"). Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "content": {
+          "description": "The HAR JSON itself. Give this or `path`.",
+          "type": "string"
+        },
+        "content_types": {
+          "description": "Only entries whose response content type contains one of these, e.g. [\"json\"].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "credentials": {
+          "default": "variable",
+          "description": "\"variable\" (default), \"drop\" or \"keep\"; see import.curl.",
+          "enum": [
+            "variable",
+            "drop",
+            "keep"
+          ],
+          "type": "string"
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Report what would be imported without writing anything.",
+          "type": "boolean"
+        },
+        "folder": {
+          "description": "Folder under requests/ for the new requests. Default \"imported\".",
+          "type": "string"
+        },
+        "hosts": {
+          "description": "Only these hosts (\"example.com\" also matches subdomains).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "include_static": {
+          "default": false,
+          "description": "Also import scripts, styles, images, fonts and media (skipped by default).",
+          "type": "boolean"
+        },
+        "keep_duplicates": {
+          "default": false,
+          "description": "Also import exact repeats (same method, URL and body; skipped by default).",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "Create at most this many requests (default 200).",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "methods": {
+          "description": "Only these methods, e.g. [\"GET\", \"POST\"].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "Absolute path of the .har file. Give this or `content`.",
+          "type": "string"
+        },
+        "secret_env": {
+          "description": "Store credential values as secrets of this environment; see request.from_curl. Not available to agents.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "import.har"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Create one request per request in an .http file (JetBrains HTTP Client, VS Code REST Client) under `folder` (default: the top level). Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "content": {
+          "description": "The .http text itself. Give this or `path`.",
+          "type": "string"
+        },
+        "credentials": {
+          "default": "variable",
+          "description": "\"variable\" (default), \"drop\" or \"keep\"; see import.curl.",
+          "enum": [
+            "variable",
+            "drop",
+            "keep"
+          ],
+          "type": "string"
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Report what would be imported without writing anything.",
+          "type": "boolean"
+        },
+        "folder": {
+          "description": "Folder under requests/ for the new requests, e.g. \"users\". Created if missing. Omit for the top level.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute path of the .http file. Give this or `content`.",
+          "type": "string"
+        },
+        "secret_env": {
+          "description": "Store credential values as secrets of this environment; see request.from_curl. Not available to agents.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "import.http"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Re-reads mcp.toml, disconnects every external MCP server (stopping stdio servers) and connects again. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "wait_ms": {
+          "default": null,
+          "description": "Wait up to this many milliseconds (max 60000) for the servers to connect before answering.",
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "mcp.reload"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Lists the tools an external MCP server registered: each tool's name on the server, its action id (mcp.<server>.<tool>) and side effect.",
+    "inputSchema": {
+      "properties": {
+        "server": {
+          "description": "The server's name in mcp.toml (or its action segment).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "server"
+      ],
+      "type": "object"
+    },
+    "name": "mcp.server_tools"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Lists the external MCP servers from mcp.toml with their kind (stdio or http), status (disabled, connecting, ready, failed, with the error), tool count and action prefix.",
+    "inputSchema": {
+      "properties": {
+        "wait_ms": {
+          "default": null,
+          "description": "Wait up to this many milliseconds (max 60000) for servers that are still connecting.",
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "mcp.servers"
+  },
+  {
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Check why a URL can't be reached from Dispatcher, step by step: which proxy applies (HTTPS_PROXY/HTTP_PROXY/NO_PROXY, OS proxy settings, the environment's [network] proxy), DNS, TCP connect (or the proxy's CONNECT), the TLS handshake with the server's certificate chain, then a HEAD request. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "env": {
+          "description": "Environment key whose [network] settings and variables are used. Defaults to the workspace's default_environment.",
+          "type": "string"
+        },
+        "timeout_ms": {
+          "description": "Time limit for each step, in milliseconds. Default 10000.",
+          "type": "integer"
+        },
+        "url": {
+          "description": "The URL to check, e.g. \"https://api.internal.example.com/health\". May contain {{variables}}. Omit it to check only the configuration (proxy variables, the environment's [network] files).",
+          "type": "string"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables for {{placeholders}} in `url`, over the environment's.",
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path, for its environments. Optional when exactly one workspace is open and `env` is given; without both, no environment is used.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "network.diagnose"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "List the approval rules in the order they are checked: fixed rules, the user's policy.toml, the built-in defaults, then the workspace's committed dispatcher.policy.toml (which can only make a decision stricter).",
+    "inputSchema": {
+      "properties": {
+        "workspace": {
+          "description": "Also list this workspace's rules (id or root path). Default: the only open workspace, if exactly one is open.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "policy.rules"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Explain what the approval policy would decide for an action (default request.send) by a caller, for a URL, method and environment: the decision, the deciding rule, why, and every rule checked on the way.",
+    "inputSchema": {
+      "properties": {
+        "action": {
+          "description": "The action id (default `request.send`).",
+          "type": "string"
+        },
+        "caller": {
+          "description": "`agent:<session>`, `mcp:<client>` or `agent-cli:<harness>` (default `mcp:test`).",
+          "type": "string"
+        },
+        "effect": {
+          "description": "Its side effect (default: `external` for request.send, else `write`).",
+          "enum": [
+            "read",
+            "write",
+            "external",
+            null
+          ],
+          "type": "string"
+        },
+        "env": {
+          "description": "The environment (default: the workspace's default environment).",
+          "type": "string"
+        },
+        "inline": {
+          "default": false,
+          "description": "Treat the URL as the caller's (an inline request), not a saved request's: environment allow rules then don't vouch for its host.",
+          "type": "boolean"
+        },
+        "method": {
+          "description": "The HTTP method (default GET).",
+          "type": "string"
+        },
+        "url": {
+          "description": "The request URL; may use the workspace's `{{variables}}`.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "The workspace (id or root path) whose variables and policy file apply. Default: the only open workspace.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "policy.test"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Create a new saved request file. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "folder": {
+          "description": "Folder under requests/, e.g. \"users\" or \"admin/users\". Created if missing. Omit for the top level.",
+          "type": "string"
+        },
+        "method": {
+          "description": "HTTP method. Defaults to GET.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name. The file name (and so the id) is derived from it.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "url": {
+          "description": "URL; may contain {{variables}}. Defaults to empty.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "name": "request.create"
+  },
+  {
+    "annotations": {
+      "destructiveHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Delete a saved request's file. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "expected_revision": {
+          "description": "If set, the delete fails with code `conflict` unless the file still has this revision.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Request id, e.g. \"users/create-user\".",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "request.delete"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Save a cURL command (bash syntax, e.g. a browser's \"Copy as cURL\") as a new request. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "command": {
+          "description": "The cURL command.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "credentials": {
+          "default": "variable",
+          "description": "\"variable\" (default), \"drop\" or \"keep\"; see import.curl.",
+          "enum": [
+            "variable",
+            "drop",
+            "keep"
+          ],
+          "type": "string"
+        },
+        "folder": {
+          "description": "Folder under requests/, e.g. \"users\". Created if missing. Omit for the top level.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name (the id is derived from it). Default: the method and path, e.g. \"POST /users\".",
+          "type": "string"
+        },
+        "secret_env": {
+          "description": "Store the credential values as secrets of this environment (OS keychain) and declare them in its file, so the request works as imported. Not available to agents.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "type": "object"
+    },
+    "name": "request.from_curl"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Save an inline request (request.send's `request` shape) as a new request file, with known credentials (Authorization, Cookie, API-key headers and parameters, URL userinfo, credential-like keys in JSON and form bodies) turned into {{variables}} as in request.from_curl, and a URL starting with the environment's `base_url` becomes {{base_url}}/... Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "credentials": {
+          "default": "variable",
+          "description": "\"variable\" (default), \"drop\" or \"keep\"; see import.curl.",
+          "enum": [
+            "variable",
+            "drop",
+            "keep"
+          ],
+          "type": "string"
+        },
+        "dry_run": {
+          "default": false,
+          "description": "Report what would be saved without writing anything.",
+          "type": "boolean"
+        },
+        "env": {
+          "description": "The environment whose `base_url` and secrets are matched. Default: `secret_env`, else the workspace's default_environment.",
+          "type": "string"
+        },
+        "folder": {
+          "description": "Folder under requests/ for the new request. Omit for the top level.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name; the id is derived from it like request.create's. Default: the request's `name`, else the method and path.",
+          "type": "string"
+        },
+        "request": {
+          "description": "The request, as request.send takes it inline.",
+          "properties": {
+            "body": {
+              "description": "Body, tagged by type: {\"type\": \"json\", \"content\": \"{...}\"}, {\"type\": \"text\", \"content\": \"...\", \"content_type\": \"...\"} or {\"type\": \"form\", \"fields\": [...]}. Defaults to none.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "fields": {
+                      "items": {
+                        "properties": {
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "description": "Values to take from the response for later sends with the same `run`: {\"token\": \"$.token\"}, as a request file's [capture].",
+              "type": "object"
+            },
+            "cookies": {
+              "description": "\"none\" (default) or \"browser\" (the cookies synced from the user's browser, for domains with cookie consent).",
+              "enum": [
+                "none",
+                "browser"
+              ],
+              "type": "string"
+            },
+            "expect": {
+              "description": "Checks on the response, reported in `assertions`: {\"status\": 201, \"json\": {\"$.id\": {\"exists\": true}}}, as a request file's [expect].",
+              "properties": {
+                "body_contains": {
+                  "type": "string"
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                "max_ms": {
+                  "type": "integer"
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "maximum": 599,
+                      "minimum": 100,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": [
+                          "integer",
+                          "string"
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "headers": {
+              "description": "Headers, in order: [{\"name\": \"Accept\", \"value\": \"application/json\"}].",
+              "items": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as \"GET\" or \"POST\". Defaults to GET.",
+              "type": "string"
+            },
+            "mode": {
+              "description": "\"direct\" (default), \"impersonated\" or \"in_page\".",
+              "enum": [
+                "direct",
+                "impersonated",
+                "in_page"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "description": "Display name; only used in approval prompts and logs. Optional.",
+              "type": "string"
+            },
+            "profile": {
+              "description": "The browser to impersonate with mode \"impersonated\".",
+              "type": "string"
+            },
+            "query": {
+              "description": "Query parameters, in order: [{\"name\": \"page\", \"value\": \"1\"}].",
+              "items": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Transport settings (timeout_ms, follow_redirects, ...).",
+              "properties": {
+                "follow_redirects": {
+                  "type": "boolean"
+                },
+                "timeout_ms": {
+                  "type": "integer"
+                },
+                "trace": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Absolute URL, e.g. \"http://localhost:3000/users\". May contain {{variables}}.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": "object"
+        },
+        "secret_env": {
+          "description": "Store the credential values as secrets of this environment (OS keychain) and declare them in its file. Not available to agents.",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "type": "object"
+    },
+    "name": "request.from_inline"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read a saved request: name, method, URL, query params, headers, body and settings, exactly as stored ({{variables}} are not resolved), plus its `revision`.",
+    "inputSchema": {
+      "properties": {
+        "id": {
+          "description": "Request id, e.g. \"users/create-user\".",
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "request.get"
+  },
+  {
+    "annotations": {
+      "openWorldHint": true,
+      "readOnlyHint": false
+    },
+    "description": "Send a saved (`id`) or inline (`request`) HTTP request and return the response: status, headers and body. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "env": {
+          "description": "Environment key (file stem under environments/, e.g. \"dev\"). Defaults to the workspace's default_environment. Needs a workspace.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Saved request id, e.g. \"users/create-user\". Give `id` or `request`, not both.",
+          "type": "string"
+        },
+        "max_body_bytes": {
+          "description": "Return the response's headers and up to this many bytes of its body inline (default 32768; 0 for the summary only).",
+          "type": "integer"
+        },
+        "overrides": {
+          "description": "Changes applied to the request for this send only; the file is not modified. Same shape as request.update's `patch`.",
+          "type": "object"
+        },
+        "request": {
+          "description": "An inline request, sent without being saved: same shape as a request file (method, url, query, headers, body, settings, mode, ...), with `name` optional and method defaulting to GET. Give `id` or `request`, not both.",
+          "properties": {
+            "body": {
+              "description": "Body, tagged by type: {\"type\": \"json\", \"content\": \"{...}\"}, {\"type\": \"text\", \"content\": \"...\", \"content_type\": \"...\"} or {\"type\": \"form\", \"fields\": [...]}. Defaults to none.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "fields": {
+                      "items": {
+                        "properties": {
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "description": "Values to take from the response for later sends with the same `run`: {\"token\": \"$.token\"}, as a request file's [capture].",
+              "type": "object"
+            },
+            "cookies": {
+              "description": "\"none\" (default) or \"browser\" (the cookies synced from the user's browser, for domains with cookie consent).",
+              "enum": [
+                "none",
+                "browser"
+              ],
+              "type": "string"
+            },
+            "expect": {
+              "description": "Checks on the response, reported in `assertions`: {\"status\": 201, \"json\": {\"$.id\": {\"exists\": true}}}, as a request file's [expect].",
+              "properties": {
+                "body_contains": {
+                  "type": "string"
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                "max_ms": {
+                  "type": "integer"
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "maximum": 599,
+                      "minimum": 100,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": [
+                          "integer",
+                          "string"
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "headers": {
+              "description": "Headers, in order: [{\"name\": \"Accept\", \"value\": \"application/json\"}].",
+              "items": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "HTTP method, such as \"GET\" or \"POST\". Defaults to GET.",
+              "type": "string"
+            },
+            "mode": {
+              "description": "\"direct\" (default), \"impersonated\" or \"in_page\".",
+              "enum": [
+                "direct",
+                "impersonated",
+                "in_page"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "description": "Display name; only used in approval prompts and logs. Optional.",
+              "type": "string"
+            },
+            "profile": {
+              "description": "The browser to impersonate with mode \"impersonated\".",
+              "type": "string"
+            },
+            "query": {
+              "description": "Query parameters, in order: [{\"name\": \"page\", \"value\": \"1\"}].",
+              "items": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "name",
+                  "value"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Transport settings (timeout_ms, follow_redirects, ...).",
+              "properties": {
+                "follow_redirects": {
+                  "type": "boolean"
+                },
+                "timeout_ms": {
+                  "type": "integer"
+                },
+                "trace": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "Absolute URL, e.g. \"http://localhost:3000/users\". May contain {{variables}}.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "url"
+          ],
+          "type": "object"
+        },
+        "run": {
+          "description": "A run name of your choice: values the request's [capture] takes are kept under it, and later sends with the same `run` can use them as {{variables}} (a captured token is used without being returned).",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables for this send only. They take precedence over local, secret, environment and workspace variables.",
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. With `id`: optional when exactly one workspace is open. With `request`: omit it to send outside any workspace (only `vars` are interpolated); give it to use that workspace's variables, environments and secrets.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "request.send"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Render a saved request as a cURL command (bash quoting).",
+    "inputSchema": {
+      "properties": {
+        "env": {
+          "description": "Environment for `resolve`. Default: the workspace's default_environment.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Request id, e.g. \"users/create-user\".",
+          "type": "string"
+        },
+        "resolve": {
+          "default": false,
+          "description": "Resolve {{variables}} (default false: they are kept as written). Secret values are masked as \"••••\".",
+          "type": "boolean"
+        },
+        "reveal_secrets": {
+          "default": false,
+          "description": "With `resolve`, show secret values instead of \"••••\". Only the user's own clients (app, CLI) may ask; agents and MCP clients are refused.",
+          "type": "boolean"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Variables for `resolve`, highest precedence (as in request.send).",
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "request.to_curl"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Change some fields of a saved request and save it, keeping the file's comments and formatting. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "expected_revision": {
+          "description": "If set, the update fails with code `conflict` unless the file still has this revision (from request.get or a previous update). Omit it to apply the patch on top of whatever is on disk now.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Request id, e.g. \"users/create-user\".",
+          "type": "string"
+        },
+        "patch": {
+          "description": "The fields to change.",
+          "properties": {
+            "body": {
+              "description": "Replaces the whole body. Use {\"type\": \"none\"} to remove it.",
+              "oneOf": [
+                {
+                  "properties": {
+                    "type": {
+                      "const": "none",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "json",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "content_type": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "const": "text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "content"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "properties": {
+                    "fields": {
+                      "items": {
+                        "properties": {
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "type": {
+                      "const": "form",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ],
+                  "type": "object"
+                }
+              ]
+            },
+            "capture": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "properties": {
+                      "from": {
+                        "type": "string"
+                      },
+                      "secret": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "from"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "description": "Replaces the whole `[capture]` table ({} removes it).",
+              "type": "object"
+            },
+            "cookies": {
+              "description": "Where cookies come from: \"browser\" adds the cookies synced from your browser for the URL's domain (needs cookie consent for it), \"none\" turns that off.",
+              "enum": [
+                "none",
+                "browser"
+              ],
+              "type": "string"
+            },
+            "expect": {
+              "description": "Replaces the whole `[expect]` table ({} removes it).",
+              "properties": {
+                "body_contains": {
+                  "type": "string"
+                },
+                "headers": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "json": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "properties": {
+                          "equals": {},
+                          "exists": {
+                            "type": "boolean"
+                          },
+                          "length": {
+                            "type": "integer"
+                          },
+                          "matches": {
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "string",
+                              "number",
+                              "integer",
+                              "boolean",
+                              "array",
+                              "object",
+                              "null"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "integer",
+                          "boolean",
+                          "array",
+                          "object"
+                        ]
+                      }
+                    ]
+                  },
+                  "type": "object"
+                },
+                "max_ms": {
+                  "type": "integer"
+                },
+                "status": {
+                  "anyOf": [
+                    {
+                      "maximum": 599,
+                      "minimum": 100,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": [
+                          "integer",
+                          "string"
+                        ]
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "headers": {
+              "description": "Operations on the headers, applied in order. Header names match case-insensitively.",
+              "items": {
+                "oneOf": [
+                  {
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "set",
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "remove",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "items": {
+                        "items": {
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "op": {
+                        "const": "replace_all",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "items"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "method": {
+              "description": "New HTTP method, such as \"GET\" or \"POST\".",
+              "type": "string"
+            },
+            "mode": {
+              "description": "New send mode.",
+              "enum": [
+                "direct",
+                "impersonated",
+                "in_page"
+              ],
+              "type": "string"
+            },
+            "name": {
+              "description": "New display name.",
+              "minLength": 1,
+              "type": "string"
+            },
+            "profile": {
+              "description": "New impersonation profile for `mode = \"impersonated\"` (\"chrome\", \"firefox\", \"safari\", \"edge\", or a versioned name such as \"chrome_149\"; transport.list lists them); `null` resets it to the default (chrome).",
+              "type": "string"
+            },
+            "query": {
+              "description": "Operations on the query params, applied in order. Names match case-sensitively.",
+              "items": {
+                "oneOf": [
+                  {
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "set",
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name",
+                      "value"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "name": {
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "op": {
+                        "const": "remove",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "properties": {
+                      "items": {
+                        "items": {
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "value": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "value"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "op": {
+                        "const": "replace_all",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "op",
+                      "items"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            "settings": {
+              "description": "Settings to change; unmentioned settings are kept.",
+              "properties": {
+                "follow_redirects": {
+                  "type": "boolean"
+                },
+                "timeout_ms": {
+                  "type": "integer"
+                },
+                "trace": {
+                  "type": "boolean"
+                }
+              },
+              "type": "object"
+            },
+            "url": {
+              "description": "New URL. May contain {{variables}}. Query params in `query` are appended to it when the request is sent.",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "workspace": {
+          "description": "Workspace id or root path. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "patch"
+      ],
+      "type": "object"
+    },
+    "name": "request.update"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Read a received HTTP response: status, headers, timing, redirects and body.",
+    "inputSchema": {
+      "properties": {
+        "body": {
+          "default": "text",
+          "description": "How to return the body: \"none\", \"text\" (default) or \"base64\".",
+          "enum": [
+            "none",
+            "text",
+            "base64"
+          ],
+          "type": "string"
+        },
+        "max_bytes": {
+          "description": "Return at most this many body bytes (default 1048576, i.e. 1 MiB); `body_truncated` tells whether more exist.",
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Start the body at this byte offset (default 0), to page through a long body.",
+          "type": "integer"
+        },
+        "request_id": {
+          "description": "Return the latest response to this saved request.",
+          "type": "string"
+        },
+        "response_id": {
+          "description": "The response to read, as returned by request.send. If omitted, the latest response to `request_id` (or, without it, the latest response in the workspace) is returned.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "workspace": {
+          "description": "Workspace id or root path, used with `request_id`. Optional when exactly one workspace is open.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "response.get"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "List the send modes available for request.send's `mode` (direct, impersonated, in_page; impersonated only in builds with the `impersonate` feature) and, for impersonated, the browser profiles a request's `profile` may name: family aliases such as \"chrome\" or \"firefox\" (with the version they stand for), then every versioned profile.",
+    "inputSchema": {
+      "type": "object"
+    },
+    "name": "transport.list"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Create a new Dispatcher workspace in a directory (created if missing) and open it: dispatcher.toml with a new id, one file per environment under environments/, an empty requests/ and a .gitignore for .dispatcher/. Needs the user's approval.",
+    "inputSchema": {
+      "properties": {
+        "default_environment": {
+          "description": "Key of the environment used when none is given. Defaults to the first environment.",
+          "type": "string"
+        },
+        "environments": {
+          "additionalProperties": {
+            "properties": {
+              "name": {
+                "description": "Display name; the key is shown when absent.",
+                "type": "string"
+              },
+              "network": {
+                "description": "How direct-mode requests reach the network in this environment: proxy, extra trusted CAs, client certificate (`[network]`).",
+                "properties": {
+                  "ca_file": {
+                    "type": "string"
+                  },
+                  "client_cert": {
+                    "type": "string"
+                  },
+                  "client_key": {
+                    "type": "string"
+                  },
+                  "client_pkcs12": {
+                    "type": "string"
+                  },
+                  "client_pkcs12_password": {
+                    "type": "string"
+                  },
+                  "no_proxy": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "proxy": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "secrets": {
+                "additionalProperties": {
+                  "properties": {
+                    "description": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "description": "Secrets this environment needs, by name. Values are never stored in workspace files; they live in the OS keychain.",
+                "type": "object"
+              },
+              "vars": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables.",
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "description": "Environments by key (the file stem, e.g. \"dev\"), in order. Defaults to one `dev` environment named \"Development\".",
+          "type": "object"
+        },
+        "name": {
+          "description": "Display name. Defaults to the directory name.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "path": {
+          "description": "Absolute path of the directory to create the workspace in. It is created if missing; it must not already hold a dispatcher.toml.",
+          "minLength": 1,
+          "type": "string"
+        },
+        "vars": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Workspace-wide variables (the manifest's `[vars]`).",
+          "type": "object"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "workspace.create"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "List the workspaces currently open in Dispatcher (by any client), with their id, name, root and request count.",
+    "inputSchema": {
+      "type": "object"
+    },
+    "name": "workspace.list"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Open a Dispatcher workspace (a directory with a dispatcher.toml) and return its summary and request tree.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "description": "Absolute path of the workspace root (the directory holding dispatcher.toml) or of any file or directory inside it.",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "workspace.open"
+  }
+]

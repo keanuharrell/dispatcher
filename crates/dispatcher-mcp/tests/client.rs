@@ -14,8 +14,9 @@ use dispatcher_core::action::{
 use dispatcher_core::events::Event;
 use dispatcher_core::secrets::MemorySecretStore;
 use dispatcher_host::{ApprovalMode, Host};
+use dispatcher_mcp::McpServer;
 use dispatcher_mcp::client::{McpClientOptions, secret_key};
-use dispatcher_mcp::{DispatcherMcpServer, ToolGroup, ToolGroups};
+use dispatcher_mcp::dispatcher::{ToolGroup, ToolGroups, product};
 use futures::executor::block_on;
 use serde_json::{Value, json};
 
@@ -63,7 +64,7 @@ fn options(path: &Path) -> McpClientOptions {
         backoff_initial: Duration::from_millis(100),
         backoff_max: Duration::from_millis(400),
         shutdown_timeout: Duration::from_secs(2),
-        ..McpClientOptions::with_config(path)
+        ..McpClientOptions::with_config(&product(), path)
     }
 }
 
@@ -561,7 +562,7 @@ mod own_server {
     }
 
     async fn tool_names(
-        server: DispatcherMcpServer,
+        server: McpServer,
     ) -> (
         Vec<String>,
         rmcp::service::RunningService<RoleClient, Client>,
@@ -602,7 +603,7 @@ mod own_server {
 
         // Not in the default tool groups.
         let (core, core_client, _) =
-            tool_names(DispatcherMcpServer::in_process(Arc::clone(&backend))).await;
+            tool_names(McpServer::in_process(product(), Arc::clone(&backend))).await;
         assert!(!core.iter().any(|n| n.starts_with("mcp.")), "{core:?}");
         core_client.cancel().await.unwrap();
 
@@ -612,7 +613,7 @@ mod own_server {
             .with(ToolGroup::McpServers)
             .with(ToolGroup::Extra);
         let (names, client, changed) =
-            tool_names(DispatcherMcpServer::in_process(Arc::clone(&backend)).tools(groups)).await;
+            tool_names(McpServer::in_process(product(), Arc::clone(&backend)).tools(groups)).await;
         assert!(names.iter().any(|n| n == "mcp.servers"), "{names:?}");
         assert!(
             !names.iter().any(|n| n.starts_with("mcp.test.")),
@@ -621,7 +622,7 @@ mod own_server {
 
         // Opted in: they are offered.
         let (exposed, exposed_client, exposed_changed) = tool_names(
-            DispatcherMcpServer::in_process(Arc::clone(&backend))
+            McpServer::in_process(product(), Arc::clone(&backend))
                 .tools(groups)
                 .expose_mcp_client_tools(true),
         )

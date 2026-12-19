@@ -9,7 +9,7 @@ name: Release
 #   releases are also uploaded to the store and submitted for review.
 # - A GitHub Release with every asset, its .sha256 (site/public/install.sh
 #   fetches it) and SHA256SUMS.
-# - The Homebrew cask and formula in keanuharrell/homebrew-tap.
+# - The Homebrew cask and formula in windlass-rs/homebrew-tap.
 #
 # Publishing rules:
 # - vX.Y.Z, signed: a published release, and the tap is updated.
@@ -325,9 +325,9 @@ jobs:
             echo "Homebrew 7 asks you to trust a third-party tap once:"
             echo
             echo '```sh'
-            echo "brew trust keanuharrell/tap"
-            echo "brew install --cask keanuharrell/tap/dispatcher   # Dispatcher.app and the dispatch CLI"
-            echo "brew install keanuharrell/tap/dispatch            # the CLI only (macOS, Linux)"
+            echo "brew trust windlass-rs/tap"
+            echo "brew install --cask windlass-rs/tap/dispatcher   # Dispatcher.app and the dispatch CLI"
+            echo "brew install windlass-rs/tap/dispatch            # the CLI only (macOS, Linux)"
             echo '```'
             echo
             echo "Or download \`Dispatcher-$VERSION-universal.dmg\` below. Checksums are in \`SHA256SUMS\`."
@@ -376,7 +376,7 @@ jobs:
       - uses: actions/checkout@v4
         if: steps.token.outputs.present == 'true'
         with:
-          repository: keanuharrell/homebrew-tap
+          repository: windlass-rs/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: tap
       - uses: actions/download-artifact@v4

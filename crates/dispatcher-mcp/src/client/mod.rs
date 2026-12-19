@@ -1,4 +1,4 @@
-//! Dispatcher as an MCP **client** (ARCHITECTURE.md §8b): the tools of the
+//! The product as an MCP **client** (ARCHITECTURE.md §8b): the tools of the
 //! external MCP servers listed in `mcp.toml` become runtime actions
 //! `mcp.<server>.<tool>`, so the built-in agent, the palette and MCP clients
 //! can call them like any other action.
@@ -59,13 +59,14 @@ use tokio::io::AsyncBufReadExt;
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 
+use crate::product::{McpIdentity, McpProduct};
+
 pub use actions::{
     McpReloadAction, McpReloadInput, McpServerToolsAction, McpServerToolsInput,
     McpServerToolsOutput, McpServersAction, McpServersInput, McpServersOutput,
 };
 pub use config::{
-    CONFIG_PATH_ENV, ConfigError, McpConfig, ResolvedServer, ServerConfig, ServerKind, add_server,
-    default_config_path, secret_key,
+    ConfigError, McpConfig, ResolvedServer, ServerConfig, ServerKind, add_server, secret_key,
 };
 pub use names::{ToolNames, is_client_tool, sanitize_segment};
 
@@ -80,6 +81,8 @@ const STABLE_AFTER: Duration = Duration::from_secs(30);
 pub struct McpClientOptions {
     /// The config file; `None` (no config dir) means no servers.
     pub config_path: Option<std::path::PathBuf>,
+    /// The `clientInfo` sent to every server.
+    pub client_info: McpIdentity,
     /// Limit for spawning or connecting plus `initialize`, and for each
     /// `tools/list`.
     pub connect_timeout: Duration,
@@ -92,24 +95,25 @@ pub struct McpClientOptions {
     pub shutdown_timeout: Duration,
 }
 
-impl Default for McpClientOptions {
-    fn default() -> Self {
+impl McpClientOptions {
+    /// The defaults for `product`: its identity, and its config file
+    /// ([`ClientConfigLocation::resolve`](crate::ClientConfigLocation::resolve)).
+    pub fn new(product: &McpProduct) -> Self {
         Self {
-            config_path: default_config_path(),
+            config_path: product.client_config.resolve(),
+            client_info: product.identity.clone(),
             connect_timeout: Duration::from_secs(30),
             backoff_initial: Duration::from_secs(1),
             backoff_max: Duration::from_secs(60),
             shutdown_timeout: Duration::from_secs(3),
         }
     }
-}
 
-impl McpClientOptions {
-    /// The defaults with another config file.
-    pub fn with_config(path: impl Into<std::path::PathBuf>) -> Self {
+    /// The defaults for `product` with another config file.
+    pub fn with_config(product: &McpProduct, path: impl Into<std::path::PathBuf>) -> Self {
         Self {
             config_path: Some(path.into()),
-            ..Self::default()
+            ..Self::new(product)
         }
     }
 }
@@ -501,15 +505,13 @@ fn kill_group(name: &str, live: &Mutex<Live>) {
 /// Receives the server's notifications.
 #[derive(Clone)]
 struct ClientEvents {
+    info: Implementation,
     tools_changed: Arc<Notify>,
 }
 
 impl ClientHandler for ClientEvents {
     fn get_info(&self) -> ClientConfig {
-        ClientConfig::new(
-            ClientCapabilities::default(),
-            Implementation::new("dispatcher", env!("CARGO_PKG_VERSION")).with_title("Dispatcher"),
-        )
+        ClientConfig::new(ClientCapabilities::default(), self.info.clone())
     }
 
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
@@ -586,6 +588,7 @@ impl ServerTask {
             Err(error) => return Ended::Failed(error),
         };
         let events = ClientEvents {
+            info: self.options.client_info.implementation(),
             tools_changed: Arc::new(Notify::new()),
         };
         let connect = self.connect(&resolved, events.clone());
@@ -806,5 +809,26 @@ async fn forward_stderr(name: String, stderr: tokio::process::ChildStderr, live:
             live.stderr.pop_front();
         }
         live.stderr.push_back(line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// The `clientInfo` external servers see in `initialize`.
+    #[test]
+    fn introduces_itself_as_dispatcher() {
+        let options = McpClientOptions::new(&crate::dispatcher::product());
+        let events = ClientEvents {
+            info: options.client_info.implementation(),
+            tools_changed: Arc::new(Notify::new()),
+        };
+        let info = events.get_info().client_info;
+        assert_eq!(info.name, "dispatcher");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(info.title.as_deref(), Some("Dispatcher"));
     }
 }

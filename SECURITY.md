@@ -5,7 +5,7 @@
 Please **do not open a public issue** for security problems.
 
 Report them privately through GitHub's security advisories:
-[Report a vulnerability](https://github.com/keanuharrell/dispatcher/security/advisories/new)
+[Report a vulnerability](https://github.com/windlass-rs/dispatcher/security/advisories/new)
 (the "Security" tab of the repository, then "Report a vulnerability").
 
 Include what you found, how to reproduce it, the affected version or commit, and

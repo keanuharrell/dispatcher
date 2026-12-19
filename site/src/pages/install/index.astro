@@ -11,7 +11,7 @@ import Command from '../../components/Command.astro';
 import Logo from '../../components/Logo.astro';
 import status from '../../data/status.json';
 
-const GITHUB = 'https://github.com/keanuharrell/dispatcher';
+const GITHUB = 'https://github.com/windlass-rs/dispatcher';
 const RELEASES = `${GITHUB}/releases`;
 const LATEST = `${RELEASES}/latest`;
 const CURL = 'curl -fsSL https://dispatche.rs/install | sh';
@@ -90,9 +90,9 @@ const githubIcon =
         <div class="panels two">
           <div class="panel">
             <h3 class="slash mono">/homebrew</h3>
-            <Command label="Once: trust the tap" cmd="brew trust keanuharrell/tap" />
-            <Command label="App + CLI on your PATH" cmd="brew install --cask keanuharrell/tap/dispatcher" />
-            <Command label="CLI only" cmd="brew install keanuharrell/tap/dispatch" />
+            <Command label="Once: trust the tap" cmd="brew trust windlass-rs/tap" />
+            <Command label="App + CLI on your PATH" cmd="brew install --cask windlass-rs/tap/dispatcher" />
+            <Command label="CLI only" cmd="brew install windlass-rs/tap/dispatch" />
             <p class="note">
               Homebrew 7 asks you to trust a third-party tap once. Install one or the other: both provide
               <code>dispatch</code>. <code>brew upgrade</code> keeps them current.
@@ -133,8 +133,8 @@ const githubIcon =
           </div>
           <div class="panel">
             <h3 class="slash mono">/homebrew</h3>
-            <Command cmd="brew trust keanuharrell/tap" />
-            <Command cmd="brew install keanuharrell/tap/dispatch" />
+            <Command cmd="brew trust windlass-rs/tap" />
+            <Command cmd="brew install windlass-rs/tap/dispatch" />
             <p class="note">
               Or download <code>dispatch-&lt;version&gt;-&lt;target&gt;.tar.gz</code> from the
               <a class="text-link" href={LATEST}>latest release</a> and check it against <code>SHA256SUMS</code>.
