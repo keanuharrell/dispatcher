@@ -28,6 +28,7 @@ doc = false
 [dependencies]
 axum.workspace = true
 futures.workspace = true
+getrandom.workspace = true
 rmcp = { workspace = true, features = [
     "client",
     "reqwest",

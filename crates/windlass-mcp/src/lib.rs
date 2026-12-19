@@ -14,13 +14,15 @@
 //! - [`tools`]: tool groups ([`ToolCatalog`]), spec → tool and result → tool
 //!   result conversions.
 //! - [`http`]: the streamable HTTP endpoint (token + origin guard) a daemon
-//!   serves.
+//!   serves; [`http_token`]: its settings, bearer token file and listener.
 //! - [`client`]: the product as an MCP client of the servers in its
 //!   `mcp.toml`.
 //! - [`serve_stdio`]: the stdio transport, for a CLI's `mcp` command.
 
 pub mod client;
 pub mod http;
+#[cfg(unix)]
+pub mod http_token;
 pub mod product;
 pub mod server;
 #[cfg(feature = "test-server")]

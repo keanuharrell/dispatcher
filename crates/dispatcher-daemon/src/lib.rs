@@ -356,31 +356,14 @@ impl DaemonApp for DispatcherApp {
     }
 }
 
-/// Checks the address, loads (or creates) the token and binds. Logs the
-/// bound address, which tests and scripts read when binding port 0.
+/// Checks the address, loads (or creates) the token and binds
+/// ([`windlass_mcp::http_token::bind`]).
 async fn bind_mcp_http(
     mcp: &McpHttpConfig,
 ) -> Result<(tokio::net::TcpListener, String), DaemonError> {
-    windlass_mcp::http::check_loopback(mcp.bind).map_err(DaemonError::McpHttp)?;
-    let token = mcp_http::load_or_create_token(&mcp.token_file).map_err(|e| {
-        DaemonError::McpHttp(format!(
-            "cannot read or create the token file {}: {e}",
-            mcp.token_file.display()
-        ))
-    })?;
-    let listener = tokio::net::TcpListener::bind(mcp.bind)
+    windlass_mcp::http_token::bind(mcp)
         .await
-        .map_err(|e| DaemonError::McpHttp(format!("cannot listen on {}: {e}", mcp.bind)))?;
-    let addr = listener
-        .local_addr()
-        .map_err(|e| DaemonError::McpHttp(e.to_string()))?;
-    tracing::info!(
-        %addr,
-        url = %windlass_mcp::http::url(addr),
-        token_file = %mcp.token_file.display(),
-        "mcp http listening"
-    );
-    Ok((listener, token))
+        .map_err(DaemonError::McpHttp)
 }
 
 /// The host every daemon runs: interactive approvals, the JSONL audit log at
