@@ -773,7 +773,13 @@ fn bare_dispatch_prints_a_status_screen() {
     assert!(text.contains("dispatch secret set password"), "{text}");
     assert!(!text.contains("t0ken"), "{text}");
 
+    // DISPATCHER_SECRETS=env does without the keychain: no keychain line,
+    // and nothing on stderr (a missing keychain is never a warning).
+    assert!(!text.contains("keychain   "), "{text}");
+    assert_eq!(stderr(&out), "");
+
     let doc = json_out(&env.dispatch_in(&env.ws(), &["--json"]).assert().success());
+    assert_eq!(doc["keychain"]["available"], Value::Null);
     assert_eq!(doc["secrets"]["unset"], json!(["password"]));
     assert_eq!(doc["secrets"]["declared"], 2);
     assert_eq!(doc["workspace"]["name"], "Basic API");

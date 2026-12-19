@@ -1481,9 +1481,13 @@ account of every kind of item Dispatcher saves):
   Other errors become `SecretError::Backend`, built from keyring's `Display`,
   which never includes the secret bytes.
 - If the platform store can't be opened (for example, headless Linux with no
-  D-Bus Secret Service), the host logs a warning and uses an env-only chain:
-  reads work through `DISPATCHER_SECRET_*`, and writes fail with
-  `NoWritableStore`. It never panics.
+  D-Bus Secret Service), the host uses an env-only chain: reads work through
+  `DISPATCHER_SECRET_*`, and writes fail with `NoWritableStore`. It never
+  panics. That is normal on a headless machine, so it is logged at debug
+  level only (`-v` shows the platform error), not as a warning on every
+  command: the status screen says it once (`keychain_unavailable`), and
+  `dispatch secret set|rm` explain it in their error. The platform store is
+  opened once per process (`platform_keychain` caches the result).
 - Keychain calls block (a D-Bus round trip, an unlock prompt). Inside a
   multi-threaded tokio runtime they run under `block_in_place`; inside a
   current-thread runtime they run on a scoped thread. This also keeps the
