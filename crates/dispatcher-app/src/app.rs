@@ -29,6 +29,7 @@ use gpui::{
     size,
 };
 use serde_json::{Value, json};
+use windlass_ui::{palette::PaletteChosen, status};
 
 use crate::{
     actions::{
@@ -41,7 +42,7 @@ use crate::{
     approvals::{ApprovalEvent, ApprovalStack},
     browser_status::BrowserIndicator,
     config,
-    palette::{self, InputContext, Palette, PaletteChosen, PaletteCommand, UiCommand},
+    palette::{self, InputContext, Palette, PaletteCommand, UiCommand},
     present,
     request_editor::{EditorEvent, RequestEditor},
     response_viewer::{MAX_BODY_BYTES, ResponseViewer, ResponseViewerEvent},
@@ -349,7 +350,7 @@ impl DispatcherApp {
             },
         )
         .detach();
-        let approvals = cx.new(|_| ApprovalStack::new(api.clone()));
+        let approvals = cx.new(|_| crate::approvals::stack(api.clone()));
         cx.subscribe_in(
             &approvals,
             window,
@@ -1501,51 +1502,19 @@ impl DispatcherApp {
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let pending = self.approvals.read(cx).count();
         let theme = cx.theme();
-        let mode = self.api.mode();
         let note = SharedString::from(self.api.note());
         let root = self
             .workspace
             .as_ref()
             .map(|w| w.root.clone())
             .unwrap_or_else(|| "No workspace".into());
-        let badge = (pending > 0).then(|| {
-            ui::h_flex()
-                .id("approvals-badge")
-                .gap_1()
-                .px_1p5()
-                .rounded_full()
-                .bg(theme.warning)
-                .text_color(theme.warning_foreground)
-                .cursor_pointer()
-                .child(ui::Icon::new(IconName::Bell).xsmall())
-                .child(if pending == 1 {
-                    "1 approval".to_owned()
-                } else {
-                    format!("{pending} approvals")
-                })
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(FocusApprovals), cx))
-        });
-        ui::h_flex()
-            .h(px(24.))
-            .px_3()
-            .gap_3()
-            .flex_none()
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.title_bar)
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(
-                ui::h_flex()
-                    .id("backend-mode")
-                    .gap_1()
-                    .child(div().size(px(6.)).rounded_full().bg(match mode {
-                        crate::api::BackendMode::Daemon => theme.success,
-                        crate::api::BackendMode::Embedded => theme.info,
-                    }))
-                    .child(mode.label())
-                    .tooltip(move |window, cx| ui::text_tooltip(note.clone(), window, cx)),
-            )
+        let badge = status::approvals_badge(
+            pending,
+            |_, window, cx| window.dispatch_action(Box::new(FocusApprovals), cx),
+            cx,
+        );
+        status::bar(cx)
+            .child(status::backend_indicator(self.api.mode(), note, cx))
             .children(self.browser.map(|browser| {
                 let tooltip = SharedString::from(browser.tooltip());
                 let dot = if browser.capturing {
@@ -1558,7 +1527,7 @@ impl DispatcherApp {
                 ui::h_flex()
                     .id("browser-status")
                     .gap_1()
-                    .child(div().size(px(6.)).rounded_full().bg(dot))
+                    .child(status::lamp(dot))
                     .child(browser.label())
                     .tooltip(move |window, cx| ui::text_tooltip(tooltip.clone(), window, cx))
             }))

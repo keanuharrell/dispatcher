@@ -1958,6 +1958,7 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "uuid",
+ "windlass-ui",
  "wiremock",
 ]
 
@@ -9308,6 +9309,19 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "toml_edit 0.25.21+spec-1.1.0",
+]
+
+[[package]]
+name = "windlass-ui"
+version = "0.1.2"
+dependencies = [
+ "futures",
+ "gpui",
+ "gpui-component",
+ "gpui-kit-assets",
+ "serde",
+ "serde_json",
+ "windlass-core",
 ]
 
 [[package]]
