@@ -3,7 +3,7 @@
 use std::fmt;
 use std::process::ExitCode;
 
-use windlass_core::action::ErrorCode;
+use windlass_core::action::{ActionError, ErrorCode};
 
 /// A process exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,11 @@ impl Code {
     /// `dispatch` uses 3 for "the daemon is not running", which is the same
     /// situation here: there is no daemon to ask).
     pub const NO_APPROVER: Self = Self(3);
+    /// The daemon is not running (`daemon status`, `daemon stop`,
+    /// `approvals`): the same code.
+    pub const NOT_RUNNING: Self = Self(3);
+    /// Ctrl-C.
+    pub const INTERRUPTED: Self = Self(130);
 }
 
 impl From<Code> for ExitCode {
@@ -63,7 +68,24 @@ pub fn code_of(error: &anyhow::Error) -> Code {
         .map_or(Code::FAILED, |exit| exit.code)
 }
 
-/// The exit code of an action error.
+/// The exit code of an action error: [`code_for`] its code, and 3 for an
+/// approval the daemon could not get answered (nobody was watching).
+pub fn code_for_error(error: &ActionError) -> Code {
+    let no_responder = error.code == ErrorCode::Denied
+        && error
+            .details
+            .as_ref()
+            .and_then(|d| d.get("no_responder"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    if no_responder {
+        Code::NO_APPROVER
+    } else {
+        code_for(error.code)
+    }
+}
+
+/// The exit code of an action error code.
 pub fn code_for(code: ErrorCode) -> Code {
     match code {
         ErrorCode::InvalidInput | ErrorCode::NotFound => Code::USAGE,

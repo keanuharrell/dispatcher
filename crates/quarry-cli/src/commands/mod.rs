@@ -1,60 +1,92 @@
-//! Subcommands. Each one invokes actions through the embedded registry
-//! (`quarry_core::build`); none reimplements behavior.
+//! Subcommands. Each one invokes actions through a backend (the daemon, or
+//! a registry in this process: [`crate::backend`]); none reimplements
+//! behavior.
 
 pub mod actions;
+pub mod approvals;
 pub mod call;
 pub mod connection;
+pub mod daemon;
 pub mod init;
+pub mod mcp;
 pub mod query;
 pub mod schema;
+pub mod workspace;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use quarry_core::Registry;
-use quarry_core::audit::JsonlAudit;
+use futures::StreamExt;
 use quarry_core::workspace::find_root;
-use quarry_core::{Options, WorkspaceHandle};
+use quarry_daemon::QuarryBackend;
 use serde_json::Value;
 use windlass_core::action::{ActionError, Caller, ErrorCode, Invocation};
+use windlass_core::events::Event;
+use windlass_protocol::{EventStream, kernel_event};
 
 use crate::agent_caller::{self, Detection};
+use crate::backend;
 use crate::cli::{Cli, Command, GlobalArgs};
-use crate::exit::{Code, Exit, code_for};
-use crate::keychain;
+use crate::exit::{Code, Exit, code_for_error};
 use crate::output;
 
-/// Where the audit log goes, instead of `<state dir>/quarry/audit.jsonl`.
-pub const AUDIT_ENV: &str = "QUARRY_AUDIT_LOG";
-
 pub fn run(cli: &Cli) -> anyhow::Result<Code> {
+    match &cli.command {
+        Command::Daemon(args) => return daemon::run(&cli.global, args),
+        Command::Mcp(args) => return mcp::run(&cli.global, args),
+        _ => {}
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let ctx = Ctx::new(&cli.global);
     runtime.block_on(async {
+        if let Command::Approvals(args) = &cli.command {
+            return approvals::run(&cli.global, args).await;
+        }
+        let ctx = Ctx::open(&cli.global).await?;
         match &cli.command {
             Command::Init(args) => init::run(&ctx, args).await,
             Command::Connection(args) => connection::run(&ctx, args).await,
             Command::Schema(args) => schema::run(&ctx, args).await,
             Command::Query(args) => query::run(&ctx, args).await,
-            Command::Actions(args) => actions::run(&ctx, args),
+            Command::Actions(args) => actions::run(&ctx, args).await,
             Command::Call(args) => call::run(&ctx, args).await,
+            Command::Workspace(args) => workspace::run(&ctx, args).await,
+            Command::Daemon(_) | Command::Mcp(_) | Command::Approvals(_) => {
+                unreachable!("handled above")
+            }
         }
     })
 }
 
-/// What every command needs: the caller, the workspace and the registry.
+/// The workspace: `--workspace` (or `$QUARRY_WORKSPACE`), else the
+/// directory with a quarry.toml around the current one. Absolute, so a
+/// daemon (whose current directory means nothing here) opens the same one.
+pub fn workspace_root(global: &GlobalArgs) -> Option<PathBuf> {
+    let root = match &global.workspace {
+        Some(dir) => Some(dir.clone()),
+        None => std::env::current_dir().ok().and_then(|d| find_root(&d)),
+    }?;
+    Some(
+        std::fs::canonicalize(&root)
+            .or_else(|_| std::path::absolute(&root))
+            .unwrap_or(root),
+    )
+}
+
+/// What every command needs: the caller, the workspace and the backend.
 pub struct Ctx {
     pub json: bool,
     pub detection: Option<Detection>,
     pub caller: Caller,
     pub root: Option<PathBuf>,
-    pub registry: Arc<Registry>,
+    pub backend: Arc<QuarryBackend>,
+    /// The daemon's pid, or `None` when actions run in this process.
+    pub daemon: Option<u32>,
 }
 
 impl Ctx {
-    fn new(global: &GlobalArgs) -> Self {
+    async fn open(global: &GlobalArgs) -> anyhow::Result<Self> {
         let detection = agent_caller::detected();
         let caller = detection.as_ref().map_or_else(
             || Caller::Cli {
@@ -62,44 +94,62 @@ impl Ctx {
             },
             Detection::caller,
         );
-        let root = match &global.workspace {
-            Some(dir) => Some(dir.clone()),
-            None => std::env::current_dir().ok().and_then(|d| find_root(&d)),
-        };
-        let audit_path = std::env::var_os(AUDIT_ENV).map(PathBuf::from).or_else(|| {
-            dirs::state_dir()
-                .or_else(dirs::data_local_dir)
-                .map(|d| d.join("quarry").join("audit.jsonl"))
-        });
-        let registry = quarry_core::build(Options {
-            workspace: root
-                .clone()
-                .map_or_else(WorkspaceHandle::none, WorkspaceHandle::new),
-            secrets: keychain::secret_store(),
-            audit: audit_path.map(|p| Arc::new(JsonlAudit::new(p)) as _),
-        });
-        let registry = match registry {
-            Ok(registry) => registry,
-            // Registration fails only on a bad action definition: a bug.
-            Err(e) => {
-                eprintln!("quarry: internal error: {e}");
-                std::process::exit(1);
-            }
-        };
-        Self {
+        let root = workspace_root(global);
+        let socket = global.socket_path()?;
+        let opened = backend::open(global.mode(), &socket, root.as_deref(), global.verbose).await?;
+        Ok(Self {
             json: global.json,
             detection,
             caller,
             root,
-            registry,
-        }
+            backend: opened.backend,
+            daemon: opened.daemon,
+        })
     }
 
-    /// Invokes `action` as this process's caller.
+    /// The workspace root, if one was found.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// Invokes `action` as this process's caller (in the daemon, the
+    /// connection's caller, which is the same). An agent's call that waits
+    /// for an approval says so on stderr.
     pub async fn invoke(&self, action: &str, input: Value) -> Result<Value, ActionError> {
-        self.registry
+        let notice = if self.daemon.is_some() && self.detection.is_some() {
+            match self.backend.subscribe().await {
+                Ok(stream) => Some(tokio::spawn(print_waits(
+                    stream,
+                    self.caller.clone(),
+                    action.to_owned(),
+                ))),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let result = self
+            .backend
             .invoke(Invocation::new(action, input, self.caller.clone()))
-            .await
+            .await;
+        if let Some(task) = notice {
+            task.abort();
+        }
+        result
+    }
+
+    /// `error` with what an agent should tell the user, when an approval
+    /// was needed and nobody could give it.
+    pub fn explain(&self, mut error: ActionError) -> ActionError {
+        if error.code == ErrorCode::ApprovalRequired && self.detection.is_some() {
+            error.message = format!(
+                "{}\nThe user must approve this, but no Quarry daemon is running to ask them \
+                 (this call ran in-process). Ask the user to run `quarry daemon start` and \
+                 `quarry approvals watch` in a terminal of their own, then retry.",
+                error.message
+            );
+        }
+        error
     }
 
     /// Prints `value` as JSON when `--json`, else `text(value)`.
@@ -120,20 +170,15 @@ impl Ctx {
     /// Reports an action error: JSON on stderr with `--json`, a line
     /// otherwise; returns the exit code. An agent's call that needed an
     /// approval says what to tell the user.
-    pub fn fail(&self, mut error: ActionError) -> anyhow::Result<Code> {
-        if error.code == ErrorCode::ApprovalRequired && self.detection.is_some() {
-            error.message = format!(
-                "{}\nThe user must approve this, but Quarry can't ask them yet (no daemon or \
-                 app). Ask the user to run the same command in their own terminal.",
-                error.message
-            );
-        }
+    pub fn fail(&self, error: ActionError) -> anyhow::Result<Code> {
+        let code = code_for_error(&error);
+        let error = self.explain(error);
         if self.json {
             eprintln!("{}", output::json(&error)?);
         } else {
             eprintln!("quarry: {}: {}", error.code, error.message);
         }
-        Ok(code_for(error.code))
+        Ok(code)
     }
 
     /// Refuses a command only the user may run when an agent runs it.
@@ -168,5 +213,32 @@ where
     match ctx.invoke(action, input).await {
         Ok(value) => ctx.print(&value, text),
         Err(error) => ctx.fail(error),
+    }
+}
+
+/// Prints `waiting for the user's approval ...` once per approval this
+/// caller raises for `action`.
+async fn print_waits(
+    mut stream: EventStream<quarry_core::QuarryEvent>,
+    caller: Caller,
+    action: String,
+) {
+    let mut seen = std::collections::HashSet::new();
+    while let Some(event) = stream.next().await {
+        let Ok(event) = event else { continue };
+        if let Some(Event::ApprovalRequested {
+            approval_id,
+            caller: who,
+            action: what,
+            ..
+        }) = kernel_event(&event)
+            && who == caller
+            && what == action
+            && seen.insert(approval_id.clone())
+        {
+            eprintln!(
+                "waiting for the user's approval ({approval_id}) in `quarry approvals watch`..."
+            );
+        }
     }
 }

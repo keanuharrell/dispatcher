@@ -29,6 +29,13 @@ fn agent() -> Caller {
     }
 }
 
+/// The workspace, approved for agents.
+fn known(workspace: &quarry_core::Workspace) -> Arc<quarry_core::KnownWorkspaces> {
+    let known = Arc::new(quarry_core::KnownWorkspaces::memory());
+    known.add(workspace).unwrap();
+    known
+}
+
 struct Pg {
     dir: tempfile::TempDir,
     registry: Arc<Registry>,
@@ -104,7 +111,9 @@ async fn setup(name: &str) -> Option<Pg> {
     let registry = quarry_core::build(Options {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: store.clone(),
+        known: known(&workspace),
         audit: None,
+        approvals: None,
     })
     .unwrap();
     let schema = format!("quarry_test_{name}_{}", std::process::id());

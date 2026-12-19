@@ -6,8 +6,9 @@
 //! CI and tests.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use windlass_core::secrets::{Secret, SecretError, SecretKey, SecretStore};
+use windlass_core::secrets::{CallerSecretEnv, Secret, SecretError, SecretKey, SecretStore};
 
 #[derive(Debug, Default)]
 pub struct EnvPasswords {
@@ -80,5 +81,15 @@ impl SecretStore for EnvPasswords {
 
     fn kind(&self) -> &'static str {
         "environment variable"
+    }
+
+    /// Through a daemon, the client's own `QUARRY_SECRET_*` variables
+    /// replace the daemon's.
+    fn scoped_to_caller(&self, env: &CallerSecretEnv) -> Option<Arc<dyn SecretStore>> {
+        Some(Arc::new(Self::from_vars(
+            env.iter()
+                .filter(|(name, _)| name.starts_with(Self::PREFIX))
+                .map(|(name, value)| (name.to_owned(), value.expose().to_owned())),
+        )))
     }
 }

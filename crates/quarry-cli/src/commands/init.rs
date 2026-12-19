@@ -40,8 +40,13 @@ pub async fn run(ctx: &Ctx, args: &InitArgs) -> anyhow::Result<Code> {
         input["sqlite"] = json!(sqlite);
     }
     invoke_and_print(ctx, "workspace.init", input, |out: &WorkspaceInitOutput| {
+        let agents = if out.known {
+            "Agents may use it (as long as quarry.toml keeps its id and place).".to_owned()
+        } else {
+            format!("Agents can't use it until the user runs `quarry workspace add {}`.", out.root)
+        };
         format!(
-            "Created workspace {:?} in {}\nNext: add connections/<name>.toml, then `quarry connection list`.",
+            "Created workspace {:?} in {}\n{agents}\nNext: add connections/<name>.toml, then `quarry connection list`.",
             out.name, out.root
         )
     })

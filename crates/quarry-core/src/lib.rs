@@ -10,9 +10,11 @@
 //! [`Product`]: windlass_core::Product
 
 pub mod actions;
+pub mod approvals;
 pub mod audit;
 pub mod classify;
 pub mod engine;
+pub mod known;
 pub mod policy;
 pub mod product;
 pub mod schema;
@@ -26,9 +28,10 @@ use windlass_core::action::{AuditRecord, AuditSink, RegistryError};
 use windlass_core::secrets::SecretStore;
 
 pub use classify::{Classification, StatementKind, classify};
+pub use known::KnownWorkspaces;
 pub use policy::{DbTarget, QuarryPolicy};
 pub use product::{ApprovalBroker, DomainEvent, Quarry, QuarryEvent, Registry, RegistryBuilder};
-pub use state::WorkspaceHandle;
+pub use state::{WORKSPACE_ACTIONS, WORKSPACE_FIELD, WorkspaceHandle};
 pub use workspace::{Connection, ConnectionFile, Engine, Workspace, WorkspaceError};
 
 /// Registers every Quarry action and the services they use. The policy is
@@ -37,8 +40,10 @@ pub fn register(
     builder: &mut RegistryBuilder,
     workspace: WorkspaceHandle,
     secrets: Arc<dyn SecretStore>,
+    known: Arc<KnownWorkspaces>,
 ) -> Result<(), RegistryError> {
     builder.insert_service(workspace);
+    builder.insert_service_arc(known);
     builder.insert_service::<Arc<dyn SecretStore>>(secrets);
     use actions::*;
     builder
@@ -52,7 +57,13 @@ pub fn register(
         .register(ConnectionAdd)?
         .register(SecretSet)?
         .register(SecretDelete)?
-        .register(WorkspaceInit)?;
+        .register(WorkspaceInit)?
+        .register(WorkspaceAdd)?;
+    builder
+        .register(approvals::ListApprovals)?
+        .register(approvals::RespondApproval)?
+        .register(approvals::ListGrants)?
+        .register(approvals::RevokeGrant)?;
     Ok(())
 }
 
@@ -60,20 +71,33 @@ pub fn register(
 pub struct Options {
     pub workspace: WorkspaceHandle,
     pub secrets: Arc<dyn SecretStore>,
+    /// The workspaces the user approved for agents ([`known`]).
+    pub known: Arc<KnownWorkspaces>,
     /// Where invocations are recorded; `None`: nowhere.
     pub audit: Option<Arc<dyn AuditSink>>,
+    /// Where an `ask` waits for the user: the daemon's interactive broker.
+    /// `None` (embedded): an `ask` fails at once with `approval_required`.
+    pub approvals: Option<ApprovalBroker>,
 }
 
-/// The assembled registry: Quarry's actions, [`QuarryPolicy`] and the audit
-/// sink. No approval broker: an `ask` fails with `approval_required` (the
-/// spike has no daemon to wait in).
+/// The assembled registry: Quarry's actions, [`QuarryPolicy`], the audit
+/// sink and, in the daemon, the approval broker.
 pub fn build(options: Options) -> Result<Arc<Registry>, RegistryError> {
     let handle = Arc::new(options.workspace.clone());
-    let mut builder = Registry::builder().policy(QuarryPolicy::new(handle));
+    let mut builder =
+        Registry::builder().policy(QuarryPolicy::new(handle, Arc::clone(&options.known)));
     if let Some(audit) = options.audit {
         builder = builder.audit(SharedAudit(audit));
     }
-    register(&mut builder, options.workspace, options.secrets)?;
+    if let Some(broker) = options.approvals {
+        builder = builder.approvals(broker);
+    }
+    register(
+        &mut builder,
+        options.workspace,
+        options.secrets,
+        options.known,
+    )?;
     Ok(builder.build())
 }
 
@@ -82,7 +106,9 @@ impl std::fmt::Debug for Options {
         f.debug_struct("Options")
             .field("workspace", &self.workspace)
             .field("secrets", &self.secrets)
+            .field("known", &self.known.path())
             .field("audit", &self.audit.is_some())
+            .field("approvals", &self.approvals.is_some())
             .finish()
     }
 }

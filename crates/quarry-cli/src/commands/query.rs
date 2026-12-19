@@ -88,7 +88,7 @@ A leading `--` comment becomes the query's description in `quarry query list`.")
 /// `sql` or `query` for the action input.
 fn source(ctx: &Ctx, args: &SqlArgs) -> anyhow::Result<(&'static str, String)> {
     if let Some(file) = &args.file {
-        if let Some(root) = &ctx.root
+        if let Some(root) = ctx.root()
             && let Ok(workspace) = Workspace::open(root)
             && let Some(name) = workspace.query_name_of(file)
         {

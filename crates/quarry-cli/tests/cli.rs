@@ -30,11 +30,27 @@ fn quarry(dir: &Path) -> Command {
     for var in DETECTION_VARS {
         cmd.env_remove(var);
     }
+    // Never a daemon the user runs: a socket nothing listens on, so every
+    // command runs in-process (tests/daemon.rs covers the daemon).
     cmd.env_remove("QUARRY_WORKSPACE")
+        .env_remove("CI")
+        .env("QUARRY_SOCKET", dir.join("no-daemon.sock"))
+        .env("QUARRY_WORKSPACES_FILE", known_file(dir))
         .env("QUARRY_SECRETS", "memory")
         .env("QUARRY_AUDIT_LOG", dir.join("audit.jsonl"))
         .current_dir(dir);
     cmd
+}
+
+/// The test's known-workspaces file, beside its workspace: tests run
+/// `quarry` in the temp dir (`init ws`) and in `<temp dir>/ws`.
+fn known_file(dir: &Path) -> std::path::PathBuf {
+    let base = if dir.join("quarry.toml").is_file() {
+        dir.parent().unwrap()
+    } else {
+        dir
+    };
+    base.join("workspaces.json")
 }
 
 fn agent(dir: &Path) -> Command {

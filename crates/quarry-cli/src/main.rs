@@ -1,12 +1,13 @@
 //! `quarry`: the command line of Quarry (codename), a database client built
-//! on the action kernel. A spike (docs/plans/windlass.md): embedded registry
-//! only, no daemon yet.
+//! on the action kernel. A spike (docs/plans/windlass.md): actions run in
+//! the daemon when one runs, else in this process.
 
 use std::process::ExitCode;
 
 use clap::Parser;
 
 mod agent_caller;
+mod backend;
 mod cli;
 mod commands;
 mod exit;

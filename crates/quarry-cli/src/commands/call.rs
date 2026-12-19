@@ -16,8 +16,8 @@ use crate::output;
   echo '{\"connection\": \"local\"}' | quarry call schema.describe --input -
 
 On error, the ActionError { code, message, details } is printed as JSON on
-stderr. Exit codes: 0 ok; 2 invalid_input or not_found; 3 approval_required;
-1 anything else.")]
+stderr. Exit codes: 0 ok; 2 invalid_input or not_found; 3 approval_required
+or an approval nobody answered; 1 anything else.")]
 pub struct CallArgs {
     /// The action id (see `quarry actions list`).
     #[arg(value_name = "ACTION_ID")]
@@ -49,17 +49,9 @@ pub async fn run(ctx: &Ctx, args: &CallArgs) -> anyhow::Result<Code> {
             Ok(Code::OK)
         }
         Err(error) => {
-            let mut error = error;
-            if ctx.detection.is_some()
-                && error.code == windlass_core::action::ErrorCode::ApprovalRequired
-            {
-                error.message.push_str(
-                    "\nThe user must approve this, but Quarry can't ask them yet (no daemon or \
-                     app). Ask the user to run the same command in their own terminal.",
-                );
-            }
-            eprintln!("{}", output::json(&error)?);
-            Ok(crate::exit::code_for(error.code))
+            let code = crate::exit::code_for_error(&error);
+            eprintln!("{}", output::json(&ctx.explain(error))?);
+            Ok(code)
         }
     }
 }
