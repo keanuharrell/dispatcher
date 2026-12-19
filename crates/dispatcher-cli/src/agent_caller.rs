@@ -25,19 +25,11 @@
 //! boundary is the harness's own permission system plus Dispatcher keeping
 //! secrets out of everything it returns.
 
-use std::sync::OnceLock;
-
-use dispatcher_core::action::{
-    ActionError, ActionSpec, ApprovalOutcome, Caller, Dispatcher, Invocation, Job, JobId, JobState,
-};
-use dispatcher_core::events::Event;
-use dispatcher_protocol::{Backend, EventStream};
-use futures::StreamExt;
-use futures::future::BoxFuture;
-use serde_json::Value;
-use windlass_cli::agent::{AgentDetector, mark_unanswerable};
+use dispatcher_core::action::{ActionError, Dispatcher};
+use windlass_cli::agent::AgentDetector;
 pub use windlass_cli::agent::{Detection, approval_was_unanswerable};
 
+use crate::daemon_spawn::app;
 use crate::exit::Exit;
 
 /// Set to `agent` or `agent:<name>` to mark `dispatch` as run by a coding
@@ -72,10 +64,7 @@ pub fn detect(get: impl Fn(&str) -> Option<String>) -> Option<Detection> {
 
 /// [`detect`] on this process's environment, once.
 pub fn detected() -> Option<&'static Detection> {
-    static DETECTED: OnceLock<Option<Detection>> = OnceLock::new();
-    DETECTED
-        .get_or_init(|| detect(|name| std::env::var(name).ok()))
-        .as_ref()
+    app().detected()
 }
 
 /// Refuses a command only the user may run (`dispatch secret set`,
@@ -93,219 +82,20 @@ pub fn is_unanswerable(error: &ActionError) -> bool {
 }
 
 /// The message an agent gets for [`is_unanswerable`] errors.
+#[cfg(test)]
 fn unanswerable(error: ActionError, embedded: bool) -> ActionError {
-    mark_unanswerable();
-    let prompt = error
-        .details
-        .as_ref()
-        .and_then(|d| d.get("prompt"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let what = prompt.unwrap_or_else(|| "this call needs the user's approval".to_owned());
-    let how = if embedded {
-        "but no Dispatcher daemon is running to ask them (this call ran in-process). Ask the \
-         user to open the Dispatcher app, or to run `dispatch daemon start` and `dispatch \
-         approvals watch` in a terminal of their own, then retry"
-    } else {
-        "but nobody answered: no Dispatcher window or `dispatch approvals watch` is connected. \
-         Ask the user to open the Dispatcher app or run `dispatch approvals watch` in a \
-         terminal of their own, then retry"
-    };
-    let mut out = ActionError::denied(format!("{what}\nThe user must approve it, {how}."));
-    out.details = error.details;
-    out
+    windlass_cli::agent_backend::unanswerable(app(), error, embedded)
 }
 
-/// A job whose approval nobody could answer gets the actionable message.
-fn map_job(mut job: Job, embedded: bool) -> Job {
-    if let JobState::Failed(error) = &job.state
-        && is_unanswerable(error)
-    {
-        job.state = JobState::Failed(unanswerable(error.clone(), embedded));
-    }
-    job
-}
-
-/// The backend an agent-driven CLI call uses: prints one line on stderr
-/// when a call waits for the user's approval, and turns "nobody can
-/// answer" denials into an actionable message (and exit code 3).
-pub struct AgentCliBackend {
-    inner: std::sync::Arc<dyn Backend>,
-    caller: Caller,
-    embedded: bool,
-}
-
-impl std::fmt::Debug for AgentCliBackend {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentCliBackend")
-            .field("caller", &self.caller)
-            .field("embedded", &self.embedded)
-            .finish_non_exhaustive()
-    }
-}
-
-impl AgentCliBackend {
-    pub fn new(inner: std::sync::Arc<dyn Backend>, caller: Caller, embedded: bool) -> Self {
-        Self {
-            inner,
-            caller,
-            embedded,
-        }
-    }
-
-    fn wrap<T: Send + 'static>(
-        &self,
-        action: String,
-        call: BoxFuture<'static, Result<T, ActionError>>,
-    ) -> BoxFuture<'static, Result<T, ActionError>> {
-        let embedded = self.embedded;
-        // An embedded host never waits (it denies at once), so only a
-        // daemon's events are worth watching.
-        let watch = (!embedded).then(|| (self.inner.subscribe(), self.caller.clone()));
-        Box::pin(async move {
-            let notice = match watch {
-                Some((subscribe, caller)) => match subscribe.await {
-                    Ok(stream) => Some(tokio::spawn(print_waits(stream, caller, action))),
-                    Err(_) => None,
-                },
-                None => None,
-            };
-            let result = call.await;
-            if let Some(task) = notice {
-                task.abort();
-            }
-            result.map_err(|e| {
-                if is_unanswerable(&e) {
-                    unanswerable(e, embedded)
-                } else {
-                    e
-                }
-            })
-        })
-    }
-}
-
-/// Prints `waiting for the user's approval ...` once per approval this
-/// caller raises for `action`.
-async fn print_waits(mut stream: EventStream, caller: Caller, action: String) {
-    let mut seen = std::collections::HashSet::new();
-    while let Some(event) = stream.next().await {
-        let Ok(event) = event else { continue };
-        match event {
-            Event::ApprovalRequested {
-                approval_id,
-                caller: who,
-                action: what,
-                context,
-                ..
-            } if who == caller && what == action && seen.insert(approval_id.clone()) => {
-                let rule = context
-                    .map(|c| format!(" (asked by {}: {})", c.rule, c.reason))
-                    .unwrap_or_default();
-                eprintln!(
-                    "waiting for the user's approval in Dispatcher or `dispatch approvals \
-                     watch`{rule}"
-                );
-            }
-            Event::ApprovalResolved {
-                caller: who,
-                decision,
-                ..
-            } if who == caller && decision == ApprovalOutcome::AllowSession => {
-                eprintln!("approved for this session");
-            }
-            _ => {}
-        }
-    }
-}
-
-impl windlass_protocol::Backend for AgentCliBackend {
-    type Event = dispatcher_core::events::Event;
-
-    fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
-        self.inner.specs()
-    }
-
-    fn invoke(&self, mut invocation: Invocation) -> BoxFuture<'static, Result<Value, ActionError>> {
-        // In-process the invocation's caller is what the policy sees; make
-        // sure it is ours whatever the command built.
-        invocation.caller = self.caller.clone();
-        let action = invocation.action.clone();
-        let call = self.inner.invoke(invocation);
-        self.wrap(action, call)
-    }
-
-    /// Like [`invoke`](Backend::invoke): the waiting line is printed for as
-    /// long as this process follows the job, and [`job`](Backend::job)
-    /// rewrites an unanswerable approval in its result.
-    fn spawn_job(
-        &self,
-        mut invocation: Invocation,
-    ) -> BoxFuture<'static, Result<JobId, ActionError>> {
-        invocation.caller = self.caller.clone();
-        let action = invocation.action.clone();
-        let watch = (!self.embedded).then(|| (self.inner.subscribe(), self.caller.clone()));
-        let spawn = self.inner.spawn_job(invocation);
-        Box::pin(async move {
-            if let Some((subscribe, caller)) = watch
-                && let Ok(stream) = subscribe.await
-            {
-                // Detached: it ends with the process.
-                drop(tokio::spawn(print_waits(stream, caller, action)));
-            }
-            spawn.await
-        })
-    }
-
-    fn jobs(&self) -> BoxFuture<'static, Result<Vec<Job>, ActionError>> {
-        let embedded = self.embedded;
-        let jobs = self.inner.jobs();
-        Box::pin(async move {
-            Ok(jobs
-                .await?
-                .into_iter()
-                .map(|j| map_job(j, embedded))
-                .collect())
-        })
-    }
-
-    fn job(&self, id: JobId) -> BoxFuture<'static, Result<Option<Job>, ActionError>> {
-        let embedded = self.embedded;
-        let job = self.inner.job(id);
-        Box::pin(async move { Ok(job.await?.map(|j| map_job(j, embedded))) })
-    }
-
-    /// Only jobs this harness started: an agent must not stop the user's
-    /// (or another client's) work.
-    fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>> {
-        let job = self.inner.job(id.clone());
-        let cancel = self.inner.cancel_job(id.clone());
-        let caller = self.caller.clone();
-        Box::pin(async move {
-            match job.await? {
-                Some(job) if job.caller == caller => cancel.await,
-                Some(_) => Err(ActionError::denied(format!(
-                    "job {id} wasn't started by {}; only the user can cancel it (ask them \
-                     to run `dispatch jobs cancel {id}`)",
-                    dispatcher_core::policy::caller_label(&caller)
-                ))),
-                None => Ok(false),
-            }
-        })
-    }
-
-    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream, ActionError>> {
-        self.inner.subscribe()
-    }
-
-    fn open_workspaces(&self) -> Option<usize> {
-        self.inner.open_workspaces()
-    }
-}
+/// The backend an agent-driven CLI call uses (the kernel's): prints one
+/// line on stderr when a call waits for the user's approval, and turns
+/// "nobody can answer" denials into an actionable message (and exit code
+/// 3).
+pub type AgentCliBackend = windlass_cli::agent_backend::AgentCliBackend<Dispatcher>;
 
 #[cfg(test)]
 mod tests {
-    use dispatcher_core::action::NO_RESPONDER_MESSAGE;
+    use dispatcher_core::action::{Caller, NO_RESPONDER_MESSAGE};
 
     use super::*;
 

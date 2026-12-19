@@ -16,7 +16,7 @@ use dispatcher_core::find_root;
 use dispatcher_protocol::Backend;
 use serde_json::{Value, json};
 
-use crate::backend::{ForwardSecretEnv, embedded_host};
+use crate::backend::{embedded_host, forward_secret_env};
 use crate::cli::GlobalArgs;
 use crate::commands::{agent, block_on, invoke, open_workspace, stdout_is_tty, to_json};
 use crate::daemon_spawn::connect;
@@ -47,7 +47,7 @@ async fn run_async(global: &GlobalArgs, args: &StatusArgs) -> anyhow::Result<Cod
     let daemon = connect(&socket).await.ok().flatten();
     let daemon_pid = daemon.as_ref().map(|(_, init)| init.server.pid);
     let backend: Arc<dyn Backend> = match daemon {
-        Some((client, _)) => Arc::new(ForwardSecretEnv::new(client)),
+        Some((client, _)) => Arc::new(forward_secret_env(client)),
         None => Arc::new(embedded_host()?),
     };
 
