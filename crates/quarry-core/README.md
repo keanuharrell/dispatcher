@@ -1,6 +1,6 @@
 # quarry-core
 
-**Quarry** is a codename. This crate is a spike from the Windlass plan
+This crate is a spike of **Quarry** from the Windlass plan
 ([`docs/plans/windlass.md`](../../docs/plans/windlass.md)): a database client
 (SQLite and Postgres through `sqlx`) whose every capability is an action on
 the kernel's registry, so people, the `quarry` CLI and coding agents use the
@@ -55,8 +55,9 @@ Not released: `publish = false`, and release-plz skips it.
    policy rules` lists them and `quarry policy test` explains a decision.
    Agents may only use **known workspaces** (`known.rs`): ones the user
    created (`quarry init`) or approved (`quarry workspace add`), recorded
-   as id plus canonical path in `<config dir>/quarry/workspaces.json`,
-   outside every workspace. A workspace an agent wrote, or a copy of an
+   as id plus canonical path in `<config dir>/quarry/workspaces.json`
+   (`$QUARRY_WORKSPACES_FILE`), outside every workspace; the list is the
+   kernel's `KnownRoots`. A workspace an agent wrote, or a copy of an
    approved `quarry.toml` elsewhere (same id, so the same keychain
    passwords), is refused before any connection or password is touched.
 4. **Limits.** Rows are capped on the server: Postgres reads go through a
@@ -130,17 +131,24 @@ on; three old files are kept.
 
 `quarry-daemon` puts Quarry on the Windlass kernel's daemon and MCP crates
 (identity `QUARRY`: socket `quarry.sock` in the `quarry` directory, its own
-lock and log, `QUARRY_*` variables). One daemon serves every workspace of
-the user, so workspace-scoped actions take an optional `workspace` (the
-absolute path of the directory holding `quarry.toml`); the CLI and
-`quarry mcp` fill it in from their current directory.
+lock and log, `QUARRY_*` variables); `quarry-cli` uses the kernel's CLI
+wiring (`windlass-cli`: daemon start/stop/status, the approvals console,
+backend selection, MCP client configs). One daemon serves every workspace
+of the user: the CLI and `quarry mcp` name the workspace around their
+current directory (or `-w`) once, as the client root of their daemon
+connection. Workspace-scoped actions also take an optional `workspace`
+(the absolute path of the directory holding `quarry.toml`), which wins;
+over MCP HTTP, which has no client root, the tools take it.
 
 ```sh
-quarry daemon start              # or: quarry daemon run -v (foreground)
-quarry approvals watch           # answer agents' writes as they come
+quarry daemon start              # or: quarry daemon run -v (foreground); restart, status, stop
+quarry approvals watch           # answer agents' writes as they come (--rex: in a Rex split)
 quarry approvals allow <id>      # or one at a time (list, deny, grants, revoke)
 quarry mcp                       # MCP over stdio (proxies to the daemon; --no-daemon embeds)
-quarry mcp config --client claude-code
+quarry mcp config --client claude-code --apply   # diff, then merge (or `claude mcp add`)
+quarry setup                     # the same for every coding agent found (--yes, --print)
+quarry daemon run --mcp-http     # also MCP over streamable HTTP on 127.0.0.1:7378
+quarry mcp config --client cursor --http         # an HTTP client's config (URL and token)
 ```
 
 Commands use a running daemon, else run in-process (`--daemon` starts
@@ -151,3 +159,9 @@ in-process. `approval.*`, `secret.*`, `policy.*` and `workspace.add` are
 never offered to agents or MCP clients. MCP tools: `core` (`connection.list`, `schema.describe`,
 `query.run`, `query.explain`, `query.list`, the default) and `extra`
 (`--tools all`).
+
+MCP over HTTP (`quarry daemon run --mcp-http [ADDR]`, loopback only,
+default `127.0.0.1:7378`; Dispatcher's daemon has 7377) needs the bearer
+token in `mcp-token` next to the socket (created 0600 on first start) and
+refuses non-loopback `Origin`s. It keeps the daemon running (no idle
+timeout unless `--idle-timeout` is given).

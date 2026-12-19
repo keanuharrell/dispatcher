@@ -43,6 +43,7 @@ jobs:
           filters: |
             rust:
               - 'crates/**'
+              - 'examples/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'

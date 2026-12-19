@@ -83,6 +83,9 @@ impl Sandbox {
             )
             .env("QUARRY_AUDIT_LOG", self.dir.path().join("audit.jsonl"))
             .env("QUARRY_POLICY_FILE", self.dir.path().join("policy.toml"))
+            // "Nobody is watching" is decided in 200 ms, not 5 s (debug
+            // builds only).
+            .env("QUARRY_TEST_NO_RESPONDER_MS", "200")
             .current_dir(cwd)
             .arg("--socket")
             .arg(&self.socket);
@@ -501,7 +504,10 @@ fn mcp_config_snippet() {
         .quarry(&s.ws)
         .args(["mcp", "config", "--client", "claude-code"]));
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("claude mcp add quarry -- "), "{text}");
+    assert!(
+        text.contains("claude mcp add --scope user quarry -- "),
+        "{text}"
+    );
     assert!(text.contains("\"mcpServers\""), "{text}");
 }
 
@@ -587,4 +593,186 @@ fn agents_only_use_approved_workspaces() {
     s.ok(s
         .agent(&copy)
         .args(["query", "run", "live", "SELECT count(*) FROM users"]));
+}
+
+/// Reads the daemon's stderr until the `mcp http listening` line and
+/// returns the bound address.
+fn wait_for_mcp_addr(stderr: std::process::ChildStderr) -> String {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut lines = BufReader::new(stderr).lines();
+    while Instant::now() < deadline {
+        let Some(line) = lines.next() else { break };
+        let line = line.unwrap();
+        if line.contains("mcp http listening")
+            && let Some(rest) = line.split("addr=").nth(1)
+        {
+            let addr = rest.split_whitespace().next().unwrap();
+            // Keep draining stderr so the daemon never blocks on it.
+            std::thread::spawn(move || for _ in lines {});
+            return addr.to_owned();
+        }
+    }
+    panic!("the daemon never logged its MCP address");
+}
+
+/// `daemon run --mcp-http`: a token (0600, next to the socket), an origin
+/// guard, and tools that take the workspace (there is no client root over
+/// HTTP). Agents there are held to the same known-workspaces rule.
+#[test]
+fn daemon_serves_mcp_over_http() {
+    let s = Sandbox::new();
+    let mut daemon = s
+        .quarry(&s.ws)
+        .args(["daemon", "run", "--mcp-http", "127.0.0.1:0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let addr = wait_for_mcp_addr(daemon.stderr.take().unwrap());
+    let url = format!("http://{addr}/mcp");
+    let token_file = s.dir.path().join("mcp-token");
+    let token = std::fs::read_to_string(&token_file)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(token.len(), 64);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&token_file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let ws = s.ws.canonicalize().unwrap().display().to_string();
+    let copy = s.dir.path().join("copy");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::copy(s.ws.join("quarry.toml"), copy.join("quarry.toml")).unwrap();
+    let copy = copy.canonicalize().unwrap().display().to_string();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let http = reqwest::Client::new();
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "http-test", "version": "1.0" }
+            }
+        })
+        .to_string();
+        let post = || {
+            http.post(&url)
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .body(body.clone())
+        };
+        assert_eq!(post().send().await.unwrap().status(), 401);
+        assert_eq!(
+            post().bearer_auth("nope").send().await.unwrap().status(),
+            401
+        );
+        let bad_origin = post()
+            .bearer_auth(&token)
+            .header("origin", "http://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_origin.status(), 403);
+
+        use rmcp::ServiceExt;
+        use rmcp::model::{
+            CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation,
+        };
+        use rmcp::transport::StreamableHttpClientTransport;
+        use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+
+        let transport = StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(url.as_str()).auth_header(token.clone()),
+        );
+        let client = ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new("http-test", "1.0"),
+        )
+        .serve(transport)
+        .await
+        .unwrap();
+        let tools = client.peer().list_tools(None).await.unwrap().tools;
+        let run = tools.iter().find(|t| t.name == "query.run").unwrap();
+        assert!(
+            run.input_schema
+                .get("properties")
+                .and_then(|p| p.get("workspace"))
+                .is_some(),
+            "over HTTP the tools take the workspace"
+        );
+        let call = |arguments: Value| {
+            CallToolRequestParams::new("query.run")
+                .with_arguments(arguments.as_object().unwrap().clone())
+        };
+        let out = client
+            .peer()
+            .call_tool(call(json!({
+                "workspace": ws, "connection": "local", "sql": "SELECT count(*) AS n FROM users"
+            })))
+            .await
+            .unwrap();
+        assert_ne!(out.is_error, Some(true), "{out:?}");
+        // A workspace the user didn't approve (a copy of theirs) is refused.
+        let out = client
+            .peer()
+            .call_tool(call(json!({
+                "workspace": copy, "connection": "local", "sql": "SELECT 1"
+            })))
+            .await
+            .unwrap();
+        assert_eq!(out.is_error, Some(true), "{out:?}");
+        assert!(
+            format!("{out:?}").contains("quarry workspace add"),
+            "{out:?}"
+        );
+        client.cancel().await.unwrap();
+    });
+
+    // `mcp config --http` writes the URL and the token from the same file.
+    let out = s.ok(s
+        .quarry(&s.ws)
+        .args(["mcp", "config", "--http", "--addr", &addr]));
+    let config: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(config["mcpServers"]["quarry"]["url"], url);
+    assert_eq!(
+        config["mcpServers"]["quarry"]["headers"]["Authorization"],
+        format!("Bearer {token}")
+    );
+
+    s.ok(s.quarry(&s.ws).args(["daemon", "stop"]));
+    let status = daemon.wait().unwrap();
+    assert!(status.success(), "{status}");
+}
+
+/// The daemon has no workspace of its own: the CLI names the one around
+/// its directory as the connection's client root, from any subdirectory.
+#[test]
+fn the_cli_names_its_workspace_as_the_client_root() {
+    let s = Sandbox::new();
+    s.start_daemon();
+    let sub = s.ws.join("queries");
+    let list = s.json(s.quarry(&sub).args(["connection", "list", "--json"]));
+    assert_eq!(list["connections"][0]["name"], "local");
+    // An input's own `workspace` still wins (`quarry call`).
+    let other = s.dir.path().join("other");
+    s.ok(s
+        .quarry(s.dir.path())
+        .args(["--no-daemon", "init", "other"]));
+    let list = s.json(
+        s.quarry(&s.ws)
+            .args(["call", "connection.list", "--input"])
+            .arg(
+                json!({ "workspace": other.canonicalize().unwrap().display().to_string() })
+                    .to_string(),
+            ),
+    );
+    assert_eq!(list["connections"], json!([]));
 }

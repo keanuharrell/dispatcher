@@ -12,24 +12,20 @@ pub mod mcp;
 pub mod policy;
 pub mod query;
 pub mod schema;
+pub mod setup;
 pub mod workspace;
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use futures::StreamExt;
-use quarry_core::Quarry;
+use quarry_core::QuarryEvent;
 use quarry_core::workspace::find_root;
-use quarry_daemon::QuarryBackend;
 use serde_json::Value;
-use windlass_core::action::{ActionError, Caller, ErrorCode, Invocation};
-use windlass_core::events::Event;
-use windlass_protocol::{EventStream, kernel_event};
-
-use windlass_cli::agent::is_unanswerable;
+use windlass_cli::agent::approval_was_unanswerable;
+use windlass_cli::backend::DynBackend;
 use windlass_cli::{Code, Detection, code_for};
+use windlass_core::action::{ActionError, Caller, ErrorCode, Invocation};
 
-use crate::backend;
+use crate::backend::{self, app};
 use crate::cli::{Cli, Command, GlobalArgs};
 use crate::output;
 
@@ -37,6 +33,7 @@ pub fn run(cli: &Cli) -> anyhow::Result<Code> {
     match &cli.command {
         Command::Daemon(args) => return daemon::run(&cli.global, args),
         Command::Mcp(args) => return mcp::run(&cli.global, args),
+        Command::Setup(args) => return setup::run(args),
         _ => {}
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -56,7 +53,7 @@ pub fn run(cli: &Cli) -> anyhow::Result<Code> {
             Command::Call(args) => call::run(&ctx, args).await,
             Command::Workspace(args) => workspace::run(&ctx, args).await,
             Command::Policy(args) => policy::run(&ctx, args).await,
-            Command::Daemon(_) | Command::Mcp(_) | Command::Approvals(_) => {
+            Command::Daemon(_) | Command::Mcp(_) | Command::Setup(_) | Command::Approvals(_) => {
                 unreachable!("handled above")
             }
         }
@@ -81,33 +78,24 @@ pub fn workspace_root(global: &GlobalArgs) -> Option<PathBuf> {
 /// What every command needs: the caller, the workspace and the backend.
 pub struct Ctx {
     pub json: bool,
-    pub detection: Option<Detection>,
+    pub detection: Option<&'static Detection>,
     pub caller: Caller,
     pub root: Option<PathBuf>,
-    pub backend: Arc<QuarryBackend>,
-    /// The daemon's pid, or `None` when actions run in this process.
-    pub daemon: Option<u32>,
+    pub backend: DynBackend<QuarryEvent>,
 }
 
 impl Ctx {
     async fn open(global: &GlobalArgs) -> anyhow::Result<Self> {
-        let detection = backend::detected_agent();
-        let caller = detection.as_ref().map_or_else(
-            || Caller::Cli {
-                client: format!("quarry:{}", std::process::id()),
-            },
-            Detection::caller,
-        );
+        let app = app();
         let root = workspace_root(global);
         let socket = global.socket_path()?;
         let opened = backend::open(global.mode(), &socket, root.as_deref(), global.verbose).await?;
         Ok(Self {
             json: global.json,
-            detection,
-            caller,
+            detection: app.detected(),
+            caller: app.caller(),
             root,
             backend: opened.backend,
-            daemon: opened.daemon,
         })
     }
 
@@ -118,39 +106,23 @@ impl Ctx {
 
     /// Invokes `action` as this process's caller (in the daemon, the
     /// connection's caller, which is the same). An agent's call that waits
-    /// for an approval says so on stderr.
+    /// for an approval says so on stderr (`AgentCliBackend`).
     pub async fn invoke(&self, action: &str, input: Value) -> Result<Value, ActionError> {
-        let notice = if self.daemon.is_some() && self.detection.is_some() {
-            match self.backend.subscribe().await {
-                Ok(stream) => Some(tokio::spawn(print_waits(
-                    stream,
-                    self.caller.clone(),
-                    action.to_owned(),
-                ))),
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-        let result = self
-            .backend
+        self.backend
             .invoke(Invocation::new(action, input, self.caller.clone()))
-            .await;
-        if let Some(task) = notice {
-            task.abort();
-        }
-        result
+            .await
     }
 
     /// `error` with what an agent should tell the user, when an approval
-    /// was needed and nobody could give it.
+    /// was needed and this process had nobody to ask (it ran in-process).
+    /// The daemon's "nobody answered" comes rewritten from
+    /// `AgentCliBackend`.
     pub fn explain(&self, mut error: ActionError) -> ActionError {
         if error.code == ErrorCode::ApprovalRequired && self.detection.is_some() {
             error.message = format!(
-                "{}\nThe user must approve this, but no Quarry daemon is running to ask them \
-                 (this call ran in-process). Ask the user to run `quarry daemon start` and \
-                 `quarry approvals watch` in a terminal of their own, then retry.",
-                error.message
+                "{}\nThe user must approve this, {}.",
+                error.message,
+                app().unanswerable_embedded
             );
         }
         error
@@ -187,7 +159,7 @@ impl Ctx {
 
     /// Refuses a command only the user may run when an agent runs it.
     pub fn user_only(&self, command: &str) -> anyhow::Result<()> {
-        windlass_cli::user_only(self.detection.as_ref(), "quarry", command)?;
+        windlass_cli::user_only(self.detection, "quarry", command)?;
         Ok(())
     }
 }
@@ -197,7 +169,7 @@ impl Ctx {
 /// was watching), else the kernel's mapping (2 for `invalid_input` and
 /// `not_found`, 1 for the rest).
 pub fn code_for_error(error: &ActionError) -> Code {
-    if error.code == ErrorCode::ApprovalRequired || is_unanswerable::<Quarry>(error) {
+    if error.code == ErrorCode::ApprovalRequired || approval_was_unanswerable() {
         Code::APPROVAL_NEEDED
     } else {
         code_for(error.code)
@@ -217,32 +189,5 @@ where
     match ctx.invoke(action, input).await {
         Ok(value) => ctx.print(&value, text),
         Err(error) => ctx.fail(error),
-    }
-}
-
-/// Prints `waiting for the user's approval ...` once per approval this
-/// caller raises for `action`.
-async fn print_waits(
-    mut stream: EventStream<quarry_core::QuarryEvent>,
-    caller: Caller,
-    action: String,
-) {
-    let mut seen = std::collections::HashSet::new();
-    while let Some(event) = stream.next().await {
-        let Ok(event) = event else { continue };
-        if let Some(Event::ApprovalRequested {
-            approval_id,
-            caller: who,
-            action: what,
-            ..
-        }) = kernel_event(&event)
-            && who == caller
-            && what == action
-            && seen.insert(approval_id.clone())
-        {
-            eprintln!(
-                "waiting for the user's approval ({approval_id}) in `quarry approvals watch`..."
-            );
-        }
     }
 }

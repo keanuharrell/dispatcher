@@ -40,7 +40,7 @@
 pub mod actions;
 mod rule;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
@@ -222,12 +222,14 @@ pub const RESOLVED_ACTIONS: &[&str] = &[
 ];
 
 /// What an agent's call of `action` with `input` would touch, reading the
-/// workspace it names (else `handle`'s) from disk. Never reads a secret.
+/// workspace it names (else the connection's `client_root`, else
+/// `handle`'s) from disk. Never reads a secret.
 pub fn resolve_call(
     handle: &WorkspaceHandle,
     known: &KnownWorkspaces,
     action: &str,
     input: &Value,
+    client_root: Option<&Path>,
 ) -> CallTarget {
     let mut call = CallTarget {
         unapproved: None,
@@ -235,7 +237,7 @@ pub fn resolve_call(
         db: None,
         summary: summary_of(action, input),
     };
-    let Ok(workspace) = handle.open_for(input) else {
+    let Ok(workspace) = handle.open_for(input, client_root) else {
         // The action opens it again and reports the error.
         return call;
     };
@@ -310,7 +312,13 @@ fn resolve_target(cx: &ResolveContext<'_>, input: &Value) -> Result<TargetCheck,
     let known = cx
         .service::<KnownWorkspaces>()
         .ok_or_else(|| missing("list of known workspaces"))?;
-    let call = resolve_call(&handle, &known, cx.spec().id.as_str(), input);
+    let call = resolve_call(
+        &handle,
+        &known,
+        cx.spec().id.as_str(),
+        input,
+        cx.client_root(),
+    );
     let effect = call.db.as_ref().map(DbTarget::effect);
     let mut target = ApprovalTarget::new(TARGET_KEY, call);
     if let Some(effect) = effect {

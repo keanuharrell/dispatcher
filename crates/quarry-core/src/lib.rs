@@ -1,4 +1,4 @@
-//! Quarry (codename): a database client whose every capability is an
+//! Quarry: a database client whose every capability is an
 //! action, usable by people, the CLI and coding agents through the same
 //! registry, approval policy and audit log.
 //!
@@ -60,11 +60,7 @@ pub fn register(
         .register(SecretDelete)?
         .register(WorkspaceInit)?
         .register(WorkspaceAdd)?;
-    builder
-        .register(approvals::ListApprovals)?
-        .register(approvals::RespondApproval)?
-        .register(approvals::ListGrants)?
-        .register(approvals::RevokeGrant)?;
+    approvals::register(builder)?;
     policy::actions::register(builder)?;
     Ok(())
 }

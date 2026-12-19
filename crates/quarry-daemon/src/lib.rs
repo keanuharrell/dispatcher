@@ -1,4 +1,4 @@
-//! Quarry (codename) on the Windlass kernel: what makes the generic
+//! Quarry on the Windlass kernel: what makes the generic
 //! protocol, daemon and MCP crates Quarry's.
 //!
 //! - [`QUARRY`]: the [`AppIdentity`] (socket `quarry.sock` in the `quarry`
@@ -9,10 +9,12 @@
 //!   interactive approval broker, so an agent's write waits for
 //!   `quarry approvals` instead of failing.
 //! - [`mcp`]: Quarry's [`McpProduct`](windlass_mcp::McpProduct), for
-//!   `quarry mcp`.
-//! - [`CallDefaults`]: a [`Backend`] wrapper that fills in a call's
-//!   workspace and forwards the caller's `QUARRY_SECRET_*` variables, which
-//!   a daemon serving every workspace of the user needs.
+//!   `quarry mcp` and, with `--mcp-http`, the daemon's MCP HTTP endpoint
+//!   ([`McpHttpConfig`], [`DEFAULT_MCP_HTTP_ADDR`]).
+//!
+//! A daemon serves every workspace of the user: clients name theirs as the
+//! client root of their connection (`ClientInfo::root`), and forward their
+//! `QUARRY_SECRET_*` variables (`windlass_cli::backend::ForwardSecretEnv`).
 //!
 //! A spike (docs/plans/windlass.md, W2-D); kernel friction goes in
 //! docs/plans/quarry-friction.md.
@@ -20,21 +22,27 @@
 pub mod mcp;
 
 use std::fmt;
-use std::sync::Arc;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use futures::future::BoxFuture;
 use quarry_core::{
-    ApprovalBroker, KnownWorkspaces, Options, Quarry, QuarryEvent, Registry, WORKSPACE_ACTIONS,
-    WORKSPACE_FIELD, WorkspaceHandle,
+    ApprovalBroker, KnownWorkspaces, Options, Quarry, QuarryEvent, Registry, WorkspaceHandle,
 };
-use serde_json::Value;
-use windlass_core::action::{
-    ActionError, ActionSpec, AuditSink, Invocation, Job, JobId, RegistryError,
-};
-use windlass_core::secrets::{CallerSecretEnv, SecretStore};
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use windlass_core::action::{AuditSink, CancellationToken, RegistryError};
+use windlass_core::secrets::SecretStore;
 use windlass_daemon::DaemonApp;
-use windlass_protocol::{AppIdentity, Backend, EventStream, RegistryBackend};
+use windlass_protocol::{AppIdentity, Backend, RegistryBackend};
+
+pub use windlass_mcp::http_token::{McpHttpConfig, mcp_token_path, read_token};
+
+/// Where `quarry daemon run --mcp-http` listens by default: Dispatcher's
+/// daemon has 7377.
+pub const DEFAULT_MCP_HTTP_ADDR: SocketAddr =
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7378);
 
 /// Where the known workspaces live: `$QUARRY_WORKSPACES_FILE`, else
 /// `<user config dir>/quarry/workspaces.json`.
@@ -88,6 +96,8 @@ pub struct DaemonOptions {
     /// The user's policy file ([`policy_path`]).
     pub policy_file: Option<std::path::PathBuf>,
     pub audit: Option<Arc<dyn AuditSink>>,
+    /// Also serve MCP over streamable HTTP (`--mcp-http`).
+    pub mcp_http: Option<McpHttpConfig>,
 }
 
 impl fmt::Debug for DaemonOptions {
@@ -97,15 +107,24 @@ impl fmt::Debug for DaemonOptions {
             .field("known", &self.known.path())
             .field("policy_file", &self.policy_file)
             .field("audit", &self.audit.is_some())
+            .field("mcp_http", &self.mcp_http)
             .finish()
     }
+}
+
+/// Why Quarry's part of the daemon failed.
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    /// The MCP HTTP endpoint couldn't start (address, token file).
+    #[error("MCP over HTTP: {0}")]
+    McpHttp(String),
 }
 
 /// Why the daemon couldn't start or stopped abnormally.
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
     #[error(transparent)]
-    Daemon(#[from] windlass_daemon::DaemonError<std::convert::Infallible>),
+    Daemon(#[from] windlass_daemon::DaemonError<AppError>),
     #[error("cannot build Quarry's registry: {0}")]
     Registry(#[from] RegistryError),
     #[error("cannot start the tokio runtime: {0}")]
@@ -113,28 +132,32 @@ pub enum DaemonError {
 }
 
 /// The daemon's registry: Quarry's actions and policy, no default
-/// workspace, an interactive approval broker.
-pub fn daemon_registry(options: DaemonOptions) -> Result<Arc<Registry>, RegistryError> {
+/// workspace (each call names its own, or its connection's client root
+/// does), an interactive approval broker.
+pub fn daemon_registry(options: &DaemonOptions) -> Result<Arc<Registry>, RegistryError> {
     quarry_core::build(Options {
         workspace: WorkspaceHandle::named_only(),
-        secrets: options.secrets,
-        known: options.known,
-        policy_file: options.policy_file,
-        audit: options.audit,
+        secrets: Arc::clone(&options.secrets),
+        known: Arc::clone(&options.known),
+        policy_file: options.policy_file.clone(),
+        audit: options.audit.clone(),
         approvals: Some(ApprovalBroker::interactive()),
     })
 }
 
 /// What Quarry runs in the daemon: its registry, served as a
-/// [`RegistryBackend`]. Nothing else yet (no file watcher, no MCP HTTP).
+/// [`RegistryBackend`], and the MCP HTTP endpoint when asked for.
 struct QuarryApp {
     registry: Arc<Registry>,
     backend: Arc<QuarryBackend>,
+    mcp_http: Option<McpHttpConfig>,
+    /// Bound in `start`, served by a task from `spawn_tasks`.
+    mcp_listener: Mutex<Option<(TcpListener, String)>>,
 }
 
 impl DaemonApp for QuarryApp {
     type Product = Quarry;
-    type Error = std::convert::Infallible;
+    type Error = AppError;
 
     fn registry(&self) -> &Arc<Registry> {
         &self.registry
@@ -143,14 +166,68 @@ impl DaemonApp for QuarryApp {
     fn backend(&self) -> Arc<QuarryBackend> {
         Arc::clone(&self.backend)
     }
+
+    /// Binds the MCP HTTP endpoint before the socket, so a bad address or
+    /// token file fails the start cleanly.
+    async fn start(&self, _socket: &Path) -> Result<(), AppError> {
+        if let Some(mcp) = &self.mcp_http {
+            let bound = windlass_mcp::http_token::bind(mcp)
+                .await
+                .map_err(AppError::McpHttp)?;
+            *self
+                .mcp_listener
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(bound);
+        }
+        Ok(())
+    }
+
+    fn spawn_tasks(&self, tasks: &mut JoinSet<()>, stop: &CancellationToken) {
+        let bound = self
+            .mcp_listener
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((listener, token)) = bound {
+            let backend = Arc::clone(&self.backend);
+            let stop = stop.clone();
+            tasks.spawn(async move {
+                let shutdown = async move { stop.cancelled().await };
+                if let Err(e) = windlass_mcp::http::serve(
+                    mcp::http_product(),
+                    listener,
+                    backend,
+                    token,
+                    shutdown,
+                )
+                .await
+                {
+                    tracing::error!(error = %e, "the MCP HTTP server failed");
+                }
+            });
+        }
+    }
+
+    /// A replacement wouldn't serve MCP over HTTP.
+    fn pinned(&self) -> Option<String> {
+        self.mcp_http
+            .is_some()
+            .then(|| "serving MCP over HTTP".to_owned())
+    }
 }
 
 /// Runs the daemon until it is told to stop (signal, `daemon.shutdown`,
 /// idle timeout). Must run on a tokio runtime; jobs spawn on it.
 pub async fn run(config: DaemonConfig, options: DaemonOptions) -> Result<(), DaemonError> {
-    let registry = daemon_registry(options)?;
+    let registry = daemon_registry(&options)?;
     let backend: Arc<QuarryBackend> = Arc::new(RegistryBackend::tokio(Arc::clone(&registry)));
-    windlass_daemon::run(config, QuarryApp { registry, backend }).await?;
+    let app = QuarryApp {
+        registry,
+        backend,
+        mcp_http: options.mcp_http,
+        mcp_listener: Mutex::new(None),
+    };
+    windlass_daemon::run(config, app).await?;
     Ok(())
 }
 
@@ -160,104 +237,6 @@ pub fn run_blocking(config: DaemonConfig, options: DaemonOptions) -> Result<(), 
     let result = runtime.block_on(run(config, options));
     runtime.shutdown_timeout(Duration::from_secs(1));
     result
-}
-
-/// A [`Backend`] that completes each call the way a daemon needs it:
-///
-/// - the [`WORKSPACE_FIELD`] of [`WORKSPACE_ACTIONS`] is set to
-///   [`workspace`](Self::workspace) when the input names none (the CLI and
-///   `quarry mcp` pass the one around their current directory);
-/// - `secret_env` (the caller's `QUARRY_SECRET_*` variables) goes with
-///   every call that carries none, so a password variable set in the
-///   user's shell resolves in the daemon as it would in-process.
-pub struct CallDefaults {
-    inner: Arc<QuarryBackend>,
-    workspace: Option<String>,
-    secret_env: Option<CallerSecretEnv>,
-}
-
-impl fmt::Debug for CallDefaults {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CallDefaults")
-            .field("workspace", &self.workspace)
-            .field("secret_env", &self.secret_env)
-            .finish_non_exhaustive()
-    }
-}
-
-impl CallDefaults {
-    pub fn new(inner: Arc<QuarryBackend>) -> Self {
-        Self {
-            inner,
-            workspace: None,
-            secret_env: None,
-        }
-    }
-
-    /// Fill in this workspace (an absolute path).
-    #[must_use]
-    pub fn workspace(mut self, root: Option<String>) -> Self {
-        self.workspace = root;
-        self
-    }
-
-    /// Forward these secret variables.
-    #[must_use]
-    pub fn secret_env(mut self, env: Option<CallerSecretEnv>) -> Self {
-        self.secret_env = env.filter(|e| !e.is_empty());
-        self
-    }
-
-    /// This process's `QUARRY_SECRET_*` variables.
-    pub fn process_secret_env() -> CallerSecretEnv {
-        CallerSecretEnv::from_process_env_with_prefix(&QUARRY.secret_env_prefix())
-    }
-
-    fn complete(&self, mut invocation: Invocation) -> Invocation {
-        if let Some(root) = &self.workspace
-            && WORKSPACE_ACTIONS.contains(&invocation.action.as_str())
-            && let Value::Object(input) = &mut invocation.input
-            && !input.contains_key(WORKSPACE_FIELD)
-        {
-            input.insert(WORKSPACE_FIELD.to_owned(), Value::String(root.clone()));
-        }
-        if invocation.secret_env.is_none() && self.secret_env.is_some() {
-            invocation = invocation.with_secret_env(self.secret_env.clone());
-        }
-        invocation
-    }
-}
-
-impl Backend for CallDefaults {
-    type Event = QuarryEvent;
-
-    fn specs(&self) -> BoxFuture<'static, Result<Vec<ActionSpec>, ActionError>> {
-        self.inner.specs()
-    }
-
-    fn invoke(&self, invocation: Invocation) -> BoxFuture<'static, Result<Value, ActionError>> {
-        self.inner.invoke(self.complete(invocation))
-    }
-
-    fn spawn_job(&self, invocation: Invocation) -> BoxFuture<'static, Result<JobId, ActionError>> {
-        self.inner.spawn_job(self.complete(invocation))
-    }
-
-    fn jobs(&self) -> BoxFuture<'static, Result<Vec<Job>, ActionError>> {
-        self.inner.jobs()
-    }
-
-    fn job(&self, id: JobId) -> BoxFuture<'static, Result<Option<Job>, ActionError>> {
-        self.inner.job(id)
-    }
-
-    fn cancel_job(&self, id: JobId) -> BoxFuture<'static, Result<bool, ActionError>> {
-        self.inner.cancel_job(id)
-    }
-
-    fn subscribe(&self) -> BoxFuture<'static, Result<EventStream<QuarryEvent>, ActionError>> {
-        self.inner.subscribe()
-    }
 }
 
 #[cfg(test)]
@@ -301,20 +280,25 @@ mod tests {
     /// `workspace` property.
     #[test]
     fn workspace_actions_match_the_schemas() {
-        let registry = daemon_registry(DaemonOptions {
+        let registry = daemon_registry(&DaemonOptions {
             secrets: Arc::new(windlass_core::secrets::MemorySecretStore::new()),
             known: Arc::new(KnownWorkspaces::memory()),
             policy_file: None,
             audit: None,
+            mcp_http: None,
         })
         .unwrap();
         let mut with: Vec<String> = registry
             .specs()
             .into_iter()
-            .filter(|s| s.input_schema["properties"].get(WORKSPACE_FIELD).is_some())
+            .filter(|s| {
+                s.input_schema["properties"]
+                    .get(quarry_core::WORKSPACE_FIELD)
+                    .is_some()
+            })
             .map(|s| s.id.as_str().to_owned())
             .collect();
         with.sort();
-        assert_eq!(with, WORKSPACE_ACTIONS);
+        assert_eq!(with, quarry_core::WORKSPACE_ACTIONS);
     }
 }

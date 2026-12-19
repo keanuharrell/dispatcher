@@ -19,13 +19,16 @@ the same path:
 
 Little open source does this. Pulled out into a kernel, it lets us build more
 native, open-source alternatives to slow or Electron/JVM tools, each one
-agent-ready from day one. The first is a database client (codename
-**Quarry**, a TablePlus / DataGrip / DBeaver alternative).
+agent-ready from day one. The first is a database client, **Quarry** (a
+TablePlus / DataGrip / DBeaver alternative).
 
 **Names.** The kernel is **Windlass**, crates `windlass-*`. (A windlass is the
 winch that raises a ship's anchor: the machinery underneath. `windlass` and
-`windlass-*` were free on crates.io in December 2026.) **Quarry** is only a
-codename; pick a real name before any public release. Nothing new is named
+`windlass-*` were free on crates.io in December 2026.) **Quarry** is the
+database client's name, decided: crates `quarry-*`, binary `quarry`. The bare
+`quarry` crate on crates.io is taken by an unrelated library, so nothing is
+published under it. The GitHub repository will be `windlass-rs/quarry`; the
+domain is to be decided (quarry.rs to check). Nothing new is named
 `dispatcher-*`.
 
 ## Principles
@@ -53,6 +56,12 @@ codename; pick a real name before any public release. Nothing new is named
 6. **Open core holds** (ARCHITECTURE.md §10). The kernel and every local app
    are MIT OR Apache-2.0. Paid layers stay behind `Entitlements`, in separate
    repos.
+7. **Apps are their domain.** Anything that isn't about the app's subject
+   belongs in Windlass. For Dispatcher that subject is requests, HTTP and the
+   browser; for Quarry it's connections, SQL, engines and its rules. When a
+   second app would need the same code, the code goes into a kernel crate
+   (or an opt-in extension), not into both apps. The measure is how much of
+   each app is not domain code, and every wave should shrink it.
 
 ## Kernel boundary
 
@@ -111,7 +120,7 @@ What goes where. "Seam" marks coupling to cut before or during the move.
   config dir name, env prefix, keychain service prefix, socket file name,
   MCP server name). Dispatcher's identity reproduces today's values exactly.
 
-## Quarry v0.1 (codename): the database client
+## Quarry v0.1: the database client
 
 **Goal:** the database tool your coding agent can use safely. The pitch is
 the same as Dispatcher's, for databases.
@@ -279,11 +288,46 @@ C, then D, merging main into each branch in between.
 
 ### Wave 3: Quarry desktop and v0.1
 
+- **Domain-only apps** (principle 7). Audit each app (Dispatcher, Quarry,
+  the example app) for code that isn't about its domain, then move it into
+  the kernel. Candidates, to confirm against the example app's friction
+  list:
+  - A generic **workspace**: a directory of TOML files in git, `find_root`,
+    revisions and concurrent-edit checks, `toml_edit` writes that keep
+    comments, the file watcher, known roots. Apps describe only their file
+    kinds.
+  - **Standard CLI commands** as an opt-in clap feature of `windlass-cli`:
+    `daemon`, `approvals`, `mcp`, `mcp config`, `actions list`, `call`,
+    `policy rules|test`, `completions`, `setup`. An app adds only its
+    domain subcommands.
+  - **Standard actions:** `policy.rules` and `policy.test` (generic over the
+    product's rule type) next to the `approval.*` actions.
+  - **Daemon serving:** MCP over HTTP and the token/origin guard wired in by
+    `windlass-daemon`, so a product turns it on with one flag.
+  - **App shell:** the settings frame (daemon, MCP clients, approvals,
+    harness setup) and the brand theme in `windlass-ui`.
+  - **Interpolation and environments** (`{{var}}` layers), if a second app
+    needs them.
+  - Track lines of non-domain code per app in each wave's report.
+
 - Quarry GPUI app: connection tree, editor with results grid, schema
   browser, approvals.
 - Postgres CI job (service container), MySQL engine.
-- Quarry's repo (`windlass-rs/<name>`), release flow (DMG + brew), and a
-  site. It depends on windlass by git until wave 4.
+- Quarry's repo (`windlass-rs/quarry`), release flow (DMG + brew), and a
+  site at `quarry.windlass.rs`. It depends on windlass by git until wave 4.
+
+- **App sites under windlass.rs.** New apps don't get their own domain.
+  - Each app's site lives in its app's repo and deploys as its own Worker to
+    `<app>.windlass.rs` (a Cloudflare custom domain on the windlass.rs zone:
+    free, one line in `wrangler.jsonc`).
+  - Its install script is `<app>.windlass.rs/install`.
+  - windlass.rs is the hub: kernel docs and an apps page linking every app.
+  - Packages share the org's tap (`brew install windlass-rs/tap/<app>`).
+  - An app gets its own domain only once it earns one. The subdomain then
+    redirects to it.
+  - Dispatcher keeps dispatche.rs, which is already live and referenced by
+    the installer, formulas and extension; `dispatcher.windlass.rs`
+    redirects there.
 
 - **App mesh** (Windlass apps on the same computer). Each app keeps its own
   daemon, version and keychain items; there is no shared process. Windlass
@@ -302,6 +346,25 @@ C, then D, merging main into each branch in between.
     app's daemon, so its approvals and audit still apply.
   - Wave 1/2 constraint: the protocol handshake must carry the app identity
     and protocol version, so a client can tell which app it reached.
+
+- **Generated artifacts, as opt-in extensions.** A Windlass app needs nothing
+  but its registry. Everything generated from the registry's specs is an
+  extension the app opts into: a separate crate or a cargo feature, never a
+  kernel requirement.
+  - **Schema export:** `<app> actions export` in `windlass-cli` writes every
+    action's id, side effect and input/output JSON Schemas to one JSON file.
+    Anyone can then generate clients with existing tools.
+  - **Docs:** a `windlass-docs` crate generalizes Dispatcher's
+    `docs export` → `site/generated/` → Starlight reference pages. Any app
+    gets action reference pages, and its CLI tree and file schemas when it
+    provides them, plus a CI drift check like Dispatcher's. windlass.rs
+    documents the kernel's own actions (`approval.*`) this way.
+  - **Typed Rust client (maybe):** `client.call::<A>(input)` in
+    `windlass-protocol`, returning `A::Output`. Built when the app mesh's
+    cross-app calls need it.
+  - **Later, only for a real consumer** (a VS Code extension, a web UI, CI):
+    TypeScript/Python SDKs or an OpenAPI document, each its own optional
+    extension built on the schema export.
 
 ### Wave 4: Windlass on its own
 

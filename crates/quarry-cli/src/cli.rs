@@ -15,6 +15,7 @@ use crate::commands::mcp::McpArgs;
 use crate::commands::policy::PolicyArgs;
 use crate::commands::query::QueryArgs;
 use crate::commands::schema::SchemaArgs;
+use crate::commands::setup::SetupArgs;
 use crate::commands::workspace::WorkspaceArgs;
 
 const TOP_EXAMPLES: &str = "Examples:
@@ -30,7 +31,8 @@ const TOP_EXAMPLES: &str = "Examples:
   quarry call query.run --input '{\"connection\": \"local\", \"sql\": \"SELECT 1\"}'
   quarry daemon start && quarry approvals watch
   quarry policy test query.run '{\"connection\": \"local\", \"sql\": \"DELETE FROM t\"}'
-  quarry mcp config --client claude-code
+  quarry mcp config --client claude-code --apply
+  quarry setup
 
 Agents may read; writes, DDL and SQL Quarry can't classify need the user's
 approval, and so does anything on a connection tagged prod (`quarry policy
@@ -43,7 +45,7 @@ keychain (`quarry connection password NAME`) or, in CI, from
 QUARRY_SECRET_<CONNECTION>. Exit codes: 0 ok, 1 failed, 2 usage/workspace/not
 found, 3 approval needed but nobody can answer, or the daemon is not running.";
 
-/// Quarry (codename): a database client your coding agent can use safely.
+/// Quarry: a database client your coding agent can use safely.
 #[derive(Debug, Parser)]
 #[command(name = "quarry", version, propagate_version = true, after_help = TOP_EXAMPLES)]
 pub struct Cli {
@@ -94,8 +96,8 @@ impl GlobalArgs {
         }
     }
 
-    pub fn mode(&self) -> crate::backend::Mode {
-        crate::backend::Mode::from_flags(self.daemon, self.no_daemon)
+    pub fn mode(&self) -> windlass_cli::backend::BackendMode {
+        windlass_cli::backend::BackendMode::from_flags(self.daemon, self.no_daemon)
     }
 }
 
@@ -124,7 +126,9 @@ pub enum Command {
     /// List and explain the approval rules agents are held to; add your own
     /// in policy.toml.
     Policy(PolicyArgs),
-    /// Serve Quarry to an MCP client over stdio; `mcp config` prints a
-    /// client's config.
+    /// Serve Quarry to an MCP client over stdio; `mcp config` prints or
+    /// writes a client's config.
     Mcp(McpArgs),
+    /// Connect the coding agents on this machine to Quarry (MCP configs).
+    Setup(SetupArgs),
 }
