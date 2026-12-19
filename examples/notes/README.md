@@ -64,21 +64,22 @@ agent gets five tools (`note.list`, `note.get`, `note.search`,
 | # | File | Lines (code) | What it is |
 |---|---|---|---|
 | 1 | `src/workspace.rs` | 232 | `notes.toml`, `notes/*.md`, TOML front matter. Plain Rust: no kernel. |
-| 2 | `src/lib.rs` | 79 | `NOTES: AppIdentity`, the `Notes` product, `registry()`: everything assembled. |
-| 3 | `src/actions.rs` | 351 | Eight actions: `workspace.init`, `note.list/get/create/update/delete/search/publish`. |
-| 4 | `src/policy/fixed.toml`, `builtin.toml` | 42 | The rules, as data. |
-| 5 | `src/policy/rule.rs` | 143 | `NoteRule`: the kernel's rule fields plus `tags` and `workspace` conditions. |
-| 6 | `src/policy/mod.rs` | 204 | The resolver (what a call touches), the `ApprovalPolicy`, the prompts, `visible()`. |
+| 2 | `src/lib.rs` | 77 | `NOTES: AppIdentity`, the `Notes` product, `registry()`: everything assembled. |
+| 3 | `src/actions.rs` | 353 | Eight actions: `workspace.init`, `note.list/get/create/update/delete/search/publish`. |
+| 4 | `src/policy/fixed.toml`, `builtin.toml` | 47 | The rules, as data. |
+| 5 | `src/policy/rule.rs` | 74 | `NoteRule` (`policy_rule!`): the `workspace` and `tags` conditions. |
+| 6 | `src/policy/mod.rs` | 98 | The target and its resolver, the engine and `EnginePolicy`, the prompt. |
 | 7 | `src/mcp.rs` | 36 | Tool groups, hidden actions, instructions. |
-| 8 | `src/main.rs` | 192 | The note commands (clap), their output, and the `AppRuntime` the kernel's standard commands run on. |
+| 8 | `src/main.rs` | 195 | The note commands (clap), their output, and the `AppRuntime` the kernel's standard commands run on. |
 | | `Cargo.toml` | 39 | |
 
-Code lines exclude blank lines, comments and `#[cfg(test)]` modules. The
-surface glue was 700 lines in the first version
-(a `daemon.rs`, a `backend.rs` that filled in each call's workspace, and
-433 lines of `main.rs`); with the kernel's standard commands
-(`windlass-cli`'s `clap` feature) it is `main.rs`'s `AppRuntime` and
-`main`, about 80 lines.
+Code lines exclude blank lines, comments and `#[cfg(test)]` modules.
+Roughly: 580 lines are the app itself (workspace + action bodies), 220
+policy (its domain only: the target, the conditions, the rules). The
+surface glue was 700 lines in the first version (a `daemon.rs`, a
+`backend.rs` that filled in each call's workspace, and 433 lines of
+`main.rs`); with the kernel's standard commands (`windlass-cli`'s `clap`
+feature) it is `main.rs`'s `AppRuntime` and `main`, about 85 lines.
 
 ### 1. The workspace (`workspace.rs`)
 
@@ -137,6 +138,7 @@ the user's `policy.toml` (`$NOTES_POLICY_FILE`), then the built-in ones.
 | rule | what | decision |
 |---|---|---|
 | `fixed:workspace-init` | `workspace.init` | deny |
+| `fixed:policy` | `policy.rules`, `policy.test` | deny |
 | `fixed:known-roots` | a workspace the user didn't approve | deny |
 | `fixed:private` | any `note.*` on a note tagged `private` | deny |
 | `builtin:delete` | `note.delete` | ask, every time |
@@ -153,14 +155,17 @@ rules. Three pieces make that work:
   (`notes init` adds one; a copy of the workspace elsewhere is refused),
   and reads the note's tags from its front matter. That is the target the
   `tags` and `workspace` conditions match.
-- **`NoteRule`** adds those two conditions to the kernel's rule fields.
-- **`NotesPolicy`** asks the engine and turns its answer into a decision
-  with the app's prompt ("Claude Code wants to run note.create on
-  "Plan"") and grant scope.
+- **`NoteRule`** is `windlass_core::policy_rule!` with those two
+  conditions; each condition matches, describes itself and, for an
+  unapproved workspace, explains which one and how to approve it.
+- **`policy()`** is the kernel's `EnginePolicy` over the engine, with the
+  resolver and one hook, the app's prompt ("Claude Code wants to run
+  note.create on "Plan""). `policy.rules` and `policy.test` are the
+  kernel's (`register_policy_actions`), for the user only.
 
 `note.list` and `note.search` touch many notes at once, so no per-call
 rule can hide one of them. Their handlers drop every note the rules would
-deny `note.get` on (`policy::visible`): the one `fixed:private` rule hides
+deny `note.get` on (`PolicyEngine::visible`): the one `fixed:private` rule hides
 the diary everywhere.
 
 ### 7. MCP (`mcp.rs`)
@@ -178,8 +183,8 @@ clap commands (`init`, `list`, `get`, `new`, `edit`, `rm`, `search`,
 `publish`), each a call to one action through `windlass_cli::commands::open`,
 plus the human output. The rest is the kernel's (`windlass_cli::commands`,
 flattened into the parser): `daemon run|start|stop|restart|status`,
-`approvals ...`, `mcp`, `mcp config`, `actions list`, `call`, `setup`,
-`completions`. `NotesApp` (an `AppRuntime`) tells them how to build the
+`approvals ...`, `policy rules|test`, `mcp`, `mcp config`, `actions list`,
+`call`, `setup`, `completions`. `NotesApp` (an `AppRuntime`) tells them how to build the
 registry in-process and in the daemon, what MCP serves and on which port;
 `windlass_cli::run_main` prints errors, picks the exit code and flushes the
 audit log.

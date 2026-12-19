@@ -10,8 +10,7 @@ use std::time::Duration;
 use quarry_core::audit::file_audit;
 use quarry_core::engine::{self, Limits};
 use quarry_core::{
-    ApprovalBroker, ConnectionFile, Engine, Options, QuarryPolicy, Registry, Workspace,
-    WorkspaceHandle,
+    ApprovalBroker, ConnectionFile, Engine, Options, Registry, Workspace, WorkspaceHandle,
 };
 use serde_json::{Value, json};
 use windlass_core::action::{ApprovalDecision, Caller, ErrorCode, Invocation};
@@ -385,7 +384,7 @@ async fn a_saved_query_edited_during_the_approval_does_not_run() {
     let approved = known(&handle.open().unwrap());
     let broker = ApprovalBroker::interactive();
     let mut builder = Registry::builder()
-        .policy(QuarryPolicy::new())
+        .policy(quarry_core::policy::policy(None))
         .approvals(broker.clone());
     quarry_core::register(
         &mut builder,
@@ -918,7 +917,7 @@ async fn connection_add_never_takes_a_password_and_always_asks_agents() {
     assert!(err.message.contains("tags [prod]"), "{err}");
     // A session grant would not cover the next one.
     let spec = f.registry.spec("connection.add").unwrap();
-    let policy = QuarryPolicy::new();
+    let policy = quarry_core::policy::policy(None);
     match windlass_core::action::ApprovalPolicy::check(&policy, &agent(), &spec, &input) {
         windlass_core::action::Decision::AskWith(ask) => {
             assert_eq!(ask.scope, windlass_core::action::GrantScope::Never);

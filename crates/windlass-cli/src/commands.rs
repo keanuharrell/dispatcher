@@ -36,9 +36,9 @@
 //! the program name in help texts, the product's tool groups (`--tools` is
 //! checked against them) and the MCP HTTP address.
 //!
-//! Not here yet: `policy rules|test`, which need the kernel's `policy.*`
-//! actions; an app keeps its own until then (add a variant next to
-//! [`StandardCommand`]).
+//! `policy rules|test` call the kernel's `policy.*` actions
+//! (`windlass_core::policy::register_policy_actions`); an app that doesn't
+//! register them gets `not_found` from them.
 
 use std::io::Read;
 use std::net::SocketAddr;
@@ -51,6 +51,7 @@ use serde_json::{Value, json};
 use tracing::level_filters::LevelFilter;
 use windlass_core::Product;
 use windlass_core::action::{ActionError, Invocation, Registry};
+use windlass_core::policy::actions::{ListRulesOutput, TestPolicyOutput};
 use windlass_daemon::{LogTarget, init_logging};
 use windlass_mcp::{GroupSet, McpProduct};
 use windlass_protocol::{RegistryBackend, WireEvent};
@@ -170,6 +171,9 @@ pub enum StandardCommand {
     /// Serve {display} to an MCP client over stdio; `mcp config` prints or
     /// writes a client's config.
     Mcp(McpArgs),
+    /// List and explain the approval rules agents are held to; add your own
+    /// in policy.toml.
+    Policy(PolicyArgs),
     /// Connect the coding agents on this machine to {display} (MCP configs).
     Setup(SetupArgs),
     /// Print a shell completion script.
@@ -386,6 +390,37 @@ pub struct ConfigArgs {
     pub yes: bool,
 }
 
+/// `policy`.
+#[derive(Debug, Clone, Args)]
+pub struct PolicyArgs {
+    #[command(subcommand)]
+    pub command: PolicyCommand,
+}
+
+/// `policy rules|test`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum PolicyCommand {
+    /// List the rules in the order they are checked: fixed, yours, built-in.
+    /// The first that matches an agent's call decides.
+    #[command(after_help = "Example:\n  {program} policy rules")]
+    Rules,
+    /// Explain what the rules would decide if an agent made a call: the
+    /// decision, the rule, the prompt, and every rule checked. Runs nothing.
+    #[command(after_help = "Examples:
+  {program} policy test ACTION_ID '{\"name\": \"value\"}'
+  {program} policy test --caller mcp:cursor ACTION_ID")]
+    Test {
+        /// Who calls: agent-cli:<harness>, mcp:<client> or agent:<session>.
+        #[arg(long, default_value = "agent-cli:claude-code")]
+        caller: String,
+        /// The action's id.
+        action: String,
+        /// Its input as JSON.
+        #[arg(value_name = "JSON")]
+        input: Option<String>,
+    },
+}
+
 /// `setup [--yes|--print] [--project]`.
 #[derive(Debug, Clone, Args)]
 #[command(after_help = "Examples:
@@ -581,6 +616,17 @@ pub fn run<A: AppRuntime, C: CommandFactory>(
         StandardCommand::Actions(_) => runtime()?.block_on(async {
             let backend = open(app, global, root.as_deref()).await?.backend;
             actions_list(app.cli(), global.json, &*backend).await
+        }),
+        StandardCommand::Policy(args) => runtime()?.block_on(async {
+            let backend = open(app, global, root.as_deref()).await?.backend;
+            policy(
+                app.cli(),
+                global.json,
+                &*backend,
+                root.as_deref(),
+                &args.command,
+            )
+            .await
         }),
         StandardCommand::Call(args) => runtime()?.block_on(async {
             let input = call_input(args.input.as_deref())?;
@@ -884,6 +930,102 @@ pub async fn actions_list<E: WireEvent>(
         output::table(&["ACTION", "EFFECT", "TITLE"].map(String::from), &rows)
     );
     Ok(Code::OK)
+}
+
+/// `policy rules|test`: the `policy.*` actions' output as text (JSON with
+/// `json`). `test` names `root` as the call's workspace.
+pub async fn policy<E: WireEvent>(
+    app: &CliApp,
+    json: bool,
+    backend: &dyn windlass_protocol::Backend<Event = E>,
+    root: Option<&Path>,
+    command: &PolicyCommand,
+) -> anyhow::Result<Code> {
+    let (action, input) = match command {
+        PolicyCommand::Rules => ("policy.rules", json!({})),
+        PolicyCommand::Test {
+            caller,
+            action,
+            input,
+        } => {
+            let input: Value = match input {
+                Some(text) => serde_json::from_str(text)
+                    .map_err(|e| Exit::usage(format!("the input is not valid JSON: {e}")))?,
+                None => json!({}),
+            };
+            let mut call = json!({ "caller": caller, "action": action, "input": input });
+            if let Some(root) = root {
+                call["workspace"] = json!(root.display().to_string());
+            }
+            ("policy.test", call)
+        }
+    };
+    let out = match backend
+        .invoke(Invocation::new(action, input, app.caller()))
+        .await
+    {
+        Ok(out) => out,
+        Err(error) => return fail(app, json, &error),
+    };
+    if json {
+        println!("{}", output::json(&out)?);
+        return Ok(Code::OK);
+    }
+    let text = match command {
+        PolicyCommand::Rules => rules_text(&serde_json::from_value(out)?),
+        PolicyCommand::Test { .. } => test_text(&serde_json::from_value(out)?),
+    };
+    println!("{text}");
+    Ok(Code::OK)
+}
+
+fn rules_text(out: &ListRulesOutput) -> String {
+    let mut lines = Vec::new();
+    match (&out.policy_file, &out.error) {
+        (Some(path), Some(error)) => lines.push(format!("Your rules: {path} (refused: {error})")),
+        (Some(path), None) => lines.push(format!("Your rules: {path}")),
+        (None, _) => lines.push("Your rules: none (no policy file)".to_owned()),
+    }
+    for rule in &out.rules {
+        let session = if rule.allow_session {
+            ""
+        } else {
+            " (every time)"
+        };
+        let note = rule
+            .note
+            .as_deref()
+            .map(|n| format!("  # {n}"))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{:<26} {:<5}{session}  {}{note}",
+            rule.rule, rule.decision, rule.conditions
+        ));
+    }
+    lines.join("\n")
+}
+
+fn test_text(out: &TestPolicyOutput) -> String {
+    let mut lines = vec![format!(
+        "{} by {}: {} ({}: {})",
+        out.action, out.caller, out.decision, out.rule, out.reason
+    )];
+    if let Some(prompt) = &out.prompt {
+        lines.push(format!("prompt: {prompt}"));
+    }
+    if let Some(grant) = &out.grant {
+        lines.push(format!("allow for session covers: {grant}"));
+    }
+    for step in &out.trace {
+        let mark = if step.matched { "match" } else { "     " };
+        let why = if step.why_not.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", step.why_not)
+        };
+        lines.push(format!("  {mark} {} ({}){why}", step.rule, step.decision));
+    }
+    lines.join("\n")
 }
 
 /// `call`'s `--input`: JSON, `-` for stdin, `{}` when absent or blank.

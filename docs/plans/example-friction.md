@@ -11,11 +11,12 @@ did, and what the kernel could offer. Numbering continues Quarry's
 ## Size and time
 
 **After `windlass/runtime-ergonomics`** (wave 3, E7–E16): `main.rs`,
-`backend.rs`, `daemon.rs` and `mcp.rs` went from 572 to 228 non-blank,
-non-comment lines (`backend.rs` and `daemon.rs` are gone); of the 228,
+`backend.rs`, `daemon.rs` and `mcp.rs` went from 572 to 231 non-blank,
+non-comment lines (`backend.rs` and `daemon.rs` are gone); of the 231,
 about 110 are the note commands themselves (their clap variants, inputs
 and printing), the rest the `AppRuntime` and `main`. Notes gained
-`actions`, `call`, `setup`, `completions` and `daemon run --mcp-http`.
+`actions`, `call`, `policy`, `setup`, `completions` and `daemon run
+--mcp-http`.
 The numbers below are from W2-E.
 
 - **1,677 lines of code** (2,086 with comments and blank lines), tests
@@ -34,7 +35,7 @@ The numbers below are from W2-E.
 
 ## Policy
 
-### E1. No adapter from the rule engine to an `ApprovalPolicy`
+### E1. No adapter from the rule engine to an `ApprovalPolicy` (done)
 
 `PolicyEngine<R>` evaluates, but every product still writes the
 `ApprovalPolicy` around it: `decide` (build the `Subject`, evaluate), the
@@ -46,8 +47,13 @@ prompt text and the grant key. **Kernel:** an `EnginePolicy<R>` that does
 all of it, with a product hook for the prompt and the grant scope
 (defaults: "<caller> wants to run <action>", `Action`/`Never` from
 `allow_session`).
+**Done:** `windlass_core::policy::EnginePolicy<R>` with `PolicyHooks<R>`
+(`prompt`, `reason`, `grant_key`, `hand_off`, `caller_label`, all with
+defaults) and `.resolve(actions, resolver)`. Notes overrides only the
+prompt; Quarry the prompt, three ask reasons of its own built-in rules,
+the grant key and the hand-off of the database target.
 
-### E2. A rule type repeats the kernel's seven fields
+### E2. A rule type repeats the kernel's seven fields (done)
 
 `NoteRule` re-declares `id`, `note`, `caller`, `action`, `effect`,
 `decision`, `allow_session` with the same serde defaults
@@ -57,16 +63,24 @@ of a shared struct doesn't work because the rule needs
 `deny_unknown_fields`. **Kernel:** a `rule!` macro or derive that
 generates the common fields and the `Rule` boilerplate, leaving only the
 product's conditions.
+**Done:** `windlass_core::policy_rule!`, a declarative macro (no new
+crate): it writes one plain struct, so `deny_unknown_fields` and the TOML
+error positions stay exact, and implements `RuleFields` (split out of
+`Rule`). Dispatcher keeps its hand-written rule: its kernel fields carry
+its own published schema docs.
 
-### E3. Conditions are written three times
+### E3. Conditions are written three times (done)
 
 Each condition key appears in the struct (serde), in
 `describe_conditions` and in `write_conditions` (by hand into
 `toml_edit`), though the type already derives `Serialize`. **Kernel:** a
 default `write_conditions` that serializes the rule and copies the
 non-kernel keys.
+**Done:** `Condition::describe`, and defaults for `describe_conditions`
+(the conditions' words) and `write_conditions` (the serialized non-kernel
+keys, in field order). All three apps, Dispatcher included, dropped both.
 
-### E4. No per-item visibility
+### E4. No per-item visibility (done)
 
 The policy decides per call. `note.list` and `note.search` return many
 notes, and a private one must not be among them for an agent. The handler
@@ -75,8 +89,10 @@ re-evaluates the engine for each note with a made-up `note.get` subject
 as data, but every app with private items will rediscover it. **Kernel:**
 `PolicyEngine::allows(caller, action, effect, target) -> bool`, and a
 documented pattern ("filter results with the read action's decision").
+**Done:** `PolicyEngine::allows` and `PolicyEngine::visible(caller,
+action, effect, items, target)`.
 
-### E5. A condition can't explain its own match
+### E5. A condition can't explain its own match (done)
 
 The `known-roots` rule's `note` is generic ("not one the user approved");
 the useful text (which root, and "run `notes init <root>`") comes from
@@ -85,12 +101,21 @@ the useful text (which root, and "run `notes init <root>`") comes from
 `fixed:known-roots` when building the denial. Quarry does the same for
 two rules. **Kernel:** let `Condition::check` return a "why it matched"
 the `Evaluation` keeps, or let a target supply a reason for a rule id.
+**Done:** `Condition::explain(subject, rule) -> Option<String>`, asked of
+the deciding rule's conditions; the first answer is the evaluation's
+reason, ahead of the note. Notes' and Quarry's `workspace = "unapproved"`
+conditions explain with the target's text (no `serde(skip)`, no rule ids).
+Quarry's three ask reasons that quote the call (`builtin:prod`,
+`builtin:unknown`, `builtin:ask`) are words of its own built-in rules, in
+its `PolicyHooks::reason`.
 
-### E6. `ResolveContext::service` and `ActionContext::service` disagree
+### E6. `ResolveContext::service` and `ActionContext::service` disagree (done)
 
 One returns `Option<Arc<T>>`, the other `Result<Arc<T>, ActionError>`; a
 resolver writes its own "service not installed" error. **Kernel:** the
 same `Result` on both.
+**Done:** both return `Result<Arc<T>, ActionError>` (an `internal` error
+naming the type).
 
 ## Surfaces
 
@@ -144,7 +169,7 @@ and an error type instead of the `daemon:` prefix.
 
 ### E11. No clap types
 
-**Done** (`windlass/runtime-ergonomics`): feature `clap`: `windlass_cli::commands` (`GlobalArgs`, `StandardCommand`, `AppRuntime`, `parse`, `run`, `open`); `McpClient` is a `ValueEnum`. `policy rules|test` waits for kernel `policy.*` actions.
+**Done** (`windlass/runtime-ergonomics`): feature `clap`: `windlass_cli::commands` (`GlobalArgs`, `StandardCommand`, `AppRuntime`, `parse`, `run`, `open`); `McpClient` is a `ValueEnum`. `policy rules|test` runs the kernel's `policy.*` actions.
 
 `daemon run|start|stop|restart|status`, `approvals
 list|watch|allow|deny|grants|revoke` and `mcp config --client` are

@@ -8,7 +8,6 @@ use windlass_cli::commands::StandardCommand;
 
 use crate::commands::connection::ConnectionArgs;
 use crate::commands::init::InitArgs;
-use crate::commands::policy::PolicyArgs;
 use crate::commands::query::QueryArgs;
 use crate::commands::schema::SchemaArgs;
 use crate::commands::workspace::WorkspaceArgs;
@@ -79,10 +78,7 @@ pub enum Command {
     Schema(SchemaArgs),
     /// Run, explain, save and list SQL.
     Query(QueryArgs),
-    /// List and explain the approval rules agents are held to; add your own
-    /// in policy.toml.
-    Policy(PolicyArgs),
-    /// `actions`, `call`, `daemon`, `approvals`, `mcp`, `setup`,
+    /// `actions`, `call`, `daemon`, `approvals`, `policy`, `mcp`, `setup`,
     /// `completions`: the kernel's (`windlass_cli::commands`).
     #[command(flatten)]
     Standard(StandardCommand),

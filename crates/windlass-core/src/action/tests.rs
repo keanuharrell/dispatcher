@@ -231,11 +231,9 @@ impl TargetResolver for NoteResolver {
             // Secrets are out of reach while resolving.
             assert!(
                 cx.service::<Arc<dyn crate::secrets::SecretStore>>()
-                    .is_none()
+                    .is_err()
             );
-            let notes = cx
-                .service::<Notes>()
-                .ok_or_else(|| ActionError::internal("no notes"))?;
+            let notes = cx.service::<Notes>()?;
             let id = input["id"].as_str().unwrap_or_default();
             if id == "boom" {
                 return Err(ActionError::failed("cannot reach the notes server"));

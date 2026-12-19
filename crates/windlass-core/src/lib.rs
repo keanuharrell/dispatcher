@@ -17,6 +17,10 @@
 //! No UI, no network client, no async runtime (only `tokio::sync`). What
 //! differs between apps comes in through a [`Product`].
 
+// `policy_rule!` names the kernel as `windlass_core` in serde attributes,
+// which must also resolve inside the kernel (its tests and doc examples).
+extern crate self as windlass_core;
+
 pub mod action;
 pub mod entitlements;
 pub mod events;

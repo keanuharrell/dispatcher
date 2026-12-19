@@ -1,11 +1,10 @@
 //! Subcommands. Each one invokes actions through a backend (the daemon, or
 //! a registry in this process: [`crate::backend`]); none reimplements
-//! behavior. The standard ones (`daemon`, `approvals`, `mcp`, `actions`,
-//! `call`, `setup`, `completions`) are the kernel's.
+//! behavior. The standard ones (`daemon`, `approvals`, `policy`, `mcp`,
+//! `actions`, `call`, `setup`, `completions`) are the kernel's.
 
 pub mod connection;
 pub mod init;
-pub mod policy;
 pub mod query;
 pub mod schema;
 pub mod workspace;
@@ -43,7 +42,6 @@ pub fn run(cli: &Cli) -> anyhow::Result<Code> {
             Command::Schema(args) => schema::run(&ctx, args).await,
             Command::Query(args) => query::run(&ctx, args).await,
             Command::Workspace(args) => workspace::run(&ctx, args).await,
-            Command::Policy(args) => policy::run(&ctx, args).await,
             Command::Standard(_) => unreachable!("handled above"),
         }
     })
