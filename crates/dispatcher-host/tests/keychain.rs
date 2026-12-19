@@ -143,3 +143,49 @@ fn contains_reports_presence() {
     store.delete(&key()).unwrap();
     assert!(!store.contains(&key()).unwrap());
 }
+
+/// Pins Dispatcher's keychain item names and secret variable names: items
+/// saved by earlier releases must still be found (workspace secrets, MCP
+/// secrets, agent credentials, browser cookies).
+#[test]
+fn item_and_variable_names_are_pinned() {
+    let backing = mock_store();
+    let store = KeychainSecretStore::with_store(Arc::clone(&backing));
+    let cases = [
+        (
+            SecretKey::new("6f1c2b9e", "dev", "api-key"),
+            "dispatcher:6f1c2b9e",
+            "dev/api-key",
+        ),
+        (
+            windlass_mcp::client::secret_key("github_token"),
+            "dispatcher:mcp",
+            "secrets/github_token",
+        ),
+        (
+            SecretKey::new("providers", "api-key", "anthropic"),
+            "dispatcher:providers",
+            "api-key/anthropic",
+        ),
+        (
+            dispatcher_browser::cookie_key("example.com"),
+            "dispatcher:browser",
+            "cookies/example.com",
+        ),
+    ];
+    for (key, service, account) in cases {
+        store.set(&key, &Secret::new("v")).unwrap();
+        let entry = Entry::new_in_store(&backing, service, account).unwrap();
+        assert_eq!(entry.get_password().unwrap(), "v", "{service} {account}");
+    }
+
+    assert_eq!(
+        EnvSecretStore::var_name("api-key.v2"),
+        "DISPATCHER_SECRET_API_KEY_V2"
+    );
+    assert_eq!(EnvSecretStore::PREFIX, "DISPATCHER_SECRET_");
+    assert_eq!(
+        windlass_mcp::client::config::secret_var_name(&dispatcher_protocol::DISPATCHER, "gh-token"),
+        "DISPATCHER_SECRET_GH_TOKEN"
+    );
+}
