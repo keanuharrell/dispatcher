@@ -118,6 +118,7 @@ pub fn embedded_registry(root: Option<&Path>) -> anyhow::Result<Arc<Registry>> {
         workspace: root.map_or_else(WorkspaceHandle::none, WorkspaceHandle::new),
         secrets: secrets::secret_store(),
         known: quarry_daemon::known_workspaces(),
+        policy_file: quarry_daemon::policy_path(),
         audit: audit_sink(),
         approvals: None,
     })

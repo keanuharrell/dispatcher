@@ -1,0 +1,71 @@
+# Quarry's built-in rules: checked after the user's policy.toml, first
+# match wins. `kind` is the statement kind of the call's SQL (`read`,
+# `write`, `ddl`, `unknown`); connection.test and schema.describe read.
+
+# Saved queries are run by people later: show what would be saved.
+[[rule]]
+id = "query-save"
+action = "query.save"
+decision = "ask"
+note = "saved queries are run by people later: saving one asks"
+
+[[rule]]
+id = "connection-add"
+action = "connection.add"
+decision = "ask"
+allow_session = false
+note = "a new connection decides what agents can reach: asks every time"
+
+# The connection, saved query or workspace the call names doesn't exist:
+# the action reports why, and refuses to run one that appears meanwhile.
+[[rule]]
+id = "unresolved"
+resolved = false
+decision = "allow"
+note = "what the call names can't be found: the action reports why"
+
+[[rule]]
+id = "prod"
+tags = ["prod", "production"]
+decision = "ask"
+allow_session = false
+note = "connections tagged prod: every agent call asks"
+
+[[rule]]
+id = "reads"
+kind = "read"
+decision = "allow"
+note = "reads run read-only"
+
+# "Allow for session" covers the same connection and kind.
+[[rule]]
+id = "write"
+kind = "write"
+decision = "ask"
+note = "write statements ask"
+
+[[rule]]
+id = "ddl"
+kind = "ddl"
+decision = "ask"
+note = "ddl statements ask"
+
+# SQL that doesn't parse, or calls a function with side effects.
+[[rule]]
+id = "unknown"
+kind = "unknown"
+decision = "ask"
+allow_session = false
+note = "statements Quarry can't classify ask every time"
+
+# Actions with no connection: by their side effect.
+[[rule]]
+id = "read-actions"
+effect = "read"
+decision = "allow"
+note = "actions that only read"
+
+[[rule]]
+id = "ask"
+decision = "ask"
+note = "other actions ask"

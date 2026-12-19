@@ -18,6 +18,7 @@ pub const WORKSPACE_ACTIONS: &[&str] = &[
     "connection.add",
     "connection.list",
     "connection.test",
+    "policy.test",
     "query.explain",
     "query.list",
     "query.run",

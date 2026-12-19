@@ -3,8 +3,8 @@
 //!
 //! Inputs are masked with [`Quarry::redact_input`] (the kernel's key rules:
 //! `secret.*` inputs entirely). The `sql` of `query.run`, `query.explain`
-//! and `query.save` also has its string and number literals replaced by
-//! `?` ([`mask_sql_literals`]), so `ALTER ROLE app PASSWORD 'secret'` is
+//! and `query.save` (and of the call `policy.test` explains) also has its
+//! string and number literals replaced by `?` ([`mask_sql_literals`]), so `ALTER ROLE app PASSWORD 'secret'` is
 //! logged as `ALTER ROLE app PASSWORD ?`. Approvals still show the SQL as
 //! written: the user must see what they approve.
 
@@ -21,8 +21,9 @@ use windlass_core::file_audit::FileAudit;
 
 use crate::product::Quarry;
 
-/// The actions whose `sql` input is masked in the log.
-pub const SQL_ACTIONS: &[&str] = &["query.run", "query.explain", "query.save"];
+/// The actions whose `sql` input is masked in the log (`policy.test`: the
+/// `sql` of the call it explains).
+pub const SQL_ACTIONS: &[&str] = &["query.run", "query.explain", "query.save", "policy.test"];
 
 /// What replaces each literal.
 pub const MASK: &str = "?";
@@ -44,7 +45,14 @@ pub fn file_audit(path: impl Into<PathBuf>) -> io::Result<FileAudit> {
 /// the literals of its `sql`.
 pub fn mask_sql_input(action: &str, input: &Value) -> Value {
     let mut input = Quarry::redact_input(action, input);
-    if let Some(sql) = input.get_mut("sql")
+    // `policy.test` carries the call it explains under `input`.
+    let nested = action == "policy.test";
+    let holder = if nested {
+        input.get_mut("input")
+    } else {
+        Some(&mut input)
+    };
+    if let Some(sql) = holder.and_then(|h| h.get_mut("sql"))
         && let Some(text) = sql.as_str()
     {
         *sql = Value::String(mask_sql_literals(text));

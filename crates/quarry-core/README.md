@@ -8,7 +8,10 @@ same path, with the same approval policy and audit log.
 
 It depends only on `windlass-core`, the kernel, with its own `Product`
 (`Quarry`: event type, approval texts, `QUARRY_SECRET_` prefix) and no
-`dispatcher-*` crate. Every place the kernel felt HTTP- or
+`dispatcher-*` crate. The kernel provides the rule engine, the
+environment and keychain secret stores, the audit file and the CLI
+conventions (`windlass-keychain`, `windlass-cli`); Quarry adds its rule
+conditions, resolvers, prompts and SQL masking. Every place the kernel felt HTTP- or
 Dispatcher-shaped is listed in
 [`docs/plans/quarry-friction.md`](../../docs/plans/quarry-friction.md).
 
@@ -21,7 +24,8 @@ Not released: `publish = false`, and release-plz skips it.
   uppercased, other characters `_`).
 - Actions: `connection.list`, `connection.add`, `connection.test`,
   `schema.describe`, `query.run`, `query.explain`, `query.list`,
-  `query.save`, `secret.set`, `secret.delete`, `workspace.init`.
+  `query.save`, `secret.set`, `secret.delete`, `workspace.init`,
+  `workspace.add`, `policy.rules`, `policy.test`, and the approval actions.
   Agents may run `query.list`; `query.save` asks (a session grant covers
   later saves); `connection.add` asks every time and never takes a
   password.
@@ -42,8 +46,13 @@ Not released: `publish = false`, and release-plz skips it.
    a session with `default_transaction_read_only` (Postgres) or on a file
    opened read-only with `PRAGMA query_only` (SQLite), so a misjudged write
    fails.
-3. **The approval policy** (`policy.rs`). Agents may read; writes, DDL and
-   unknown statements ask; anything on a connection tagged `prod` asks.
+3. **The approval policy** (`policy/`). Rules on the kernel's engine:
+   agents may read; writes and DDL ask (a session grant covers that
+   connection and kind); unknown statements ask every time; anything on a
+   connection tagged `prod` asks every time; `secret.*`, `approval.*`,
+   `policy.*` and `workspace.add` are the user's. The fixed and built-in
+   rules are data (`policy/fixed.toml`, `policy/builtin.toml`); `quarry
+   policy rules` lists them and `quarry policy test` explains a decision.
    Agents may only use **known workspaces** (`known.rs`): ones the user
    created (`quarry init`) or approved (`quarry workspace add`), recorded
    as id plus canonical path in `<config dir>/quarry/workspaces.json`,
@@ -78,12 +87,44 @@ user = "agent_ro"   # a read-only role: what the database refuses, no prompt can
 tags = ["prod"]
 ```
 
+## Your own rules
+
+Rules in `<config dir>/quarry/policy.toml` (or `$QUARRY_POLICY_FILE`) are
+checked after the fixed rules and before the built-in ones; the first that
+matches an agent's call decides. Besides `id`, `note`, `caller`, `action`,
+`effect`, `decision` and `allow_session`, a rule can match `connection`
+(names, `*` wildcards), `kind` (`read`, `write`, `ddl`, `unknown`), `tags`
+(any of them, case-insensitive), `workspace` (`approved`, `unapproved`) and
+`resolved`. The file is re-read when it changes.
+
+```toml
+[[rule]]
+id = "scratch-writes"
+connection = "scratch"
+kind = ["write", "ddl"]
+decision = "allow"
+note = "a throwaway database"
+
+[[rule]]
+caller = "mcp"
+tags = ["customer-data"]
+decision = "deny"
+```
+
+```sh
+quarry policy rules
+quarry policy test --caller mcp:cursor query.run '{"connection": "scratch", "sql": "DROP TABLE t"}'
+```
+
 ## Audit log
 
 Every call is appended to `<state dir>/quarry/audit.jsonl` (or
-`$QUARRY_AUDIT_LOG`), inputs masked (`secret.*` entirely). At 10 MB the file
-rotates to `audit.jsonl.1`, `.1` to `.2` and so on; three old files are
-kept.
+`$QUARRY_AUDIT_LOG`) by the kernel's `FileAudit`, inputs masked
+(`secret.*` entirely). The string and number literals of SQL are replaced
+by `?`, so `ALTER ROLE app PASSWORD 'x'` is logged as `ALTER ROLE app
+PASSWORD ?` (approvals still show the SQL as written). Before a line would
+take the file past 10 MB it rotates to `audit.jsonl.1`, `.1` to `.2` and so
+on; three old files are kept.
 
 ## Daemon, approvals and MCP
 
@@ -106,7 +147,7 @@ Commands use a running daemon, else run in-process (`--daemon` starts
 one, `--no-daemon` forces in-process, `$CI` means in-process). In the
 daemon an agent's write waits for `quarry approvals`; with nobody watching
 it is denied after a few seconds and `quarry` exits 3, as it does
-in-process. `approval.*` and `secret.*` are never offered to agents or MCP
-clients. MCP tools: `core` (`connection.list`, `schema.describe`,
+in-process. `approval.*`, `secret.*`, `policy.*` and `workspace.add` are
+never offered to agents or MCP clients. MCP tools: `core` (`connection.list`, `schema.describe`,
 `query.run`, `query.explain`, `query.list`, the default) and `extra`
 (`--tools all`).

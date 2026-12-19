@@ -38,6 +38,7 @@ fn quarry(dir: &Path) -> Command {
         .env("QUARRY_WORKSPACES_FILE", known_file(dir))
         .env("QUARRY_SECRETS", "memory")
         .env("QUARRY_AUDIT_LOG", dir.join("audit.jsonl"))
+        .env("QUARRY_POLICY_FILE", policy_file(dir))
         .current_dir(dir);
     cmd
 }
@@ -51,6 +52,11 @@ fn known_file(dir: &Path) -> std::path::PathBuf {
         dir
     };
     base.join("workspaces.json")
+}
+
+/// The test's policy file, beside its known-workspaces file.
+fn policy_file(dir: &Path) -> std::path::PathBuf {
+    known_file(dir).with_file_name("policy.toml")
 }
 
 fn agent(dir: &Path) -> Command {
@@ -384,4 +390,92 @@ fn connection_add() {
         .args(["connection", "add", "bad", "--engine", "sqlite"])
         .assert()
         .code(2);
+}
+
+/// The user's policy.toml applies to agents before the built-in rules, and
+/// `quarry policy` lists and explains the rules (to the user only).
+#[test]
+fn user_rules_apply_and_policy_explains_them() {
+    let (_tmp, ws) = workspace();
+    std::fs::write(
+        policy_file(&ws),
+        r#"
+        [[rule]]
+        id = "local-writes"
+        connection = "local"
+        kind = "write"
+        decision = "allow"
+        note = "a scratch database"
+
+        [[rule]]
+        id = "no-schema"
+        action = "schema.describe"
+        decision = "deny"
+        "#,
+    )
+    .unwrap();
+    // Allowed by the user's rule: runs without asking.
+    agent(&ws)
+        .args(["query", "run", "local", "DELETE FROM users WHERE id = 2"])
+        .assert()
+        .success();
+    // DDL still asks (exit 3: nobody can answer in-process).
+    agent(&ws)
+        .args(["query", "run", "local", "DROP TABLE users"])
+        .assert()
+        .code(3);
+    agent(&ws)
+        .args(["schema", "describe", "local"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("user:no-schema").not())
+        .stderr(predicate::str::contains("cannot run schema.describe"));
+
+    let rules = json_out(quarry(&ws).args(["policy", "rules", "--json"]));
+    let ids: Vec<&str> = rules["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["rule"].as_str().unwrap())
+        .collect();
+    let at = |id: &str| ids.iter().position(|r| *r == id).unwrap();
+    assert!(at("fixed:secrets") < at("user:local-writes"));
+    assert!(at("user:no-schema") < at("builtin:prod"));
+
+    let test = json_out(quarry(&ws).args([
+        "policy",
+        "test",
+        "--caller",
+        "mcp:cursor",
+        "query.run",
+        r#"{"connection": "local", "sql": "UPDATE users SET email = 'x'"}"#,
+        "--json",
+    ]));
+    assert_eq!(test["decision"], "allow");
+    assert_eq!(test["rule"], "user:local-writes");
+    assert_eq!(test["target"]["kind"], "write");
+    let test = json_out(quarry(&ws).args([
+        "policy",
+        "test",
+        "query.run",
+        r#"{"connection": "local", "sql": "VACUUM"}"#,
+        "--json",
+    ]));
+    assert_eq!(test["decision"], "ask");
+    assert_eq!(test["rule"], "builtin:unknown");
+    assert_eq!(test["grant"], "never");
+    quarry(&ws)
+        .args(["policy", "test", "query.run", "{"])
+        .assert()
+        .code(2);
+
+    // Agents don't get to probe the rules.
+    agent(&ws)
+        .args(["policy", "rules"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("explained to the user only"));
+    // The policy.test input's SQL is masked in the audit log too.
+    let audit = std::fs::read_to_string(ws.join("audit.jsonl")).unwrap();
+    assert!(!audit.contains("'x'"), "{audit}");
 }

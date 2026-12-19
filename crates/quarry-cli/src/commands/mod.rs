@@ -9,6 +9,7 @@ pub mod connection;
 pub mod daemon;
 pub mod init;
 pub mod mcp;
+pub mod policy;
 pub mod query;
 pub mod schema;
 pub mod workspace;
@@ -54,6 +55,7 @@ pub fn run(cli: &Cli) -> anyhow::Result<Code> {
             Command::Actions(args) => actions::run(&ctx, args).await,
             Command::Call(args) => call::run(&ctx, args).await,
             Command::Workspace(args) => workspace::run(&ctx, args).await,
+            Command::Policy(args) => policy::run(&ctx, args).await,
             Command::Daemon(_) | Command::Mcp(_) | Command::Approvals(_) => {
                 unreachable!("handled above")
             }

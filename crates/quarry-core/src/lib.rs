@@ -22,6 +22,7 @@ pub mod secrets;
 pub mod state;
 pub mod workspace;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use windlass_core::action::{AuditSink, RegistryError};
@@ -29,7 +30,7 @@ use windlass_core::secrets::SecretStore;
 
 pub use classify::{Classification, StatementKind, classify};
 pub use known::KnownWorkspaces;
-pub use policy::{DbTarget, QuarryPolicy};
+pub use policy::{CallTarget, DbTarget, QuarryPolicy, QuarryRule};
 pub use product::{ApprovalBroker, DomainEvent, Quarry, QuarryEvent, Registry, RegistryBuilder};
 pub use state::{WORKSPACE_ACTIONS, WORKSPACE_FIELD, WorkspaceHandle};
 pub use workspace::{Connection, ConnectionFile, Engine, Workspace, WorkspaceError};
@@ -64,6 +65,7 @@ pub fn register(
         .register(approvals::RespondApproval)?
         .register(approvals::ListGrants)?
         .register(approvals::RevokeGrant)?;
+    policy::actions::register(builder)?;
     Ok(())
 }
 
@@ -73,6 +75,9 @@ pub struct Options {
     pub secrets: Arc<dyn SecretStore>,
     /// The workspaces the user approved for agents ([`known`]).
     pub known: Arc<KnownWorkspaces>,
+    /// The user's policy file (`policy.toml`), whose rules apply before the
+    /// built-in ones; `None`: the built-in rules only.
+    pub policy_file: Option<PathBuf>,
     /// Where invocations are recorded; `None`: nowhere.
     pub audit: Option<Arc<dyn AuditSink>>,
     /// Where an `ask` waits for the user: the daemon's interactive broker.
@@ -83,9 +88,11 @@ pub struct Options {
 /// The assembled registry: Quarry's actions, [`QuarryPolicy`], the audit
 /// sink and, in the daemon, the approval broker.
 pub fn build(options: Options) -> Result<Arc<Registry>, RegistryError> {
-    let handle = Arc::new(options.workspace.clone());
-    let mut builder =
-        Registry::builder().policy(QuarryPolicy::new(handle, Arc::clone(&options.known)));
+    let policy = match options.policy_file {
+        Some(path) => QuarryPolicy::with_file(path),
+        None => QuarryPolicy::new(),
+    };
+    let mut builder = Registry::builder().policy(policy);
     if let Some(audit) = options.audit {
         builder = builder.shared_audit(audit);
     }
@@ -107,6 +114,7 @@ impl std::fmt::Debug for Options {
             .field("workspace", &self.workspace)
             .field("secrets", &self.secrets)
             .field("known", &self.known.path())
+            .field("policy_file", &self.policy_file)
             .field("audit", &self.audit.is_some())
             .field("approvals", &self.approvals.is_some())
             .finish()

@@ -150,6 +150,7 @@ fn run_foreground(global: &GlobalArgs, socket: &Path, args: &RunArgs) -> anyhow:
     let options = DaemonOptions {
         secrets: secrets::secret_store(),
         known: quarry_daemon::known_workspaces(),
+        policy_file: quarry_daemon::policy_path(),
         audit: audit_sink(),
     };
     quarry_daemon::run_blocking(config, options)?;

@@ -54,6 +54,16 @@ pub fn known_workspaces() -> Arc<KnownWorkspaces> {
     })
 }
 
+/// The user's policy file: `$QUARRY_POLICY_FILE`, else
+/// `<user config dir>/quarry/policy.toml`. Its rules apply to agents
+/// before Quarry's built-in ones (`quarry policy rules`).
+pub fn policy_path() -> Option<std::path::PathBuf> {
+    std::env::var_os(QUARRY.env_var("POLICY_FILE"))
+        .filter(|p| !p.is_empty())
+        .map(Into::into)
+        .or_else(|| dirs::config_dir().map(|d| d.join(QUARRY.config_dir).join("policy.toml")))
+}
+
 pub use windlass_daemon::{
     DEFAULT_IDLE_TIMEOUT, DaemonConfig, LogTarget, init_logging, lock_holder, lock_path, log_path,
 };
@@ -75,6 +85,8 @@ pub struct DaemonOptions {
     pub secrets: Arc<dyn SecretStore>,
     /// The workspaces the user approved for agents.
     pub known: Arc<KnownWorkspaces>,
+    /// The user's policy file ([`policy_path`]).
+    pub policy_file: Option<std::path::PathBuf>,
     pub audit: Option<Arc<dyn AuditSink>>,
 }
 
@@ -83,6 +95,7 @@ impl fmt::Debug for DaemonOptions {
         f.debug_struct("DaemonOptions")
             .field("secrets", &self.secrets)
             .field("known", &self.known.path())
+            .field("policy_file", &self.policy_file)
             .field("audit", &self.audit.is_some())
             .finish()
     }
@@ -106,6 +119,7 @@ pub fn daemon_registry(options: DaemonOptions) -> Result<Arc<Registry>, Registry
         workspace: WorkspaceHandle::named_only(),
         secrets: options.secrets,
         known: options.known,
+        policy_file: options.policy_file,
         audit: options.audit,
         approvals: Some(ApprovalBroker::interactive()),
     })
@@ -290,6 +304,7 @@ mod tests {
         let registry = daemon_registry(DaemonOptions {
             secrets: Arc::new(windlass_core::secrets::MemorySecretStore::new()),
             known: Arc::new(KnownWorkspaces::memory()),
+            policy_file: None,
             audit: None,
         })
         .unwrap();

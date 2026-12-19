@@ -85,6 +85,7 @@ fn fixture() -> Fixture {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: Arc::new(MemorySecretStore::new()),
         known,
+        policy_file: None,
         audit: None,
         approvals: Some(broker.clone()),
     })
@@ -385,6 +386,14 @@ async fn quarrys_policy_decisions_are_pinned() {
             "deny: Claude Code (via the CLI) cannot run approval.respond: approvals are \
              answered by the user only",
         ),
+        (
+            "explain the rules",
+            mcp(),
+            "policy.test",
+            json!({ "action": "query.run" }),
+            "deny: MCP client \"cursor\" cannot run policy.test: the approval rules are \
+             explained to the user only",
+        ),
         // Known workspaces (F26).
         (
             "unknown workspace",
@@ -537,5 +546,20 @@ async fn session_grants_cover_one_connection_and_kind() {
             )
             .await;
         assert!(unknown.starts_with("ask builtin:unknown"), "{unknown}");
+    }
+}
+
+/// `policy.test` knows every action's title and declared side effect.
+#[test]
+fn policy_test_knows_every_action() {
+    let f = fixture();
+    let specs = f.registry.specs();
+    assert_eq!(specs.len(), quarry_core::policy::actions::ACTIONS.len());
+    for spec in specs {
+        let (_, title, effect) = quarry_core::policy::actions::ACTIONS
+            .iter()
+            .find(|(id, ..)| *id == spec.id.as_str())
+            .unwrap_or_else(|| panic!("{} is missing", spec.id));
+        assert_eq!((*title, *effect), (spec.title.as_str(), spec.side_effect));
     }
 }

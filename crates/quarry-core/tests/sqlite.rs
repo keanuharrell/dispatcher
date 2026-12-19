@@ -89,6 +89,7 @@ async fn fixture() -> Fixture {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: Arc::new(MemorySecretStore::new()),
         known: known(&workspace),
+        policy_file: None,
         audit: Some(sink.clone()),
         approvals: None,
     })
@@ -384,10 +385,7 @@ async fn a_saved_query_edited_during_the_approval_does_not_run() {
     let approved = known(&handle.open().unwrap());
     let broker = ApprovalBroker::interactive();
     let mut builder = Registry::builder()
-        .policy(QuarryPolicy::new(
-            Arc::new(handle.clone()),
-            Arc::clone(&approved),
-        ))
+        .policy(QuarryPolicy::new())
         .approvals(broker.clone());
     quarry_core::register(
         &mut builder,
@@ -595,6 +593,7 @@ async fn passwords_are_user_only_and_never_leak() {
         workspace: WorkspaceHandle::new(dir.path()),
         secrets: store.clone(),
         known: known(&workspace),
+        policy_file: None,
         audit: Some(sink.clone()),
         approvals: None,
     })
@@ -919,10 +918,7 @@ async fn connection_add_never_takes_a_password_and_always_asks_agents() {
     assert!(err.message.contains("tags [prod]"), "{err}");
     // A session grant would not cover the next one.
     let spec = f.registry.spec("connection.add").unwrap();
-    let policy = QuarryPolicy::new(
-        Arc::new(WorkspaceHandle::new(f.dir.path())),
-        known(&f.workspace),
-    );
+    let policy = QuarryPolicy::new();
     match windlass_core::action::ApprovalPolicy::check(&policy, &agent(), &spec, &input) {
         windlass_core::action::Decision::AskWith(ask) => {
             assert_eq!(ask.scope, windlass_core::action::GrantScope::Never);
@@ -1002,6 +998,7 @@ async fn calls_name_their_workspace() {
         workspace: WorkspaceHandle::named_only(),
         secrets: Arc::new(MemorySecretStore::new()),
         known: known(&f.workspace),
+        policy_file: None,
         audit: None,
         approvals: None,
     })
@@ -1084,6 +1081,7 @@ async fn agents_only_use_approved_workspaces() {
         workspace: WorkspaceHandle::named_only(),
         secrets: store,
         known: Arc::clone(&approved),
+        policy_file: None,
         audit: None,
         approvals: None,
     })
@@ -1165,6 +1163,7 @@ async fn init_approves_only_the_users_workspaces() {
         workspace: WorkspaceHandle::named_only(),
         secrets: Arc::new(MemorySecretStore::new()),
         known: Arc::clone(&approved),
+        policy_file: None,
         audit: None,
         approvals: None,
     })

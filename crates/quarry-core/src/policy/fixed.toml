@@ -1,0 +1,38 @@
+# Quarry's fixed rules: checked first, for every agent (the built-in agent,
+# MCP clients, coding agents running `quarry`). No policy file can change
+# them. The user's own clients (the CLI) never reach the rules.
+
+[[rule]]
+id = "secrets"
+action = "secret.*"
+decision = "deny"
+note = "passwords are set by the user only"
+
+[[rule]]
+id = "workspace-add"
+action = "workspace.add"
+decision = "deny"
+note = "only the user approves workspaces for agents"
+
+# A workspace must be one the user approved (`quarry workspace add`), at the
+# place they approved it: never one an agent wrote, nor a copy of a real one.
+[[rule]]
+id = "known-workspaces"
+workspace = "unapproved"
+decision = "deny"
+note = "the workspace is not one the user approved for agents"
+
+# Or an agent could approve its own call.
+[[rule]]
+id = "approvals"
+action = "approval.*"
+decision = "deny"
+note = "approvals are answered by the user only"
+
+# `policy.test` resolves any workspace it is given: explaining the rules is
+# for the user.
+[[rule]]
+id = "policy"
+action = "policy.*"
+decision = "deny"
+note = "the approval rules are explained to the user only"
